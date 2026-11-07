@@ -66,6 +66,7 @@ from agent_server.services.device_runtimes import DeviceRuntimeService
 from agent_server.services.effective_capabilities import (
     ConnectorCapabilityRefresh,
 )
+from agent_server.services.rate_limit import RateLimitService
 from agent_server.services.session_runtime_state_cache import SessionRuntimeStateCache
 from agent_server.services.setup_tokens import SetupTokenService
 from agent_server.services.shell_tasks import ShellTaskManager
@@ -230,6 +231,9 @@ def create_app(
             os.environ.get("AGENT_SERVER_REDIS_HEALTH_CHECK_INTERVAL", "30")
         ),
         slow_lock_ms=float(os.environ.get("AGENT_SERVER_LOCK_SLOW_MS", "0")),
+    )
+    app.state.rate_limit = RateLimitService(
+        app.state.redis if app.state.redis.distributed else None
     )
     app.state.rpc = ConnectorRpcManager(
         app.state.redis,

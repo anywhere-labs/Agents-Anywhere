@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -11,6 +14,7 @@ from fastapi.responses import RedirectResponse
 
 from agent_server.core.api_namespace import api_v2_path
 from agent_server.core.auth import (
+    _secret,
     create_signed_token,
     create_user_access_token,
     hash_password_verifier,
@@ -44,6 +48,13 @@ from agent_server.core.models import (
 )
 from agent_server.core.utc import utc_now
 from agent_server.deps import current_user, get_store, user_id_from_authorization
+from agent_server.services.rate_limit import (
+    LOGIN_LIMIT,
+    LOGIN_WINDOW_SECONDS,
+    SALT_LIMIT,
+    SALT_WINDOW_SECONDS,
+    client_identity,
+)
 from agent_server.infra.repositories.email_accounts import (
     EmailRateLimitError,
     EmailVerificationError,
@@ -114,13 +125,36 @@ async def auth_config(
 @router.post("/auth/password-salt", response_model=AuthPasswordSaltResponse)
 async def auth_password_salt(
     payload: AuthPasswordSaltRequest,
+    request: Request,
     db: Store = Depends(get_store),
 ) -> AuthPasswordSaltResponse:
+    limits = getattr(request.app.state, "rate_limit", None)
+    if limits is not None:
+        identity = client_identity(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+        if not await limits.hit("salt", identity, limit=SALT_LIMIT, window_seconds=SALT_WINDOW_SECONDS):
+            raise HTTPException(status_code=429, detail="too many requests; try again later")
     try:
         salt = await db.password_salt_for_email(payload.email)
     except ValueError as exc:
         raise _value_error_to_http(exc) from exc
-    return AuthPasswordSaltResponse(salt=salt or secrets.token_urlsafe(16), serverTime=utc_now())
+    # No per-account stable salt for unknown addresses: returning a freshly
+    # random value each time made "same salt twice" an existence oracle. A
+    # deterministic pseudo-salt keyed by the server secret keeps the response
+    # stable per address (so repeat client derivations still work) while
+    # revealing nothing about registration state.
+    if not salt:
+        salt = hash_password_verifier(
+            "unknown-account", salt=pseudo_salt_for_email(payload.email)
+        ).split("$", 2)[1]
+    return AuthPasswordSaltResponse(salt=salt, serverTime=utc_now())
+
+
+def pseudo_salt_for_email(email: str) -> str:
+    import hashlib
+    import hmac as hmac_mod
+
+    digest = hmac_mod.new(_secret(), f"pseudo-salt:{email.strip().lower()}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
 @router.post("/auth/register", response_model=AuthResponse)
@@ -180,7 +214,14 @@ async def auth_register(
 
 
 @router.post("/auth/login", response_model=AuthResponse)
-async def auth_login(payload: AuthRequest, db: Store = Depends(get_store)) -> AuthResponse:
+async def auth_login(
+    payload: AuthRequest, request: Request, db: Store = Depends(get_store)
+) -> AuthResponse:
+    limits = getattr(request.app.state, "rate_limit", None)
+    if limits is not None:
+        identity = client_identity(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+        if not await limits.hit("login", identity, limit=LOGIN_LIMIT, window_seconds=LOGIN_WINDOW_SECONDS):
+            raise HTTPException(status_code=429, detail="too many login attempts; try again later")
     try:
         user = await db.verify_email_user(
             email=payload.email, password=payload.password, verifier=payload.passwordVerifier,

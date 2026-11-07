@@ -348,10 +348,20 @@ class ConnectorRepositoryMixin:
         }
         if server_url is not None:
             values["server_url"] = server_url
+        # The conditional write is the single-claim guarantee: a concurrent
+        # claimant that lost the race updates nothing and must fail loudly
+        # instead of silently re-pointing the pairing at its own connector.
         async with self._engine.begin() as conn:
-            await conn.execute(
-                update(pairing_codes_t).where(pairing_codes_t.c.id == row.id).values(**values)
+            result = await conn.execute(
+                update(pairing_codes_t)
+                .where(
+                    pairing_codes_t.c.id == row.id,
+                    pairing_codes_t.c.status == "pending",
+                )
+                .values(**values)
             )
+            if result.rowcount != 1:
+                raise ValueError("pairing code is not claimable")
         return connector
 
 

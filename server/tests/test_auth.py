@@ -184,6 +184,27 @@ def test_login_returns_role_in_response(tmp_path):
     assert response.json()["role"] == "admin"
 
 
+def test_login_rate_limit_blocks_flood(tmp_path):
+    client = make_client(tmp_path)
+    admin_token(client)
+    # Default in-process window: 30 attempts / 5 min. TestClient shares one
+    # client host, so hammering login must eventually answer 429.
+    statuses = [login(client, "nobody", "wrong").status_code for _ in range(35)]
+    assert 429 in statuses
+    assert client.post(
+        "/auth/login", json={"email": "user1@example.test", "password": "secret"}
+    ).status_code == 429
+
+
+def test_password_salt_is_deterministic_for_unknown_addresses(tmp_path):
+    client = make_client(tmp_path)
+    body = {"email": "ghost@example.test"}
+    first = client.post("/auth/password-salt", json=body).json()["salt"]
+    second = client.post("/auth/password-salt", json=body).json()["salt"]
+    assert first == second, "unknown addresses must not mint a fresh random salt"
+    assert client.post("/auth/password-salt", json={"email": "GHOST@example.test"}).json()["salt"] == first
+
+
 def test_login_accepts_password_verifier(tmp_path):
     client = make_client(tmp_path)
     admin_token(client)
