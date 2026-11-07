@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Any, ClassVar
 
 from loguru import logger
@@ -837,9 +838,7 @@ class TimelineNotificationHandler:
         connector_id: str,
         params: dict[str, Any],
     ) -> IngestEffect:
-        items = [
-            TimelineItemIn.model_validate(item) for item in params.get("items", [])
-        ]
+        items = [_reject_non_finite_item(item) for item in params.get("items", [])]
         _require_storable_order_seq(items)
         runtime, runtime_id = await timeline_runtime_identity_from_params(
             self._store,
@@ -922,7 +921,7 @@ class TimelineNotificationHandler:
                 "unsupported_timeline_marker",
                 "turn lifecycle markers must use dedicated session notifications",
             )
-        item = TimelineItemIn.model_validate(params["item"])
+        item = _reject_non_finite_item(params["item"])
         _require_storable_order_seq([item])
         resolution = await self._store.resolve_connector_session_binding(
             connector_id=connector_id,
@@ -1663,6 +1662,36 @@ def _require_storable_order_seq(items: list[TimelineItemIn]) -> None:
                 f"timeline item {item.id} orderSeq {item.orderSeq} is outside "
                 f"{TIMELINE_ORDER_SEQ_MIN}..{TIMELINE_ORDER_SEQ_MAX}",
             )
+
+
+def _reject_non_finite_item(raw: Any) -> TimelineItemIn:
+    """Validate a connector-supplied timeline item, refusing non-finite floats.
+
+    ``json.loads`` accepts ``NaN``/``Infinity``/``1e999`` and yields floats no
+    strict JSON parser will re-serialize. Such an item used to pass this
+    validation, poison the session's pending projection, wedge every later
+    flush, and crash every subscriber's stream. Now it is rejected up front:
+    the connector gets a 400 and can resend a clean value.
+    """
+    item = TimelineItemIn.model_validate(raw)
+    if _contains_non_finite_float(item.content):
+        raise NotificationValidationError(
+            "invalid_timeline_content",
+            f"timeline item {item.id} content contains NaN or Infinity",
+        )
+    return item
+
+
+def _contains_non_finite_float(value: Any, *, depth: int = 0) -> bool:
+    if depth > 64:
+        return False
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite_float(v, depth=depth + 1) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_non_finite_float(v, depth=depth + 1) for v in value)
+    return False
 
 
 def _timeline_item_for_session(

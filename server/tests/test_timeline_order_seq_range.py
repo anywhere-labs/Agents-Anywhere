@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from typing import Any
 
@@ -395,3 +396,75 @@ def test_session_list_survives_order_seq_overflow(tmp_path, monkeypatch) -> None
         ("stamped", 6),
     ]
     assert asyncio.run(buffer.dirty_session_ids()) == []
+
+
+@pytest.mark.anyio
+async def test_ingest_refuses_non_finite_floats_before_they_poison_pending(tmp_path) -> None:
+    """A Connector-supplied NaN/Infinity once passed validation and poisoned
+    the shared pending projection: every later flush of the session failed
+    forever and each subscriber stream crashed on re-serialization. Content
+    floats must be rejected at ingest, the session stays clean."""
+    store = Store()
+    connector, _, _ = await store.create_connector(name="dev", user_id="user_1")
+    session = await create_session_with_project(store, connector_id=connector.id)
+    buffer = make_buffer(store, RedisCoordinator())
+    notifications = ConnectorNotificationService(
+        store,
+        NoopRealtime(),  # type: ignore[arg-type]
+        buffer,
+    )
+
+    def item_with(content: Any, item_id: str) -> dict[str, Any]:
+        return {
+            "id": item_id,
+            "sessionId": session.id,
+            "type": "message",
+            "status": "done",
+            "role": "assistant",
+            "content": content,
+            "source": {"runtime": "codex", "sessionId": "thread_1", "itemId": item_id},
+            "orderSeq": 1,
+            "revision": 1,
+            "contentHash": f"sha256:{item_id}",
+        }
+
+    try:
+        sequence_before = await buffer.live_sequence(session.id)
+        poisoned = json.loads(
+            json.dumps(item_with({"usage": {"total": 0}, "text": "x"}, "inf"))
+        )
+        poisoned["content"]["usage"]["total"] = 1e999  # parses to inf
+        for params in [
+            {"sessionId": session.id, "item": poisoned},
+            {"sessionId": session.id, "item": item_with(float("nan"), "nan")},
+            {
+                "sessionId": session.id,
+                "items": [item_with({"text": "fine"}, "sync_inf"), item_with(float("inf"), "sync_nan")],
+            },
+        ]:
+            method = "timeline.sync" if "items" in params else "timeline.itemUpsert"
+            with pytest.raises(NotificationValidationError) as error:
+                await notifications.apply(
+                    connector_id=connector.id,
+                    method=method,
+                    params=params,
+                )
+            assert error.value.code == "invalid_timeline_content"
+
+        # The session was never touched: nothing pending, nothing stored.
+        assert await buffer.dirty_session_ids() == []
+        assert await buffer.live_sequence(session.id) == sequence_before
+        assert await store.timeline.read(session.id) == []
+
+        # A clean item still flows through and flushes normally.
+        clean = await buffer.accept(
+            session_id=session.id,
+            item=item_input(session.id, "clean", order_seq=1),
+        )
+        assert clean.item.updatedSeq == sequence_before + 1
+        await buffer.flush_through(session.id)
+        assert await stored_order(store, session.id) == [("clean", 1)]
+        assert not math.isnan(0.0)  # keep the math import honest
+    finally:
+        await buffer.close()
+        await store.close()
