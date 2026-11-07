@@ -35,6 +35,16 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
             raise ValueError(f"invalid role: {role}")
         now = utc_now()
         async with self._engine.begin() as conn:
+            # A recycled user id inherits the revocation epoch recorded when
+            # the previous owner was deleted: tokens stolen from the old
+            # account must not become valid credentials for the new one.
+            prior_epoch = (
+                await conn.execute(
+                    select(revoked_users_t.c.auth_epoch).where(
+                        revoked_users_t.c.user_id == normalized
+                    )
+                )
+            ).scalar_one_or_none()
             try:
                 await conn.execute(
                     insert(users_t).values(
@@ -42,6 +52,7 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
                         password_hash=stored_password,
                         role=role,
                         disabled=0,
+                        auth_epoch=int(prior_epoch or 0) + 1,
                         created_at=now,
                         updated_at=now,
                     )

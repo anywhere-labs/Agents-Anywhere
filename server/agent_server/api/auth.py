@@ -47,7 +47,8 @@ from agent_server.core.models import (
     UserView,
 )
 from agent_server.core.utc import utc_now
-from agent_server.deps import current_user, get_store, user_id_from_authorization
+from agent_server.deps import current_user, epoch_from_authorization, get_store
+from agent_server.services.token_revocation import check_user_token_revocation
 from agent_server.services.rate_limit import (
     LOGIN_LIMIT,
     LOGIN_WINDOW_SECONDS,
@@ -239,7 +240,9 @@ async def send_email_code(
 ) -> EmailCodeResponse:
     user = None
     if request.headers.get("authorization"):
-        user = await current_user(user_id_from_authorization(request.headers.get("authorization")), db)
+        bearer_user, bearer_epoch = epoch_from_authorization(request.headers.get("authorization"))
+        await check_user_token_revocation(db, bearer_user, bearer_epoch)
+        user = await current_user(bearer_user, db)
     if payload.purpose == "bind" and user is None:
         raise HTTPException(status_code=401, detail="authentication required")
     if payload.purpose == "register":
@@ -481,7 +484,11 @@ async def change_password(
     if authorization is None and payload.email and payload.code:
         await _reset_password(payload, db)
         return
-    user = await current_user(user_id_from_authorization(authorization), db)
+    # The epoch check matters most exactly here: a stolen old token must not
+    # survive a revocation event by rotating the password once more.
+    user_id, token_epoch = epoch_from_authorization(authorization)
+    await check_user_token_revocation(db, user_id, token_epoch)
+    user = await current_user(user_id, db)
     if not payload.newPassword and not payload.newPasswordVerifier:
         raise HTTPException(status_code=422, detail="new password is required")
     await db.update_user_password(
@@ -542,6 +549,10 @@ async def exchange_mobile_login(
             "sub": user.userId,
             "aud": "agents-anywhere-mobile",
             "nonce": secrets.token_urlsafe(16),
+            # Bind the refresh token to the credential epoch: a password
+            # change or disable must not be laundered through a 30-day
+            # refresh token into a fresh access token.
+            "epo": user.authEpoch,
         },
         MOBILE_REFRESH_EXPIRES_IN,
     )
@@ -570,6 +581,12 @@ async def refresh_mobile_login(
         raise HTTPException(status_code=401, detail="user no longer exists") from None
     if user.disabled:
         raise HTTPException(status_code=403, detail="account disabled")
+    # Tokens minted before epochs existed carry no epo (-1): any epoch bump
+    # revokes them. Epoch-stamped refresh tokens must match the current one.
+    token_epoch = token_payload.get("epo")
+    token_epoch = int(token_epoch) if isinstance(token_epoch, (int, float)) else -1
+    if token_epoch < user.authEpoch:
+        raise HTTPException(status_code=401, detail="mobile refresh token was revoked")
     return _auth_response(user)
 
 

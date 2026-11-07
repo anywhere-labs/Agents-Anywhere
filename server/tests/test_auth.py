@@ -526,6 +526,40 @@ def test_password_change_revokes_older_tokens(tmp_path):
     assert client.get("/auth/me", headers=bearer(fresh.json()["accessToken"])).status_code == 200
 
 
+def test_change_password_cannot_be_replayed_with_stolen_token(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    victim = register(client, "judy").json()["accessToken"]
+    stolen = victim
+
+    client.post("/auth/change-password", headers=bearer(victim), json={"newPassword": "rotated-1"})
+    # The stolen token predates the rotation: re-running change-password must
+    # 401, or an attacker could keep the account locked under their password.
+    assert client.post(
+        "/auth/change-password", headers=bearer(stolen), json={"newPassword": "attacker-password"}
+    ).status_code == 401
+    assert login(client, "judy", "rotated-1").status_code == 200
+
+
+def test_recycled_user_id_does_not_revive_old_tokens(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    old_token = register(client, "kyle").json()["accessToken"]
+    kyle = user_id(client, "kyle")
+
+    assert client.delete(f"/admin/users/{kyle}", headers=bearer(admin)).status_code == 204
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 401
+
+    # A new account registering the same recycled id must not accept the old
+    # account's stolen tokens: the new epoch is strictly past the old one.
+    reborn = register(client, "kyle", "new-secret")
+    assert reborn.status_code == 200, reborn.text
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 401
+    assert client.get("/auth/me", headers=bearer(reborn.json()["accessToken"])).status_code == 200
+
+
 # ---------- last-admin and self-protection guards ----------------------------
 
 
