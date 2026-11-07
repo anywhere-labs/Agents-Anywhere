@@ -659,6 +659,8 @@ class UsageMaintenanceRepository(Protocol):
 
     async def delete_usage_events_before(self, cutoff_hour_bucket: str) -> int: ...
 
+    async def delete_expired_one_shot_tokens(self, *, now: str) -> int: ...
+
 
 class ConnectorTerminalRepository(Protocol):
     async def get_connector_terminal_root(

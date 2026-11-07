@@ -52,6 +52,21 @@ class UsageRepositoryMixin:
             )
         return int(result.rowcount or 0)
 
+    async def delete_expired_one_shot_tokens(self, *, now: str) -> int:
+        """Sweep short-TTL token tables whose rows outlive their usefulness."""
+        total = 0
+        async with self._engine.begin() as conn:
+            for table in (
+                fs_preview_tokens_t,
+                oauth_authorization_codes_t,
+                mobile_login_tokens_t,
+            ):
+                result = await conn.execute(
+                    delete(table).where(table.c.expires_at <= now)
+                )
+                total += int(result.rowcount or 0)
+        return total
+
     # --- event reads --------------------------------------------------------
 
     async def latest_usage_event_at(

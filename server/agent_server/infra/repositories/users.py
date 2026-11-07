@@ -390,28 +390,21 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
         token_hash = _mobile_login_token_hash(token)
         now = utc_now()
         async with self._engine.begin() as conn:
-            row = (
-                await conn.execute(
-                    select(mobile_login_tokens_t).where(
-                        mobile_login_tokens_t.c.token_hash == token_hash,
-                        mobile_login_tokens_t.c.user_id == normalized,
-                    )
-                )
-            ).mappings().first()
-            if (
-                row is None
-                or row["consumed_at"] is not None
-                or row["expires_at"] < now
-                or row["approved_at"] is None
-                or row["rejected_at"] is not None
-            ):
-                return False
-            await conn.execute(
+            # The conditional write is the single-use guarantee: two concurrent
+            # exchanges race on rowcount, not on a prior read.
+            result = await conn.execute(
                 update(mobile_login_tokens_t)
-                .where(mobile_login_tokens_t.c.token_hash == token_hash)
+                .where(
+                    mobile_login_tokens_t.c.token_hash == token_hash,
+                    mobile_login_tokens_t.c.user_id == normalized,
+                    mobile_login_tokens_t.c.consumed_at.is_(None),
+                    mobile_login_tokens_t.c.expires_at > now,
+                    mobile_login_tokens_t.c.approved_at.is_not(None),
+                    mobile_login_tokens_t.c.rejected_at.is_(None),
+                )
                 .values(consumed_at=now)
             )
-            return True
+            return result.rowcount == 1
 
 
     async def update_user_role(self, user_id: str, role: UserRole) -> UserView:

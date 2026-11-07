@@ -61,3 +61,8 @@ class UsageMaintenanceLoop:
                     logger.info(
                         "usage events pruned count={} before={}", deleted, cutoff
                     )
+            # One-shot token rows have short TTLs but no FK-driven cleanup of
+            # their own; sweep them so the tables stay bounded.
+            pruned = await self._store.delete_expired_one_shot_tokens(now=now)
+            if pruned:
+                logger.info("expired one-shot tokens pruned count={}", pruned)

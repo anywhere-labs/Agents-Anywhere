@@ -703,7 +703,9 @@ class ConnectorNotification(BaseModel):
 
 
 class ConnectorIngestRequest(BaseModel):
-    notifications: list[ConnectorNotification] = Field(min_length=1)
+    # Bounded: a connector flooding one request with huge notifications must
+    # get 422, not a multi-GB parse inside the worker.
+    notifications: list[ConnectorNotification] = Field(min_length=1, max_length=200)
 
 
 class ConnectorIngestRejectedNotification(BaseModel):
@@ -728,7 +730,9 @@ class ConnectorConfigBundle(BaseModel):
 
 class PairingStartRequest(BaseModel):
     serverUrl: str | None = None
-    ttlSeconds: int = 600
+    # Bounded so an unauthenticated caller cannot mint near-permanent pairing
+    # rows; the CLI asks for 600 s and the widest legitimate flow is minutes.
+    ttlSeconds: int = Field(default=600, ge=60, le=3600)
 
 
 class PairingStartResponse(BaseModel):
