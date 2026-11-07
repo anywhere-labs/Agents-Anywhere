@@ -258,6 +258,7 @@ export class OnboardingManager {
     if (input?.target === 'cloud' && !CLOUD_API_BASE_URL) throw new Error('本构建未配置云端服务，请连接你自己的服务器。')
     const next = this.validateSettings({ apiBaseUrl: input?.target === 'cloud' ? CLOUD_API_BASE_URL
       : input?.target === 'server' ? input.serverUrl : this.settings.apiBaseUrl })
+    if (!next.apiBaseUrl) throw new Error('请先输入你的服务器地址。')
     await this.requireStandalone()
     await (this.dependencies.checkServer ?? checkServer)(next.apiBaseUrl)
     if (this.disposed) throw new Error('插件已关闭。')
@@ -706,6 +707,10 @@ export class OnboardingManager {
   }
 
   private validateSettings(settings: ConnectionSettings): ConnectionSettings {
+    // An empty value is a valid pre-configuration state for self-hosted
+    // builds (no default server exists); begin() fail-closes on it, so the
+    // only requirement here is that a non-empty value is a valid origin.
+    if (!settings.apiBaseUrl.trim()) return { apiBaseUrl: '' }
     return { apiBaseUrl: normalizeServerOrigin(settings.apiBaseUrl) }
   }
 

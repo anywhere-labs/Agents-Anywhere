@@ -163,10 +163,20 @@ async function syncBackendServerConnection(): Promise<void> {
 }
 
 function activeDesktopServer(): DesktopServerConnection {
-  return serverStore?.get() ?? resolveDesktopServer(
-    process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim() || config.cloud.serverUrl,
+  if (serverStore) return serverStore.get();
+  // Fresh install with no self-hosted server configured: an empty connection
+  // is a valid pre-login state. Backend calls against it fail with a clear
+  // error until the user completes sign-in, which is what configures it.
+  return resolveDesktopServer(
+    process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim() || "",
     { env: process.env, development: !app.isPackaged },
   );
+}
+
+function hasConfiguredServer(): boolean {
+  if (serverStore?.getSaved()) return true;
+  const origin = process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim();
+  return Boolean(origin);
 }
 
 function registerDesktopOAuthProtocol(): void {
@@ -708,7 +718,7 @@ function registerIpcHandlers(): void {
     desktopOAuthAttempt += 1;
     pendingDesktopOAuth = null;
     try {
-      const server = resolveDesktopServer(input?.serverUrl ?? config.cloud.serverUrl, {
+      const server = resolveDesktopServer(input?.serverUrl ?? "", {
         env: process.env,
         development: !app.isPackaged,
       });
@@ -879,7 +889,11 @@ function backendInit(): BackendInit {
  * those run inside the backend and arrive over the event stream.
  */
 async function initializeDesktopServices(): Promise<void> {
-  serverStore = new DesktopServerStore(path.join(app.getPath("userData"), "desktop-server.json"), activeDesktopServer());
+  // Fresh installs start unconfigured; the login screen collects the server.
+  serverStore = new DesktopServerStore(
+    path.join(app.getPath("userData"), "desktop-server.json"),
+    hasConfiguredServer() ? activeDesktopServer() : null,
+  );
   await startDesktopBackend();
 }
 

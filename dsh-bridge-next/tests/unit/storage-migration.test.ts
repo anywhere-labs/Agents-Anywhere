@@ -16,8 +16,10 @@ async function fixture(run: (source: string, target: string) => Promise<void>) {
 
 test('defaults share the canonical root and explicit stateRoot remains untouched', () => {
   assert.equal(stateRoot({}), join(userInfo().homedir, '.agents-anywhere', 'dsh-bridge-next'))
-  // Self-hosted builds have no default server: the empty default must throw.
-  assert.throws(() => resolveConfig({}), /服务器地址/)
+  // Self-hosted builds have no default server: the plugin starts unconfigured
+  // (empty apiBaseUrl) instead of crashing; begin() fail-closes on it.
+  assert.equal(resolveConfig({}).apiBaseUrl, '')
+  assert.throws(() => resolveConfig({ apiBaseUrl: 'not a server' }), /服务器地址/)
   const custom = join(tmpdir(), 'custom-aa')
   assert.equal(resolveConfig({ stateRoot: custom, apiBaseUrl: 'http://127.0.0.1:8000' }).stateRoot, custom)
   assert.equal(resolveConfig({ stateRoot: custom, apiBaseUrl: 'http://127.0.0.1:8000' }).legacyStateRoot, undefined)

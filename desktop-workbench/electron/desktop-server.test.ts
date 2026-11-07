@@ -89,3 +89,22 @@ test("the selected backend survives restart and corrupt stored configuration fal
   assert.deepEqual(corrupt.get(), fallback);
   assert.equal(corrupt.getSaved(), null);
 });
+
+test("a fresh install starts unconfigured instead of crashing at startup", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-server-fresh-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "server.json");
+  // No stored server and a null fallback (no env-configured origin): the
+  // store must accept the pre-login state rather than throw, so the app can
+  // reach the login form that collects the server address.
+  const store = new DesktopServerStore(file, null);
+  assert.equal(store.getSaved(), null);
+  assert.equal(store.get().serverUrl, "", "unconfigured connection carries an empty URL");
+  assert.equal(store.get().apiNamespace, "/api/v2");
+  // First sign-in populates it.
+  const configured = resolveDesktopServer("https://operator.example");
+  store.save(configured);
+  assert.deepEqual(store.getSaved(), configured);
+  const restarted = new DesktopServerStore(file, null);
+  assert.deepEqual(restarted.get(), configured, "the saved server survives restart");
+});

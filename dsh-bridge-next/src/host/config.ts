@@ -53,14 +53,16 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const root = stateRoot(config)
   const connectorSourceDir = config.connectorSourceDir ?? fileURLToPath(new URL('./bundled-connector/', import.meta.url))
   if (!isAbsolute(root) || !isAbsolute(connectorSourceDir)) throw new Error('数据目录和 Connector 源码目录必须是绝对路径。')
+  // An empty apiBaseUrl is a valid "not configured yet" state for self-hosted
+  // builds: the plugin must still start so the onboarding form can collect
+  // the server address. begin() fail-closes any request that would use it.
+  const rawApiBaseUrl = config.apiBaseUrl ?? ''
   return {
     ...(config.dshHome !== undefined ? { dshHome: config.dshHome } : {}),
     stateRoot: root,
     ...(config.stateRoot === undefined ? { legacyStateRoot: join(userInfo().homedir, '.agentsanywhere', 'dsh-bridge-next') } : {}),
     connectorSourceDir,
-    // An empty default throws here on purpose: the plugin must be pointed at
-    // the operator's own Server before it can talk to anything.
-    apiBaseUrl: normalizeServerOrigin(config.apiBaseUrl ?? ''),
+    apiBaseUrl: rawApiBaseUrl.trim() ? normalizeServerOrigin(rawApiBaseUrl) : '',
     uvPath: config.uvPath ?? process.env['UV_PATH'] ?? 'uv',
   }
 }
