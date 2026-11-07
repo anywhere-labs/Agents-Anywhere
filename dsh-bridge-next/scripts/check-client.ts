@@ -253,10 +253,19 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     await switchLanguage('en')
     assert.equal(document.activeElement, button('Close Remote Control'))
     await switchLanguage('zh')
-    assert.equal(dialog()!.querySelector('input'), null, 'Server fields stay hidden until requested')
-    assert.equal(button('登录 Agents Anywhere Cloud').disabled, false)
-    await act(async () => { button('登录 Agents Anywhere Cloud').click() })
-    assert.deepEqual(JSON.parse(JSON.stringify(calls.find(call => call.endpoint.endsWith('/begin'))?.payload)), { args: { input: { target: 'cloud' } } })
+    assert.equal(dialog()!.querySelector('input'), null, 'The self-hosted server form stays mounted; the input holds focus')
+    assert.ok(dialog()!.querySelector('input'))
+    await act(async () => {
+      const input = dialog()!.querySelector('input')!
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'http://127.0.0.1:8000')
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      dialog()!.querySelector('form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(call => call.endpoint.endsWith('/begin')).at(-1)?.payload)), {
+      args: { input: { target: 'server', serverUrl: 'http://127.0.0.1:8000' } },
+    })
     assert.deepEqual(openedUrls, [{ url: 'https://example.com/onboarding', target: '_blank', features: 'noopener,noreferrer' }])
     assert.equal(dialog()!.querySelector('a')?.href, 'https://example.com/onboarding')
     assert.equal(dialog()!.querySelector('[data-state]')?.getAttribute('data-state'), 'ongoing')
@@ -271,15 +280,12 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     assert.ok(calls.some(call => call.endpoint === 'agentsAnywhereOnboarding/cancel'))
     assert.equal(dialog()!.querySelector('a'), null)
 
-    await act(async () => { button('连接到你自己的 Agents Anywhere 服务实例').click() })
     const inputs = Array.from(dialog()!.querySelectorAll('input'))
     assert.equal(inputs.length, 1, 'Self-hosted login accepts only the backend address')
     const input = inputs[0]!
     assert.equal(input.labels?.[0]?.textContent, '连接到你自己的 Agents Anywhere 服务实例')
     assert.equal(input.placeholder, '输入服务器地址，例如 https://your-server.com')
     assert.equal(input.inputMode, 'url')
-    assert.equal(document.activeElement, input)
-    assert.equal(button('连接服务器').disabled, true)
     assert.ok(dialog()!.querySelector('svg.lucide-server'))
     const enterServer = async (value: string) => act(async () => {
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
@@ -312,8 +318,10 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     await switchLanguage('zh')
     await enterServer('https://another.example')
     assert.equal(input.getAttribute('aria-invalid'), 'false')
-    await act(async () => { button('登录 Agents Anywhere Cloud').click() })
-    assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(call => call.endpoint.endsWith('/begin')).at(-1)?.payload)), { args: { input: { target: 'cloud' } } })
+    await act(async () => { button('连接服务器').click() })
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(call => call.endpoint.endsWith('/begin')).at(-1)?.payload)), {
+      args: { input: { target: 'server', serverUrl: 'https://another.example' } },
+    })
     await act(async () => { button('取消本次连接').click() })
 
     await act(async () => {
@@ -349,9 +357,8 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     assert.match(dialog()!.textContent!, /Connector运行中/)
     assert.equal(dialog()!.querySelector('[data-state]')?.getAttribute('data-state'), 'done')
     assert.doesNotMatch(dialog()!.textContent!, /连接手机|继续设置|连接服务器|浏览器没有打开|登录 Agents Anywhere Cloud|OR/)
-    assert.deepEqual(Array.from(dialog()!.querySelectorAll('button')).map(element => element.textContent).filter(Boolean), ['登录和连接', '设置', '运行日志', '打开 Web', '手机连接', '退出登录', '下载 Agents Anywhere 桌面端', '加入内测交流群', '去 GitHub 点 Star'])
+    assert.deepEqual(Array.from(dialog()!.querySelectorAll('button')).map(element => element.textContent).filter(Boolean), ['登录和连接', '设置', '运行日志', '打开 Web', '手机连接', '退出登录', '加入内测交流群', '去 GitHub 点 Star'])
     for (const [label, url] of [
-      ['下载 Agents Anywhere 桌面端', 'https://www.agents-anywhere.com'],
       ['加入内测交流群', 'https://github.com/anywhere-labs/Agents-Anywhere#%E4%BA%A4%E6%B5%81%E4%B8%8E%E5%8F%8D%E9%A6%88'],
       ['去 GitHub 点 Star', 'https://github.com/anywhere-labs/Agents-Anywhere'],
     ]) {
@@ -592,7 +599,7 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     failLogout = false
     await act(async () => { button('退出登录').click() })
     assert.equal(dialog()!.getAttribute('aria-label'), 'Agents Anywhere')
-    assert.equal(button('登录 Agents Anywhere Cloud').disabled, false)
+    assert.ok(dialog()!.querySelector('input'), 'Sign-out returns to the self-hosted server form')
     assert.doesNotMatch(dialog()!.textContent!, /BensonWang|benson@example.test|退出登录/)
 
     // The manager owns the page shell and bundle switch. AA contributes only

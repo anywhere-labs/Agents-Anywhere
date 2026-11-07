@@ -1449,7 +1449,6 @@
       "signingIn": "正在登录...",
       "submitWithEnter": "登录 ↵",
       "syncDescription": "在所有设备间访问你的 Agent、会话和工作空间。",
-      "cloud": "登录 Agents Anywhere Cloud",
       "selfHosted": "连接到你自己的 Agents Anywhere 服务实例",
       "serverPlaceholder": "输入服务器地址，例如 https://your-server.com",
       "connectServer": "连接服务器",

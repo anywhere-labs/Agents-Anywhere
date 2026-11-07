@@ -16,10 +16,11 @@ async function fixture(run: (source: string, target: string) => Promise<void>) {
 
 test('defaults share the canonical root and explicit stateRoot remains untouched', () => {
   assert.equal(stateRoot({}), join(userInfo().homedir, '.agents-anywhere', 'dsh-bridge-next'))
-  assert.equal(resolveConfig({}).legacyStateRoot, join(userInfo().homedir, '.agentsanywhere', 'dsh-bridge-next'))
+  // Self-hosted builds have no default server: the empty default must throw.
+  assert.throws(() => resolveConfig({}), /服务器地址/)
   const custom = join(tmpdir(), 'custom-aa')
-  assert.equal(resolveConfig({ stateRoot: custom }).stateRoot, custom)
-  assert.equal(resolveConfig({ stateRoot: custom }).legacyStateRoot, undefined)
+  assert.equal(resolveConfig({ stateRoot: custom, apiBaseUrl: 'http://127.0.0.1:8000' }).stateRoot, custom)
+  assert.equal(resolveConfig({ stateRoot: custom, apiBaseUrl: 'http://127.0.0.1:8000' }).legacyStateRoot, undefined)
 })
 
 test('full data copy preserves both agents checkpoints and KV, relocates config and retains source', async () => {

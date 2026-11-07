@@ -14,14 +14,16 @@ test("accepts server origins and API base URLs without silently accepting a page
   }
 });
 
-test("Cloud uses central config, while a configured local server can have a separate Web origin", () => {
+test("Self-hosted only: no default server exists and a configured local server can have a separate Web origin", () => {
   const env = {
     WORKBENCH_API_ORIGIN: "http://127.0.0.1:8000",
     WORKBENCH_API_NAMESPACE: "",
     WORKBENCH_OAUTH_WEB_ORIGIN: "http://localhost:5174",
   };
-  assert.deepEqual(resolveDesktopServer(undefined, { env, development: true }), {
-    ...config.cloud, apiNamespace: config.apiNamespace,
+  // Self-hosted builds ship without a default server: resolving with no input
+  // must fail instead of silently selecting a vendor origin.
+  assert.throws(() => resolveDesktopServer(undefined, { env, development: true }), {
+    code: "invalidServer",
   });
   assert.deepEqual(resolveDesktopServer("http://127.0.0.1:8000", { env, development: true }), {
     serverUrl: "http://127.0.0.1:8000", apiNamespace: "", oauthWebOrigin: "http://localhost:5174",
@@ -71,8 +73,10 @@ test("the selected backend survives restart and corrupt stored configuration fal
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-server-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, "server.json");
-  const fallback = resolveDesktopServer();
-  const custom = resolveDesktopServer("https://self.example");
+  // Self-hosted builds have no built-in default; the store still needs a
+  // placeholder fallback for the corruption path below.
+  const fallback = resolveDesktopServer("https://self.example");
+  const custom = resolveDesktopServer("https://other.example");
   const store = new DesktopServerStore(file, fallback);
   assert.equal(store.getSaved(), null, "defaults are not a saved server");
   store.save(custom);

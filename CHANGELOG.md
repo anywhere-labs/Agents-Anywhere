@@ -6,7 +6,8 @@
 
 ### 升级须知
 
-- Codex、Claude Code 统一目标模式需要 Server 执行 `v2_47` 数据库迁移，并配套更新 Connector 和客户端。（[#539](https://github.com/anywhere-labs/Agents-Anywhere/pull/539)）
+- 本版本起为纯自托管形态：所有客户端移除了官方云端入口与更新下载通道，Desktop、DSH 插件和手机端登录时必须输入自己的服务器地址，不再有任何指向第三方的默认连接；升级前请确认已部署自己的 Server。（#self-hosted-only）
+- 桌面端与手机端的更新检查仍对比已登录 Server 的版本号，但不再从官方站点下载安装包；新版本由部署者自行分发。（#self-hosted-only）
 
 ### Codex 与 Claude
 

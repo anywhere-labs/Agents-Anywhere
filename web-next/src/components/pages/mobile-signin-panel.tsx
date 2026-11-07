@@ -247,7 +247,8 @@ export function MobileConnectionContent({ token, userId, onComplete, onCancel, o
   if (stage === "install") {
     title = t("installTitle")
     description = t("downloadPrompt")
-    body = <DownloadLink />
+    // Self-hosted builds define no vendor download page; the QR flow skips it.
+    body = PRODUCT_LINKS.downloadPageUrl ? <DownloadLink /> : null
     actions = <>
       <Button type="button" variant="ghost" onClick={handleExit}>{tCommon("cancel")}</Button>
       <Button type="button" onClick={() => void generateQr()}>{t("installedContinue")}</Button>

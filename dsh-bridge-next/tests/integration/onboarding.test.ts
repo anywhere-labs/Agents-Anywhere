@@ -584,18 +584,18 @@ test('repeated begin shares preparation, and disposal during preparation cannot 
   } finally { await h.close() }
 })
 
-test('self-hosted and cloud login use separate targets and persist only the normalized backend', async () => {
+test('self-hosted login persists only the normalized backend and the cloud target is disabled', async () => {
   const h = await fixture()
   try {
     const local = await h.manager.begin({ target: 'server', serverUrl: ' http://127.0.0.1:8000/api/v2/ ' })
     assert.equal(new URL(local.url).origin, 'http://127.0.0.1:5174')
     assert.equal(new URL(local.url).hash.startsWith('#/plugin-oauth?'), true)
     assert.deepEqual(await readJson(join(h.root, 'settings.json')), { apiBaseUrl: 'http://127.0.0.1:8000' })
-    const cloud = await h.manager.begin({ target: 'cloud' })
-    assert.equal(new URL(cloud.url).origin, CLOUD_API_BASE_URL)
-    assert.deepEqual(await readJson(join(h.root, 'settings.json')), { apiBaseUrl: CLOUD_API_BASE_URL })
-    assert.deepEqual((await h.manager.inspect()).settings, { apiBaseUrl: CLOUD_API_BASE_URL })
-    assert.deepEqual(h.checkedServers, ['http://127.0.0.1:8000', CLOUD_API_BASE_URL])
+    // Self-hosted builds ship without a cloud service: the target must fail closed.
+    await assert.rejects(h.manager.begin({ target: 'cloud' }), /未配置云端服务/)
+    assert.deepEqual(await readJson(join(h.root, 'settings.json')), { apiBaseUrl: 'http://127.0.0.1:8000' })
+    assert.deepEqual((await h.manager.inspect()).settings, { apiBaseUrl: 'http://127.0.0.1:8000' })
+    assert.deepEqual(h.checkedServers, ['http://127.0.0.1:8000'])
     assert.equal(h.api.exchanges, 0)
     assert.equal(h.connector.starts, 0)
   } finally { await h.close() }
@@ -639,13 +639,13 @@ test('legacy Web settings are removed on load while the saved account continues 
   } finally { await h.close() }
 })
 
-test('an existing local account without settings survives the new cloud default', async () => {
+test('an existing local account without settings survives the new empty default', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aa-legacy-account-'))
   const api = new FakeApi('http://127.0.0.1:8000')
   const account = await api.exchange()
   await writeJson(join(root, 'account.json'), account)
   const manager = new OnboardingManager({
-    stateRoot: root, connectorSourceDir: root, uvPath: 'uv', apiBaseUrl: CLOUD_API_BASE_URL,
+    stateRoot: root, connectorSourceDir: root, uvPath: 'uv', apiBaseUrl: 'http://127.0.0.1:8000',
   }, { api: () => api, connector: new FakeConnector(), detect: async () => ({ status: 'absent', message: 'not registered' }) })
   try {
     const snapshot = await manager.inspect()

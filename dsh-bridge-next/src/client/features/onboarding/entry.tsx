@@ -1,7 +1,7 @@
 import { translateMessage, type Translate } from '../../locales.js'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Button, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { Download, MessageCircle, Smartphone, Star } from 'lucide-react'
+import { MessageCircle, Smartphone, Star } from 'lucide-react'
 import clsx from 'clsx'
 import type { OnboardingHostApi } from '../../../contracts/index.js'
 import { OnboardingSection } from './section.js'
@@ -12,8 +12,9 @@ import { SettingsPanel } from './settings-panel.js'
 import { BridgeStatusNotice } from './bridge-status.js'
 import { BridgeLogsPanel } from './bridge-logs-panel.js'
 
+// Self-hosted builds: the vendor download link was removed so the plugin UI
+// never points users at third-party infrastructure.
 const homeLinks = [
-  { label: '下载 Agents Anywhere 桌面端', url: 'https://www.agents-anywhere.com', icon: Download },
   { label: '加入内测交流群', url: 'https://github.com/anywhere-labs/Agents-Anywhere#%E4%BA%A4%E6%B5%81%E4%B8%8E%E5%8F%8D%E9%A6%88', icon: MessageCircle },
   { label: '去 GitHub 点 Star', url: 'https://github.com/anywhere-labs/Agents-Anywhere', icon: Star },
 ] as const

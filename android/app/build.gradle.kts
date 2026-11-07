@@ -6,7 +6,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val officialServerUrl = "https://web.agents-anywhere.com"
+// Self-hosted builds: the official cloud service is disabled. Operators point
+// the app at their own Server; leave empty to hide the cloud login entirely.
+val officialServerUrl = ""
 val localSettings = Properties().apply {
     rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
 }
