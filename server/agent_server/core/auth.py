@@ -119,9 +119,22 @@ def hash_password_verifier(verifier: str, *, salt: str) -> str:
     return f"pbkdf2_sha256${salt}${verifier}"
 
 
-def create_user_access_token(user_id: str, expires_in: int = DEFAULT_USER_EXPIRES_IN) -> str:
+def create_user_access_token(
+    user_id: str,
+    expires_in: int = DEFAULT_USER_EXPIRES_IN,
+    *,
+    auth_epoch: int = 0,
+) -> str:
     header = {"alg": "HS256", "typ": "JWT"}
-    payload = {"sub": user_id, "exp": int(time.time()) + expires_in}
+    issued_at = int(time.time())
+    payload = {
+        "sub": user_id,
+        "exp": issued_at + expires_in,
+        "iat": issued_at,
+        # The credential epoch this token was minted in. Any later bump of the
+        # user's epoch (disable, password rotation, deletion) revokes it.
+        "epo": auth_epoch,
+    }
     signing_input = f"{_b64_json(header)}.{_b64_json(payload)}"
     signature = _b64_bytes(hmac.new(_secret(), signing_input.encode("utf-8"), hashlib.sha256).digest())
     return f"{signing_input}.{signature}"
@@ -150,7 +163,12 @@ def verify_signed_token(kind: str, token: str) -> dict[str, Any] | None:
     return data
 
 
-def verify_user_access_token(token: str) -> str | None:
+def verify_user_access_token(token: str) -> tuple[str, int, int] | None:
+    """Return ``(subject, issued_at, auth_epoch)`` from a user access token.
+
+    Tokens minted before the ``epo`` claim existed report epoch ``-1``, which
+    is always older than any user epoch and therefore revocable per-user.
+    """
     try:
         header, payload, signature = token.split(".", 2)
         expected = _b64_bytes(hmac.new(_secret(), f"{header}.{payload}".encode("utf-8"), hashlib.sha256).digest())
@@ -162,7 +180,15 @@ def verify_user_access_token(token: str) -> str | None:
     if int(data.get("exp") or 0) < int(time.time()):
         return None
     subject = data.get("sub")
-    return subject if isinstance(subject, str) and subject else None
+    if not isinstance(subject, str) or not subject:
+        return None
+    issued_at = data.get("iat")
+    epoch = data.get("epo")
+    return (
+        subject,
+        int(issued_at) if isinstance(issued_at, (int, float)) else 0,
+        int(epoch) if isinstance(epoch, (int, float)) else -1,
+    )
 
 
 def _b64_json(value: dict[str, Any]) -> str:

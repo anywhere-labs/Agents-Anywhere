@@ -49,6 +49,7 @@ from agent_server.infra.db import (
     usage_events as usage_events_t,
     usage_inventory_snapshots as usage_inventory_snapshots_t,
     users as users_t,
+    revoked_users as revoked_users_t,
 )
 from agent_server.infra.files import FileStorage, build_file_storage
 from agent_server.core.models import (
@@ -173,6 +174,7 @@ def _user_from_row(row: Any) -> UserView:
         avatar=row.get("avatar"),
         createdAt=row["created_at"],
         updatedAt=row["updated_at"],
+        authEpoch=int(row.get("auth_epoch") or 0),
     )
 
 

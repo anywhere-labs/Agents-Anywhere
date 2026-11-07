@@ -4,7 +4,7 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from agent_server.api.connector_common import (
@@ -285,6 +285,7 @@ async def connector_fs_transfer_download(
     connector_id: str,
     transfer_id: str,
     token: str,
+    request: Request,
     previewAccessToken: str | None = Query(default=None),
     authorization: str | None = Header(None, alias="Authorization"),
     store: Store = Depends(get_store),
@@ -305,7 +306,7 @@ async def connector_fs_transfer_download(
             raise HTTPException(status_code=404, detail="transfer not found")
         user_id = preview["user_id"]
     else:
-        user_id = _user_id_from_authorization(authorization)
+        user_id = _user_id_from_authorization(authorization, request)
     await require_owned_online_connector(connector_id, user_id, store, manager)
     if transfer is None or transfer.connector_id != connector_id:
         raise HTTPException(status_code=404, detail="transfer not found")
@@ -405,14 +406,17 @@ def _safe_header_value(value: str) -> str:
     return value.encode("latin-1", errors="replace").decode("latin-1")
 
 
-def _user_id_from_authorization(authorization: str | None) -> str:
+def _user_id_from_authorization(authorization: str | None, request: Request) -> str:
     prefix = "Bearer "
     if authorization is None or not authorization.startswith(prefix):
         raise HTTPException(status_code=401, detail="missing user access token")
-    user_id = verify_user_access_token(authorization[len(prefix) :])
-    if user_id is None:
+    verified = verify_user_access_token(authorization[len(prefix) :])
+    if verified is None:
         raise HTTPException(status_code=401, detail="invalid user access token")
-    return user_id
+    from agent_server.services.token_revocation import check_user_token_revocation
+
+    check_user_token_revocation(request.app.state.store, verified[0], verified[2])
+    return verified[0]
 
 
 def _fs_preview_access_payload(token: str) -> dict[str, str]:

@@ -467,6 +467,8 @@ class EmailAccountRepositoryMixin:
                     .values(
                         password_hash=stored_password,
                         email_verified_at=func.coalesce(users_t.c.email_verified_at, now),
+                        # The emailed reset code proves ownership; old tokens die with it.
+                        auth_epoch=users_t.c.auth_epoch + 1,
                         updated_at=now,
                     )
                 )

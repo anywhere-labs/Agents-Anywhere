@@ -78,7 +78,7 @@ async def attachment_open(
     attachments: AttachmentService = Depends(get_attachment_service),
 ) -> Response:
     try:
-        user_id = _user_id_from_header(authorization=authorization, token=token)
+        user_id = _user_id_from_header(request=request, authorization=authorization, token=token)
         path, metadata = await attachments.local_user_file(
             session_id=session_id,
             file_id=file_id,
@@ -117,7 +117,7 @@ async def attachment_thumbnail(
     output stays immutably cacheable.
     """
     try:
-        user_id = _user_id_from_header(authorization=authorization, token=token)
+        user_id = _user_id_from_header(request=request, authorization=authorization, token=token)
         path, metadata = await attachments.local_user_file(
             session_id=session_id,
             file_id=file_id,
@@ -365,16 +365,27 @@ def _attachment_file_response(
 
 def _user_id_from_header(
     *,
+    request: Request,
     authorization: str | None,
     token: str | None = None,
 ) -> str:
     prefix = "Bearer "
     if authorization and authorization.startswith(prefix):
-        user_id = verify_user_access_token(authorization[len(prefix) :])
-        if user_id is not None:
-            return user_id
+        verified = verify_user_access_token(authorization[len(prefix) :])
+        if verified is not None:
+            _require_live_token(request, verified)
+            return verified[0]
     if token:
-        user_id = verify_user_access_token(token)
-        if user_id is not None:
-            return user_id
+        verified = verify_user_access_token(token)
+        if verified is not None:
+            _require_live_token(request, verified)
+            return verified[0]
     raise HTTPException(status_code=401, detail="invalid user access token")
+
+
+def _require_live_token(request: Request, verified: tuple[str, int, int]) -> None:
+    """Reject tokens minted in a superseded credential epoch."""
+    store = request.app.state.store
+    from agent_server.services.token_revocation import check_user_token_revocation
+
+    return check_user_token_revocation(store, verified[0], verified[2])

@@ -453,6 +453,58 @@ def test_admin_delete_user(tmp_path):
     assert login(client, "grace").status_code == 401
 
 
+def test_deleted_user_token_is_revoked_immediately(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    reg = register(client, "grace")
+    assert reg.status_code == 200, reg.text
+    member_token = reg.json()["accessToken"]
+    grace = user_id(client, "grace")
+    assert client.get("/auth/me", headers=bearer(member_token)).status_code == 200
+
+    assert client.delete(f"/admin/users/{grace}", headers=bearer(admin)).status_code == 204
+
+    # The pre-delete token must die at once, not after its 7-day expiry.
+    assert client.get("/auth/me", headers=bearer(member_token)).status_code == 401
+
+
+def test_disabled_user_token_is_revoked_immediately(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    reg = register(client, "hank")
+    assert reg.status_code == 200, reg.text
+    member_token = reg.json()["accessToken"]
+    hank = user_id(client, "hank")
+    assert client.get("/connectors", headers=bearer(member_token)).status_code == 200
+
+    response = client.patch(f"/admin/users/{hank}", headers=bearer(admin), json={"disabled": True})
+    assert response.status_code == 200
+
+    assert client.get("/connectors", headers=bearer(member_token)).status_code == 401
+
+
+def test_password_change_revokes_older_tokens(tmp_path):
+    client = make_client(tmp_path)
+    reg = register(client, "iris")
+    assert reg.status_code == 200, reg.text
+    old_token = reg.json()["accessToken"]
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 200
+
+    response = client.post(
+        "/auth/change-password", headers=bearer(old_token), json={"newPassword": "replaced-secret"}
+    )
+    assert response.status_code == 204
+
+    # The token that performed the change was issued before the write lands:
+    # it must be treated as revoked too.
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 401
+    fresh = login(client, "iris", "replaced-secret")
+    assert fresh.status_code == 200
+    assert client.get("/auth/me", headers=bearer(fresh.json()["accessToken"])).status_code == 200
+
+
 # ---------- last-admin and self-protection guards ----------------------------
 
 

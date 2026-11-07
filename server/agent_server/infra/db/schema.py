@@ -186,8 +186,23 @@ users = Table(
     # Optional avatar stored inline as a data URL (image/png base64). Capped at
     # ~256 KB by the upload endpoint; small enough to keep in the row.
     Column("avatar", Text),
+    # Incremented whenever the user's credential state changes (disabled,
+    # password rotated, account deleted). Tokens carry the epoch they were
+    # minted in; a token whose epoch is older than the user's current one is
+    # rejected by auth without waiting out the 7-day expiry.
+    Column("auth_epoch", BigInteger, nullable=False, server_default="0"),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
+)
+
+
+# Rows for deleted users: the user row is gone, but their previously issued
+# tokens must stay dead. Keyed by user id with the epoch they were revoked at.
+revoked_users = Table(
+    "revoked_users",
+    metadata,
+    Column("user_id", Text, primary_key=True),
+    Column("auth_epoch", BigInteger, nullable=False),
 )
 
 

@@ -25,6 +25,7 @@ from agent_server.services.session_runtime_state_cache import SessionRuntimeStat
 from agent_server.services.terminal import TerminalService
 from agent_server.services.terminal_relay import TerminalRelayService
 from agent_server.services.timeline_write_buffer import TimelineWriteBuffer
+from agent_server.services.token_revocation import check_user_token_revocation
 from agent_server.services.usage_events import UsageRecorder
 
 
@@ -152,24 +153,35 @@ def user_id_from_authorization(authorization: str | None) -> str:
     prefix = "Bearer "
     if authorization is None or not authorization.startswith(prefix):
         raise HTTPException(status_code=401, detail="missing user access token")
-    user_id = verify_user_access_token(authorization[len(prefix) :])
-    if user_id is None:
+    verified = verify_user_access_token(authorization[len(prefix) :])
+    if verified is None:
         raise HTTPException(status_code=401, detail="invalid user access token")
-    return user_id
+    return verified[0]
+
+
+def epoch_from_authorization(authorization: str | None) -> tuple[str, int]:
+    """``(user_id, credential_epoch)`` from a bearer token, without DB lookup."""
+    prefix = "Bearer "
+    if authorization is None or not authorization.startswith(prefix):
+        raise HTTPException(status_code=401, detail="missing user access token")
+    verified = verify_user_access_token(authorization[len(prefix) :])
+    if verified is None:
+        raise HTTPException(status_code=401, detail="invalid user access token")
+    return verified[0], verified[2]
 
 
 async def current_user_id(
     conn: HTTPConnection,
     authorization: str | None = Header(None, alias="Authorization"),
 ) -> str:
-    """Lightweight: returns user id from the bearer token without DB lookup.
+    """Resolve the caller, honoring per-user token revocation.
 
-    Use this for endpoints that only need to know who the caller is. For
-    endpoints that need role / disabled, use current_user instead. Every
-    authenticated call also counts as platform presence for usage statistics;
-    the recorder throttles that per user so it stays off the hot path.
+    The revocation lookup is a cached timestamp read, so the hot path stays a
+    memory read; the recorder throttles usage presence per user off the hot
+    path. Endpoints that need role / disabled use current_user instead.
     """
-    user_id = user_id_from_authorization(authorization)
+    user_id, token_epoch = epoch_from_authorization(authorization)
+    await check_user_token_revocation(conn.app.state.store, user_id, token_epoch)
     recorder = getattr(conn.app.state, "usage_recorder", None)
     if recorder is not None:
         await recorder.touch_user(user_id)

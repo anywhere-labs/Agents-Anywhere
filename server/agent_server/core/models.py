@@ -240,6 +240,10 @@ class UserView(BaseModel):
     avatar: str | None = None
     createdAt: str
     updatedAt: str
+    # Credential epoch backing token revocation. Serialized to clients (they
+    # ignore unknown fields) so the API layer can mint epoch-stamped tokens
+    # without a second query.
+    authEpoch: int = 0
 
 
 class AuthResponse(BaseModel):

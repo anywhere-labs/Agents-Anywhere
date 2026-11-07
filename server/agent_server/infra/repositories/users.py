@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
 from agent_server.infra.repositories.email_accounts import EmailAccountRepositoryMixin
 from agent_server.infra.repositories.store_support import *
 
@@ -227,6 +229,34 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
             raise KeyError(user_id)
         return _user_from_row(row)
 
+    async def user_auth_epoch(self, user_id: str) -> int:
+        """The credential epoch for an existing user; KeyError when gone."""
+        normalized = (user_id or "").strip().lower()
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(users_t.c.auth_epoch).where(users_t.c.id == normalized)
+                )
+            ).first()
+        if row is None:
+            raise KeyError(user_id)
+        return int(row[0])
+
+    async def revoked_user_auth_epoch(self, user_id: str) -> int:
+        """Final credential epoch of a deleted user; KeyError when unknown."""
+        normalized = (user_id or "").strip().lower()
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(revoked_users_t.c.auth_epoch).where(
+                        revoked_users_t.c.user_id == normalized
+                    )
+                )
+            ).first()
+        if row is None:
+            raise KeyError(user_id)
+        return int(row[0])
+
 
     async def count_users(self) -> int:
         async with self._engine.connect() as conn:
@@ -283,10 +313,17 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
         normalized = (user_id or "").strip().lower()
         now = utc_now()
         async with self._engine.begin() as conn:
+            # A new password invalidates every token issued so far: whoever
+            # held the old credential (or an old session) must re-authenticate.
             result = await conn.execute(
                 update(users_t)
                 .where(users_t.c.id == normalized)
-                .values(password_hash=stored_password, updated_at=now)
+                .values(
+                    password_hash=stored_password,
+                    # A new password invalidates every token issued so far.
+                    auth_epoch=users_t.c.auth_epoch + 1,
+                    updated_at=now,
+                )
             )
             if result.rowcount == 0:
                 raise KeyError(user_id)
@@ -454,13 +491,20 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
             await conn.execute(
                 update(users_t)
                 .where(users_t.c.id == normalized)
-                .values(disabled=1 if disabled else 0, updated_at=now)
+                .values(
+                    disabled=1 if disabled else 0,
+                    # Disabling cuts off every previously issued token: the
+                    # epoch bump outdates them all at once.
+                    auth_epoch=users_t.c.auth_epoch + (1 if disabled else 0),
+                    updated_at=now,
+                )
             )
         return await self.get_user(normalized)
 
 
     async def delete_user(self, user_id: str) -> None:
         normalized = (user_id or "").strip().lower()
+        now = utc_now()
         async with self._engine.begin() as conn:
             current = (
                 await conn.execute(select(users_t).where(users_t.c.id == normalized))
@@ -474,6 +518,17 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
                 and await self._count_other_active_admins(conn, normalized) == 0
             ):
                 raise ValueError("cannot delete the last admin")
+            # The user row disappears, but previously issued tokens must stay
+            # dead: carry the final epoch into revoked_users.
+            existing_epoch = int(current["auth_epoch"] or 0)
+            await conn.execute(
+                pg_insert(revoked_users_t)
+                .values(user_id=normalized, auth_epoch=existing_epoch)
+                .on_conflict_do_update(
+                    index_elements=[revoked_users_t.c.user_id],
+                    set_={"auth_epoch": existing_epoch},
+                )
+            )
             await conn.execute(delete(users_t).where(users_t.c.id == normalized))
 
 

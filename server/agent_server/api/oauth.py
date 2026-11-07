@@ -146,7 +146,7 @@ async def oauth_token(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return OAuthTokenResponse(
-        access_token=create_user_access_token(user.userId),
+        access_token=create_user_access_token(user.userId, auth_epoch=user.authEpoch),
         expires_in=DEFAULT_USER_EXPIRES_IN,
         scope=scope,
     )

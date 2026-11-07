@@ -607,7 +607,7 @@ def _auth_response(user: UserView) -> AuthResponse:
         userId=user.userId,
         role=user.role,
         email=user.email, emailVerified=user.emailVerified, displayName=user.displayName,
-        accessToken=create_user_access_token(user.userId),
+        accessToken=create_user_access_token(user.userId, auth_epoch=user.authEpoch),
         serverTime=utc_now(),
     )
 
