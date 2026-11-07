@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -9,7 +10,45 @@ MAX_DIR_ENTRIES = 500
 MAX_OUTPUT_CHARS = 64_000
 MAX_READ_TEXT_BYTES = 4 * 1024 * 1024
 
+# Connector credentials must never reach spawned processes: shells and PTYs
+# run arbitrary user commands, and `printenv` in a terminal would otherwise
+# hand out the long-lived connector token.
+PROTECTED_ENV_PREFIXES = ("AGENT_CONNECTOR_", "AGENT_SERVER_")
+PROTECTED_ENV_NAMES = {
+    "AGENT_CONNECTOR_ID",
+    "AGENT_CONNECTOR_TOKEN",
+    "AGENT_CONNECTOR_CONFIG",
+    "AGENT_CONNECTOR_DATA_DIR",
+    "AGENT_CONNECTOR_STATE_FILE",
+    "AGENT_SERVER_URL",
+}
+
 Notify = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+def child_environment(overrides: Any) -> dict[str, str]:
+    """The process environment for a spawned shell/PTY, minus connector secrets.
+
+    Overrides may add or replace any other variable; protected names are
+    stripped both from the inherited environment and from the overrides.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(PROTECTED_ENV_PREFIXES) and key not in PROTECTED_ENV_NAMES
+    }
+    if isinstance(overrides, dict):
+        for key, value in overrides.items():
+            if not isinstance(key, str) or not key or "=" in key or "\x00" in key:
+                continue
+            if key.startswith(PROTECTED_ENV_PREFIXES) or key in PROTECTED_ENV_NAMES:
+                continue
+            if value is None:
+                env.pop(key, None)
+                continue
+            if isinstance(value, str) and "\x00" not in value:
+                env[key] = value
+    return env
 
 
 class StaleFileError(Exception):

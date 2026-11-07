@@ -10,6 +10,7 @@ from typing import Any
 
 from connector.local.common import (
     Notify,
+    child_environment,
     required_int,
     required_string,
     resolve_path,
@@ -152,6 +153,7 @@ class UnixShellBackend(ShellBackend):
         return await asyncio.create_subprocess_shell(
             command,
             cwd=str(cwd),
+            env=child_environment(None),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -192,6 +194,7 @@ class WindowsShellBackend(ShellBackend):
         return await asyncio.create_subprocess_shell(
             command,
             cwd=str(cwd),
+            env=child_environment(None),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

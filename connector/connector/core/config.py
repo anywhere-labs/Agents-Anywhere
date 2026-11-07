@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -82,25 +83,38 @@ class ConnectorConfig:
     def save(self, path: str | Path | None = None) -> Path:
         config_path = Path(path) if path is not None else self.default_path()
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(
-            json.dumps(
-                {
-                    "serverUrl": self.server_url,
-                    "connectorId": self.connector_id,
-                    "connectorToken": self.connector_token,
-                    "heartbeatSeconds": self.heartbeat_seconds,
-                    "reconnectSeconds": self.reconnect_seconds,
-                    "syncExistingOnConnect": self.sync_existing_on_connect,
-                    "syncIntervalSeconds": self.sync_interval_seconds,
-                    "statePath": self.state_path,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+        # Write via a 0600 temp file + atomic rename: a plain write_text would
+        # create the credential file world-readable until the later chmod.
+        os.chmod(config_path.parent, 0o700)
+        payload = json.dumps(
+            {
+                "serverUrl": self.server_url,
+                "connectorId": self.connector_id,
+                "connectorToken": self.connector_token,
+                "heartbeatSeconds": self.heartbeat_seconds,
+                "reconnectSeconds": self.reconnect_seconds,
+                "syncExistingOnConnect": self.sync_existing_on_connect,
+                "syncIntervalSeconds": self.sync_interval_seconds,
+                "statePath": self.state_path,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n"
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{config_path.name}.", dir=config_path.parent
         )
-        config_path.chmod(0o600)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(temporary_name, config_path)
+        except BaseException:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+            Path(temporary_name).unlink(missing_ok=True)
+            raise
         return config_path
 
 
