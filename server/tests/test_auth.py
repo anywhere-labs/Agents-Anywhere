@@ -843,15 +843,64 @@ def test_oauth_start_uses_return_to_origin_for_redirect_uri(tmp_path):
         },
     )
 
+    # Self-hosted policy: returnTo is origin-relative only. The redirect_uri
+    # always points at this deployment, never at a caller-chosen host.
     response = client.get(
         "/auth/oauth/start",
-        params={"returnTo": "https://app.example.com/zh-CN/login#/login"},
+        params={"returnTo": "/zh-CN/login"},
     )
 
     assert response.status_code == 200, response.text
     authorize_url = response.json()["authorizeUrl"]
     query = parse_qs(urlparse(authorize_url).query)
-    assert query["redirect_uri"] == ["https://app.example.com/api/v2/auth/oauth/callback"]
+    assert query["redirect_uri"] == ["http://testserver/api/v2/auth/oauth/callback"]
+
+
+def test_oauth_start_rejects_cross_origin_return_to(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch(
+        "/admin/settings",
+        headers=bearer(admin),
+        json={
+            "oauth": {
+                "enabled": True,
+                "provider": "gitlab",
+                "label": "GitLab",
+                "authorizeUrl": "https://gitlab.example.com/oauth/authorize",
+                "tokenUrl": "https://gitlab.example.com/oauth/token",
+                "userInfoUrl": "https://gitlab.example.com/oauth/userinfo",
+                "clientId": "client-id",
+                "clientSecret": "client-secret",
+            }
+        },
+    )
+
+    import json as _json
+    import base64 as _b64
+
+    def state_return_to(authorize_url: str) -> str:
+        query = parse_qs(urlparse(authorize_url).query)
+        body = query["state"][0].split(".", 1)[0]
+        body += "=" * (-len(body) % 4)
+        return _json.loads(_b64.urlsafe_b64decode(body))["returnTo"]
+
+    for hostile in (
+        "https://evil.example/login",
+        "http://evil.example",
+        "//evil.example",
+        "/\\evil.example",
+        "evil.example/x",
+    ):
+        response = client.get("/auth/oauth/start", params={"returnTo": hostile})
+        assert response.status_code == 200, response.text
+        # A cross-origin destination is dropped entirely: no returnTo is
+        # signed into the state, and the callback lands on this origin.
+        assert "state" not in parse_qs(urlparse(response.json()["authorizeUrl"]).query)
+
+    # Relative destinations survive and are signed as-is.
+    ok = client.get("/auth/oauth/start", params={"returnTo": "/sessions?x=1"})
+    assert state_return_to(ok.json()["authorizeUrl"]) == "/sessions?x=1"
 
 
 def test_admin_oauth_client_configuration_is_closed(tmp_path):

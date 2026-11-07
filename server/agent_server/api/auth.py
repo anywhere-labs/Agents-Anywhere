@@ -310,11 +310,12 @@ async def oauth_start(
     db: Store = Depends(get_store),
 ) -> OAuthStartResponse:
     config = await db.get_oauth_provider_config()
+    return_to = _same_origin_return_to(request, returnTo)
     try:
         authorize_url = build_authorize_url(
             config,
-            redirect_uri=_oauth_redirect_uri(request, return_to=returnTo),
-            return_to=returnTo,
+            redirect_uri=_oauth_redirect_uri(request),
+            return_to=return_to,
         )
     except OAuthConfigError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -344,7 +345,7 @@ async def oauth_callback(
             config,
             code=code,
             state=state,
-            redirect_uri=_oauth_redirect_uri(request, return_to=return_to),
+            redirect_uri=_oauth_redirect_uri(request),
         )
     except Exception as exc:  # noqa: BLE001 - OAuth provider failures return to the UI.
         return _oauth_frontend_redirect(request, {"oauth_error": str(exc)}, return_to=return_to)
@@ -725,14 +726,29 @@ def _oauth_redirect_uri(request: Request, *, return_to: str | None = None) -> st
     return f"{_oauth_public_origin(request, return_to=return_to)}{api_v2_path('/auth/oauth/callback')}"
 
 
+def _same_origin_return_to(request: Request, return_to: str | None) -> str | None:
+    """Constrain the OAuth post-login destination to this deployment.
+
+    Accepts origin-relative paths only (``/``, ``/sessions/x?y``). Absolute
+    URLs — and anything with a scheme, netloc, or protocol-relative form —
+    are rejected: previously an attacker-chosen ``returnTo`` redirected the
+    victim's browser, and their signed ``oauth_pending`` identity token, to
+    any domain after login.
+    """
+    if not return_to:
+        return None
+    candidate = return_to.strip()
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return None
+    if "\\" in candidate:
+        return None
+    parts = urlsplit(candidate)
+    if parts.scheme or parts.netloc:
+        return None
+    return candidate
+
+
 def _oauth_public_origin(request: Request, *, return_to: str | None = None) -> str:
-    if return_to:
-        try:
-            parts = urlsplit(return_to)
-            if parts.scheme in {"http", "https"} and parts.netloc:
-                return f"{parts.scheme}://{parts.netloc}"
-        except ValueError:
-            pass
     configured_origin = os.environ.get("AGENT_SERVER_PUBLIC_ORIGIN")
     if configured_origin:
         return configured_origin.rstrip("/")
@@ -753,12 +769,18 @@ def _oauth_frontend_redirect(
     *,
     return_to: str | None = None,
 ) -> RedirectResponse:
-    base = return_to or f"{_public_origin(request)}/"
+    # The state token is signed but its payload was authored at /oauth/start;
+    # enforce the same-origin rule again at redirect time so a state minted
+    # under an older policy (or via any future code path) cannot escape.
+    safe_return_to = _same_origin_return_to(request, return_to)
+    base = safe_return_to or f"{_public_origin(request)}/"
     try:
         parts = urlsplit(base)
         query = dict(parse_qsl(parts.query, keep_blank_values=True))
         query.update(params)
-        target = urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query), parts.fragment))
+        target = urlunsplit((parts.scheme or "", "", parts.path or "/", urlencode(query), parts.fragment))
+        if not target.startswith("/"):
+            target = f"{_public_origin(request)}/?{urlencode(params)}"
     except ValueError:
         target = f"{_public_origin(request)}/?{urlencode(params)}"
     return RedirectResponse(target)
