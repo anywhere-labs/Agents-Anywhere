@@ -888,7 +888,7 @@ fun AgentsAnywhereApp(
     }
     AnnouncementGate(
         api = announcementsApi,
-        serverUrl = updateServerUrl.ifBlank { AppConfig.OFFICIAL_SERVER_URL },
+        serverUrl = updateServerUrl,
         page = when {
             currentDestination == AppDestination.LoginMethods -> AnnouncementPage.Login
             updatesAllowed -> AnnouncementPage.App

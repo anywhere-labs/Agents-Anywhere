@@ -115,7 +115,14 @@ export class DesktopUpdateService {
   download(): Promise<DesktopUpdateState> {
     if (this.downloadPromise) return this.downloadPromise;
     if (!this.state.available) return Promise.resolve(this.getState());
+    // Self-hosted builds ship without official download URLs; updates are
+    // distributed by the operator, so this is a hard no-op rather than a
+    // request to whatever the configured URL happens to be.
     const downloadUrl = this.options.downloadUrls[this.options.platform] ?? "";
+    if (!downloadUrl) {
+      this.publish({ dialogOpen: false, error: "downloadNotConfigured" });
+      return Promise.resolve(this.getState());
+    }
     try {
       const url = new URL(downloadUrl);
       if (url.protocol !== "https:" || url.hostname.endsWith(".invalid") || url.username || url.password) throw new Error();

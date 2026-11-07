@@ -104,8 +104,9 @@ test('onboarding embeds one-click Agent configuration and can continue without c
   await click(container, '下一步')
   assert.ok(container.querySelector('[data-slide="complete"]'))
   assert.match(container.textContent, /You are\nall set\./)
-  assert.equal([...container.querySelectorAll('a')].find(a => a.textContent.includes('下载桌面程序')).getAttribute('href'), 'https://github.com/anywhere-labs/Agents-Anywhere/releases')
-  assert.equal([...container.querySelectorAll('a')].find(a => a.textContent.includes('了解更多')).getAttribute('href'), 'https://agents-anywhere.com')
+  // Self-hosted builds ship without vendor links: the complete slide hides them.
+  assert.equal([...container.querySelectorAll('a')].find(a => a.textContent.includes('下载桌面程序')), undefined)
+  assert.equal([...container.querySelectorAll('a')].find(a => a.textContent.includes('了解更多')), undefined)
   assert.equal(document.querySelector('[role="dialog"]'), null)
   await click(container, '立刻体验')
   assert.equal(window.location.hash, '#/')

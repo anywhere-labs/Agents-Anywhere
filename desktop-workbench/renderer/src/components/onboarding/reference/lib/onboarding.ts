@@ -1,7 +1,9 @@
 export const onboarding = {
   agents: ["Codex", "Claude Code", "DSH"],
-  downloadsUrl: "https://github.com/anywhere-labs/Agents-Anywhere/releases",
-  learnMoreUrl: "https://agents-anywhere.com",
+  // Self-hosted builds leave these empty: the slides hide the links instead of
+  // sending users to vendor infrastructure.
+  downloadsUrl: "",
+  learnMoreUrl: "",
 } as const
 
 export const steps = [

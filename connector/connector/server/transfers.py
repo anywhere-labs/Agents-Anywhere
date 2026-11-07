@@ -9,7 +9,7 @@ import httpx
 from connector.logging import logger
 from connector.server.auth import ConnectorAuthenticationError
 from connector.server.errors import ConnectorNetworkError
-from connector.server.urls import api_v2_url
+from connector.server.urls import api_v2_url, upload_target_url
 
 AccessTokenProvider = Callable[..., Any]
 HttpClientFactory = Callable[[httpx.Timeout | float], httpx.AsyncClient]
@@ -89,7 +89,9 @@ async def upload_prepared_download(
         raise FileNotFoundError(f"file not found: {path}")
     access_token = await access_token_provider()
     timeout = httpx.Timeout(300.0, connect=30.0)
-    target = api_v2_url(server_url, upload_url)
+    # Same-origin enforcement: this channel streams local files with a
+    # Bearer token attached, so the target must be the configured server.
+    target = upload_target_url(server_url, upload_url)
     headers = {"Authorization": f"Bearer {access_token}"}
     params_query = {"token": token}
     async with http_client_factory(timeout) as client:

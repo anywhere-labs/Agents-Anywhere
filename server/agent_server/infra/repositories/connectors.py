@@ -264,16 +264,26 @@ class ConnectorRepositoryMixin:
 
     async def create_pairing(self, *, server_url: str | None, ttl_seconds: int) -> dict[str, str]:
         pairing_id = f"pair_{secrets.token_urlsafe(10)}"
-        code = f"{secrets.randbelow(1_000_000):06d}"
         now = utc_now()
         expires_at = _utc_now_plus(ttl_seconds)
         async with self._engine.begin() as conn:
-            while (
-                await conn.execute(
-                    select(pairing_codes_t.c.code).where(pairing_codes_t.c.code == code)
-                )
-            ).first() is not None:
+            # Expired rows stop occupying the 10^6 code space and the table
+            # stays bounded without a dedicated maintenance job.
+            await conn.execute(
+                delete(pairing_codes_t).where(pairing_codes_t.c.expires_at <= now)
+            )
+            # Bounded retry: a live pairing flood must fail loudly instead of
+            # spinning inside the transaction and holding a pool connection.
+            for _ in range(8):
                 code = f"{secrets.randbelow(1_000_000):06d}"
+                if (
+                    await conn.execute(
+                        select(pairing_codes_t.c.code).where(pairing_codes_t.c.code == code)
+                    )
+                ).first() is None:
+                    break
+            else:
+                raise ValueError("pairing code space is exhausted; try again later")
             await conn.execute(
                 insert(pairing_codes_t).values(
                     id=pairing_id,
@@ -338,10 +348,20 @@ class ConnectorRepositoryMixin:
         }
         if server_url is not None:
             values["server_url"] = server_url
+        # The conditional write is the single-claim guarantee: a concurrent
+        # claimant that lost the race updates nothing and must fail loudly
+        # instead of silently re-pointing the pairing at its own connector.
         async with self._engine.begin() as conn:
-            await conn.execute(
-                update(pairing_codes_t).where(pairing_codes_t.c.id == row.id).values(**values)
+            result = await conn.execute(
+                update(pairing_codes_t)
+                .where(
+                    pairing_codes_t.c.id == row.id,
+                    pairing_codes_t.c.status == "pending",
+                )
+                .values(**values)
             )
+            if result.rowcount != 1:
+                raise ValueError("pairing code is not claimable")
         return connector
 
 

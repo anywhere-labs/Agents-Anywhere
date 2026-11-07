@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -11,6 +14,7 @@ from fastapi.responses import RedirectResponse
 
 from agent_server.core.api_namespace import api_v2_path
 from agent_server.core.auth import (
+    _secret,
     create_signed_token,
     create_user_access_token,
     hash_password_verifier,
@@ -43,7 +47,15 @@ from agent_server.core.models import (
     UserView,
 )
 from agent_server.core.utc import utc_now
-from agent_server.deps import current_user, get_store, user_id_from_authorization
+from agent_server.deps import current_user, epoch_from_authorization, get_store
+from agent_server.services.token_revocation import check_user_token_revocation
+from agent_server.services.rate_limit import (
+    LOGIN_LIMIT,
+    LOGIN_WINDOW_SECONDS,
+    SALT_LIMIT,
+    SALT_WINDOW_SECONDS,
+    identity_from_request,
+)
 from agent_server.infra.repositories.email_accounts import (
     EmailRateLimitError,
     EmailVerificationError,
@@ -114,13 +126,36 @@ async def auth_config(
 @router.post("/auth/password-salt", response_model=AuthPasswordSaltResponse)
 async def auth_password_salt(
     payload: AuthPasswordSaltRequest,
+    request: Request,
     db: Store = Depends(get_store),
 ) -> AuthPasswordSaltResponse:
+    limits = getattr(request.app.state, "rate_limit", None)
+    if limits is not None:
+        identity = identity_from_request(request)
+        if not await limits.hit("salt", identity, limit=SALT_LIMIT, window_seconds=SALT_WINDOW_SECONDS):
+            raise HTTPException(status_code=429, detail="too many requests; try again later")
     try:
         salt = await db.password_salt_for_email(payload.email)
     except ValueError as exc:
         raise _value_error_to_http(exc) from exc
-    return AuthPasswordSaltResponse(salt=salt or secrets.token_urlsafe(16), serverTime=utc_now())
+    # No per-account stable salt for unknown addresses: returning a freshly
+    # random value each time made "same salt twice" an existence oracle. A
+    # deterministic pseudo-salt keyed by the server secret keeps the response
+    # stable per address (so repeat client derivations still work) while
+    # revealing nothing about registration state.
+    if not salt:
+        salt = hash_password_verifier(
+            "unknown-account", salt=pseudo_salt_for_email(payload.email)
+        ).split("$", 2)[1]
+    return AuthPasswordSaltResponse(salt=salt, serverTime=utc_now())
+
+
+def pseudo_salt_for_email(email: str) -> str:
+    import hashlib
+    import hmac as hmac_mod
+
+    digest = hmac_mod.new(_secret(), f"pseudo-salt:{email.strip().lower()}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
 @router.post("/auth/register", response_model=AuthResponse)
@@ -180,7 +215,14 @@ async def auth_register(
 
 
 @router.post("/auth/login", response_model=AuthResponse)
-async def auth_login(payload: AuthRequest, db: Store = Depends(get_store)) -> AuthResponse:
+async def auth_login(
+    payload: AuthRequest, request: Request, db: Store = Depends(get_store)
+) -> AuthResponse:
+    limits = getattr(request.app.state, "rate_limit", None)
+    if limits is not None:
+        identity = identity_from_request(request)
+        if not await limits.hit("login", identity, limit=LOGIN_LIMIT, window_seconds=LOGIN_WINDOW_SECONDS):
+            raise HTTPException(status_code=429, detail="too many login attempts; try again later")
     try:
         user = await db.verify_email_user(
             email=payload.email, password=payload.password, verifier=payload.passwordVerifier,
@@ -198,7 +240,9 @@ async def send_email_code(
 ) -> EmailCodeResponse:
     user = None
     if request.headers.get("authorization"):
-        user = await current_user(user_id_from_authorization(request.headers.get("authorization")), db)
+        bearer_user, bearer_epoch = epoch_from_authorization(request.headers.get("authorization"))
+        await check_user_token_revocation(db, bearer_user, bearer_epoch)
+        user = await current_user(bearer_user, db)
     if payload.purpose == "bind" and user is None:
         raise HTTPException(status_code=401, detail="authentication required")
     if payload.purpose == "register":
@@ -269,11 +313,12 @@ async def oauth_start(
     db: Store = Depends(get_store),
 ) -> OAuthStartResponse:
     config = await db.get_oauth_provider_config()
+    return_to = _same_origin_return_to(request, returnTo)
     try:
         authorize_url = build_authorize_url(
             config,
-            redirect_uri=_oauth_redirect_uri(request, return_to=returnTo),
-            return_to=returnTo,
+            redirect_uri=_oauth_redirect_uri(request),
+            return_to=return_to,
         )
     except OAuthConfigError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -303,7 +348,7 @@ async def oauth_callback(
             config,
             code=code,
             state=state,
-            redirect_uri=_oauth_redirect_uri(request, return_to=return_to),
+            redirect_uri=_oauth_redirect_uri(request),
         )
     except Exception as exc:  # noqa: BLE001 - OAuth provider failures return to the UI.
         return _oauth_frontend_redirect(request, {"oauth_error": str(exc)}, return_to=return_to)
@@ -439,7 +484,11 @@ async def change_password(
     if authorization is None and payload.email and payload.code:
         await _reset_password(payload, db)
         return
-    user = await current_user(user_id_from_authorization(authorization), db)
+    # The epoch check matters most exactly here: a stolen old token must not
+    # survive a revocation event by rotating the password once more.
+    user_id, token_epoch = epoch_from_authorization(authorization)
+    await check_user_token_revocation(db, user_id, token_epoch)
+    user = await current_user(user_id, db)
     if not payload.newPassword and not payload.newPasswordVerifier:
         raise HTTPException(status_code=422, detail="new password is required")
     await db.update_user_password(
@@ -500,6 +549,10 @@ async def exchange_mobile_login(
             "sub": user.userId,
             "aud": "agents-anywhere-mobile",
             "nonce": secrets.token_urlsafe(16),
+            # Bind the refresh token to the credential epoch: a password
+            # change or disable must not be laundered through a 30-day
+            # refresh token into a fresh access token.
+            "epo": user.authEpoch,
         },
         MOBILE_REFRESH_EXPIRES_IN,
     )
@@ -528,6 +581,12 @@ async def refresh_mobile_login(
         raise HTTPException(status_code=401, detail="user no longer exists") from None
     if user.disabled:
         raise HTTPException(status_code=403, detail="account disabled")
+    # Tokens minted before epochs existed carry no epo (-1): any epoch bump
+    # revokes them. Epoch-stamped refresh tokens must match the current one.
+    token_epoch = token_payload.get("epo")
+    token_epoch = int(token_epoch) if isinstance(token_epoch, (int, float)) else -1
+    if token_epoch < user.authEpoch:
+        raise HTTPException(status_code=401, detail="mobile refresh token was revoked")
     return _auth_response(user)
 
 
@@ -607,7 +666,7 @@ def _auth_response(user: UserView) -> AuthResponse:
         userId=user.userId,
         role=user.role,
         email=user.email, emailVerified=user.emailVerified, displayName=user.displayName,
-        accessToken=create_user_access_token(user.userId),
+        accessToken=create_user_access_token(user.userId, auth_epoch=user.authEpoch),
         serverTime=utc_now(),
     )
 
@@ -684,14 +743,29 @@ def _oauth_redirect_uri(request: Request, *, return_to: str | None = None) -> st
     return f"{_oauth_public_origin(request, return_to=return_to)}{api_v2_path('/auth/oauth/callback')}"
 
 
+def _same_origin_return_to(request: Request, return_to: str | None) -> str | None:
+    """Constrain the OAuth post-login destination to this deployment.
+
+    Accepts origin-relative paths only (``/``, ``/sessions/x?y``). Absolute
+    URLs — and anything with a scheme, netloc, or protocol-relative form —
+    are rejected: previously an attacker-chosen ``returnTo`` redirected the
+    victim's browser, and their signed ``oauth_pending`` identity token, to
+    any domain after login.
+    """
+    if not return_to:
+        return None
+    candidate = return_to.strip()
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return None
+    if "\\" in candidate:
+        return None
+    parts = urlsplit(candidate)
+    if parts.scheme or parts.netloc:
+        return None
+    return candidate
+
+
 def _oauth_public_origin(request: Request, *, return_to: str | None = None) -> str:
-    if return_to:
-        try:
-            parts = urlsplit(return_to)
-            if parts.scheme in {"http", "https"} and parts.netloc:
-                return f"{parts.scheme}://{parts.netloc}"
-        except ValueError:
-            pass
     configured_origin = os.environ.get("AGENT_SERVER_PUBLIC_ORIGIN")
     if configured_origin:
         return configured_origin.rstrip("/")
@@ -712,12 +786,18 @@ def _oauth_frontend_redirect(
     *,
     return_to: str | None = None,
 ) -> RedirectResponse:
-    base = return_to or f"{_public_origin(request)}/"
+    # The state token is signed but its payload was authored at /oauth/start;
+    # enforce the same-origin rule again at redirect time so a state minted
+    # under an older policy (or via any future code path) cannot escape.
+    safe_return_to = _same_origin_return_to(request, return_to)
+    base = safe_return_to or f"{_public_origin(request)}/"
     try:
         parts = urlsplit(base)
         query = dict(parse_qsl(parts.query, keep_blank_values=True))
         query.update(params)
-        target = urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query), parts.fragment))
+        target = urlunsplit((parts.scheme or "", "", parts.path or "/", urlencode(query), parts.fragment))
+        if not target.startswith("/"):
+            target = f"{_public_origin(request)}/?{urlencode(params)}"
     except ValueError:
         target = f"{_public_origin(request)}/?{urlencode(params)}"
     return RedirectResponse(target)

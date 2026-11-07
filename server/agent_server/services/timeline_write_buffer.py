@@ -867,6 +867,13 @@ class TimelineWriteBuffer:
                 ensure_ascii=False,
                 sort_keys=True,
                 separators=(",", ":"),
+                # Connector-supplied content is arbitrary JSON; a single NaN
+                # or Infinity float would serialize as a token that no strict
+                # JSON parser re-accepts, permanently wedging this session's
+                # flush and crashing every subscriber's stream. Reject the
+                # item here instead: the connector sees the error and can
+                # resend a clean value.
+                allow_nan=False,
             )
             if item is not None
             else None

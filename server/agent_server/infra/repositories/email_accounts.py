@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import time
@@ -30,6 +29,7 @@ from agent_server.core.utc import utc_now
 from agent_server.infra.db.schema import email_verification_codes as codes_t
 from agent_server.infra.db.schema import email_verification_limits as limits_t
 from agent_server.infra.db.schema import oauth_accounts as oauth_accounts_t
+from agent_server.infra.db.schema import revoked_users as revoked_users_t
 from agent_server.infra.db.schema import users as users_t
 from agent_server.infra.repositories.store_support import _user_from_row
 
@@ -93,9 +93,10 @@ def _scope(email: str, purpose: str, user_id: str) -> str:
 
 
 def _code_hash(nonce: str, code: str) -> str:
-    secret = os.environ.get("AGENT_SERVER_SECRET", "agent-server-dev-secret").encode()
+    from agent_server.core.auth import _secret
+
     return hmac.new(
-        secret, f"email-code:{nonce}:{code}".encode(), hashlib.sha256
+        _secret(), f"email-code:{nonce}:{code}".encode(), hashlib.sha256
     ).hexdigest()
 
 
@@ -363,6 +364,16 @@ class EmailAccountRepositoryMixin:
                         code=verification_code,
                     )
                 if valid_code:
+                    # A recycled email's user id inherits any revocation epoch
+                    # recorded for it so tokens of a deleted account never
+                    # become credentials for the new one.
+                    prior_epoch = (
+                        await conn.execute(
+                            select(revoked_users_t.c.auth_epoch).where(
+                                revoked_users_t.c.user_id == user_id
+                            )
+                        )
+                    ).scalar_one_or_none()
                     await conn.execute(
                         insert(users_t).values(
                             id=user_id,
@@ -372,6 +383,7 @@ class EmailAccountRepositoryMixin:
                             password_hash=stored_password,
                             role=role,
                             disabled=0,
+                            auth_epoch=int(prior_epoch or 0) + 1,
                             created_at=now,
                             updated_at=now,
                         )
@@ -467,6 +479,8 @@ class EmailAccountRepositoryMixin:
                     .values(
                         password_hash=stored_password,
                         email_verified_at=func.coalesce(users_t.c.email_verified_at, now),
+                        # The emailed reset code proves ownership; old tokens die with it.
+                        auth_epoch=users_t.c.auth_epoch + 1,
                         updated_at=now,
                     )
                 )

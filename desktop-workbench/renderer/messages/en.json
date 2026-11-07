@@ -1449,7 +1449,6 @@
       "signingIn": "Signing in...",
       "submitWithEnter": "Sign in ↵",
       "syncDescription": "Access your agents, sessions, and workspaces across all your devices.",
-      "cloud": "Sign in to Agents Anywhere Cloud",
       "selfHosted": "Connect to your own Agents Anywhere server",
       "serverPlaceholder": "Server address, e.g. https://your-server.com",
       "connectServer": "Connect to server",

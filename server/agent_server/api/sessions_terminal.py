@@ -130,12 +130,20 @@ async def terminal_stream(
     if not token:
         await websocket.close(code=4401)
         return
-    user_id = verify_user_access_token(urllib.parse.unquote(token))
-    if user_id is None:
+    verified = verify_user_access_token(urllib.parse.unquote(token))
+    if verified is None:
         await websocket.close(code=4401)
         return
+    user_id = verified[0]
 
     db: Store = websocket.app.state.store
+    from agent_server.services.token_revocation import check_user_token_revocation
+
+    try:
+        await check_user_token_revocation(db, verified[0], verified[2])
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
     broker: TerminalBroker = websocket.app.state.terminal_broker
     manager: ConnectorRpcManager = websocket.app.state.rpc
     terminal_service = TerminalService(db, manager, broker)

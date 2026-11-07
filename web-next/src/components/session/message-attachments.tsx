@@ -148,7 +148,10 @@ function MessageAttachmentItem({
   const mediaType = attachment.mediaType || ""
   const sessionAttachmentUrl = attachmentUrl?.(attachment.fileId)
     ?? attachmentOpenUrl(session.id, attachment.fileId, token)
-  const presetUrl = attachment.openUrl || attachment.downloadUrl
+  // Agent-supplied URLs are honored only when same-origin: a compromised or
+  // malicious timeline entry could otherwise point <img>/<video>/preview at
+  // arbitrary hosts (GET-CSRF, intranet probing) or phishing content.
+  const presetUrl = sameOriginAttachmentUrl(attachment.openUrl || attachment.downloadUrl)
   const persistentAttachment = Boolean(attachmentUrl || attachment.fileId.startsWith("file_"))
   const shouldReadFromDevice = attachmentShouldReadFromDevice(attachment, Boolean(attachmentUrl))
   const deviceFile = useDeviceAttachmentFile({
@@ -214,13 +217,14 @@ function MessageAttachmentItem({
   }
 
   if (attachment.optimistic) {
-    if (isImage && attachment.previewUrl) {
+    const optimisticPreview = sameOriginAttachmentUrl(attachment.previewUrl) ?? undefined
+    if (isImage && optimisticPreview) {
       return (
         <ImageAttachment
           id={attachment.fileId}
           name={resolvedName}
           src={openUrl}
-          previewUrl={attachment.previewUrl}
+          previewUrl={optimisticPreview}
           onImageReady={onImageReady}
           onPreview={onPreview}
         />
@@ -236,13 +240,14 @@ function MessageAttachmentItem({
     )
   }
 
+  const persistentPreview = sameOriginAttachmentUrl(attachment.previewUrl) ?? undefined
   if (isImage) {
     return (
       <ImageAttachment
         id={attachment.fileId}
         name={resolvedName}
         src={openUrl}
-        previewUrl={attachment.previewUrl}
+        previewUrl={persistentPreview}
         onImageReady={onImageReady}
         onPreview={onPreview}
       />
@@ -741,6 +746,24 @@ function FileAttachment({
 
 function attachmentDetails(mediaType: string, size: number | undefined): string {
   return [mediaType || "file", formatBytes(size)].filter(Boolean).join(" · ")
+}
+
+/** Same-origin or relative agent-supplied attachment URLs only.
+ *
+ * Timeline content is attacker-influenced (it comes from the agent), so any
+ * absolute URL pointing elsewhere is dropped and the caller falls back to the
+ * platform's own attachment endpoint. */
+export function sameOriginAttachmentUrl(value: string | undefined): string | null {
+  if (!value) return null
+  const candidate = value.trim()
+  if (!candidate) return null
+  if (candidate.startsWith("/")) return candidate.startsWith("//") ? null : candidate
+  try {
+    const url = new URL(candidate, window.location.origin)
+    return url.origin === window.location.origin ? url.toString() : null
+  } catch {
+    return null
+  }
 }
 
 function attachmentOpenUrl(sessionId: string, fileId: string, token: string): string {

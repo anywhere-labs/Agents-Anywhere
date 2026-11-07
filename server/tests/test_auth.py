@@ -184,6 +184,27 @@ def test_login_returns_role_in_response(tmp_path):
     assert response.json()["role"] == "admin"
 
 
+def test_login_rate_limit_blocks_flood(tmp_path):
+    client = make_client(tmp_path)
+    admin_token(client)
+    # Default in-process window: 30 attempts / 5 min. TestClient shares one
+    # client host, so hammering login must eventually answer 429.
+    statuses = [login(client, "nobody", "wrong").status_code for _ in range(35)]
+    assert 429 in statuses
+    assert client.post(
+        "/auth/login", json={"email": "user1@example.test", "password": "secret"}
+    ).status_code == 429
+
+
+def test_password_salt_is_deterministic_for_unknown_addresses(tmp_path):
+    client = make_client(tmp_path)
+    body = {"email": "ghost@example.test"}
+    first = client.post("/auth/password-salt", json=body).json()["salt"]
+    second = client.post("/auth/password-salt", json=body).json()["salt"]
+    assert first == second, "unknown addresses must not mint a fresh random salt"
+    assert client.post("/auth/password-salt", json={"email": "GHOST@example.test"}).json()["salt"] == first
+
+
 def test_login_accepts_password_verifier(tmp_path):
     client = make_client(tmp_path)
     admin_token(client)
@@ -451,6 +472,92 @@ def test_admin_delete_user(tmp_path):
     response = client.delete(f"/admin/users/{user_id(client, 'grace')}", headers=bearer(admin))
     assert response.status_code == 204
     assert login(client, "grace").status_code == 401
+
+
+def test_deleted_user_token_is_revoked_immediately(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    reg = register(client, "grace")
+    assert reg.status_code == 200, reg.text
+    member_token = reg.json()["accessToken"]
+    grace = user_id(client, "grace")
+    assert client.get("/auth/me", headers=bearer(member_token)).status_code == 200
+
+    assert client.delete(f"/admin/users/{grace}", headers=bearer(admin)).status_code == 204
+
+    # The pre-delete token must die at once, not after its 7-day expiry.
+    assert client.get("/auth/me", headers=bearer(member_token)).status_code == 401
+
+
+def test_disabled_user_token_is_revoked_immediately(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    reg = register(client, "hank")
+    assert reg.status_code == 200, reg.text
+    member_token = reg.json()["accessToken"]
+    hank = user_id(client, "hank")
+    assert client.get("/connectors", headers=bearer(member_token)).status_code == 200
+
+    response = client.patch(f"/admin/users/{hank}", headers=bearer(admin), json={"disabled": True})
+    assert response.status_code == 200
+
+    assert client.get("/connectors", headers=bearer(member_token)).status_code == 401
+
+
+def test_password_change_revokes_older_tokens(tmp_path):
+    client = make_client(tmp_path)
+    reg = register(client, "iris")
+    assert reg.status_code == 200, reg.text
+    old_token = reg.json()["accessToken"]
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 200
+
+    response = client.post(
+        "/auth/change-password", headers=bearer(old_token), json={"newPassword": "replaced-secret"}
+    )
+    assert response.status_code == 204
+
+    # The token that performed the change was issued before the write lands:
+    # it must be treated as revoked too.
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 401
+    fresh = login(client, "iris", "replaced-secret")
+    assert fresh.status_code == 200
+    assert client.get("/auth/me", headers=bearer(fresh.json()["accessToken"])).status_code == 200
+
+
+def test_change_password_cannot_be_replayed_with_stolen_token(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    victim = register(client, "judy").json()["accessToken"]
+    stolen = victim
+
+    client.post("/auth/change-password", headers=bearer(victim), json={"newPassword": "rotated-1"})
+    # The stolen token predates the rotation: re-running change-password must
+    # 401, or an attacker could keep the account locked under their password.
+    assert client.post(
+        "/auth/change-password", headers=bearer(stolen), json={"newPassword": "attacker-password"}
+    ).status_code == 401
+    assert login(client, "judy", "rotated-1").status_code == 200
+
+
+def test_recycled_user_id_does_not_revive_old_tokens(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    old_token = register(client, "kyle").json()["accessToken"]
+    kyle = user_id(client, "kyle")
+
+    assert client.delete(f"/admin/users/{kyle}", headers=bearer(admin)).status_code == 204
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 401
+
+    # A new account registering the same recycled id must not accept the old
+    # account's stolen tokens: the new epoch is strictly past the old one.
+    reborn = register(client, "kyle", "new-secret")
+    assert reborn.status_code == 200, reborn.text
+    assert client.get("/auth/me", headers=bearer(old_token)).status_code == 401
+    assert client.get("/auth/me", headers=bearer(reborn.json()["accessToken"])).status_code == 200
 
 
 # ---------- last-admin and self-protection guards ----------------------------
@@ -770,15 +877,64 @@ def test_oauth_start_uses_return_to_origin_for_redirect_uri(tmp_path):
         },
     )
 
+    # Self-hosted policy: returnTo is origin-relative only. The redirect_uri
+    # always points at this deployment, never at a caller-chosen host.
     response = client.get(
         "/auth/oauth/start",
-        params={"returnTo": "https://app.example.com/zh-CN/login#/login"},
+        params={"returnTo": "/zh-CN/login"},
     )
 
     assert response.status_code == 200, response.text
     authorize_url = response.json()["authorizeUrl"]
     query = parse_qs(urlparse(authorize_url).query)
-    assert query["redirect_uri"] == ["https://app.example.com/api/v2/auth/oauth/callback"]
+    assert query["redirect_uri"] == ["http://testserver/api/v2/auth/oauth/callback"]
+
+
+def test_oauth_start_rejects_cross_origin_return_to(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch(
+        "/admin/settings",
+        headers=bearer(admin),
+        json={
+            "oauth": {
+                "enabled": True,
+                "provider": "gitlab",
+                "label": "GitLab",
+                "authorizeUrl": "https://gitlab.example.com/oauth/authorize",
+                "tokenUrl": "https://gitlab.example.com/oauth/token",
+                "userInfoUrl": "https://gitlab.example.com/oauth/userinfo",
+                "clientId": "client-id",
+                "clientSecret": "client-secret",
+            }
+        },
+    )
+
+    import json as _json
+    import base64 as _b64
+
+    def state_return_to(authorize_url: str) -> str:
+        query = parse_qs(urlparse(authorize_url).query)
+        body = query["state"][0].split(".", 1)[0]
+        body += "=" * (-len(body) % 4)
+        return _json.loads(_b64.urlsafe_b64decode(body))["returnTo"]
+
+    for hostile in (
+        "https://evil.example/login",
+        "http://evil.example",
+        "//evil.example",
+        "/\\evil.example",
+        "evil.example/x",
+    ):
+        response = client.get("/auth/oauth/start", params={"returnTo": hostile})
+        assert response.status_code == 200, response.text
+        # A cross-origin destination is dropped entirely: no returnTo is
+        # signed into the state, and the callback lands on this origin.
+        assert "state" not in parse_qs(urlparse(response.json()["authorizeUrl"]).query)
+
+    # Relative destinations survive and are signed as-is.
+    ok = client.get("/auth/oauth/start", params={"returnTo": "/sessions?x=1"})
+    assert state_return_to(ok.json()["authorizeUrl"]) == "/sessions?x=1"
 
 
 def test_admin_oauth_client_configuration_is_closed(tmp_path):

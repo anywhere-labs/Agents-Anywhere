@@ -1,4 +1,8 @@
-/** Fixed product configuration. Empty URLs remain visibly unavailable. */
+/** Fixed product configuration. Empty URLs remain visibly unavailable.
+ *
+ * Self-hosted builds point every vendor link at an empty string: the UI must
+ * never direct users to third-party infrastructure. Distribute installers and
+ * documentation through your own channels. */
 export const PRODUCT_LINKS: {
   desktopDownloadUrl: string
   landingPageUrl: string
@@ -9,8 +13,8 @@ export const PRODUCT_LINKS: {
 } = {
   desktopDownloadUrl: '',
   landingPageUrl: '',
-  downloadPageUrl: 'https://agents-anywhere.com/download',
-  androidDownloadUrl: 'https://github.com/anywhere-labs/Agents-Anywhere/releases/latest',
+  downloadPageUrl: '',
+  androidDownloadUrl: '',
   iosDownloadUrl: '',
   webAppHref: '#/',
 }

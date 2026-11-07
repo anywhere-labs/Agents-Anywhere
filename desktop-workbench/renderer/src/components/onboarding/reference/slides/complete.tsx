@@ -16,10 +16,12 @@ export function CompleteSlide({ onExperience, showDownload = true }: {
       description={"点击「立刻体验」，\n开始使用 Agents Anywhere。"}
       actions={<>
         <Button size="lg" onClick={(event) => onExperience(event.currentTarget)}>立刻体验<ArrowRightIcon data-icon="inline-end" /></Button>
-        {showDownload
+        {showDownload && onboarding.downloadsUrl
           ? <Button variant="outline" size="lg" asChild><a href={onboarding.downloadsUrl} target="_blank" rel="noreferrer"><DownloadIcon data-icon="inline-start" />下载桌面程序</a></Button>
           : null}
-        <Button variant="ghost" size="lg" asChild><a href={onboarding.learnMoreUrl} target="_blank" rel="noreferrer">了解更多<ArrowUpRightIcon data-icon="inline-end" /></a></Button>
+        {onboarding.learnMoreUrl
+          ? <Button variant="ghost" size="lg" asChild><a href={onboarding.learnMoreUrl} target="_blank" rel="noreferrer">了解更多<ArrowUpRightIcon data-icon="inline-end" /></a></Button>
+          : null}
       </>}
     />
   )

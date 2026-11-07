@@ -94,7 +94,10 @@ export class DesktopServerStore {
   private connection: DesktopServerConnection;
   private saved = false;
 
-  constructor(private readonly filePath: string, fallback: DesktopServerConnection) {
+  constructor(
+    private readonly filePath: string,
+    fallback: DesktopServerConnection | null,
+  ) {
     const stored = readJsonFile<DesktopServerConnection | null>(filePath, null);
     try {
       if (stored && typeof stored.apiNamespace === "string") {
@@ -104,11 +107,27 @@ export class DesktopServerStore {
           oauthWebOrigin: normalizeServerOrigin(stored.oauthWebOrigin),
         };
         this.saved = true;
-      } else {
-        this.connection = fallback;
+        return;
       }
     } catch {
+      // fall through to the fallback below
+    }
+    // Self-hosted builds ship without a default server: a null fallback is a
+    // valid "not configured yet" state. The renderer shows the login form and
+    // the first sign-in populates the store; anything that needs a server
+    // before then reports a clear configuration error instead of crashing.
+    if (fallback) {
       this.connection = fallback;
+      this.saved = false;
+    } else {
+      this.connection = {
+        serverUrl: "",
+        // apiNamespace is a path, not an origin: normalize it with the same
+        // slash rules the stored-connection branch applies.
+        apiNamespace: config.apiNamespace.replace(/^\/+|\/+$/g, "").replace(/^(.+)$/, "/$1"),
+        oauthWebOrigin: "",
+      };
+      this.saved = false;
     }
   }
 

@@ -95,12 +95,20 @@ class InstanceSettingsRepositoryMixin:
             if int(count_row[0]) > 0:
                 return None
             try:
+                prior_epoch = (
+                    await conn.execute(
+                        select(revoked_users_t.c.auth_epoch).where(
+                            revoked_users_t.c.user_id == normalized
+                        )
+                    )
+                ).scalar_one_or_none()
                 await conn.execute(
                     insert(users_t).values(
                         id=normalized,
                         password_hash=stored_password,
                         role=ADMIN_ROLE,
                         disabled=0,
+                        auth_epoch=int(prior_epoch or 0) + 1,
                         created_at=now,
                         updated_at=now,
                     )

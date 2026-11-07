@@ -66,6 +66,7 @@ from agent_server.services.device_runtimes import DeviceRuntimeService
 from agent_server.services.effective_capabilities import (
     ConnectorCapabilityRefresh,
 )
+from agent_server.services.rate_limit import RateLimitService
 from agent_server.services.session_runtime_state_cache import SessionRuntimeStateCache
 from agent_server.services.setup_tokens import SetupTokenService
 from agent_server.services.shell_tasks import ShellTaskManager
@@ -216,6 +217,19 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        # The Web UI ships no framebusting and stores credentials in
+        # localStorage: an ancestor-framed page would render a logged-in UI
+        # and expose approval buttons to clickjacking. Nothing in the product
+        # embeds the UI in a frame.
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+
     if migrate_database:
         upgrade_database()
     app.state.store = Store()
@@ -230,6 +244,9 @@ def create_app(
             os.environ.get("AGENT_SERVER_REDIS_HEALTH_CHECK_INTERVAL", "30")
         ),
         slow_lock_ms=float(os.environ.get("AGENT_SERVER_LOCK_SLOW_MS", "0")),
+    )
+    app.state.rate_limit = RateLimitService(
+        app.state.redis if app.state.redis.distributed else None
     )
     app.state.rpc = ConnectorRpcManager(
         app.state.redis,

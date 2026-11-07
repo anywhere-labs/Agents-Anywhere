@@ -12,6 +12,7 @@ from typing import Any
 
 from connector.local.common import (
     Notify,
+    child_environment,
     nearest_existing_dir,
     required_string,
     resolve_path,
@@ -112,13 +113,9 @@ class TerminalBackend:
             args = list(raw_args)
         shell_cmd = self._default_shell(params.get("shell"))
         argv = [command, *args] if isinstance(command, str) and command.strip() else self._default_argv(shell_cmd)
-        env_override = params.get("env") or {}
-        env = {**os.environ}
+        env = child_environment(params.get("env"))
         env.setdefault("TERM", "xterm-256color")
         env.setdefault("COLORTERM", "truecolor")
-        for k, v in env_override.items():
-            if isinstance(k, str) and isinstance(v, str):
-                env[k] = v
         if terminal_id in self._terminals:
             raise ValueError(f"terminal already exists: {terminal_id}")
 
