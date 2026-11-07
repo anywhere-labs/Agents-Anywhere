@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import time
@@ -93,9 +92,10 @@ def _scope(email: str, purpose: str, user_id: str) -> str:
 
 
 def _code_hash(nonce: str, code: str) -> str:
-    secret = os.environ.get("AGENT_SERVER_SECRET", "agent-server-dev-secret").encode()
+    from agent_server.core.auth import _secret
+
     return hmac.new(
-        secret, f"email-code:{nonce}:{code}".encode(), hashlib.sha256
+        _secret(), f"email-code:{nonce}:{code}".encode(), hashlib.sha256
     ).hexdigest()
 
 

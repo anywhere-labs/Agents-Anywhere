@@ -12,9 +12,23 @@ from typing import Any
 DEFAULT_EXPIRES_IN = 900
 DEFAULT_USER_EXPIRES_IN = 60 * 60 * 24 * 7
 
+# Historical defaults that were shipped in the source. A deployment still
+# running one of them is forgeable by anyone who has read the public repo.
+_KNOWN_DEFAULT_SECRETS = frozenset({"agent-server-dev-secret", "change-me-before-production", "change-me-too"})
+
 
 def _secret() -> bytes:
-    value = os.environ.get("AGENT_SERVER_SECRET", "agent-server-dev-secret")
+    value = os.environ.get("AGENT_SERVER_SECRET", "").strip()
+    if not value:
+        raise RuntimeError(
+            "AGENT_SERVER_SECRET is required: generate one with "
+            "`openssl rand -hex 32`. The server refuses to sign tokens without it."
+        )
+    if value in _KNOWN_DEFAULT_SECRETS:
+        raise RuntimeError(
+            "AGENT_SERVER_SECRET is set to a publicly known placeholder; "
+            "generate a fresh one with `openssl rand -hex 32`."
+        )
     return value.encode("utf-8")
 
 
