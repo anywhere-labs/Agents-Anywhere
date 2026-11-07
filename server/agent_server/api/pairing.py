@@ -16,7 +16,7 @@ from agent_server.core.utc import utc_now
 from agent_server.services.rate_limit import (
     PAIRING_LIMIT,
     PAIRING_WINDOW_SECONDS,
-    client_identity,
+    identity_from_request,
 )
 
 
@@ -31,7 +31,7 @@ async def pairing_start(
     # guard is the only thing keeping pairing_codes bounded.
     limits = getattr(request.app.state, "rate_limit", None)
     if limits is not None:
-        identity = client_identity(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+        identity = identity_from_request(request)
         if not await limits.hit("pairing", identity, limit=PAIRING_LIMIT, window_seconds=PAIRING_WINDOW_SECONDS):
             raise HTTPException(status_code=429, detail="too many pairing requests; try again later")
     try:
@@ -57,7 +57,7 @@ async def pairing_claim(
     # could sweep it and hijack a pending pairing.
     limits = getattr(request.app.state, "rate_limit", None)
     if limits is not None:
-        identity = client_identity(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+        identity = identity_from_request(request)
         if not await limits.hit("claim", f"{user_id}:{identity}", limit=30, window_seconds=300):
             raise HTTPException(status_code=429, detail="too many pairing attempts; try again later")
     try:

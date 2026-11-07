@@ -29,16 +29,31 @@ PAIRING_WINDOW_SECONDS = 3600
 
 
 class _LocalWindows:
+    MAX_KEYS = 100_000
+
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
     def count(self, key: str, window: float) -> int:
         now = time.monotonic()
+        if len(self._hits) > self.MAX_KEYS:
+            # Evict stale keys only: a blanket clear() would reset every
+            # client's window and hand an attacker a rate-limit reset DoS.
+            stale = [
+                k for k, hits in self._hits.items()
+                if not hits or now - hits[0] >= window
+            ]
+            for k in stale:
+                del self._hits[k]
+            if len(self._hits) > self.MAX_KEYS:
+                # Sustained unique-key flood: drop the oldest half instead of
+                # resetting live windows wholesale.
+                ordered = sorted(self._hits.items(), key=lambda item: item[1][0] if item[1] else 0)
+                for k, _ in ordered[: len(ordered) // 2]:
+                    del self._hits[k]
         hits = self._hits[key]
         while hits and now - hits[0] >= window:
             hits.popleft()
-        if len(self._hits) > 100_000:  # bound memory against key flooding
-            self._hits.clear()
         hits.append(now)
         return len(hits)
 
@@ -63,15 +78,35 @@ class RateLimitService:
         return self._local.count(f"{scope}:{identity}", window_seconds) <= limit
 
 
-def client_identity(request_host: str | None, x_forwarded_for: str | None) -> str:
+def client_identity(
+    request_host: str | None,
+    x_forwarded_for: str | None,
+    *,
+    trusted_proxy: bool = False,
+) -> str:
     """Best-effort client identity for rate limiting.
 
-    ``X-Forwarded-For`` is trusted only when present — a reverse proxy is
-    expected in production and without it all clients share one address,
-    which only makes the limit stricter.
+    The peer address is the default: ``X-Forwarded-For`` is attacker-controlled
+    on any direct exposure, so trusting it by default let a caller rotate a
+    fresh identity per request and bypass the limit entirely. XFF is honored
+    only when the deployment declares a reverse proxy via
+    ``AGENT_SERVER_TRUSTED_PROXY=1`` — behind one, the peer address is the
+    proxy itself and the header carries the real client.
     """
-    if x_forwarded_for:
+    if trusted_proxy and x_forwarded_for:
         first = x_forwarded_for.split(",")[0].strip()
         if first:
             return first
     return request_host or "unknown"
+
+
+def identity_from_request(request) -> str:
+    """Read the rate-limit identity from a Starlette/FastAPI request."""
+    import os
+
+    trusted = os.environ.get("AGENT_SERVER_TRUSTED_PROXY", "").strip().lower() in {"1", "true", "yes"}
+    return client_identity(
+        request.client.host if request.client else None,
+        request.headers.get("x-forwarded-for"),
+        trusted_proxy=trusted,
+    )

@@ -54,7 +54,7 @@ from agent_server.services.rate_limit import (
     LOGIN_WINDOW_SECONDS,
     SALT_LIMIT,
     SALT_WINDOW_SECONDS,
-    client_identity,
+    identity_from_request,
 )
 from agent_server.infra.repositories.email_accounts import (
     EmailRateLimitError,
@@ -131,7 +131,7 @@ async def auth_password_salt(
 ) -> AuthPasswordSaltResponse:
     limits = getattr(request.app.state, "rate_limit", None)
     if limits is not None:
-        identity = client_identity(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+        identity = identity_from_request(request)
         if not await limits.hit("salt", identity, limit=SALT_LIMIT, window_seconds=SALT_WINDOW_SECONDS):
             raise HTTPException(status_code=429, detail="too many requests; try again later")
     try:
@@ -220,7 +220,7 @@ async def auth_login(
 ) -> AuthResponse:
     limits = getattr(request.app.state, "rate_limit", None)
     if limits is not None:
-        identity = client_identity(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+        identity = identity_from_request(request)
         if not await limits.hit("login", identity, limit=LOGIN_LIMIT, window_seconds=LOGIN_WINDOW_SECONDS):
             raise HTTPException(status_code=429, detail="too many login attempts; try again later")
     try:
