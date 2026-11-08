@@ -52,8 +52,11 @@ command -v docker >/dev/null 2>&1 || { SKIP_DOCKER=1; warn "docker not found —
 command -v corepack >/dev/null 2>&1 || fail "corepack is required (Node 22+: corepack enable)"
 command -v uv >/dev/null 2>&1 || warn "uv not found — connector bundle will be skipped"
 
-rm -rf "${DIST_DIR}"
-mkdir -p "${OUT_SERVER}" "${OUT_WEB}" "${OUT_CONNECTOR}"
+# Only wipe dist/ on a full build; partial (--skip-*) runs append to it.
+if [[ "${SKIP_DOCKER}" != 1 && "${SKIP_WEB}" != 1 && "${SKIP_CONNECTOR}" != 1 && "${SKIP_DESKTOP}" != 1 && "${SKIP_ANDROID}" != 1 ]]; then
+  rm -rf "${DIST_DIR}"
+fi
+mkdir -p "${OUT_SERVER}" "${OUT_WEB}" "${OUT_CONNECTOR}" "${DIST_DIR}/desktop" "${DIST_DIR}/android"
 log "building release artifacts for version ${VERSION} → dist/"
 
 # ---------------------------------------------------------------------------
