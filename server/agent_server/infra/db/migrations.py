@@ -21,8 +21,8 @@ from sqlalchemy.pool import NullPool
 from agent_server.infra.db.engine import resolve_db_url
 
 BASELINE_V2_REVISION = "v2_0"
-CURRENT_SCHEMA_REVISION = "v2_48"
-CURRENT_SCHEMA_VERSION = "2.48"
+CURRENT_SCHEMA_REVISION = "v2_49"
+CURRENT_SCHEMA_VERSION = "2.49"
 POSTGRES_MIGRATION_LOCK_ID = 0x414147454E545332
 DEFAULT_MIGRATION_LOCK_TIMEOUT_SECONDS = 120.0
 
@@ -524,10 +524,14 @@ def _classify_sync(connection) -> UnversionedDatabase:
                 if revision != "v2_46":
                     return UnversionedDatabase("unknown")
                 revision = "v2_47"
-            if "auth_invalidated_at" in user_columns:
+            if "auth_epoch" in _column_names(inspector, "users"):
                 if revision != "v2_47":
                     return UnversionedDatabase("unknown")
                 revision = "v2_48"
+            if "oauth_pending_nonces" in tables:
+                if revision != "v2_48":
+                    return UnversionedDatabase("unknown")
+                revision = "v2_49"
             return UnversionedDatabase("v2", revision)
         if "approvals" in tables:
             if {"presence_instance_id", "presence_connection_id"}.issubset(

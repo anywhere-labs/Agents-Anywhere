@@ -12,9 +12,15 @@ from typing import Any
 DEFAULT_EXPIRES_IN = 900
 DEFAULT_USER_EXPIRES_IN = 60 * 60 * 24 * 7
 
-# Historical defaults that were shipped in the source. A deployment still
-# running one of them is forgeable by anyone who has read the public repo.
-_KNOWN_DEFAULT_SECRETS = frozenset({"agent-server-dev-secret", "change-me-before-production", "change-me-too"})
+# Historical defaults that were shipped in the source, plus the placeholder
+# strings our own deploy bundle and docs hand out. A deployment still running
+# one of them is forgeable by anyone who has read the public repo.
+_KNOWN_DEFAULT_SECRETS = frozenset({
+    "agent-server-dev-secret",
+    "change-me-before-production",
+    "change-me-too",
+    "generate-and-paste-openssl-rand-hex-32",
+})
 
 
 def _secret() -> bytes:

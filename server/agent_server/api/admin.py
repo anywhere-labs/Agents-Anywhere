@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from agent_server.core.auth import hash_password_verifier
 from agent_server.core.models import (
@@ -13,6 +13,7 @@ from agent_server.core.models import (
 )
 from agent_server.core.utc import utc_now
 from agent_server.deps import get_store, require_admin
+from agent_server.infra.connector_rpc import ConnectorRpcManager
 from agent_server.infra.repositories.facade import Store
 from agent_server.services.email_delivery import (
     get_email_settings,
@@ -96,6 +97,7 @@ async def create_user(
 async def update_user(
     user_id: str,
     payload: AdminUserUpdateRequest,
+    request: Request,
     db: Store = Depends(get_store),
     admin: UserView = Depends(require_admin),
 ) -> UserView:
@@ -111,13 +113,19 @@ async def update_user(
             raise HTTPException(status_code=409, detail="cannot disable yourself")
 
     updated: UserView | None = None
+    revoked_connectors: list[str] = []
     try:
         if payload.displayName is not None:
             updated = await db.update_user_display_name(target, payload.displayName)
         if payload.role is not None:
             updated = await db.update_user_role(target, payload.role)
-        if payload.disabled is not None:
-            updated = await db.set_user_disabled(target, payload.disabled)
+        if payload.disabled is True:
+            # Disabling cuts off the user's devices too: their connectors keep
+            # independent long-lived credentials and would stay live otherwise.
+            revoked_connectors = await db.revoke_user_connectors(target)
+            updated = await db.set_user_disabled(target, True)
+        elif payload.disabled is False:
+            updated = await db.set_user_disabled(target, False)
         password_hash = _password_hash_from_update(payload)
         if payload.password is not None or password_hash is not None:
             await db.update_user_password(target, payload.password, password_hash=password_hash)
@@ -126,24 +134,41 @@ async def update_user(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    if revoked_connectors:
+        manager: ConnectorRpcManager = request.app.state.rpc
+        terminals = request.app.state.terminal_broker
+        for connector_id in revoked_connectors:
+            await manager.disconnect(connector_id, reason="owner account disabled")
+            await terminals.remove_relays_for_connector(connector_id)
+
     return updated or await _safe_get_user(db, target)
 
 
 @router.delete("/users/{user_id}", status_code=204)
 async def delete_user(
     user_id: str,
+    request: Request,
     db: Store = Depends(get_store),
     admin: UserView = Depends(require_admin),
 ) -> None:
     target = (user_id or "").strip().lower()
     if target == admin.userId:
         raise HTTPException(status_code=409, detail="cannot delete yourself")
+    # Revoke the user's connectors before the user row disappears: their
+    # devices keep independent credentials and must not outlive the account.
+    revoked_connectors = await db.revoke_user_connectors(target)
     try:
         await db.delete_user(target)
     except KeyError:
         raise HTTPException(status_code=404, detail="user not found") from None
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if revoked_connectors:
+        manager: ConnectorRpcManager = request.app.state.rpc
+        terminals = request.app.state.terminal_broker
+        for connector_id in revoked_connectors:
+            await manager.disconnect(connector_id, reason="owner account deleted")
+            await terminals.remove_relays_for_connector(connector_id)
 
 
 async def _settings_view(db: Store) -> InstanceSettingsView:

@@ -383,7 +383,7 @@ class EmailAccountRepositoryMixin:
                             password_hash=stored_password,
                             role=role,
                             disabled=0,
-                            auth_epoch=int(prior_epoch or 0) + 1,
+                            auth_epoch=int(prior_epoch) + 1 if prior_epoch is not None else 0,
                             created_at=now,
                             updated_at=now,
                         )

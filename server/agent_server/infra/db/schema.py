@@ -259,6 +259,19 @@ oauth_clients = Table(
 )
 
 
+# One-shot consumption of OAuth pending tokens. The pending token carries a
+# random jti; finalize deletes the row and accepts only when the delete
+# actually removed one, so a token that leaked into logs or a redirect target
+# cannot be replayed by anyone else within its 10-minute TTL.
+oauth_pending_nonces = Table(
+    "oauth_pending_nonces",
+    metadata,
+    Column("nonce_hash", Text, primary_key=True),
+    Column("expires_at", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+)
+
+
 oauth_authorization_codes = Table(
     "oauth_authorization_codes",
     metadata,

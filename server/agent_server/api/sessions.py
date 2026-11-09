@@ -1065,6 +1065,14 @@ async def session_ws(
     except KeyError:
         await websocket.close(code=1008, reason="session not found")
         return
+    # Tickets carry no credential epoch of their own, so a ticket minted just
+    # before a disable/delete must not outlive it: reject any user whose
+    # epoch has ever been bumped.
+    from agent_server.services.token_revocation import TokenRevocationService
+
+    if await TokenRevocationService(db).current_epoch(ticket.user_id) > 0:
+        await websocket.close(code=1008, reason="account access revoked")
+        return
 
     await websocket.accept()
     queue = await broker.register(session_id)

@@ -78,7 +78,7 @@ async def attachment_open(
     attachments: AttachmentService = Depends(get_attachment_service),
 ) -> Response:
     try:
-        user_id = _user_id_from_header(request=request, authorization=authorization, token=token)
+        user_id = await _user_id_from_header(request=request, authorization=authorization, token=token)
         path, metadata = await attachments.local_user_file(
             session_id=session_id,
             file_id=file_id,
@@ -117,7 +117,7 @@ async def attachment_thumbnail(
     output stays immutably cacheable.
     """
     try:
-        user_id = _user_id_from_header(request=request, authorization=authorization, token=token)
+        user_id = await _user_id_from_header(request=request, authorization=authorization, token=token)
         path, metadata = await attachments.local_user_file(
             session_id=session_id,
             file_id=file_id,
@@ -363,7 +363,7 @@ def _attachment_file_response(
     )
 
 
-def _user_id_from_header(
+async def _user_id_from_header(
     *,
     request: Request,
     authorization: str | None,
@@ -373,19 +373,24 @@ def _user_id_from_header(
     if authorization and authorization.startswith(prefix):
         verified = verify_user_access_token(authorization[len(prefix) :])
         if verified is not None:
-            _require_live_token(request, verified)
+            await _require_live_token(request, verified)
             return verified[0]
     if token:
         verified = verify_user_access_token(token)
         if verified is not None:
-            _require_live_token(request, verified)
+            await _require_live_token(request, verified)
             return verified[0]
     raise HTTPException(status_code=401, detail="invalid user access token")
 
 
-def _require_live_token(request: Request, verified: tuple[str, int, int]) -> None:
+async def _require_live_token(request: Request, verified: tuple[str, int, int]) -> None:
     """Reject tokens minted in a superseded credential epoch."""
     store = request.app.state.store
-    from agent_server.services.token_revocation import check_user_token_revocation
+    from fastapi import HTTPException
 
-    return check_user_token_revocation(store, verified[0], verified[2])
+    from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
+
+    try:
+        await require_live_epoch(store, verified[0], verified[2])
+    except TokenRevokedError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc

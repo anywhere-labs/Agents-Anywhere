@@ -306,7 +306,7 @@ async def connector_fs_transfer_download(
             raise HTTPException(status_code=404, detail="transfer not found")
         user_id = preview["user_id"]
     else:
-        user_id = _user_id_from_authorization(authorization, request)
+        user_id = await _user_id_from_authorization(authorization, request)
     await require_owned_online_connector(connector_id, user_id, store, manager)
     if transfer is None or transfer.connector_id != connector_id:
         raise HTTPException(status_code=404, detail="transfer not found")
@@ -406,16 +406,21 @@ def _safe_header_value(value: str) -> str:
     return value.encode("latin-1", errors="replace").decode("latin-1")
 
 
-def _user_id_from_authorization(authorization: str | None, request: Request) -> str:
+async def _user_id_from_authorization(authorization: str | None, request: Request) -> str:
     prefix = "Bearer "
     if authorization is None or not authorization.startswith(prefix):
         raise HTTPException(status_code=401, detail="missing user access token")
     verified = verify_user_access_token(authorization[len(prefix) :])
     if verified is None:
         raise HTTPException(status_code=401, detail="invalid user access token")
-    from agent_server.services.token_revocation import check_user_token_revocation
+    from fastapi import HTTPException
 
-    check_user_token_revocation(request.app.state.store, verified[0], verified[2])
+    from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
+
+    try:
+        await require_live_epoch(request.app.state.store, verified[0], verified[2])
+    except TokenRevokedError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     return verified[0]
 
 

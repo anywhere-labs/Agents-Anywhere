@@ -9,7 +9,13 @@ so revocation is checked live with no staleness window.
 
 from __future__ import annotations
 
-from fastapi import HTTPException
+
+class TokenRevokedError(Exception):
+    """Raised by :func:`require_live_epoch` when a token predates its user.
+
+    The transport layer translates this into HTTP 401 / WS close, keeping the
+    service layer free of framework imports.
+    """
 
 
 class TokenRevocationService:
@@ -39,8 +45,8 @@ class TokenRevocationService:
         return token_epoch < user_epoch
 
 
-async def check_user_token_revocation(store, user_id: str, token_epoch: int) -> None:
-    """Raise ``HTTPException 401`` when the token predates its user's epoch."""
+async def require_live_epoch(store, user_id: str, token_epoch: int) -> None:
+    """Raise :class:`TokenRevokedError` when the token predates its user's epoch."""
     service = getattr(store, "token_revocation", None)
     if service is None:
         service = TokenRevocationService(store)
@@ -50,4 +56,4 @@ async def check_user_token_revocation(store, user_id: str, token_epoch: int) -> 
             service = TokenRevocationService(store)
     user_epoch = await service.current_epoch(user_id)
     if service.token_is_revoked(token_epoch, user_epoch):
-        raise HTTPException(status_code=401, detail="user access token was revoked")
+        raise TokenRevokedError("user access token was revoked")

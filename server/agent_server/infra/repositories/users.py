@@ -52,7 +52,10 @@ class UserRepositoryMixin(EmailAccountRepositoryMixin):
                         password_hash=stored_password,
                         role=role,
                         disabled=0,
-                        auth_epoch=int(prior_epoch or 0) + 1,
+                        # A recycled id starts past the deleted account's final
+                        # epoch, so that account's stolen tokens stay dead; a
+                        # fresh id starts at 0 (no revocation history).
+                        auth_epoch=int(prior_epoch) + 1 if prior_epoch is not None else 0,
                         created_at=now,
                         updated_at=now,
                     )

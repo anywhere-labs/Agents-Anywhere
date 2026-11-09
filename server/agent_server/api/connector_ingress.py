@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -856,10 +857,10 @@ async def connector_terminal_relay_ws(
         return
     term = await broker.get(terminal_id)
     if term is None:
-        await websocket.close(code=1008, reason="terminal not found")
+        await websocket.close(code=1008)
         return
-    if term.relay_token != token:
-        await websocket.close(code=1008, reason="invalid terminal relay token")
+    if not secrets.compare_digest(term.relay_token, token):
+        await websocket.close(code=1008)
         return
 
     if term.relay_mode == "attach":

@@ -368,6 +368,17 @@ def test_oauth_email_claim_does_not_bypass_enabled_verification(email_env):
             display_name="Provider Name",
         )
     )
+    # Register the pending token's one-shot nonce the way /oauth/callback does,
+    # so finalize reaches the registration gate instead of the replay guard.
+    import asyncio as _asyncio
+    from datetime import datetime, timedelta, UTC as _UTC
+
+    from agent_server.services.oauth import pending_token_jti
+
+    _asyncio.run(client.app.state.store.record_oauth_pending_nonce(
+        jti=pending_token_jti(pending),
+        expires_at=(datetime.now(_UTC) + timedelta(seconds=600)).isoformat().replace("+00:00", "Z"),
+    ))
     payload = {
         "pendingToken": pending,
         "email": "oauth@example.test",
@@ -384,9 +395,27 @@ def test_oauth_email_claim_does_not_bypass_enabled_verification(email_env):
     auth = response.json()["auth"]
     assert auth["emailVerified"] is True
     assert auth["displayName"] == "My Name"
+    # Pending tokens are one-shot now: the consumed token is dead even for a
+    # replay by the same user; a fresh token for the bound identity signs in.
     repeated = client.post("/auth/oauth/finalize", json={"pendingToken": pending})
-    assert repeated.status_code == 200
-    assert repeated.json()["auth"]["userId"] == auth["userId"]
+    assert repeated.status_code == 401
+    fresh = create_pending_token(
+        OAuthIdentity(
+            provider="oidc",
+            provider_label="Example",
+            subject="subject-new",
+            suggested_user_id="providername",
+            email="oauth@example.test",
+            display_name="Provider Name",
+        )
+    )
+    _asyncio.run(client.app.state.store.record_oauth_pending_nonce(
+        jti=pending_token_jti(fresh),
+        expires_at=(datetime.now(_UTC) + timedelta(seconds=600)).isoformat().replace("+00:00", "Z"),
+    ))
+    relogin = client.post("/auth/oauth/finalize", json={"pendingToken": fresh})
+    assert relogin.status_code == 200
+    assert relogin.json()["auth"]["userId"] == auth["userId"]
 
 
 def test_oauth_binding_conflict_rolls_back_new_account(tmp_path):

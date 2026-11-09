@@ -522,10 +522,10 @@ async def connector_terminal_stream_v2(
     user_id = verified[0]
 
     db: Store = websocket.app.state.store
-    from agent_server.services.token_revocation import check_user_token_revocation
+    from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
 
     try:
-        await check_user_token_revocation(db, verified[0], verified[2])
+        await require_live_epoch(db, verified[0], verified[2])
         await require_owned_connector(connector_id, user_id, db)
     except HTTPException:
         await websocket.close(code=4404)
@@ -653,10 +653,10 @@ async def connector_terminal_stream(
 
     db: Store = websocket.app.state.store
     broker: TerminalBroker = websocket.app.state.terminal_broker
-    from agent_server.services.token_revocation import check_user_token_revocation
+    from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
 
     try:
-        await check_user_token_revocation(db, verified[0], verified[2])
+        await require_live_epoch(db, verified[0], verified[2])
         await require_owned_connector(connector_id, user_id, db)
     except HTTPException:
         await websocket.close(code=4404)

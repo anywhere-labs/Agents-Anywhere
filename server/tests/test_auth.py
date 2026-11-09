@@ -506,6 +506,59 @@ def test_disabled_user_token_is_revoked_immediately(tmp_path):
     assert client.get("/connectors", headers=bearer(member_token)).status_code == 401
 
 
+def test_disabling_user_revokes_their_connectors(tmp_path):
+    client = make_client(tmp_path)
+    admin = admin_token(client)
+    client.patch("/admin/settings", headers=bearer(admin), json={"registrationOpen": True})
+    member_token = register(client, "hank").json()["accessToken"]
+    hank = user_id(client, "hank")
+    connector = client.post(
+        "/connectors", headers=bearer(member_token), json={"name": "hanks-mac"}
+    ).json()["connector"]
+    assert connector["status"] == "offline"
+
+    # Exchange the connector credential for an access token first.
+    connector_token = client.post(
+        "/connectors", headers=bearer(member_token), json={"name": "hanks-mac-2"}
+    ).json()["connectorToken"]
+    first = client.post(
+        "/connectors", headers=bearer(member_token), json={"name": "hanks-mac-3"}
+    ).json()
+    access = client.post(
+        "/connector/auth",
+        headers={"Authorization": f"Connector {first['connector']['id']}:{first['connectorToken']}"},
+    )
+    assert access.status_code == 200
+    connector_access_token = access.json()["accessToken"]
+
+    assert client.patch(f"/admin/users/{hank}", headers=bearer(admin), json={"disabled": True}).status_code == 200
+
+    # The connector's long-lived credential dies with the owner's access.
+    assert (
+        client.post(
+            "/connector/auth",
+            headers={"Authorization": f"Connector {first['connector']['id']}:{first['connectorToken']}"},
+        ).status_code
+        == 401
+    )
+    # The previously minted access token is dead too.
+    assert (
+        client.post(
+            "/connector/ingest",
+            headers={"Authorization": f"Bearer {connector_access_token}"},
+            json={"notifications": [{"method": "connector.heartbeat", "params": {}}]},
+        ).status_code
+        == 401
+    )
+    # The disabled owner's own token no longer lists any connector.
+    import asyncio as _asyncio
+
+    rows = _asyncio.run(
+        client.app.state.store.list_connectors(user_id=hank)
+    )
+    assert rows == [], "disabled user's connectors must all be revoked"
+
+
 def test_password_change_revokes_older_tokens(tmp_path):
     client = make_client(tmp_path)
     reg = register(client, "iris")
@@ -838,11 +891,29 @@ def test_oauth_finalize_requires_oauth_registration_for_new_user(tmp_path):
             display_name="OAuth User",
         )
     )
+    # Nonces are recorded by the /oauth/callback flow; tests that mint a
+    # token out-of-band must register the nonce the same way, or finalize
+    # correctly rejects it as already-used/untracked.
+    import asyncio as _asyncio
+    from agent_server.services.oauth import pending_token_jti
+    from datetime import datetime, timedelta, UTC as _UTC
+
+    _asyncio.run(client.app.state.store.record_oauth_pending_nonce(
+        jti=pending_token_jti(pending),
+        expires_at=(datetime.now(_UTC) + timedelta(seconds=600)).isoformat().replace("+00:00", "Z"),
+    ))
     closed = client.post(
         "/auth/oauth/finalize",
         json={"pendingToken": pending, "email": "oauthuser@example.test", "displayName": "oauthuser"},
     )
     assert closed.status_code == 403
+    # A finalize that only reached a validation gate must NOT burn the nonce.
+    replay = client.post(
+        "/auth/oauth/finalize",
+        json={"pendingToken": pending, "email": "oauthuser@example.test", "displayName": "oauthuser"},
+    )
+    assert replay.status_code == 403
+
     client.patch("/admin/settings", headers=bearer(admin), json={"oauthRegistrationOpen": True})
     opened = client.post(
         "/auth/oauth/finalize",
@@ -850,6 +921,12 @@ def test_oauth_finalize_requires_oauth_registration_for_new_user(tmp_path):
     )
     assert opened.status_code == 200, opened.text
     assert opened.json()["auth"]["email"] == "oauthuser@example.test"
+    # The successful finalize consumed the nonce: replay is now dead.
+    again = client.post(
+        "/auth/oauth/finalize",
+        json={"pendingToken": pending, "email": "oauthuser@example.test", "displayName": "oauthuser"},
+    )
+    assert again.status_code == 401
 
 
 def test_oauth_start_uses_return_to_origin_for_redirect_uri(tmp_path):

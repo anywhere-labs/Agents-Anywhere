@@ -25,7 +25,7 @@ from agent_server.services.session_runtime_state_cache import SessionRuntimeStat
 from agent_server.services.terminal import TerminalService
 from agent_server.services.terminal_relay import TerminalRelayService
 from agent_server.services.timeline_write_buffer import TimelineWriteBuffer
-from agent_server.services.token_revocation import check_user_token_revocation
+from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
 from agent_server.services.usage_events import UsageRecorder
 
 
@@ -181,7 +181,10 @@ async def current_user_id(
     path. Endpoints that need role / disabled use current_user instead.
     """
     user_id, token_epoch = epoch_from_authorization(authorization)
-    await check_user_token_revocation(conn.app.state.store, user_id, token_epoch)
+    try:
+        await require_live_epoch(conn.app.state.store, user_id, token_epoch)
+    except TokenRevokedError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     recorder = getattr(conn.app.state, "usage_recorder", None)
     if recorder is not None:
         await recorder.touch_user(user_id)

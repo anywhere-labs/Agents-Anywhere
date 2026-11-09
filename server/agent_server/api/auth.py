@@ -48,7 +48,7 @@ from agent_server.core.models import (
 )
 from agent_server.core.utc import utc_now
 from agent_server.deps import current_user, epoch_from_authorization, get_store
-from agent_server.services.token_revocation import check_user_token_revocation
+from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
 from agent_server.services.rate_limit import (
     LOGIN_LIMIT,
     LOGIN_WINDOW_SECONDS,
@@ -74,6 +74,7 @@ from agent_server.services.oauth import (
     exchange_code_for_identity,
     oauth_enabled,
     return_to_from_state,
+    pending_token_jti,
     verify_pending_token,
 )
 from agent_server.services.setup_tokens import SetupTokenService
@@ -241,7 +242,10 @@ async def send_email_code(
     user = None
     if request.headers.get("authorization"):
         bearer_user, bearer_epoch = epoch_from_authorization(request.headers.get("authorization"))
-        await check_user_token_revocation(db, bearer_user, bearer_epoch)
+        try:
+            await require_live_epoch(db, bearer_user, bearer_epoch)
+        except TokenRevokedError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
         user = await current_user(bearer_user, db)
     if payload.purpose == "bind" and user is None:
         raise HTTPException(status_code=401, detail="authentication required")
@@ -355,11 +359,13 @@ async def oauth_callback(
 
     bound = await db.oauth_user_for_subject(provider=identity.provider, subject=identity.subject)
     if bound is not None:
+        pending = create_pending_token(identity)
+        await _record_pending_nonce(db, pending)
         return _oauth_frontend_redirect(
             request,
             {
                 "oauth_status": "authenticated",
-                "oauth_pending": create_pending_token(identity),
+                "oauth_pending": pending,
                 "oauth_email": bound.email or "",
                 "oauth_display_name": bound.displayName,
             },
@@ -372,11 +378,13 @@ async def oauth_callback(
             existing = await db.user_for_email(identity.email)
         except ValueError:
             pass
+    pending = create_pending_token(identity)
+    await _record_pending_nonce(db, pending)
     return _oauth_frontend_redirect(
         request,
         {
             "oauth_status": "needs_password" if existing else "needs_registration",
-            "oauth_pending": create_pending_token(identity),
+            "oauth_pending": pending,
             "oauth_email": identity.email or "",
             "oauth_display_name": identity.display_name or "",
         },
@@ -392,8 +400,26 @@ async def oauth_finalize(
     identity = verify_pending_token(payload.pendingToken)
     if identity is None:
         raise HTTPException(status_code=401, detail="oauth session expired")
+    # One-shot consumption happens only on a successful sign-in below, so a
+    # request that merely reaches a validation gate (e.g. closed registration)
+    # does not burn the pending token.
+    jti = pending_token_jti(payload.pendingToken)
+
+    async def _consume_once() -> None:
+        from datetime import UTC, datetime, timedelta
+
+        from agent_server.services.oauth import OAUTH_TOKEN_EXPIRES_IN
+
+        expires_at = (
+            datetime.now(UTC) + timedelta(seconds=OAUTH_TOKEN_EXPIRES_IN)
+        ).isoformat().replace("+00:00", "Z")
+        if not await db.consume_oauth_pending_nonce(jti=jti, expires_at=expires_at):
+            raise HTTPException(status_code=401, detail="oauth session already used")
+
     existing = await db.oauth_user_for_subject(provider=identity.provider, subject=identity.subject)
     if existing is not None:
+        if jti is not None:
+            await _consume_once()
         return OAuthFinalizeResponse(auth=_auth_response(existing), serverTime=utc_now())
     try:
         email = normalize_email(payload.email or "")
@@ -404,6 +430,8 @@ async def oauth_finalize(
             )
             if verified is None:
                 raise HTTPException(status_code=401, detail="password is required to link this account")
+            if jti is not None:
+                await _consume_once()
             user = await db.bind_oauth_account(
                 user_id=verified.userId, provider=identity.provider, subject=identity.subject,
                 email=identity.email, display_name=identity.display_name,
@@ -422,6 +450,10 @@ async def oauth_finalize(
                 "email": identity.email, "display_name": identity.display_name,
             },
         )
+        # Consume only after every validation on this path succeeded: a failed
+        # finalize must not burn the pending token.
+        if jti is not None:
+            await _consume_once()
     except ValueError as exc:
         raise _value_error_to_http(exc) from exc
     return OAuthFinalizeResponse(auth=_auth_response(user), serverTime=utc_now())
@@ -487,7 +519,10 @@ async def change_password(
     # The epoch check matters most exactly here: a stolen old token must not
     # survive a revocation event by rotating the password once more.
     user_id, token_epoch = epoch_from_authorization(authorization)
-    await check_user_token_revocation(db, user_id, token_epoch)
+    try:
+        await require_live_epoch(db, user_id, token_epoch)
+    except TokenRevokedError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     user = await current_user(user_id, db)
     if not payload.newPassword and not payload.newPasswordVerifier:
         raise HTTPException(status_code=422, detail="new password is required")
@@ -632,6 +667,25 @@ async def confirm_mobile_login(
     if row is None:
         raise HTTPException(status_code=401, detail="invalid or expired mobile login token")
     return _mobile_login_status_response(row)
+
+
+async def _record_pending_nonce(db: Store, pending: str) -> None:
+    """Register the pending token's one-shot nonce; ignored on failure so the
+    login flow never breaks if the nonce table is momentarily unavailable."""
+    from datetime import UTC, datetime, timedelta
+
+    from agent_server.services.oauth import OAUTH_TOKEN_EXPIRES_IN, pending_token_jti
+
+    jti = pending_token_jti(pending)
+    if jti is None:
+        return
+    expires_at = (
+        datetime.now(UTC) + timedelta(seconds=OAUTH_TOKEN_EXPIRES_IN)
+    ).isoformat().replace("+00:00", "Z")
+    try:
+        await db.record_oauth_pending_nonce(jti=jti, expires_at=expires_at)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _reset_password(payload: ChangePasswordRequest, db: Store) -> None:

@@ -137,11 +137,11 @@ async def terminal_stream(
     user_id = verified[0]
 
     db: Store = websocket.app.state.store
-    from agent_server.services.token_revocation import check_user_token_revocation
+    from agent_server.services.token_revocation import TokenRevokedError, require_live_epoch
 
     try:
-        await check_user_token_revocation(db, verified[0], verified[2])
-    except HTTPException:
+        await require_live_epoch(db, verified[0], verified[2])
+    except TokenRevokedError:
         await websocket.close(code=4401)
         return
     broker: TerminalBroker = websocket.app.state.terminal_broker

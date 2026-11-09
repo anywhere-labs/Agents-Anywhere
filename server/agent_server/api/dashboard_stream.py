@@ -110,6 +110,13 @@ async def dashboard_ws(
     if ticket is None:
         await websocket.close(code=1008, reason="invalid ticket")
         return
+    # Tickets carry no credential epoch; reject users with any revocation
+    # history so a ticket minted before a disable cannot outlive it.
+    from agent_server.services.token_revocation import TokenRevocationService
+
+    if await TokenRevocationService(db).current_epoch(ticket.user_id) > 0:
+        await websocket.close(code=1008, reason="account access revoked")
+        return
 
     await websocket.accept()
     await websocket.app.state.usage_recorder.touch_user(ticket.user_id)

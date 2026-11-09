@@ -136,6 +136,8 @@ def identity_from_claims(config: dict[str, Any], claims: dict[str, Any]) -> OAut
 
 
 def create_pending_token(identity: OAuthIdentity) -> str:
+    import secrets
+
     return create_signed_token(
         OAUTH_PENDING_TOKEN_KIND,
         {
@@ -145,9 +147,22 @@ def create_pending_token(identity: OAuthIdentity) -> str:
             "suggestedUserId": identity.suggested_user_id,
             "email": identity.email,
             "displayName": identity.display_name,
+            # One-shot key: finalize consumes it, so a pending token that
+            # leaked into a redirect URL or access log cannot be replayed by
+            # anyone else to sign in as the victim.
+            "jti": secrets.token_urlsafe(24),
         },
         OAUTH_TOKEN_EXPIRES_IN,
     )
+
+
+def pending_token_jti(token: str) -> str | None:
+    """The one-shot nonce of a pending token, without consuming it."""
+    payload = verify_signed_token(OAUTH_PENDING_TOKEN_KIND, token)
+    if not payload:
+        return None
+    jti = payload.get("jti")
+    return jti if isinstance(jti, str) and jti else None
 
 
 def verify_pending_token(token: str) -> OAuthIdentity | None:
@@ -159,6 +174,8 @@ def verify_pending_token(token: str) -> OAuthIdentity | None:
     suggested = payload.get("suggestedUserId")
     if not isinstance(provider, str) or not isinstance(subject, str) or not isinstance(suggested, str):
         return None
+    # Legacy tokens minted before nonces existed carry no jti; they remain
+    # valid until their own expiry but cannot be double-consumption-tracked.
     return OAuthIdentity(
         provider=provider,
         provider_label=str(payload.get("providerLabel") or "OAuth"),

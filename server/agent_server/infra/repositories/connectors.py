@@ -75,26 +75,23 @@ class ConnectorRepositoryMixin:
     ) -> bool:
         token_hash = _hash_token(token)
         now = utc_now()
+        # The conditional write is the single-use guarantee: two concurrent
+        # exchanges race on rowcount, never on a prior read.
         async with self._engine.begin() as conn:
-            row = (
-                await conn.execute(
-                    select(fs_preview_tokens_t).where(
-                        fs_preview_tokens_t.c.token_hash == token_hash,
-                        fs_preview_tokens_t.c.user_id == user_id,
-                        fs_preview_tokens_t.c.connector_id == connector_id,
-                        fs_preview_tokens_t.c.root == root,
-                        fs_preview_tokens_t.c.path == path,
-                    )
-                )
-            ).mappings().first()
-            if row is None or row["consumed_at"] is not None or row["expires_at"] < now:
-                return False
-            await conn.execute(
+            result = await conn.execute(
                 update(fs_preview_tokens_t)
-                .where(fs_preview_tokens_t.c.token_hash == token_hash)
+                .where(
+                    fs_preview_tokens_t.c.token_hash == token_hash,
+                    fs_preview_tokens_t.c.user_id == user_id,
+                    fs_preview_tokens_t.c.connector_id == connector_id,
+                    fs_preview_tokens_t.c.root == root,
+                    fs_preview_tokens_t.c.path == path,
+                    fs_preview_tokens_t.c.consumed_at.is_(None),
+                    fs_preview_tokens_t.c.expires_at > now,
+                )
                 .values(consumed_at=now)
             )
-            return True
+            return result.rowcount == 1
 
 
     async def record_connector_terminal_root(
@@ -556,6 +553,42 @@ class ConnectorRepositoryMixin:
             for session_id in session_ids:
                 await self.files.delete_session(session_id)
         return session_ids
+
+
+    async def revoke_user_connectors(self, user_id: str) -> list[str]:
+        """Revoke every connector owned by the user; returns revoked ids.
+
+        Disabling or deleting a user must also kill their devices: a live
+        connector keeps its own long-lived credential and would otherwise
+        keep ingesting, relaying terminals, and accepting RPC after its
+        owner lost access.
+        """
+        normalized = (user_id or "").strip().lower()
+        now = utc_now()
+        async with self._engine.begin() as conn:
+            rows = (
+                await conn.execute(
+                    select(connectors_t.c.id).where(
+                        connectors_t.c.user_id == normalized,
+                        connectors_t.c.revoked == 0,
+                    )
+                )
+            ).all()
+            ids = [str(row[0]) for row in rows]
+            if ids:
+                await conn.execute(
+                    update(connectors_t)
+                    .where(
+                        connectors_t.c.user_id == normalized,
+                        connectors_t.c.revoked == 0,
+                    )
+                    .values(
+                        revoked=1,
+                        status="offline",
+                        updated_at=now,
+                    )
+                )
+        return ids
 
 
     async def rotate_connector_token(

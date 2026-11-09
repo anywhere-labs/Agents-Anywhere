@@ -5,6 +5,42 @@ from agent_server.infra.repositories.store_support import *
 
 
 class OAuthRepositoryMixin:
+    async def consume_oauth_pending_nonce(self, *, jti: str, expires_at: str) -> bool:
+        """Consume a pending-token nonce exactly once; sweep expired rows."""
+        import hashlib
+
+        from agent_server.core.utc import utc_now
+
+        nonce_hash = hashlib.sha256(jti.encode("utf-8")).hexdigest()
+        now = utc_now()
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                delete(oauth_pending_nonces_t).where(
+                    oauth_pending_nonces_t.c.expires_at <= now
+                )
+            )
+            result = await conn.execute(
+                delete(oauth_pending_nonces_t).where(
+                    oauth_pending_nonces_t.c.nonce_hash == nonce_hash
+                )
+            )
+            return result.rowcount == 1
+
+    async def record_oauth_pending_nonce(self, *, jti: str, expires_at: str) -> None:
+        import hashlib
+
+        from agent_server.core.utc import utc_now
+
+        nonce_hash = hashlib.sha256(jti.encode("utf-8")).hexdigest()
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                insert(oauth_pending_nonces_t).values(
+                    nonce_hash=nonce_hash,
+                    expires_at=expires_at,
+                    created_at=utc_now(),
+                )
+            )
+
     async def list_oauth_clients(self) -> list[OAuthClientView]:
         async with self._engine.connect() as conn:
             rows = (
