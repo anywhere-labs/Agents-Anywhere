@@ -197,7 +197,20 @@ def create_app(
                                 finally:
                                     await app.state.store.close()
 
-    app = FastAPI(title="Agent Server", version="2.2.0", lifespan=lifespan)
+    # The interactive API docs map the entire attack surface (175 endpoints,
+    # parameter schemas). They stay enabled for local development and for
+    # operators who explicitly opt in; public deployments serve 404.
+    docs_enabled = os.environ.get("AGENT_SERVER_ENABLE_DOCS", "").strip().lower() in {
+        "1", "true", "yes",
+    }
+    app = FastAPI(
+        title="Agent Server",
+        version="2.2.0",
+        lifespan=lifespan,
+        docs_url="/api/v2/docs" if docs_enabled else None,
+        redoc_url="/api/v2/redoc" if docs_enabled else None,
+        openapi_url="/api/v2/openapi.json" if docs_enabled else None,
+    )
     app.add_exception_handler(
         ConnectorServiceError,
         error_handlers.connector_service_error_handler,
