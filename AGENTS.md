@@ -97,3 +97,13 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 
 - 面向用户的文档以中文为主；README 有中英两个版本（`README.md` / `README.en.md` / `README.zh-CN.md`），修改其中一个时要同步其他版本。
 - 功能或接口变化后，更新对应的 README、`docs/` 页面、发布说明或 CHANGELOG.md，不要让文档描述已经不存在的行为。
+
+<!-- meshcall:begin -->
+## MeshCall
+
+This project uses MeshCall (typed RPC through a Router). Read
+`.agents/skills/meshcall/SKILL.md` before touching services or clients.
+Explore a running mesh with `meshcall router inspect`, call with
+`meshcall call svc.method '{json}'`, and set `MESHCALL_STRICT=1` while
+editing a service so contract warnings fail with a hint.
+<!-- meshcall:end -->
