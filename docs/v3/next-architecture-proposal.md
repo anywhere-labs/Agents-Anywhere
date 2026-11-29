@@ -86,8 +86,8 @@ flowchart TB
 #### 对外对话数据模型（面向 UI 直接渲染，不暴露 ACP）
 1. **主对话 `snapshot`（`get_snapshot({ id, limit?, before_seq?, epoch? })`）**：
    - **`meta`**：会话轻量元数据（`id`, `acp_session_id`, `agent`, `cwd`, `branch`, `title`, `pinned`, `unread`, `created_at`, `updated_at`, `config`, `capabilities`, `forked_from`）。
-   - **`load`**：水合状态 `{ state: "loading" | "ready" | "failed", error?: { code, message, retryable } }`。`session/load` 失败（例如 Codex 拒绝加载「创建时所用模型供应商已不在配置中」的会话、ACP 进程启动失败、会话已被外部删除）时返回 `failed` 并附原因，`timeline` 为空、`meta` 照常可用；客户端展示明确的「无法打开」提示与可行操作（重试 / 改回供应商 / 删除），不得无限转圈。
-   - **`timeline_epoch`**：本次水合的不透明标识。Timeline 每次经 `session/load` 重新生成（ACP 进程启动/重启/休眠后唤醒、`rewind_turn`、重新加载）都换一个新 epoch，**`seq` 只在同一 epoch 内单调且有意义**。`before_seq` 分页请求须同时带 `epoch`，epoch 不匹配时返回 `epoch_mismatch` 错误，客户端整体重拉 `get_snapshot`；远端设备离线只读缓存同样以 epoch 为单位整体替换。（注：`before_seq` 分页只减少传输量，ACP 侧每次水合仍完整回放历史。）
+   - **`load`**：水合状态 `{ state: "loading" | "ready" | "failed", error?: { code, message, retryable } }`。历史回放（ACP v2 为 `session/resume({ replayFrom: { type: "start" } })`，ACP v1 为 `session/load`）失败（例如 Codex 拒绝加载「创建时所用模型供应商已不在配置中」的会话、ACP 进程启动失败、会话已被外部删除）时返回 `failed` 并附原因，`timeline` 为空、`meta` 照常可用；客户端展示明确的「无法打开」提示与可行操作（重试 / 改回供应商 / 删除），不得无限转圈。
+   - **`timeline_epoch`**：本次水合的不透明标识。Timeline 每次经历史回放重新生成（ACP 进程启动/重启/休眠后唤醒、`rewind_turn`、重新加载）都换一个新 epoch，**`seq` 只在同一 epoch 内单调且有意义**。`before_seq` 分页请求须同时带 `epoch`，epoch 不匹配时返回 `epoch_mismatch` 错误，客户端整体重拉 `get_snapshot`；远端设备离线只读缓存同样以 epoch 为单位整体替换。（注：`before_seq` 分页只减少传输量，ACP 侧冷打开水合仍通过 `session/resume({ replayFrom: { type: "start" } })` 或 `session/load` 完整回放历史。）
    - **`timeline: Turn[]` + `cutoff_seq` + `has_more`**：
      - 一个 **`Turn`** 代表用户发出消息到 AI 主动结束（或被打断/出错）的一整轮对话：`{ turn_id, status: "running" | "completed" | "interrupted" | "error", started_at, ended_at?, items: TimelineItem[] }`。
      - 每个 **`TimelineItem`** 持有全局单调递增的 **`seq`**（用户消息、steer 注入消息、文本、思考、工具调用、子代理引用卡片、压缩等），支持按 `before_seq` 向上分页且按整 Turn 对齐不截断。
@@ -107,7 +107,7 @@ flowchart TB
 3. **写操作**：`start_turn`（带 `client_msg_id` 幂等）、`steer_turn`、`interrupt_turn`、`answer_interaction`、`fork_turn`（按能力）、`rewind_turn`（按能力，广播 `snapshot_required`）、`queue_cancel` / `steer_queued`、`set_config`、`rename`、`pin`、`mark_read`、`delete`。
 
 #### 磁盘持久化边界与会话列表刷新机制（零消息正文，轻量辅助元数据合成）
-- **绝不落盘消息正文、工具输出与 diff**；消息内容以 ACP 服务器为唯一真相来源，按需通过 ACP `session/load` 水合到内存并实时投影。
+- **绝不落盘消息正文、工具输出与 diff**；消息内容以 ACP 服务器为唯一真相来源，按需通过 ACP 历史回放（v2 `session/resume({ replayFrom: { type: "start" } })` / v1 `session/load`）水合到内存并实时投影。
 - **会话列表刷新时机（由 Connector 自身编排，事件驱动 + 定时兜底）**：
   1. **SWR 瞬时返回**：客户端请求 `list` / `watch_list` 时，立刻合并 `sessions-meta.json` 与磁盘缓存 `cache/sessions/*.json` 返回，实现侧边栏秒开；
   2. **进程就绪即刷**：任一已启用 Agent 的 ACP 进程刚启动/重启完成（`initialize` 通过）→ 立刻调 `session/list` 更新磁盘缓存并通过 `watch_list` 推送；
@@ -119,11 +119,13 @@ flowchart TB
   1. 驱动侧边栏的会话 `meta`（含 `acp_session_id`、`agent`、`cwd`、`title`、`pinned`、`unread`、`updated_at`、上次 `config`）；
   2. **辅助关联元数据（Sidecar）**：记录 ACP 本身缺失的界面信息——每条消息/每轮的发信设备与作者、精确时间戳、审批处理人与处理设备、`client_msg_id` 映射。水合时按 **`messageId` / `toolCallId` 优先精确匹配**，对暂未发 `messageId` 的旧 ACP v1 Agent 用 **`turn_index` + 摘要兜底** 关联合成。
 
-#### ACP 双驱动架构（硬门槛：必须同时支持 `session/list` 与 `session/load`）
-- **硬门槛**：`initialize` 探测时，`loadSession !== true` **或**未声明 `session/list` 能力的 ACP Agent **不支持调用**（会话列表完全来自 `session/list`，打开会话完全依赖 `session/load`，两者缺一不可，不做降级）。
+#### ACP 双驱动架构（硬门槛：必须同时支持会话列举与历史回放）
+- **硬门槛（按协议版本区分，已实测 `claude-agent-acp@0.112.0`、`codex-acp@2.10.0`、`@openma/pi-acp@0.1.8`）**：会话列表完全来自 `session/list`，打开会话水合完全依赖历史回放，两者缺一不可，不做降级：
+  - **ACP v2 驱动**：握手按 v2 `initialize` 参数格式（`info` + `capabilities`）发送；v2 将 `session/list` 与 `session/resume`（支持 `replayFrom: { type: "start" }` 回放）升为基线必选方法，硬门槛检查 **`result.capabilities?.session != null`** 即可。
+  - **ACP v1 驱动**：硬门槛检查 **`result.agentCapabilities?.loadSession === true && result.agentCapabilities?.sessionCapabilities?.list != null`**；历史水合走 `session/load`。
 - **双驱动隔离（遵循 ACP 官方 side-by-side 迁移规范）**：
-  - **`AcpV2Driver`（主驱动，优先协商 `protocolVersion: 2`）**：原生对接 Claude Code（`@agentclientprotocol/claude-agent-acp`）、Codex（`@agentclientprotocol/codex-acp`）及后续 v2 Agent，完整利用必填 `messageId`、异步 `session/prompt` + `state_update`、基线 Subagent 与 Background Work、多 Plan 与统一 Patch-by-ID。
-  - **`AcpV1Driver`（独立可插拔驱动，回退协商 `protocolVersion: 1`）**：对接 Pi（`@openma/pi-acp`）、OpenCode、Gemini CLI、Copilot CLI、Goose、Kimi、Qwen 等，**补齐 2026-11 最新 ACP v1 能力**：`session/load`、`session/list`、可选 `messageId`、Subagent 子会话 opt-in、`usage_update`、预标准扩展 **`_session/steering`**（让 Pi 等在 v1 也能原生 `steer: "native"`）、`session/fork`（unstable）以及 `resource_link`。未来生态迁完 v2 可整文件删除，零侵入主干。
+  - **`AcpV2Driver`（主驱动，优先协商 `protocolVersion: 2`）**：原生对接 Claude Code（`@agentclientprotocol/claude-agent-acp`）、Codex（`@agentclientprotocol/codex-acp`）及后续 v2 Agent；以 `session/resume({ replayFrom: { type: "start" } })` 水合历史（不传 `replayFrom` 可仅恢复不回放），利用基线 `resource_link` 与 `session/prompt` 幂等键、异步 `session/prompt` + `state_update`、基线 Subagent 与 Background Work、多 Plan 与统一 Patch-by-ID；`ClientCapabilities` 不再包含 IDE 式 `fs`/`terminal` 代理。
+  - **`AcpV1Driver`（独立可插拔驱动，自动降级协商 `protocolVersion: 1`）**：对接 Pi（`@openma/pi-acp`）、OpenCode、Gemini CLI、Copilot CLI、Goose、Kimi、Qwen 等，**补齐 2026-11 最新 ACP v1 能力**：`session/load`、`session/list`、可选 `messageId`、Subagent 子会话 opt-in、`usage_update`、预标准扩展 **`_session/steering`**（以 `_meta.steering.supported` 判定原生 `steer: "native"`）、`session/fork`（unstable）以及 `resource_link`。未来生态迁完 v2 可整文件删除，零侵入主干。
 
 #### 文件与附件对称模型
 - **优先直接引用路径**（映射到 ACP `resource_link` / 文件路径引用）：
@@ -449,7 +451,7 @@ v3 不再手写一份与代码平行的 JSON Schema 契约目录；**定义类�
 - **Web 预览权限**：暂设 `private` / `public` 两档，管理后台可精确到人分别授予开启 `private` 或 `public` 预览的权限，并支持实时下线；`frpc`（Apache-2.0）随包内置分发。
 - **OIDC 状态同步**：服务端自签 `device` / `full` Token，定期回查上游 OIDC 同步账号状态与 `entitlements`。
 - **移动端**：移动端前端留到最后再设计。
-- **ACP 硬门槛**：同时支持 `session/list` 与 `session/load` 的 Agent 才可用，不做降级。
+- **ACP 硬门槛**：同时支持会话列举与历史回放的 Agent 才可用，不做降级（v2 检查 `capabilities.session != null`，以 `session/resume({ replayFrom: { type: "start" } })` 回放；v1 检查 `loadSession === true && sessionCapabilities.list != null`，以 `session/load` 回放）。
 - **Timeline 版本**：`snapshot` 带 `timeline_epoch`，`seq` 仅在同一 epoch 内有效；`snapshot` 带水合状态 `load`，加载失败明确报错。
 - **设备 ID**：每个 `(server, account)` 档案独立生成 UUID `device_id`，`machine_id` 不上报。
 - **跨设备配对**：Commit-Reveal SAS 协议细节见 1.9。
@@ -467,5 +469,4 @@ v3 不再手写一份与代码平行的 JSON Schema 契约目录；**定义类�
 
 ### 局部待拍板细节（动工到对应模块前确认）
 1. **自定义对话排序交互范围**：支持全列表在「按最近活跃 / 自定义拖拽排序」间切换，还是仅「置顶区自由拖拽 + 未置顶区按最近活跃冒泡」。
-2. **ACP 主力适配器实测核查**：重写 `connector-v3` 前实测 `claude-agent-acp`、`codex-acp`、`@openma/pi-acp` 的 `initialize` 响应，核对三者对 `loadSession` 与 `session/list` 能力位的实际声明格式。
 
