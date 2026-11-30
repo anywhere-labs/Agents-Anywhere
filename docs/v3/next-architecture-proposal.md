@@ -11,7 +11,7 @@
 3. **本机与远端物理隔离**：在 Connector 中通过两个独立的 MeshCall `Mesh` 实例（`LocalMesh` vs `RemoteMesh`）隔离权限边界，绝不依赖请求 metadata 判断来源。
 4. **两阶段登录、显式无默认加密上线**：Connector 先通过统一 Device Flow 登录获取用户级凭据（此时不注册设备、不连云端）；首次登录某 `(server_url, user_id)` 档案时，必须由用户手动显式选择「是否注册上线」以及「`encrypted` / `normal`（无默认值）」，持久化后才接入云端——零安全空隙窗口。
 5. **防中间人且极简的跨设备配对**：废除旧的 `aa-pair://` 二维码/长链接、10 位手输配对码与 `Noise_IKpsk2`，统一改为 **Commit-Reveal + 8 位 Crockford Base32 SAS 核对码 + 双端确认**（Desktop 主审批弹窗，CLI 仅作 headless 兜底），配对后直接走 `Noise_IK_25519_AESGCM_SHA256`。
-6. **薄 ACP 客户端**：Connector 不再持久化对话消息正文，也不持久化/重放事件；仅持久化界面元数据与轻量辅助关联元数据，由 ACP 协议（`session/load`）还原内容并合成对外暴露的 `Timeline / Turn / Item(seq) + Meta + Interactions + Subagent/Task 槽位` 模型。
+6. **薄 ACP 客户端**：Connector 不再持久化对话消息正文，也不持久化/重放事件；仅持久化界面元数据与轻量辅助关联元数据，由 ACP 协议的历史回放（v2 `session/resume`，v1 `session/load`）还原内容并合成对外暴露的 `Timeline / Turn / Item(seq) + Meta + Interactions + Subagent/Task 槽位` 模型。
 7. **产品形态范围**：Orches 作为独立子产品纳入本方案（支持实验性 Orches 模式与经典模式切换）；移动端前端留到最后再设计，当前仅保持跨端契约干净。
 
 ```mermaid
@@ -171,7 +171,7 @@ flowchart TB
 | 已启用 Agent 会话列表 | `cache/sessions/<agent_id>.json` | `session/list` 轻量摘要（`acp_session_id, cwd, title, updated_at`） | SWR 秒开；进程就绪即刷、写操作即时更新、**运行态 Agent 超过 10 分钟未刷则后台定期异步刷新**（不唤醒休眠进程）、支持手动刷新；禁用 Agent 时删除缓存 |
 | 订阅用量 | `cache/usage/<agent_id>.json` | 订阅额度与重置时间 | 60s TTL；手动刷新或 Turn 结束后节流刷新；登录/Provider 变更失效 |
 | Git 分支摘要 | 纯内存（不落盘） | 会话目录分支名 | 10~30s TTL，打开会话或 Turn 结束后懒刷新 |
-| 水合 Timeline / Slot | **纯内存（绑定 ACP 进程，绝不落盘）** | `Turn[] / Item(seq)[] / Interactions / Subagent Slots` | 首次打开经 `session/load` 水合，运行期实时推更新，`rewind` 重拉，**随 ACP 进程销毁** |
+| 水合 Timeline / Slot | **纯内存（绑定 ACP 进程，绝不落盘）** | `Turn[] / Item(seq)[] / Interactions / Subagent Slots` | 首次打开经 ACP 历史回放（v2 `session/resume` / v1 `session/load`）水合，运行期实时推更新，`rewind` 重拉，**随 ACP 进程销毁** |
 
 > **客户端（Web / Desktop）缓存边界**：本机设备完全依赖 Connector 缓存，前端不囤本地副本；前端 IndexedDB 仅缓存**远端设备离线时的只读降级视图**，远端恢复在线后整体替换。
 
