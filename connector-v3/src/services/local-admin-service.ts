@@ -1,0 +1,887 @@
+import {
+  InvalidArgumentError,
+  MeshCallError,
+  mutates,
+  query,
+  service,
+  stream,
+  z,
+  type RpcContext,
+} from "meshcall";
+
+import { getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
+import { localClientPrincipal, resolveLocalClientScopes } from "../host/local-router-host.js";
+import type {
+  SasPairingDecision,
+  SasPairingEvent,
+  SasPairingListener,
+  SasPairingResolveResult,
+  SasPairingView,
+} from "../security/sas-pairing.js";
+import type { PairedClientRecord } from "../storage/state-db.js";
+import {
+  PairedClientInfoSchema,
+  PairedClientsListResponseSchema,
+  RevokePairedClientResponseSchema,
+} from "./device-service.js";
+
+export const LOCAL_ADMIN_SERVICE_NAME = "aa.v3.LocalAdmin";
+
+// ── schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const LocalAdminUserSchema = z
+  .object({
+    id: z.string(),
+    email: z.string().optional(),
+    name: z.string().optional(),
+  })
+  .meta({ id: "LocalAdminUser" });
+
+export const LocalAdminAccessLevelSchema = z.enum(["device", "full"]);
+export const LocalAdminConnectionSchema = z.enum(["offline", "connecting", "online", "error"]);
+
+export const LocalAdminStatusSchema = z
+  .object({
+    pid: z.number().int().nonnegative(),
+    instance_nonce: z.string(),
+    host_mode: z.enum(["cli", "rpc"]),
+    connector_version: z.string(),
+    data_dir: z.string(),
+    started_at: z.string(),
+    router_url: z.string(),
+    http_url: z.string().nullable(),
+    logged_in: z.boolean(),
+    online: z.boolean(),
+    /** Mode of the active profile's binding; `null` before the first enrollment choice. */
+    mode: DeviceModeSchema.nullable(),
+    /** `true` when logged in to a profile that has no binding yet: `online` must then pick a mode. */
+    needs_enrollment_choice: z.boolean(),
+    active_profile_id: z.string().nullable(),
+    server_url: z.string().nullable(),
+    user: LocalAdminUserSchema.nullable(),
+    device_id: z.string().nullable(),
+    device_name: z.string().nullable(),
+    allow_mcp: z.boolean(),
+    e2e_public_key: z.string().nullable(),
+    connection: LocalAdminConnectionSchema,
+    last_error: z.string().nullable(),
+  })
+  .meta({ id: "LocalAdminStatus" });
+
+export const LocalAdminPendingLoginSchema = z
+  .object({
+    server_url: z.string(),
+    user_code: z.string(),
+    verification_uri: z.string(),
+    verification_uri_complete: z.string().nullable(),
+    access_level: LocalAdminAccessLevelSchema,
+    expires_at: z.string(),
+  })
+  .meta({ id: "LocalAdminPendingLogin" });
+
+/** Never contains an access or refresh token. */
+export const LocalAdminAuthStatusSchema = z
+  .object({
+    logged_in: z.boolean(),
+    profile_id: z.string().nullable(),
+    server_url: z.string().nullable(),
+    user: LocalAdminUserSchema.nullable(),
+    access_level: LocalAdminAccessLevelSchema.nullable(),
+    expires_at: z.string().nullable(),
+    needs_enrollment_choice: z.boolean(),
+    pending_login: LocalAdminPendingLoginSchema.nullable(),
+  })
+  .meta({ id: "LocalAdminAuthStatus" });
+
+export const LocalAdminLoginStartSchema = z
+  .object({
+    server_url: z.string(),
+    user_code: z.string(),
+    verification_uri: z.string(),
+    verification_uri_complete: z.string().nullable(),
+    access_level: LocalAdminAccessLevelSchema,
+    expires_at: z.string(),
+    interval_seconds: z.number().int().positive(),
+  })
+  .meta({ id: "LocalAdminLoginStart" });
+
+export const LocalAdminLoginStateSchema = z
+  .object({
+    status: z.enum(["none", "pending", "slow_down", "approved", "denied", "expired"]),
+    interval_seconds: z.number().int().positive().nullable(),
+    /** Present once `approved` (and as the settled state afterwards). */
+    auth: LocalAdminAuthStatusSchema.nullable(),
+  })
+  .meta({ id: "LocalAdminLoginState" });
+
+export const LocalAdminAccessTokenSchema = z
+  .object({
+    access_token: z.string(),
+    access_level: LocalAdminAccessLevelSchema,
+    expires_at: z.string().nullable(),
+    server_url: z.string(),
+    user_id: z.string(),
+  })
+  .meta({ id: "LocalAdminAccessToken" });
+
+export const LocalAdminLogoutResponseSchema = z
+  .object({
+    logged_out: z.boolean(),
+    unbound: z.boolean(),
+  })
+  .meta({ id: "LocalAdminLogoutResponse" });
+
+export const LocalAdminShutdownResponseSchema = z
+  .object({
+    accepted: z.literal(true),
+    pid: z.number().int().nonnegative(),
+  })
+  .meta({ id: "LocalAdminShutdownResponse" });
+
+export const LocalAdminMcpResponseSchema = z
+  .object({
+    allow_mcp: z.boolean(),
+  })
+  .meta({ id: "LocalAdminMcpResponse" });
+
+export const LocalAdminLocalTunnelSchema = z
+  .object({
+    router_url: z.string(),
+    http_url: z.string().nullable(),
+    credential: z.string(),
+    device_id: z.string(),
+    tunnel_id: z.string(),
+    principal: z.string(),
+    expires_at: z.string(),
+  })
+  .meta({ id: "LocalAdminLocalTunnel" });
+
+export const LocalAdminLocalTokenSchema = z
+  .object({
+    token: z.string(),
+    token_id: z.string(),
+    principal: z.string(),
+    router_url: z.string(),
+    scopes: z.array(z.string()),
+    expires_at: z.string(),
+  })
+  .meta({ id: "LocalAdminLocalToken" });
+
+export const SasPairingStatusSchema = z.enum([
+  "pending_reveal",
+  "awaiting_approval",
+  "approved",
+  "rejected",
+  "expired",
+  "invalidated",
+]);
+
+export const LocalAdminPairingSchema = z
+  .object({
+    profile_id: z.string(),
+    device_id: z.string(),
+    pairing_id: z.string(),
+    status: SasPairingStatusSchema,
+    client_pub: z.string(),
+    client_label: z.string(),
+    platform: z.string().nullable(),
+    /** The `XXXX-XXXX` confirmation code: only ever shown on the device side. `null` before reveal. */
+    sas_code: z.string().nullable(),
+    created_at: z.string(),
+    expires_at: z.string(),
+    updated_at: z.string(),
+  })
+  .meta({ id: "LocalAdminPairing" });
+
+export const LocalAdminPairingListSchema = z
+  .object({
+    pairings: z.array(LocalAdminPairingSchema),
+  })
+  .meta({ id: "LocalAdminPairingList" });
+
+export const LocalAdminPairingEventSchema = z
+  .discriminatedUnion("type", [
+    z.object({
+      type: z.literal("snapshot"),
+      pairings: z.array(LocalAdminPairingSchema),
+    }),
+    z.object({
+      type: z.literal("pairing_updated"),
+      pairing: LocalAdminPairingSchema,
+    }),
+    z.object({
+      type: z.literal("lockout"),
+      profile_id: z.string(),
+      locked_until: z.string(),
+      retry_after_seconds: z.number().int().nonnegative(),
+      failure_count: z.number().int().nonnegative(),
+      reason: z.enum(["sas_commit_mismatch", "pairing_rejected", "pairing_expired"]),
+    }),
+  ])
+  .meta({ id: "LocalAdminPairingEvent" });
+
+export const LocalAdminResolvePairingResponseSchema = z
+  .object({
+    pairing_id: z.string(),
+    status: SasPairingStatusSchema,
+    expires_at: z.string(),
+    pairing: LocalAdminPairingSchema,
+    paired_client: PairedClientInfoSchema.nullable(),
+  })
+  .meta({ id: "LocalAdminResolvePairingResponse" });
+
+export const LocalAdminClearCacheResponseSchema = z
+  .object({
+    cleared: z.literal(true),
+  })
+  .meta({ id: "LocalAdminClearCacheResponse" });
+
+export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
+export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
+export type LocalAdminLoginStart = z.infer<typeof LocalAdminLoginStartSchema>;
+export type LocalAdminLoginState = z.infer<typeof LocalAdminLoginStateSchema>;
+export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
+export type LocalAdminLocalTunnel = z.infer<typeof LocalAdminLocalTunnelSchema>;
+export type LocalAdminLocalToken = z.infer<typeof LocalAdminLocalTokenSchema>;
+export type LocalAdminAccessLevel = z.infer<typeof LocalAdminAccessLevelSchema>;
+
+// ── controller ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface LocalAdminLocalClientOptions {
+  /** Already validated: a subset of the 7 business services. */
+  scopes: string[];
+  ttlSeconds?: number;
+  /** Optional label (validated); becomes principal `local_client[:label]`. */
+  principal?: string;
+}
+
+/**
+ * What `ConnectorHost` implements. The service validates arguments, enforces `local_admin` callers and shapes
+ * responses; every state change (profiles, tokens, pairing, router, cache) lives behind this interface.
+ *
+ * Errors thrown by the controller should be `MeshCallError`s (e.g. `failed_precondition`).
+ */
+export interface LocalAdminController {
+  // lifecycle
+  getStatus(): LocalAdminStatus | Promise<LocalAdminStatus>;
+  /** Called on every status change; returns an unsubscribe function. */
+  subscribeStatus(listener: (status: LocalAdminStatus) => void): () => void;
+  /** Gracefully stop the Connector (invoked shortly after the `shutdown` response is sent). */
+  shutdown(reason?: string): void | Promise<void>;
+
+  // account
+  getAuthStatus(): LocalAdminAuthStatus | Promise<LocalAdminAuthStatus>;
+  loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart>;
+  /** One poll of the pending login (`status: "none"` when there is none). */
+  loginPoll(): Promise<LocalAdminLoginState>;
+  /** Poll until a terminal state; must end (or throw) when `signal` aborts. */
+  watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState>;
+  /** Auto-refreshed full user token. Only called while logged in. */
+  getAccessToken(input: { minValiditySeconds?: number }): Promise<LocalAdminAccessToken>;
+  logout(input: { unbind: boolean }): Promise<{ loggedOut: boolean; unbound: boolean }>;
+
+  // online / mode
+  /** `mode` is always present when `needs_enrollment_choice` was true. */
+  goOnline(input: { mode?: DeviceMode }): Promise<void>;
+  goOffline(): Promise<void>;
+  switchMode(mode: DeviceMode): Promise<void>;
+  /** Returns the new `allow_mcp`. Only called for an enrolled profile (never `true` in encrypted mode). */
+  setMcp(allow: boolean): Promise<boolean>;
+
+  // local access
+  openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
+  issueLocalToken(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalToken>;
+
+  // pairing (active profile)
+  listPairings(includeTerminal: boolean): SasPairingView[];
+  /** Events of the active profile. */
+  watchPairings(listener: SasPairingListener): () => void;
+  resolvePairing(input: {
+    pairingId: string;
+    decision: SasPairingDecision;
+    expectedSasCode?: string;
+  }): SasPairingResolveResult;
+
+  // paired clients (active profile; throw `failed_precondition` / `no_active_profile` without one)
+  listClients(): { profileId: string | null; clients: PairedClientRecord[] };
+  addClient(input: { clientPubKey: string; clientLabel: string; platform?: string }): PairedClientRecord;
+  /** Also drops the client's live sessions locally. */
+  revokeClient(clientPubKey: string): boolean;
+
+  clearCache(): void | Promise<void>;
+}
+
+export interface LocalAdminServiceOptions {
+  controller: LocalAdminController;
+  resolveCaller?: (ctx: RpcContext) => CallerIdentity;
+  /** Delay between the `shutdown` response and the actual controller shutdown (default 100 ms). */
+  shutdownDelayMs?: number;
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
+  const current = getCurrentCaller();
+  if (current) return current;
+  if (ctx.tunnel) {
+    return {
+      surface: "remote",
+      kind: "remote_plain_client",
+      clientId: `principal:${ctx.tunnel.principal}`,
+      tunnelId: ctx.tunnel.id,
+      tunnelSealed: ctx.tunnel.sealed,
+    };
+  }
+  const principal = ctx.tokenPrincipal;
+  if (principal?.startsWith("mcp:") || ctx.metadata["aa-caller"] === "mcp") {
+    return { surface: "remote", kind: "mcp", clientId: `principal:${principal ?? "mcp"}` };
+  }
+  if (principal && (principal === "local_client" || principal.startsWith("local_client:"))) {
+    return { surface: "local", kind: "local_client", clientId: `principal:${principal}`, tokenPrincipal: principal };
+  }
+  return {
+    surface: "local",
+    kind: "local_admin",
+    clientId: "local:admin",
+    ...(principal ? { tokenPrincipal: principal } : {}),
+  };
+}
+
+function failedPrecondition(reason: string, message: string): MeshCallError {
+  return new MeshCallError("failed_precondition", message, { retryable: false, details: { reason } });
+}
+
+const CLIENT_PUB_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+
+function assertClientPubKey(value: string): string {
+  if (!CLIENT_PUB_KEY_RE.test(value) || Buffer.from(value, "base64url").byteLength !== 32) {
+    throw new InvalidArgumentError("client_pub_key must be a base64url-encoded 32-byte X25519 public key", {
+      details: { field: "client_pub_key", reason: "invalid_client_pub_key" },
+    });
+  }
+  return value;
+}
+
+/** Single-consumer async queue bridging a push-based subscription to an async generator. */
+class EventQueue<T> {
+  readonly #items: T[] = [];
+  #wake: (() => void) | undefined;
+  #closed = false;
+
+  push(item: T): void {
+    if (this.#closed) return;
+    this.#items.push(item);
+    this.#notify();
+  }
+
+  close(): void {
+    this.#closed = true;
+    this.#notify();
+  }
+
+  #notify(): void {
+    const wake = this.#wake;
+    this.#wake = undefined;
+    wake?.();
+  }
+
+  async *drain(signal: AbortSignal): AsyncGenerator<T> {
+    const onAbort = () => this.close();
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (true) {
+        while (this.#items.length > 0) {
+          if (signal.aborted) return;
+          yield this.#items.shift()!;
+        }
+        if (this.#closed || signal.aborted) return;
+        await new Promise<void>((resolve) => {
+          this.#wake = resolve;
+        });
+      }
+    } finally {
+      this.#closed = true;
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+function toPairingView(view: SasPairingView): z.infer<typeof LocalAdminPairingSchema> {
+  return {
+    profile_id: view.profile_id,
+    device_id: view.device_id,
+    pairing_id: view.pairing_id,
+    status: view.status,
+    client_pub: view.client_pub,
+    client_label: view.client_label,
+    platform: view.platform,
+    sas_code: view.sas_code,
+    created_at: view.created_at,
+    expires_at: view.expires_at,
+    updated_at: view.updated_at,
+  };
+}
+
+function toClientInfo(record: PairedClientRecord): z.infer<typeof PairedClientInfoSchema> {
+  return {
+    client_pub_key: record.clientPubKey,
+    client_label: record.clientLabel,
+    platform: record.platform,
+    paired_at: record.pairedAt,
+    last_seen_at: record.lastSeenAt,
+  };
+}
+
+function toPairingEvent(event: SasPairingEvent): z.infer<typeof LocalAdminPairingEventSchema> {
+  if (event.type === "pairing_updated") {
+    return { type: "pairing_updated", pairing: toPairingView(event.pairing) };
+  }
+  return {
+    type: "lockout",
+    profile_id: event.profile_id,
+    locked_until: event.locked_until,
+    retry_after_seconds: event.retry_after_seconds,
+    failure_count: event.failure_count,
+    reason: event.reason,
+  };
+}
+
+// ── service ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `aa.v3.LocalAdmin` (LocalMesh only, `targeted: false`): lifecycle, account login + token custody, explicit
+ * online / mode choice, local tunnels / tokens, SAS pairing approval, paired-client allow-list and cache clearing.
+ * Only the local host (Desktop main process / CLI) may call it; every method re-checks `caller.kind ===
+ * "local_admin"` behind the router scopes and `DeviceGate`.
+ */
+@service(LOCAL_ADMIN_SERVICE_NAME, {
+  targeted: false,
+  description:
+    "Local-only administration of this Connector for the Desktop main process and CLI: lifecycle and shutdown, account login and token custody, explicit online/mode enrollment, local tunnels and tokens, SAS pairing approval, paired client allow-list and cache clearing.",
+})
+export class LocalAdminService {
+  private readonly controller: LocalAdminController;
+  private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
+  private readonly shutdownDelayMs: number;
+
+  constructor(options: LocalAdminServiceOptions) {
+    this.controller = options.controller;
+    this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
+    this.shutdownDelayMs = options.shutdownDelayMs ?? 100;
+  }
+
+  /** Defense in depth: LocalAdmin is never reachable for tunnels, local clients, MCP or the control plane. */
+  private assertLocalAdmin(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "local_admin") return caller;
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError(LOCAL_ADMIN_SERVICE_NAME);
+    }
+    throw new MeshCallError("permission_denied", `${LOCAL_ADMIN_SERVICE_NAME} requires a local admin caller`, {
+      retryable: false,
+      details: { reason: "local_admin_only", caller_kind: caller.kind },
+    });
+  }
+
+  private async requireLoggedIn(): Promise<LocalAdminAuthStatus> {
+    const auth = await this.controller.getAuthStatus();
+    if (!auth.logged_in) throw failedPrecondition("not_logged_in", "Not logged in to a server");
+    return auth;
+  }
+
+  // ── lifecycle ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "Connector status: pid, instance nonce, host mode, version, data dir, login / online state, mode and whether an enrollment choice is pending.",
+    output: LocalAdminStatusSchema,
+  })
+  async status(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.getStatus();
+  }
+
+  @stream({
+    description:
+      "Stream the Connector status: the current status first, then a full status on every change (drives tray and UI).",
+    output: LocalAdminStatusSchema,
+  })
+  async *watch_status(ctx: RpcContext): AsyncIterable<LocalAdminStatus> {
+    this.assertLocalAdmin(ctx);
+    if (ctx.signal.aborted) return;
+    const queue = new EventQueue<LocalAdminStatus>();
+    const unsubscribe = this.controller.subscribeStatus((status) => queue.push(status));
+    try {
+      queue.push(await this.controller.getStatus());
+      yield* queue.drain(ctx.signal);
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  @mutates({
+    description:
+      "Gracefully shut the Connector down shortly after this call returns; every client and tunnel is disconnected.",
+    destructive: true,
+    output: LocalAdminShutdownResponseSchema,
+    input: {
+      reason: z.string().max(256).optional(),
+    },
+  })
+  async shutdown(reason: string | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const { pid } = await this.controller.getStatus();
+    const timer = setTimeout(() => {
+      void Promise.resolve(this.controller.shutdown(reason)).catch(() => undefined);
+    }, this.shutdownDelayMs);
+    timer.unref();
+    return { accepted: true as const, pid };
+  }
+
+  // ── account ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "Login state of the active profile (server, user, access level, expiry, pending login). Never returns tokens.",
+    output: LocalAdminAuthStatusSchema,
+  })
+  async auth_status(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.getAuthStatus();
+  }
+
+  @mutates({
+    description:
+      "Start the unified Device Flow login (no device is registered and nothing connects yet); returns the user code and verification link.",
+    input: {
+      server_url: z.string().url().optional(),
+      access_level: LocalAdminAccessLevelSchema.optional(),
+    },
+    output: LocalAdminLoginStartSchema,
+  })
+  async login_start(server_url: string | undefined, access_level: LocalAdminAccessLevel | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (server_url !== undefined && !/^https?:\/\//iu.test(server_url)) {
+      throw new InvalidArgumentError("server_url must be an http(s) URL", {
+        details: { field: "server_url", reason: "invalid_server_url" },
+      });
+    }
+    return this.controller.loginStart({
+      ...(server_url !== undefined ? { serverUrl: server_url } : {}),
+      accessLevel: access_level ?? "device",
+    });
+  }
+
+  @mutates({
+    description:
+      "Poll the pending login once; on approval the credentials are stored for the profile and the state becomes approved.",
+    output: LocalAdminLoginStateSchema,
+  })
+  async login_poll(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.loginPoll();
+  }
+
+  @stream({
+    description:
+      "Stream login progress until the pending login is approved, denied or expired (the stream ends after the terminal state).",
+    output: LocalAdminLoginStateSchema,
+  })
+  async *login_watch(ctx: RpcContext): AsyncIterable<LocalAdminLoginState> {
+    this.assertLocalAdmin(ctx);
+    if (ctx.signal.aborted) return;
+    for await (const state of this.controller.watchLogin(ctx.signal)) {
+      if (ctx.signal.aborted) return;
+      yield state;
+    }
+  }
+
+  @mutates({
+    description:
+      "Return the auto-refreshed full-level user access token held for the active profile so the Desktop host can call the Server with it.",
+    idempotent: true,
+    input: {
+      min_validity_seconds: z.number().int().min(0).max(3600).optional(),
+    },
+    output: LocalAdminAccessTokenSchema,
+  })
+  async get_access_token(min_validity_seconds: number | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    await this.requireLoggedIn();
+    return this.controller.getAccessToken({
+      ...(min_validity_seconds !== undefined ? { minValiditySeconds: min_validity_seconds } : {}),
+    });
+  }
+
+  @mutates({
+    description:
+      "Log out: disconnect from the control plane, revoke the refresh token and clear credentials. With unbind=true also delete the device on the Server and its profile, keys and paired clients.",
+    destructive: true,
+    idempotent: true,
+    input: {
+      unbind: z.boolean().optional(),
+    },
+    output: LocalAdminLogoutResponseSchema,
+  })
+  async logout(unbind: boolean | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const result = await this.controller.logout({ unbind: unbind ?? false });
+    return { logged_out: result.loggedOut, unbound: result.unbound };
+  }
+
+  // ── online / mode ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Enroll / connect to the control plane. The first enrollment of a profile requires an explicit mode (encrypted or normal, no default).",
+    idempotent: true,
+    input: {
+      mode: DeviceModeSchema.optional(),
+    },
+    output: LocalAdminStatusSchema,
+  })
+  async online(mode: DeviceMode | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const status = await this.controller.getStatus();
+    if (!status.logged_in) throw failedPrecondition("not_logged_in", "Log in before going online");
+    if (mode === undefined && status.needs_enrollment_choice) {
+      throw new InvalidArgumentError("mode is required on the first enrollment of this profile", {
+        details: { field: "mode", reason: "mode_required", allowed: ["encrypted", "normal"] },
+      });
+    }
+    if (mode !== undefined && status.mode !== null && status.mode !== mode) {
+      throw failedPrecondition("mode_already_set", "Profile is already enrolled with another mode; use switch_mode");
+    }
+    await this.controller.goOnline(mode !== undefined ? { mode } : {});
+    return this.controller.getStatus();
+  }
+
+  @mutates({
+    description: "Disconnect from the control plane and return to offline (local-only) operation; the enrollment is kept.",
+    idempotent: true,
+    output: LocalAdminStatusSchema,
+  })
+  async offline(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    await this.controller.goOffline();
+    return this.controller.getStatus();
+  }
+
+  @mutates({
+    description:
+      "Switch an enrolled profile between encrypted and normal mode; the connection is re-established under the new policy.",
+    idempotent: true,
+    input: {
+      mode: DeviceModeSchema,
+    },
+    output: LocalAdminStatusSchema,
+  })
+  async switch_mode(mode: DeviceMode, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const status = await this.controller.getStatus();
+    if (status.mode === null) throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; use online");
+    if (status.mode !== mode) await this.controller.switchMode(mode);
+    return this.controller.getStatus();
+  }
+
+  @mutates({
+    description: "Allow or deny MCP / control-plane direct access to this device (normal mode only).",
+    idempotent: true,
+    input: {
+      allow: z.boolean(),
+    },
+    output: LocalAdminMcpResponseSchema,
+  })
+  async set_mcp(allow: boolean, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const status = await this.controller.getStatus();
+    if (status.mode === null) throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; use online");
+    if (allow && status.mode === "encrypted") {
+      throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
+    }
+    return { allow_mcp: await this.controller.setMcp(allow) };
+  }
+
+  // ── local access ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  private localClientOptions(
+    scopes: string[] | undefined,
+    ttlSeconds: number | undefined,
+    principal: string | undefined,
+  ): LocalAdminLocalClientOptions {
+    const resolved = resolveLocalClientScopes(scopes);
+    if (principal !== undefined) localClientPrincipal(principal); // validates the label
+    return {
+      scopes: resolved,
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+      ...(principal !== undefined ? { principal } : {}),
+    };
+  }
+
+  @mutates({
+    description:
+      "Open a plain local tunnel (mtun_) to this device's business services for a local client such as the Desktop renderer; scopes are limited to the business services.",
+    input: {
+      scopes: z.array(z.string().min(1)).min(1).max(16).optional(),
+      ttl_seconds: z.number().int().min(60).max(86_400).optional(),
+      principal: z.string().min(1).max(80).optional(),
+    },
+    output: LocalAdminLocalTunnelSchema,
+  })
+  async open_local_tunnel(
+    scopes: string[] | undefined,
+    ttl_seconds: number | undefined,
+    principal: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.openLocalTunnel(this.localClientOptions(scopes, ttl_seconds, principal));
+  }
+
+  @mutates({
+    description:
+      "Issue a scoped local Router token (mt_) for a local client or SDK; scopes are limited to the business services and never include LocalAdmin or DeviceAdmin.",
+    input: {
+      scopes: z.array(z.string().min(1)).min(1).max(16).optional(),
+      ttl_seconds: z.number().int().min(60).max(86_400).optional(),
+      principal: z.string().min(1).max(80).optional(),
+    },
+    output: LocalAdminLocalTokenSchema,
+  })
+  async issue_local_token(
+    scopes: string[] | undefined,
+    ttl_seconds: number | undefined,
+    principal: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.issueLocalToken(this.localClientOptions(scopes, ttl_seconds, principal));
+  }
+
+  // ── pairing ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "List SAS pairings of the active profile, including the confirmation code for those awaiting approval (device side only).",
+    input: {
+      include_terminal: z.boolean().optional(),
+    },
+    output: LocalAdminPairingListSchema,
+  })
+  async list_pairings(include_terminal: boolean | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return { pairings: this.controller.listPairings(include_terminal ?? false).map(toPairingView) };
+  }
+
+  @stream({
+    description:
+      "Stream pairing approvals: a snapshot of active pairings first, then every pairing update and brute-force lockout alert.",
+    output: LocalAdminPairingEventSchema,
+  })
+  async *watch_pairings(ctx: RpcContext): AsyncIterable<z.infer<typeof LocalAdminPairingEventSchema>> {
+    this.assertLocalAdmin(ctx);
+    if (ctx.signal.aborted) return;
+    const queue = new EventQueue<z.infer<typeof LocalAdminPairingEventSchema>>();
+    // Subscribe before taking the snapshot so no update falls between the two.
+    const unsubscribe = this.controller.watchPairings((event) => queue.push(toPairingEvent(event)));
+    try {
+      yield { type: "snapshot", pairings: this.controller.listPairings(false).map(toPairingView) };
+      yield* queue.drain(ctx.signal);
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  @mutates({
+    description:
+      "Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.",
+    input: {
+      pairing_id: z.string().min(1).max(256),
+      decision: z.enum(["approve", "reject"]),
+      sas_code: z.string().min(1).max(32).optional(),
+    },
+    output: LocalAdminResolvePairingResponseSchema,
+  })
+  async resolve_pairing(
+    pairing_id: string,
+    decision: SasPairingDecision,
+    sas_code: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    const result = this.controller.resolvePairing({
+      pairingId: pairing_id,
+      decision,
+      ...(sas_code !== undefined ? { expectedSasCode: sas_code } : {}),
+    });
+    return {
+      pairing_id: result.pairing_id,
+      status: result.status,
+      expires_at: result.expires_at,
+      pairing: toPairingView(result.pairing),
+      paired_client: result.paired_client ? toClientInfo(result.paired_client) : null,
+    };
+  }
+
+  // ── paired clients ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description: "List paired client public keys allowed to connect to the active profile in encrypted mode.",
+    output: PairedClientsListResponseSchema,
+  })
+  async list_clients(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const { profileId, clients } = this.controller.listClients();
+    return { profile_id: profileId, clients: clients.map(toClientInfo) };
+  }
+
+  @mutates({
+    description:
+      "Add a client public key to the active profile's allow-list without a SAS pairing (headless provisioning by the local user).",
+    idempotent: true,
+    input: {
+      client_pub_key: z.string().min(1).max(64),
+      client_label: z.string().trim().min(1).max(128),
+      platform: z.string().max(32).optional(),
+    },
+    output: PairedClientInfoSchema,
+  })
+  async add_client(client_pub_key: string, client_label: string, platform: string | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const record = this.controller.addClient({
+      clientPubKey: assertClientPubKey(client_pub_key),
+      clientLabel: client_label.trim(),
+      ...(platform !== undefined ? { platform } : {}),
+    });
+    return toClientInfo(record);
+  }
+
+  @mutates({
+    description:
+      "Revoke a paired client: remove its public key from the allow-list and immediately drop its live sessions.",
+    destructive: true,
+    idempotent: true,
+    input: {
+      client_pub_key: z.string().min(1).max(64),
+    },
+    output: RevokePairedClientResponseSchema,
+  })
+  async revoke_client(client_pub_key: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return { client_pub_key, revoked: this.controller.revokeClient(client_pub_key) };
+  }
+
+  // ── cache ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description: "Delete the rebuildable disk cache (agent scan, capabilities, cached session lists); state.db is untouched.",
+    idempotent: true,
+    output: LocalAdminClearCacheResponseSchema,
+  })
+  async clear_cache(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    await this.controller.clearCache();
+    return { cleared: true as const };
+  }
+}
