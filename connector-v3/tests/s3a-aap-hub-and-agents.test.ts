@@ -1,0 +1,1270 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+
+import { connectStdio, serveStdio, type AapHandler, type CallOptions, type Snapshot, type WatchEvent } from "@anywhere-labs/aap";
+import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
+import { LocalRouter, Mesh, MeshCallError, contractWarnings, renderContract } from "meshcall";
+
+import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
+import { connectMeshCall, createAapMeshServices } from "../src/contracts/timeline-types.js";
+import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
+import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
+import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
+import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import type { SubscriptionUsage } from "../src/runtime/agents/subscription-usage.js";
+import { AgentsService } from "../src/services/agents-service.js";
+import { CacheDb } from "../src/storage/cache-db.js";
+import { LogStore } from "../src/storage/log-store.js";
+import { StateDb } from "../src/storage/state-db.js";
+
+const INSTANCE = "dev-s3a-1";
+
+const DESKTOP: CallerIdentity = { surface: "local", kind: "local_client", clientId: "local:desktop", label: "Desktop A" };
+const PHONE: CallerIdentity = { surface: "remote", kind: "remote_e2e_client", clientId: "e2e:phone-key", label: "Phone B", e2ePeerKey: "phone-key" };
+const CONTROL_PLANE: CallerIdentity = { surface: "remote", kind: "control_plane", clientId: "principal:control" };
+const MCP: CallerIdentity = { surface: "remote", kind: "mcp", clientId: "principal:mcp" };
+
+const SECRET_BODY = "SECRET-BODY-123";
+const AGENT_REPLY = "AGENT-REPLY-XYZ";
+const ENV_SECRET = "sk-env-secret-value";
+const PROVIDER_KEY = "sk-provider-key-777";
+
+// ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+function makeTempDir(t: test.TestContext, prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function enableStrictMode(t: test.TestContext): void {
+  const prev = process.env.MESHCALL_STRICT;
+  process.env.MESHCALL_STRICT = "1";
+  t.after(() => {
+    if (prev === undefined) delete process.env.MESHCALL_STRICT;
+    else process.env.MESHCALL_STRICT = prev;
+  });
+}
+
+async function waitFor<T>(fn: () => T | Promise<T>, what: string, timeoutMs = 4000): Promise<NonNullable<T>> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value as NonNullable<T>;
+    } catch (err) {
+      last = err;
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`timed out waiting for ${what}${last ? `: ${String(last)}` : ""}`);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ── mock ACP agents (real AcpAgentAdapter over in-memory duplex streams) ──────────────────────────────────────────
+
+interface Seed {
+  id: string;
+  cwd: string;
+  title: string;
+}
+
+class AgentStore {
+  readonly sessions = new Map<string, Seed>();
+  config: Record<string, string> = { model: "m1" };
+  /** `session/list` returns nothing unless a cwd is given (agents that list per project). */
+  listRequiresCwd = false;
+  failStart = false;
+  nextId = 1;
+  constructor(
+    readonly version: 1 | 2,
+    readonly prefix: string,
+    seeds: Seed[] = [],
+  ) {
+    for (const s of seeds) this.sessions.set(s.id, s);
+  }
+}
+
+class MockAcpAgent {
+  readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  closed = false;
+  hold: Promise<void> | null = null;
+  releaseHold: (() => void) | null = null;
+  permissionOutcome: unknown = undefined;
+  private promptCount = 0;
+
+  constructor(
+    readonly store: AgentStore,
+    private readonly conn: AcpJsonRpcConnection,
+    private readonly killStream: PassThrough,
+  ) {
+    conn.onClose(() => {
+      this.closed = true;
+    });
+    conn.onRequest((method, rawParams) => this.handle(method, (rawParams ?? {}) as Record<string, unknown>));
+  }
+
+  callsOf(method: string): Array<Record<string, unknown>> {
+    return this.calls.filter((c) => c.method === method).map((c) => c.params);
+  }
+
+  /** The process dies without being asked to. */
+  kill(): void {
+    this.closed = true;
+    this.killStream.end();
+  }
+
+  holdTurns(): void {
+    this.hold = new Promise((resolve) => {
+      this.releaseHold = resolve;
+    });
+  }
+
+  release(): void {
+    this.releaseHold?.();
+    this.hold = null;
+  }
+
+  private configOptions() {
+    return [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        currentValue: this.store.config.model,
+        options: [
+          { value: "m1", name: "M1" },
+          { value: "m2", name: "M2" },
+        ],
+      },
+    ];
+  }
+
+  private notify(sessionId: string, update: Record<string, unknown>): void {
+    if (this.closed) return;
+    this.conn.notify("session/update", { sessionId, update });
+  }
+
+  private async runTurn(sessionId: string, text: string): Promise<void> {
+    const n = ++this.promptCount;
+    if (this.hold) await this.hold;
+    if (text.includes("NEEDS_PERMISSION")) {
+      this.notify(sessionId, { sessionUpdate: "tool_call", toolCallId: `tc_${n}`, title: "Run tests", kind: "execute", status: "pending" });
+      this.permissionOutcome = await this.conn.request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: `tc_${n}`, title: "Run tests" },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      this.notify(sessionId, { sessionUpdate: "tool_call_update", toolCallId: `tc_${n}`, status: "completed" });
+    }
+    this.notify(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      messageId: `ag_${n}`,
+      content: { type: "text", text: AGENT_REPLY },
+    });
+  }
+
+  private async handle(method: string, params: Record<string, unknown>): Promise<unknown> {
+    this.calls.push({ method, params });
+    const store = this.store;
+    switch (method) {
+      case "initialize":
+        if (store.version === 2) {
+          return {
+            protocolVersion: 2,
+            info: { name: `${store.prefix}-agent`, title: `${store.prefix} agent`, version: "2.0.0" },
+            capabilities: { session: { delete: {}, setTitle: {}, fork: {} } },
+            authMethods: [{ id: "mock-login", name: "Mock Login", type: "agent" }],
+          };
+        }
+        return {
+          protocolVersion: 1,
+          agentInfo: { name: `${store.prefix}-agent`, title: `${store.prefix} agent`, version: "1.0.0" },
+          agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {} } },
+          authMethods: [],
+        };
+      case "authenticate":
+        return {};
+      case "session/list": {
+        if (store.listRequiresCwd && !params.cwd) return { sessions: [] };
+        const sessions = [...store.sessions.values()]
+          .filter((s) => !params.cwd || s.cwd === params.cwd)
+          .map((s) => ({
+            sessionId: s.id,
+            cwd: s.cwd,
+            title: s.title,
+            createdAt: "2026-12-01T09:00:00Z",
+            updatedAt: "2026-12-01T09:05:00Z",
+          }));
+        return { sessions };
+      }
+      case "session/new": {
+        const id = `${store.prefix}_new_${store.nextId++}`;
+        store.sessions.set(id, { id, cwd: String(params.cwd), title: "New session" });
+        return { sessionId: id, configOptions: this.configOptions() };
+      }
+      case "session/resume":
+      case "session/load": {
+        const sid = String(params.sessionId);
+        this.notify(sid, { sessionUpdate: "user_message_chunk", messageId: `${sid}_u1`, content: { type: "text", text: "history question" } });
+        this.notify(sid, { sessionUpdate: "agent_message_chunk", messageId: `${sid}_a1`, content: { type: "text", text: "history answer" } });
+        return { configOptions: this.configOptions() };
+      }
+      case "session/set_config_option": {
+        store.config = { ...store.config, [String(params.configId)]: String(params.value) };
+        return { configOptions: this.configOptions() };
+      }
+      case "session/set_title": {
+        const s = store.sessions.get(String(params.sessionId));
+        if (s) s.title = String(params.title);
+        return {};
+      }
+      case "session/delete":
+        store.sessions.delete(String(params.sessionId));
+        return {};
+      case "session/fork": {
+        const src = store.sessions.get(String(params.sessionId));
+        const id = `${String(params.sessionId)}_fork`;
+        store.sessions.set(id, { id, cwd: src?.cwd ?? String(params.cwd), title: `${src?.title ?? "Session"} (fork)` });
+        return { sessionId: id, configOptions: this.configOptions() };
+      }
+      case "session/prompt": {
+        const sid = String(params.sessionId);
+        const text = (params.prompt as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
+        if (store.version === 2) {
+          const n = this.promptCount + 1;
+          setImmediate(() => {
+            void (async () => {
+              await this.runTurn(sid, text);
+              this.notify(sid, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+            })();
+          });
+          return { messageId: `nat_${n}` };
+        }
+        await this.runTurn(sid, text);
+        return { stopReason: "end_turn" };
+      }
+      default:
+        return {};
+    }
+  }
+}
+
+interface Harness {
+  dataDir: string;
+  stateDb: StateDb;
+  cacheDb: CacheDb;
+  logStore: LogStore;
+  hub: MultiAgentAapHub;
+  stores: Record<string, AgentStore>;
+  /** Every started mock process of an agent, oldest first. */
+  instances: Record<string, MockAcpAgent[]>;
+  probeCalls: { n: number };
+  clock: { now: number };
+  caller: { current: CallerIdentity };
+  ccDir: string;
+  ccSwitch: CcSwitchStore;
+}
+
+const noProbe =
+  (counter: { n: number }, installed: Record<string, string> = {}): ProbeBinary =>
+  async (programs) => {
+    counter.n++;
+    const hit = programs.map((p) => installed[p]).find(Boolean);
+    return { path: hit, version: hit ? "1.0.0" : null };
+  };
+
+function makeHarness(t: test.TestContext, options: { stores?: Record<string, AgentStore>; hubOptions?: Partial<ConstructorParameters<typeof MultiAgentAapHub>[0]> } = {}): Harness {
+  const dataDir = makeTempDir(t, "aa-s3a-data-");
+  const ccDir = path.join(makeTempDir(t, "aa-s3a-cc-"), ".cc-switch");
+  const stateDb = new StateDb(dataDir);
+  const cacheDb = new CacheDb(dataDir);
+  const logStore = new LogStore(dataDir);
+  const stores =
+    options.stores ??
+    ({
+      claude: new AgentStore(2, "claude", [{ id: "hist_1", cwd: "/work/alpha", title: "Existing v2 session" }]),
+      codex: new AgentStore(1, "codex", [{ id: "ext:42", cwd: "/work/beta", title: "Existing v1 session" }]),
+    } as Record<string, AgentStore>);
+  const instances: Record<string, MockAcpAgent[]> = {};
+  const clock = { now: Date.now() };
+  const probeCalls = { n: 0 };
+  const caller = { current: DESKTOP };
+  const ccSwitch = new CcSwitchStore(ccDir);
+
+  const handlerFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
+    const store = stores[spec.agentId];
+    if (!store) throw new Error(`no mock agent for ${spec.agentId}`);
+    if (store.failStart) throw new Error("mock agent refuses to start");
+    const clientToAgent = new PassThrough();
+    const agentToClient = new PassThrough();
+    const adapterConn = new AcpJsonRpcConnection(agentToClient, clientToAgent);
+    const mockConn = new AcpJsonRpcConnection(clientToAgent, agentToClient);
+    const mock = new MockAcpAgent(store, mockConn, agentToClient);
+    (instances[spec.agentId] ??= []).push(mock);
+    const adapter = await AcpAgentAdapter.connect(adapterConn, {
+      agentId: spec.agentId,
+      agentTitle: title,
+      defaultCwd,
+      preferredVersion: "auto",
+      strictHardGate: true,
+    });
+    return {
+      handler: adapter,
+      protocolVersion: adapter.negotiatedProtocolVersion,
+      close: async () => {
+        mock.closed = true;
+        await adapter.close();
+        clientToAgent.end();
+      },
+      onExit: (cb) => adapterConn.onClose(() => cb("mock agent exited")),
+    };
+  };
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    logStore,
+    ccSwitch,
+    handlerFactory,
+    probeBinary: noProbe(probeCalls, { claude: "/usr/local/bin/claude", codex: "/usr/local/bin/codex" }),
+    now: () => clock.now,
+    tickIntervalMs: 0,
+    turnEndRefreshDelayMs: 3_600_000,
+    resolveCaller: () => caller.current,
+    ...options.hubOptions,
+  });
+  t.after(async () => {
+    await hub.dispose();
+    stateDb.close();
+    cacheDb.close();
+  });
+  return { dataDir, stateDb, cacheDb, logStore, hub, stores, instances, probeCalls, clock, caller, ccDir, ccSwitch };
+}
+
+/** The hub as the Connector host mounts it: every call runs with the identity of the caller. */
+function withCaller(hub: MultiAgentAapHub, caller: { current: CallerIdentity }): AapHandler {
+  const streams = new Set(["watchAgents", "watchSessions", "watchSession", "watchSlot"]);
+  const fnOf = (prop: string) => (hub as unknown as Record<string, unknown>)[prop];
+  return new Proxy({} as AapHandler, {
+    get(_target, prop: string) {
+      const fn = fnOf(prop);
+      if (typeof fn !== "function") return undefined;
+      if (streams.has(prop)) {
+        return async function* (params: unknown, ctx: CallOptions) {
+          const who = caller.current;
+          const it = runWithCaller(who, () => (fn as (p: unknown, c: CallOptions) => AsyncIterable<unknown>).call(hub, params, ctx))[Symbol.asyncIterator]();
+          try {
+            while (true) {
+              const r = await runWithCaller(who, () => it.next());
+              if (r.done) return;
+              yield r.value;
+            }
+          } finally {
+            await runWithCaller(who, async () => it.return?.());
+          }
+        };
+      }
+      return (params: unknown, ctx: CallOptions) =>
+        runWithCaller(caller.current, () => (fn as (p: unknown, c: CallOptions) => Promise<unknown>).call(hub, params, ctx));
+    },
+  });
+}
+
+async function mountMesh(t: test.TestContext, services: object[]) {
+  const router = await LocalRouter.start({ port: 0 });
+  let mesh = new Mesh(router);
+  for (const svc of services) mesh = mesh.mount(svc, { instanceId: INSTANCE, accessLog: false, strict: true });
+  const serving = await mesh.startServing({ instanceId: INSTANCE, accessLog: false, strict: true });
+  const clientMesh = await Mesh.connect(router);
+  t.after(async () => {
+    await clientMesh[Symbol.asyncDispose]();
+    await serving[Symbol.asyncDispose]();
+    await router[Symbol.asyncDispose]();
+  });
+  return { clientMesh, aap: connectMeshCall(clientMesh, { instance: INSTANCE }) };
+}
+
+function unary<T>(mesh: Mesh, method: string, args: Record<string, unknown> = {}): Promise<T> {
+  return mesh.unary<Record<string, unknown>, T>("aa.v3.Agents", method, args, { instance: INSTANCE });
+}
+
+async function expectCode(promise: Promise<unknown>, code: string, reason?: string): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    const e = err as { code?: string; details?: { reason?: string } | null; reason?: string };
+    assert.equal(e.code, code, `expected ${code}, got ${String(err)}`);
+    if (reason) assert.equal(e.details?.reason ?? e.reason, reason);
+    return err;
+  }
+  assert.fail(`expected rejection with ${code}`);
+}
+
+async function firstEvent<T>(iterable: AsyncIterable<T>): Promise<T> {
+  const r = await iterable[Symbol.asyncIterator]().next();
+  assert.equal(r.done, false);
+  return r.value as T;
+}
+
+function rawDbBytes(dbPath: string): string {
+  let out = "";
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const file = `${dbPath}${suffix}`;
+    if (existsSync(file)) out += readFileSync(file).toString("latin1");
+  }
+  return out;
+}
+
+function itemTexts(snapshot: Snapshot): string[] {
+  const out: string[] = [];
+  for (const turn of snapshot.turns) {
+    for (const item of turn.items) {
+      if (item.type === "message" || item.type === "user") {
+        for (const part of item.parts) if (part.type === "text") out.push(part.text);
+      }
+    }
+  }
+  return out;
+}
+
+// ── 1. composite ids, AAP round trip, overlays, sidecar, no bodies ───────────────────────────────────────────────
+
+test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), overlays, sidecar attribution and no bodies on disk", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const { hub } = h;
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+
+  await hub.enableAgent("claude");
+  await hub.enableAgent("codex");
+  await hub.refreshSessions({ force: true });
+  assert.equal(h.instances.claude![0]!.callsOf("initialize").length, 1);
+  assert.equal(hub.runtimeInfo("claude").protocol_version, 2);
+  assert.equal(hub.runtimeInfo("codex").protocol_version, 1);
+
+  // agents
+  const { agents } = await aap.getAgents();
+  assert.deepEqual(agents.map((a) => a.id).sort(), ["claude", "codex"]);
+  assert.equal(agents.find((a) => a.id === "claude")!.ext?.["aa/process_status"], "running");
+  assert.equal(agents.find((a) => a.id === "claude")!.title, "Claude Code");
+
+  // composite ids split on the FIRST ':' (the v1 agent's native id contains one)
+  const listed = await aap.getSessions();
+  const ids = listed.sessions.map((s) => s.id).sort();
+  assert.deepEqual(ids, ["claude:hist_1", "codex:ext:42"]);
+  const v1 = listed.sessions.find((s) => s.id === "codex:ext:42")!;
+  assert.equal(v1.native_session_id, "ext:42");
+  assert.equal(v1.agent.id, "codex");
+  assert.equal(v1.ext?.["aa/pinned"], false);
+  assert.equal(typeof v1.ext?.["aa/sort_key"], "string");
+  assert.equal(v1.ext?.["aa/unread"], false);
+  // auto-registered projects
+  assert.deepEqual(h.stateDb.listProjects().map((p) => p.cwd).sort(), ["/work/alpha", "/work/beta"]);
+  // filters
+  assert.deepEqual((await aap.getSessions({ agent: "codex" })).sessions.map((s) => s.id), ["codex:ext:42"]);
+  assert.deepEqual((await aap.getSessions({ cwd: "/work/alpha" })).sessions.map((s) => s.id), ["claude:hist_1"]);
+  await expectCode(aap.getSession("nope:1"), "not_found");
+  await expectCode(aap.getSession("noseparator"), "not_found");
+
+  // open v1 session whose id contains ':' — history replay through session/load with the right cwd
+  const v1Snapshot = await aap.getSnapshot({ session_id: "codex:ext:42" });
+  assert.deepEqual(itemTexts(v1Snapshot), ["history question", "history answer"]);
+  assert.equal(h.instances.codex![0]!.callsOf("session/load").at(-1)!.sessionId, "ext:42");
+
+  // create (claude, v2) with explicit selection and an initial send, as the desktop
+  h.caller.current = DESKTOP;
+  const created = await aap.createSession({
+    agent: "claude",
+    cwd: "/work/alpha",
+    selections: { model: "m2" },
+    initial_send: { client_msg_id: "cm1", parts: [{ type: "text", text: `${SECRET_BODY} hello` }] },
+  });
+  assert.ok(created.session.id.startsWith("claude:claude_new_"));
+  assert.equal(created.send_result?.outcome, "started");
+  assert.equal(created.session.selections.find((s) => s.id === "model")?.value, "m2");
+  const sessionId = created.session.id;
+  await waitFor(async () => (await aap.getSession(sessionId)).session.status === "idle" && itemTexts(await aap.getSnapshot({ session_id: sessionId })).includes(AGENT_REPLY), "first turn finished");
+
+  // sidecar: desktop wrote cm1; phone writes cm2
+  h.caller.current = PHONE;
+  const second = await aap.send({ session_id: sessionId, client_msg_id: "cm2", parts: [{ type: "text", text: "from the phone" }] });
+  assert.equal(second.outcome, "started");
+  await waitFor(async () => {
+    const snap = await aap.getSnapshot({ session_id: sessionId });
+    return snap.turns.length === 2 && snap.session.status === "idle";
+  }, "second turn finished");
+  const snap = await aap.getSnapshot({ session_id: sessionId });
+  const users = snap.turns.flatMap((turn) => turn.items).filter((i) => i.type === "user");
+  const byMsg = Object.fromEntries(users.map((u) => [u.type === "user" ? u.client_msg_id : "", u]));
+  assert.equal(byMsg.cm1?.ext?.["aa/author_device_id"], "local:desktop");
+  assert.equal(byMsg.cm1?.ext?.["aa/author_label"], "Desktop A");
+  assert.equal(byMsg.cm2?.ext?.["aa/author_device_id"], "e2e:phone-key");
+  assert.equal(byMsg.cm2?.ext?.["aa/author_label"], "Phone B");
+  // the same overlay in the timeline pages
+  const slice = await aap.getTimeline({ session_id: sessionId, max_turns: 10 });
+  const sliceUsers = slice.turns.flatMap((turn) => turn.items).filter((i) => i.type === "user");
+  assert.ok(sliceUsers.every((u) => typeof u.ext?.["aa/author_device_id"] === "string"));
+  // a duplicate client_msg_id does not take over the attribution
+  h.caller.current = DESKTOP;
+  const sidecar = h.stateDb.listSidecarItems(sessionId);
+  assert.deepEqual(sidecar.map((s) => s.clientMsgId).sort(), ["cm1", "cm2"]);
+  assert.ok(sidecar.every((s) => !JSON.stringify(s).includes(SECRET_BODY)));
+
+  // overlay: pin from aa.v3.Device reaches watch_sessions and an open watch
+  const sessionsWatch = aap.watchSessions()[Symbol.asyncIterator]();
+  const snapshotEvent = await sessionsWatch.next();
+  assert.equal(snapshotEvent.value.type, "sessions_snapshot");
+  const sessionWatch = aap.watchSession({ session_id: sessionId })[Symbol.asyncIterator]();
+  const first = await sessionWatch.next();
+  assert.equal((first.value as WatchEvent).type, "snapshot");
+  h.stateDb.updateSessionMeta(sessionId, { pinned: true });
+  hub.notifySessionMetaChanged(sessionId);
+  const pinnedUpsert = await waitForEvent(sessionsWatch, (e) => e.type === "session_upsert" && e.session.id === sessionId && e.session.ext?.["aa/pinned"] === true);
+  assert.equal(pinnedUpsert.type, "session_upsert");
+  const watchUpsert = await waitForEvent(sessionWatch, (e) => e.type === "session_upsert" && e.session.ext?.["aa/pinned"] === true);
+  assert.equal(watchUpsert.type, "session_upsert");
+  await sessionsWatch.return?.();
+  await sessionWatch.return?.();
+
+  // interactions: first responder wins, the tool item shows who decided
+  h.caller.current = DESKTOP;
+  const watchPerm = aap.watchSession({ session_id: sessionId })[Symbol.asyncIterator]();
+  await watchPerm.next();
+  await aap.send({ session_id: sessionId, client_msg_id: "cm3", parts: [{ type: "text", text: "NEEDS_PERMISSION please" }] });
+  const interactionEvent = await waitForEvent(watchPerm, (e) => e.type === "interactions_upsert" && e.interactions.length === 1);
+  const interactionId = interactionEvent.type === "interactions_upsert" ? interactionEvent.interactions[0]!.id : "";
+  h.caller.current = PHONE;
+  const decided = await aap.interact({ session_id: sessionId, interaction_id: interactionId, action_id: "allow_once" });
+  assert.equal(decided.resolved, true);
+  h.caller.current = DESKTOP;
+  await expectCode(aap.interact({ session_id: sessionId, interaction_id: interactionId, action_id: "deny" }), "interaction_closed");
+  await waitFor(async () => (await aap.getSession(sessionId)).session.status === "idle", "permission turn finished");
+  const permSnap = await aap.getSnapshot({ session_id: sessionId });
+  const tool = permSnap.turns.flatMap((turn) => turn.items).find((i) => i.type === "tool");
+  assert.ok(tool && tool.type === "tool");
+  assert.equal((tool.ext?.["aa/resolved_by"] as { device_id?: string } | undefined)?.device_id, "e2e:phone-key");
+  assert.deepEqual(h.instances.claude![0]!.permissionOutcome, { outcome: { outcome: "selected", optionId: "allow_once" } });
+  await watchPerm.return?.();
+
+  // rename (v2 supports it) / unsupported on v1
+  const renamed = await aap.renameSession(sessionId, "Renamed in AA");
+  assert.equal(renamed.session.title, "Renamed in AA");
+  assert.equal(h.stateDb.getSessionMeta(sessionId)!.title, "Renamed in AA");
+  await expectCode(aap.renameSession("codex:ext:42", "nope"), "unsupported_capability");
+
+  // fork keeps composite ids and maps forked_from
+  const forked = await aap.forkSession({ session_id: sessionId });
+  assert.equal(forked.session.id, `${sessionId}_fork`);
+  assert.equal(forked.session.forked_from?.session_id, sessionId);
+  assert.equal(h.stateDb.getSessionMeta(forked.session.id)!.forked_from, sessionId);
+
+  // selections persist the device's "last config" and the caps cache; inspect_context uses both
+  await aap.setSelections(sessionId, { model: "m1" });
+  assert.deepEqual(h.stateDb.getLastSessionConfig("claude"), { model: "m1" });
+  const caps = h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude");
+  assert.ok(caps && caps.data.selections.some((s) => s.id === "model"));
+  const ctxInfo = await aap.inspectContext({ agent: "claude", cwd: "/work/alpha" });
+  assert.equal(ctxInfo.agent.id, "claude");
+  assert.equal(ctxInfo.selections.find((s) => s.id === "model")?.value, "m1");
+  const withDraft = await aap.inspectContext({ agent: "claude", draft_selections: { model: "m2" } });
+  assert.equal(withDraft.selections.find((s) => s.id === "model")?.value, "m2");
+
+  // a new session starts from the last config; options that disappeared are skipped without an error
+  h.stateDb.setLastSessionConfig("claude", { model: "m2", gone: "x" });
+  const configCallsBefore = h.instances.claude![0]!.callsOf("session/set_config_option").length;
+  const second2 = await aap.createSession({ agent: "claude", cwd: "/work/alpha" });
+  const configCalls = h.instances.claude![0]!.callsOf("session/set_config_option");
+  assert.equal(configCalls.length, configCallsBefore + 1);
+  assert.equal(configCalls.at(-1)!.value, "m2");
+  assert.equal(second2.session.selections.find((s) => s.id === "model")?.value, "m2");
+
+  // v1 agent: create → send → blocking prompt adapted to a non-blocking send; delete removes every trace
+  const v1Created = await aap.createSession({ agent: "codex", cwd: "/work/beta" });
+  assert.ok(v1Created.session.id.startsWith("codex:codex_new_"));
+  const v1Send = await aap.send({ session_id: v1Created.session.id, client_msg_id: "v1m1", parts: [{ type: "text", text: "hi v1" }] });
+  assert.equal(v1Send.outcome, "started");
+  await waitFor(async () => itemTexts(await aap.getSnapshot({ session_id: v1Created.session.id })).includes(AGENT_REPLY), "v1 reply");
+  assert.deepEqual(await aap.deleteSession(v1Created.session.id), { ok: true });
+  assert.equal(h.stateDb.getSessionMeta(v1Created.session.id), null);
+  assert.ok(!h.cacheDb.listCachedSessions("codex").some((s) => `codex:${s.nativeSessionId}` === v1Created.session.id));
+  await expectCode(aap.getSession(v1Created.session.id), "not_found");
+
+  // never a message body on disk (state.db, cache.db and their WAL files)
+  for (const dbPath of [h.stateDb.dbPath, h.cacheDb.dbPath]) {
+    const bytes = rawDbBytes(dbPath);
+    for (const needle of [SECRET_BODY, AGENT_REPLY, "from the phone", "history answer", "NEEDS_PERMISSION"]) {
+      assert.ok(!bytes.includes(needle), `${needle} leaked into ${path.basename(dbPath)}`);
+    }
+  }
+});
+
+async function waitForEvent<T extends { type: string }>(it: AsyncIterator<T>, match: (event: T) => boolean, timeoutMs = 4000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const next = await Promise.race([it.next(), sleep(Math.max(1, deadline - Date.now())).then(() => null)]);
+    if (next === null) break;
+    if (next.done) break;
+    if (match(next.value)) return next.value;
+  }
+  throw new Error("timed out waiting for a matching stream event");
+}
+
+// ── 2. cold open (cwd alignment), idle sleep, wake, periodic refresh ─────────────────────────────────────────────
+
+test("hub: cold-open cwd alignment, idle sleep without disabling, wake on client activity, control plane and timers never wake", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const claude = new AgentStore(2, "claude", [{ id: "hist_1", cwd: "/work/alpha", title: "Existing v2 session" }]);
+  claude.listRequiresCwd = true; // the agent only lists a project's sessions when asked for that cwd
+  const h = makeHarness(t, { stores: { claude } });
+  const { hub } = h;
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+
+  // the hub learned the session earlier (cache + sessions_meta), e.g. before a restart of the agent
+  h.cacheDb.replaceAgentCachedSessions("claude", [{ nativeSessionId: "hist_1", cwd: "/work/alpha", title: "Existing v2 session" }]);
+  h.stateDb.setKv("settings", { ...h.stateDb.getSettings(), idleSleepSeconds: 60 });
+  await hub.enableAgent("claude");
+  assert.equal(h.instances.claude!.length, 1);
+
+  // listing is stale-while-revalidate: it answers from state/cache, even for a session no live agent lists
+  const list = await aap.getSessions();
+  assert.deepEqual(list.sessions.map((s) => s.id), ["claude:hist_1"]);
+
+  // cold open: the child adapter has never seen `hist_1`; the hub aligns the stored cwd before resuming
+  const snap = await aap.getSnapshot({ session_id: "claude:hist_1" });
+  assert.equal(snap.session.cwd, "/work/alpha");
+  const mock0 = h.instances.claude![0]!;
+  const resume = mock0.callsOf("session/resume").at(-1)!;
+  assert.equal(resume.sessionId, "hist_1");
+  assert.equal(resume.cwd, "/work/alpha");
+  assert.notEqual(resume.cwd, os.homedir());
+  assert.ok(mock0.callsOf("session/list").some((p) => p.cwd === "/work/alpha"), "aligned through session/list({cwd})");
+
+  // ── idle sleep ──
+  hub.refreshTick(); // nothing due yet
+  // a watcher keeps the agents awake, however long it takes
+  const watch = aap.watchSessions()[Symbol.asyncIterator]();
+  await watch.next();
+  h.clock.now += 3_600_000;
+  assert.equal(hub.idleTick(), false, "watcher present");
+  await watch.return?.();
+  await sleep(30);
+  // a running turn keeps them awake too
+  mock0.holdTurns();
+  const sent = await aap.send({ session_id: "claude:hist_1", client_msg_id: "hold1", parts: [{ type: "text", text: "HOLD" }] });
+  assert.equal(sent.outcome, "started");
+  await waitFor(() => hub.runtimeInfo("claude").status === "running", "still running");
+  h.clock.now += 3_600_000;
+  assert.equal(hub.idleTick(), false, "turn running");
+  mock0.release();
+  await waitFor(async () => (await aap.getSession("claude:hist_1")).session.status === "idle", "turn done");
+
+  // idle long enough: stop the process, keep it enabled
+  h.clock.now += 61_000;
+  assert.equal(hub.idleTick(), true);
+  await waitFor(() => mock0.closed && hub.runtimeInfo("claude").status === "disabled", "process stopped");
+  assert.equal(hub.runtimeInfo("claude").enabled, true);
+  assert.equal(hub.runtimeInfo("claude").sleeping, true);
+  assert.equal(h.stateDb.getAgentConfig("claude")!.enabled, true);
+  assert.equal(hub.idleTick(), false, "already asleep");
+
+  // the 10-minute refresh and the control plane never wake it
+  h.clock.now += 11 * 60_000;
+  hub.refreshTick();
+  h.caller.current = CONTROL_PLANE;
+  const cpSessions = await aap.getSessions();
+  assert.deepEqual(cpSessions.sessions.map((s) => s.id), ["claude:hist_1"], "control plane still gets the cached list");
+  assert.equal((cpSessions.sessions[0]!.capabilities.send.available), false);
+  const cpAgents = await aap.getAgents();
+  assert.equal(cpAgents.agents[0]!.ext?.["aa/sleeping"], true);
+  await sleep(80);
+  assert.equal(h.instances.claude!.length, 1, "nothing was started");
+  assert.equal(hub.runtimeInfo("claude").status, "disabled");
+
+  // any other client wakes it, and the list refreshes when the agent is ready again
+  h.caller.current = PHONE;
+  const woken = await aap.getSessions();
+  assert.deepEqual(woken.sessions.map((s) => s.id), ["claude:hist_1"]);
+  await waitFor(() => hub.runtimeInfo("claude").status === "running", "woken");
+  assert.equal(h.instances.claude!.length, 2);
+  assert.equal(hub.runtimeInfo("claude").sleeping, false);
+
+  // opening the cold session again aligns the cwd again on the new process
+  const again = await aap.getSnapshot({ session_id: "claude:hist_1" });
+  assert.equal(again.session.cwd, "/work/alpha");
+  assert.equal(h.instances.claude![1]!.callsOf("session/resume").at(-1)!.cwd, "/work/alpha");
+
+  // the periodic refresh does reach a RUNNING agent: a session created in a terminal shows up
+  claude.listRequiresCwd = false;
+  claude.sessions.set("terminal_1", { id: "terminal_1", cwd: "/work/alpha", title: "Started in a terminal" });
+  const listsBefore = h.instances.claude![1]!.callsOf("session/list").length;
+  h.clock.now += 11 * 60_000;
+  const watchAgain = aap.watchSessions()[Symbol.asyncIterator]();
+  await watchAgain.next();
+  hub.refreshTick();
+  const upsert = await waitForEvent(watchAgain, (e) => e.type === "session_upsert" && e.session.id === "claude:terminal_1");
+  assert.equal(upsert.type, "session_upsert");
+  assert.ok(h.instances.claude![1]!.callsOf("session/list").length > listsBefore);
+  await watchAgain.return?.();
+
+  // manual refresh: second call within the debounce window is skipped
+  h.clock.now += 5_000;
+  const r1 = await hub.refreshSessions({ agentId: "claude" });
+  assert.deepEqual(r1.refreshed, ["claude"]);
+  const r2 = await hub.refreshSessions({ agentId: "claude" });
+  assert.deepEqual(r2.skipped, { claude: "debounced" });
+  h.clock.now += 2_500;
+  assert.deepEqual((await hub.refreshSessions({ agentId: "claude" })).refreshed, ["claude"]);
+});
+
+// ── 3. crash → error → self-heal, disable clears the cache ───────────────────────────────────────────────────────
+
+test("hub: unexpected exit reports error and a client call restarts it; disable clears cached sessions and tells watchers", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const { hub } = h;
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+
+  await hub.enableAgent("claude");
+  await hub.refreshSessions({ force: true });
+  assert.equal(h.cacheDb.listCachedSessions("claude").length, 1);
+
+  // crash
+  const watchAgents = aap.watchAgents()[Symbol.asyncIterator]();
+  await watchAgents.next();
+  h.instances.claude![0]!.kill();
+  await waitFor(() => hub.runtimeInfo("claude").status === "error", "error status");
+  assert.match(hub.runtimeInfo("claude").last_error ?? "", /exited/);
+  const errUpsert = await waitForEvent(watchAgents, (e) => e.type === "agent_upsert" && e.agent.status === "error");
+  assert.equal(errUpsert.type, "agent_upsert");
+  // a client call brings it back
+  const snap = await aap.getSnapshot({ session_id: "claude:hist_1" });
+  assert.equal(snap.session.id, "claude:hist_1");
+  assert.equal(hub.runtimeInfo("claude").status, "running");
+  assert.equal(h.instances.claude!.length, 2);
+  await watchAgents.return?.();
+
+  // a start that fails ends in `error` and answers calls with a retryable error
+  await h.hub.restartAgent("claude");
+  h.stores.claude!.failStart = true;
+  await h.hub.restartAgent("claude");
+  assert.equal(hub.runtimeInfo("claude").status, "error");
+  assert.match(hub.runtimeInfo("claude").last_error ?? "", /refuses to start/);
+  const err = (await expectCode(aap.createSession({ agent: "claude", cwd: "/work/alpha" }), "internal")) as { details?: { reason?: string } };
+  assert.ok(err);
+  h.stores.claude!.failStart = false;
+  await h.hub.restartAgent("claude");
+  await hub.refreshSessions({ force: true });
+
+  // pin it, then disable: process stopped, cache cleared, watchers told, listing empty
+  h.stateDb.updateSessionMeta("claude:hist_1", { pinned: true });
+  const watch = aap.watchSessions()[Symbol.asyncIterator]();
+  assert.equal((await watch.next()).value.sessions.length, 1);
+  const last = h.instances.claude!.at(-1)!;
+  await hub.disableAgent("claude");
+  assert.equal(last.closed, true);
+  assert.equal(h.cacheDb.listCachedSessions("claude").length, 0);
+  assert.equal(h.stateDb.getAgentConfig("claude")!.enabled, false);
+  const gone = await waitForEvent(watch, (e) => e.type === "session_deleted");
+  assert.equal(gone.type === "session_deleted" ? gone.session_id : "", "claude:hist_1");
+  assert.deepEqual((await aap.getSessions()).sessions, []);
+  assert.deepEqual((await aap.getAgents()).agents, []);
+  await expectCode(aap.getSnapshot({ session_id: "claude:hist_1" }), "not_found");
+  await watch.return?.();
+
+  // enabling it again brings the sessions (and the pin) back
+  await hub.enableAgent("claude");
+  await hub.refreshSessions({ force: true });
+  const back = await aap.getSessions();
+  assert.equal(back.sessions[0]!.id, "claude:hist_1");
+  assert.equal(back.sessions[0]!.ext?.["aa/pinned"], true);
+});
+
+// ── 4. aa.v3.Agents, CC Switch, access control ───────────────────────────────────────────────────────────────────
+
+function seedCcSwitchDb(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path.join(dir, "cc-switch.db"));
+  db.exec(`
+    CREATE TABLE providers (
+      id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL,
+      website_url TEXT, category TEXT, created_at INTEGER, sort_index INTEGER, notes TEXT, icon TEXT, icon_color TEXT,
+      meta TEXT NOT NULL DEFAULT '{}', is_current BOOLEAN NOT NULL DEFAULT 0, in_failover_queue BOOLEAN NOT NULL DEFAULT 0,
+      cost_multiplier TEXT NOT NULL DEFAULT '1.0', limit_daily_usd TEXT, limit_monthly_usd TEXT, provider_type TEXT,
+      PRIMARY KEY (id, app_type)
+    );
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO settings VALUES ('theme', 'dark');
+  `);
+  db.prepare("INSERT INTO providers (id, app_type, name, settings_config, created_at, sort_index, is_current) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "official-claude",
+    "claude",
+    "Claude Official",
+    JSON.stringify({ env: {} }),
+    1,
+    0,
+    1,
+  );
+  db.prepare("INSERT INTO providers (id, app_type, name, settings_config, created_at, sort_index, is_current) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "gw-1",
+    "claude",
+    "My Gateway",
+    JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gw.example.com", ANTHROPIC_AUTH_TOKEN: PROVIDER_KEY, ANTHROPIC_MODEL: "gw-model", API_TIMEOUT_MS: "99" } }),
+    2,
+    1,
+    0,
+  );
+  db.close();
+}
+
+function ccSnapshot(dbPath: string) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return {
+      journal: (db.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode,
+      tables: (db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as Array<{ name: string }>).map((r) => r.name),
+      current: db.prepare("SELECT id, app_type, is_current FROM providers ORDER BY app_type, id").all() as Array<{ id: string; app_type: string; is_current: number }>,
+      settings: db.prepare("SELECT key, value FROM settings").all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, install, sign-in, usage, scan cache, access control", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  seedCcSwitchDb(h.ccDir);
+  const callerRef = { current: DESKTOP };
+  const usageCalls: string[] = [];
+  const installs: string[] = [];
+  const svc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => callerRef.current,
+    platform: "macos",
+    now: () => h.clock.now,
+    installRunner: async (command) => {
+      installs.push(command);
+      return { exitCode: 0, output: "installed ok" };
+    },
+    usageReader: async (agent): Promise<SubscriptionUsage> => {
+      usageCalls.push(agent);
+      return { agent, status: "ok", plan: "Max 5x", windows: [{ name: "five_hour", usedPercent: 12.5, resetsAt: "2026-12-01T12:00:00Z" }], queriedAt: h.clock.now };
+    },
+  });
+
+  // strict contract: described, typed, unique schema ids
+  assert.equal(contractWarnings(AgentsService).length, 0);
+  const contract = renderContract([svc]);
+  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "list_providers", "save_provider", "remove_provider", "subscription_usage"]) {
+    assert.ok(contract.includes(`"${method}"`), `contract lacks ${method}`);
+  }
+
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
+  const { clientMesh, aap } = await mountMesh(t, [svc, aaAgents, aaSessions]);
+
+  // targeted: the instance is mandatory
+  await expectCode(clientMesh.unary("aa.v3.Agents", "list", {}), "invalid_argument");
+
+  // list + scan cache (30s) + refresh_scan
+  type ListResponse = { agents: Array<Record<string, unknown>> };
+  const first = await unary<ListResponse>(clientMesh, "list");
+  const claudeInfo = first.agents.find((a) => a.agent_id === "claude")!;
+  assert.equal(claudeInfo.installed, true);
+  assert.equal(claudeInfo.program, "/usr/local/bin/claude");
+  assert.equal(claudeInfo.enabled, false);
+  assert.equal(claudeInfo.status, "disabled");
+  assert.ok((claudeInfo.install_methods as unknown[]).length > 0);
+  assert.equal(first.agents.find((a) => a.agent_id === "pi")!.installed, false);
+  const probesAfterFirst = h.probeCalls.n;
+  assert.ok(probesAfterFirst > 0);
+  await unary<ListResponse>(clientMesh, "list");
+  assert.equal(h.probeCalls.n, probesAfterFirst, "served from the 30s cache");
+  h.clock.now += 31_000;
+  await unary<ListResponse>(clientMesh, "list");
+  // (cache.db stamps real time; a fake clock only moves forward past it)
+  assert.ok(h.probeCalls.n > probesAfterFirst, "stale after 30s");
+  const probesBeforeForce = h.probeCalls.n;
+  await unary<ListResponse>(clientMesh, "refresh_scan");
+  assert.ok(h.probeCalls.n > probesBeforeForce, "refresh_scan always scans");
+
+  // settings: env values are write-only
+  const updated = await unary<{ settings: Record<string, unknown>; restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", {
+    agent_id: "claude",
+    args: ["--flag"],
+    env_set: { SECRET_TOKEN: ENV_SECRET, OTHER: "1" },
+    gateway: "my-gw",
+  });
+  assert.deepEqual(updated.settings.env_keys, ["OTHER", "SECRET_TOKEN"]);
+  assert.equal(updated.restart_required, false, "not running");
+  const settings = await unary<Record<string, unknown>>(clientMesh, "get_settings", { agent_id: "claude" });
+  assert.equal(settings.gateway, "my-gw");
+  assert.deepEqual(settings.args, ["--flag"]);
+  assert.ok(!JSON.stringify([updated, settings, await unary(clientMesh, "list")]).includes(ENV_SECRET));
+  const edited = await unary<{ settings: Record<string, unknown> }>(clientMesh, "update_settings", { agent_id: "claude", env_remove: ["OTHER"] });
+  assert.deepEqual(edited.settings.env_keys, ["SECRET_TOKEN"]);
+  // the value is what the process gets, and not in the logs
+  const resolved = await h.hub.resolveSpec("claude");
+  assert.ok(resolved.ok);
+  if (resolved.ok) {
+    assert.equal(resolved.spec.env.SECRET_TOKEN, ENV_SECRET);
+    assert.equal(resolved.spec.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude");
+    assert.deepEqual(resolved.spec.args, ["--flag"]);
+  }
+  await unary(clientMesh, "update_settings", { agent_id: "claude", args: null });
+
+  // enable → running; launch changes need a restart, which can be requested right away
+  const enabled = await unary<Record<string, unknown>>(clientMesh, "enable", { agent_id: "claude" });
+  assert.equal(enabled.status, "running");
+  assert.equal(enabled.enabled, true);
+  const needs = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", args: ["--new-flag"] });
+  assert.equal(needs.restart_required, true);
+  assert.equal((await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.restart_required, true);
+  const startsBefore = h.instances.claude!.length;
+  const restarted = await unary<Record<string, unknown>>(clientMesh, "restart", { agent_id: "claude" });
+  assert.equal(restarted.status, "running");
+  assert.equal(restarted.restart_required, false);
+  assert.equal(h.instances.claude!.length, startsBefore + 1);
+  const immediate = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", args: ["--again"], restart_if_running: true });
+  assert.equal(immediate.restarted, true);
+  assert.equal(h.instances.claude!.length, startsBefore + 2);
+  await expectCode(unary(clientMesh, "restart", { agent_id: "codex" }), "invalid_argument");
+
+  // watch: snapshot first, then upserts
+  const stream = clientMesh.serverStream<Record<string, never>, { type: string; agents?: unknown[]; agent?: { agent_id: string; status: string } }>("aa.v3.Agents", "watch", {}, { instance: INSTANCE });
+  const snapshotFrame = await stream.next();
+  assert.equal(snapshotFrame.value.type, "snapshot");
+  await unary(clientMesh, "enable", { agent_id: "codex" });
+  let sawCodex = false;
+  for (let i = 0; i < 10 && !sawCodex; i++) {
+    const ev = await stream.next();
+    if (ev.value.type === "upsert" && ev.value.agent?.agent_id === "codex" && ev.value.agent.status === "running") sawCodex = true;
+  }
+  assert.ok(sawCodex);
+  await stream.cancel("done");
+
+  // refresh_sessions (RPC)
+  h.clock.now += 5_000;
+  const refreshed = await unary<{ refreshed: string[]; skipped: Record<string, string> }>(clientMesh, "refresh_sessions", { agent_id: "claude" });
+  assert.deepEqual(refreshed.refreshed, ["claude"]);
+  const debounced = await unary<{ refreshed: string[]; skipped: Record<string, string> }>(clientMesh, "refresh_sessions", { agent_id: "claude" });
+  assert.deepEqual(debounced.skipped, { claude: "debounced" });
+  await expectCode(unary(clientMesh, "refresh_sessions", { agent_id: "nope" }), "not_found");
+
+  // custom agents
+  await expectCode(unary(clientMesh, "add_custom", { agent_id: "bad:id", name: "X", protocol: "acp", command: "x" }), "invalid_argument", "invalid_agent_id");
+  await expectCode(unary(clientMesh, "add_custom", { agent_id: "claude", name: "X", protocol: "acp", command: "x" }), "failed_precondition", "agent_exists");
+  h.stores.mine = new AgentStore(1, "mine", [{ id: "mine_1", cwd: "/work/mine", title: "Custom agent session" }]);
+  const added = await unary<Record<string, unknown>>(clientMesh, "add_custom", {
+    agent_id: "mine",
+    name: "My Agent",
+    protocol: "acp",
+    command: "/opt/my-agent",
+    args: ["--acp"],
+    env: { MY_KEY: "super-secret-custom" },
+    enabled: true,
+  });
+  assert.equal(added.kind, "custom");
+  assert.equal(added.protocol, "acp");
+  assert.equal(added.status, "running");
+  assert.equal(h.stateDb.getCustomAgent("mine")!.protocol, "acp");
+  const customSettings = await unary<Record<string, unknown>>(clientMesh, "get_settings", { agent_id: "mine" });
+  assert.deepEqual(customSettings.env_keys, ["MY_KEY"]);
+  assert.ok(!JSON.stringify(customSettings).includes("super-secret-custom"));
+  await h.hub.refreshSessions({ agentId: "mine", force: true });
+  assert.ok((await aap.getSessions()).sessions.some((s) => s.id === "mine:mine_1"));
+  const nativeAap = await unary<Record<string, unknown>>(clientMesh, "add_custom", { agent_id: "native-aap", name: "Native", protocol: "aap", command: "/opt/native" });
+  assert.equal(nativeAap.protocol, "aap");
+  assert.equal(h.stateDb.getCustomAgent("native-aap")!.protocol, "aap");
+  assert.equal(nativeAap.enabled, false);
+  const removedCustom = await unary<{ removed: boolean }>(clientMesh, "remove_custom", { agent_id: "mine" });
+  assert.equal(removedCustom.removed, true);
+  assert.equal(h.stateDb.getCustomAgent("mine"), null);
+  assert.ok(!(await aap.getSessions()).sessions.some((s) => s.id.startsWith("mine:")));
+  assert.equal(h.stateDb.listSessionsMeta({ agentId: "mine" }).length, 0);
+  await expectCode(unary(clientMesh, "remove_custom", { agent_id: "claude" }), "invalid_argument", "builtin_agent");
+  assert.equal(h.instances.mine![0]!.closed, true);
+
+  // install: commands come from the catalog
+  const installed = await unary<Record<string, unknown>>(clientMesh, "install", { agent_id: "pi", method: "npm" });
+  assert.equal(installed.state, "succeeded");
+  assert.equal(installed.method, "npm");
+  assert.deepEqual(installs, ["npm install -g --ignore-scripts @earendil-works/pi-coding-agent"]);
+  assert.equal(installed.output, "installed ok");
+  await expectCode(unary(clientMesh, "install", { agent_id: "mine" }), "invalid_argument");
+  await expectCode(unary(clientMesh, "install", { agent_id: "pi", method: "winget" }), "invalid_argument", "no_install_method");
+
+  // sign-in
+  const terminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "codex" });
+  assert.deepEqual(terminal, { status: "terminal", terminal: { command: "/usr/local/bin/codex", args: ["login"] } });
+  const viaAgent = await unary<{ status: string }>(clientMesh, "sign_in", { agent_id: "claude", method_id: "mock-login" });
+  assert.equal(viaAgent.status, "authenticated");
+  assert.equal(h.instances.claude!.at(-1)!.callsOf("authenticate").at(-1)!.methodId, "mock-login");
+  await expectCode(unary(clientMesh, "sign_in", { agent_id: "claude" }), "invalid_argument", "method_required");
+
+  // subscription usage: 60s TTL in cache.db
+  const u1 = await unary<{ supported: boolean; cached: boolean; usage: { plan: string; windows: Array<{ used_percent: number }> } | null }>(clientMesh, "subscription_usage", { agent_id: "claude" });
+  assert.equal(u1.cached, false);
+  assert.equal(u1.usage?.plan, "Max 5x");
+  assert.equal(u1.usage?.windows[0]?.used_percent, 12.5);
+  const u2 = await unary<{ cached: boolean }>(clientMesh, "subscription_usage", { agent_id: "claude" });
+  assert.equal(u2.cached, true);
+  assert.deepEqual(usageCalls, ["claude"]);
+  await unary(clientMesh, "subscription_usage", { agent_id: "claude", refresh: true });
+  assert.deepEqual(usageCalls, ["claude", "claude"]);
+  assert.deepEqual(await unary(clientMesh, "subscription_usage", { agent_id: "pi" }), { agent_id: "pi", supported: false, cached: false, usage: null });
+  // a provider change invalidates it
+  await unary(clientMesh, "update_settings", { agent_id: "claude", provider_id: "gw-1" });
+  assert.equal(h.cacheDb.getSubscriptionUsage("claude"), null);
+
+  // ── CC Switch providers ──
+  const dbPath = path.join(h.ccDir, "cc-switch.db");
+  const before = ccSnapshot(dbPath);
+  type ProvidersResponse = { supported: boolean; available: boolean; selected_provider_id: string | null; providers: Array<Record<string, unknown>> };
+  const providers = await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" });
+  assert.equal(providers.supported, true);
+  assert.equal(providers.available, true);
+  assert.equal(providers.selected_provider_id, "gw-1");
+  assert.deepEqual(providers.providers.map((p) => p.id), ["official-claude", "gw-1"]);
+  const gw = providers.providers.find((p) => p.id === "gw-1")!;
+  assert.equal(gw.has_key, true);
+  assert.equal(gw.base_url, "https://gw.example.com");
+  assert.equal(gw.official, false);
+  assert.equal(providers.providers.find((p) => p.id === "official-claude")!.official, true);
+  assert.equal(providers.providers.find((p) => p.id === "official-claude")!.current, true);
+  assert.ok(!JSON.stringify(providers).includes(PROVIDER_KEY));
+  assert.equal((await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "pi" })).supported, false);
+
+  // the provider only reaches processes AA starts
+  const withProvider = await h.hub.resolveSpec("claude");
+  assert.ok(withProvider.ok);
+  if (withProvider.ok) {
+    assert.equal(withProvider.spec.env.ANTHROPIC_BASE_URL, "https://gw.example.com");
+    assert.equal(withProvider.spec.env.ANTHROPIC_AUTH_TOKEN, PROVIDER_KEY);
+    assert.equal(withProvider.spec.env.ANTHROPIC_MODEL, "gw-model");
+    assert.equal(withProvider.spec.env.API_TIMEOUT_MS, "99");
+    assert.equal(withProvider.spec.env.ANTHROPIC_API_KEY, "");
+  }
+  assert.ok(!rawDbBytes(h.stateDb.dbPath).includes(PROVIDER_KEY), "no key copied into state.db");
+  assert.ok(h.logStore.list({ limit: 1000 }).entries.every((e) => !JSON.stringify(e).includes(PROVIDER_KEY) && !JSON.stringify(e).includes(ENV_SECRET)), "no env value in logs");
+
+  // save: add one, edit one; refuse official; remove: refuse the current one
+  const newProvider = await unary<Record<string, unknown>>(clientMesh, "save_provider", {
+    agent_id: "claude",
+    name: "Second Gateway",
+    base_url: "https://two.example.com",
+    api_key: "sk-two",
+    model: "two-model",
+  });
+  assert.equal(newProvider.has_key, true);
+  assert.ok(!JSON.stringify(newProvider).includes("sk-two"));
+  assert.equal(newProvider.current, false);
+  const edit = await unary<Record<string, unknown>>(clientMesh, "save_provider", { agent_id: "claude", provider_id: "gw-1", name: "My Gateway 2", base_url: "https://gw2.example.com" });
+  assert.equal(edit.name, "My Gateway 2");
+  assert.equal(edit.base_url, "https://gw2.example.com");
+  assert.equal(edit.has_key, true, "key kept when not sent");
+  assert.equal(edit.model, "gw-model");
+  await expectCode(unary(clientMesh, "save_provider", { agent_id: "claude", provider_id: "official-claude", name: "x", base_url: "https://x" }), "failed_precondition", "provider_official");
+  await expectCode(unary(clientMesh, "save_provider", { agent_id: "claude", name: "No key", base_url: "https://x" }), "invalid_argument", "provider_invalid");
+  await expectCode(unary(clientMesh, "save_provider", { agent_id: "claude", provider_id: "missing", name: "x", base_url: "https://x" }), "not_found", "provider_not_found");
+  await expectCode(unary(clientMesh, "remove_provider", { agent_id: "claude", provider_id: "official-claude" }), "failed_precondition", "provider_current");
+  const rm = await unary<{ removed: boolean }>(clientMesh, "remove_provider", { agent_id: "claude", provider_id: String(newProvider.id) });
+  assert.equal(rm.removed, true);
+  // the edit of the selected provider flagged a restart of the running agent
+  assert.equal(h.hub.runtimeInfo("claude").restart_required, true);
+  // removing the provider an agent selected unselects it
+  await unary(clientMesh, "remove_provider", { agent_id: "claude", provider_id: "gw-1" });
+  assert.equal(h.stateDb.getAgentConfig("claude")!.providerId, null);
+
+  // CC Switch's own state is exactly as it was, except the rows of its providers table we touched
+  const after = ccSnapshot(dbPath);
+  assert.equal(after.journal, before.journal);
+  assert.deepEqual(after.tables, before.tables);
+  assert.deepEqual(after.settings, before.settings);
+  assert.deepEqual(after.current.map((r) => [r.id, r.is_current]), [["official-claude", 1]]);
+
+  // a provider that vanished stops the agent from starting, with a reason
+  await unary(clientMesh, "update_settings", { agent_id: "codex", provider_id: "ghost" });
+  const codexGhost = await unary<Record<string, unknown>>(clientMesh, "restart", { agent_id: "codex" });
+  assert.equal(codexGhost.status, "error");
+  assert.match(String(codexGhost.last_error), /cannot|gone|CC Switch/);
+
+  // ── access control: MCP and control plane are refused, clients are not ──
+  for (const who of [MCP, CONTROL_PLANE]) {
+    callerRef.current = who;
+    for (const [method, args] of [
+      ["list", {}],
+      ["enable", { agent_id: "claude" }],
+      ["list_providers", { agent_id: "claude" }],
+      ["update_settings", { agent_id: "claude", args: ["x"] }],
+    ] as const) {
+      const err = await expectCode(unary(clientMesh, method, { ...args }), "permission_denied", "mcp_forbidden");
+      assert.ok(err instanceof MeshCallError);
+    }
+  }
+  callerRef.current = PHONE;
+  assert.ok((await unary<ListResponse>(clientMesh, "list")).agents.length > 0);
+});
+
+// ── 5. CC Switch store on its own ─────────────────────────────────────────────────────────────────────────────────
+
+test("CcSwitchStore: missing database lists nothing, save creates a compatible 0700/0600 database, official rows are not edited", async (t) => {
+  const root = makeTempDir(t, "aa-s3a-ccstore-");
+  const dir = path.join(root, "nested", ".cc-switch");
+  const store = new CcSwitchStore(dir);
+  assert.deepEqual(store.list("claude"), { available: false, providers: [] });
+  assert.deepEqual(store.list("codex"), { available: false, providers: [] });
+  assert.equal(existsSync(dir), false, "listing never creates anything");
+  assert.deepEqual(store.remove("claude", "x"), { removed: false });
+  assert.throws(() => store.save("claude", { name: "x", baseUrl: "https://x" }, "id-1"), /no providers/);
+  assert.equal(store.resolveLaunchEnv("claude", "nope").error?.includes("gone"), true);
+
+  const saved = store.save("codex", { name: "Relay", baseUrl: "https://relay.example.com/v1/", apiKey: "sk-relay", model: "gpt-x" });
+  assert.equal(saved.hasKey, true);
+  assert.equal(saved.baseUrl, "https://relay.example.com/v1/");
+  assert.equal(saved.model, "gpt-x");
+  assert.equal(saved.current, false);
+  assert.ok(!JSON.stringify(saved).includes("sk-relay"));
+  if (process.platform !== "win32") {
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(path.join(dir, "cc-switch.db")).mode & 0o777, 0o600);
+  }
+  const db = new DatabaseSync(path.join(dir, "cc-switch.db"), { readOnly: true });
+  const cols = (db.prepare("PRAGMA table_info(providers)").all() as Array<{ name: string }>).map((c) => c.name);
+  db.close();
+  for (const col of ["id", "app_type", "name", "settings_config", "website_url", "category", "created_at", "sort_index", "notes", "icon", "icon_color", "meta", "is_current", "in_failover_queue", "cost_multiplier", "limit_daily_usd", "limit_monthly_usd", "provider_type"]) {
+    assert.ok(cols.includes(col), `column ${col}`);
+  }
+  assert.deepEqual(store.list("codex").providers.map((p) => p.name), ["Relay"]);
+  assert.deepEqual(store.list("claude").providers, []);
+
+  // codex launch env: address, key and model; the key stays out of the listing
+  const env = store.resolveLaunchEnv("codex", saved.id).env!;
+  assert.equal(env.OPENAI_BASE_URL, "https://relay.example.com/v1");
+  assert.equal(env.OPENAI_API_KEY, "sk-relay");
+  assert.equal(JSON.parse(env.CODEX_CONFIG!).model, "gpt-x");
+  // edit keeps key + other keys; remove works for a non-current row
+  const edited = store.save("codex", { name: "Relay 2", baseUrl: "https://relay2.example.com", model: "" }, saved.id);
+  assert.equal(edited.model, undefined);
+  assert.equal(store.resolveLaunchEnv("codex", saved.id).env!.OPENAI_API_KEY, "sk-relay");
+  assert.deepEqual(store.remove("codex", saved.id), { removed: true });
+  assert.deepEqual(store.list("codex").providers, []);
+});
+
+test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, and a stable fingerprint", () => {
+  const base = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
+  assert.ok(base.ok);
+  if (!base.ok) return;
+  assert.equal(base.spec.command, "npx");
+  assert.deepEqual(base.spec.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
+  assert.equal(base.spec.env.CLAUDE_CODE_EXECUTABLE, "/bin/claude");
+  const pi = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: null });
+  assert.ok(pi.ok && pi.spec.args.includes("--quiet-startup"));
+  const agy = resolveAgentLaunchSpec({ agentId: "antigravity", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/agy" });
+  assert.ok(agy.ok && agy.spec.command === "/bin/agy" && agy.spec.args[0] === "acp");
+  const again = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
+  assert.ok(again.ok && again.spec.fingerprint === base.spec.fingerprint);
+  const changed = resolveAgentLaunchSpec({
+    agentId: "claude",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "claude", enabled: true, command: null, args: ["--x"], env: { A: "1" }, gateway: null, providerId: null, updatedAt: "" },
+    custom: null,
+    program: "/bin/claude",
+  });
+  assert.ok(changed.ok && changed.spec.fingerprint !== base.spec.fingerprint && changed.spec.env.A === "1");
+  const custom = resolveAgentLaunchSpec({
+    agentId: "mine",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: { agentId: "mine", name: "Mine", protocol: "aap", command: "/bin/mine", args: ["serve"], env: {}, gateway: null, providerId: null, enabled: true, createdAt: "", updatedAt: "" },
+  });
+  assert.ok(custom.ok && custom.spec.protocol === "aap" && custom.spec.command === "/bin/mine");
+  assert.equal(resolveAgentLaunchSpec({ agentId: "nope", catalog: AGENT_CATALOG, config: null, custom: null }).ok, false);
+  // a provider on an agent that cannot use one is an error, not a silent no-op
+  const bad = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "pi", enabled: true, command: null, args: null, env: null, gateway: null, providerId: "p", updatedAt: "" },
+    custom: null,
+  });
+  assert.equal(bad.ok, false);
+});
+
+// ── 6. native AAP child over NDJSON stdio + unread overlay ───────────────────────────────────────────────────────
+
+test("hub: a native AAP child (stdio NDJSON) is driven through the same composite ids; turn end marks unread until someone watches", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const native = new AgentStore(2, "native", [{ id: "n_1", cwd: "/work/native", title: "Native session" }]);
+  const nativeFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
+    // the "child": an AAP handler served over NDJSON, the hub talks to it through connectStdio
+    const clientToAgent = new PassThrough();
+    const agentToClient = new PassThrough();
+    const adapterConn = new AcpJsonRpcConnection(agentToClient, clientToAgent);
+    const mockConn = new AcpJsonRpcConnection(clientToAgent, agentToClient);
+    new MockAcpAgent(native, mockConn, agentToClient);
+    const adapter = await AcpAgentAdapter.connect(adapterConn, { agentId: spec.agentId, agentTitle: title, defaultCwd, preferredVersion: "auto", strictHardGate: true });
+    const toChild = new PassThrough();
+    const fromChild = new PassThrough();
+    serveStdio(adapter, { input: toChild, output: fromChild });
+    const client = connectStdio({ input: fromChild, output: toChild });
+    const { aapClientToHandler } = await import("../src/runtime/agents/agent-process.js");
+    return {
+      handler: aapClientToHandler(client),
+      protocolVersion: null,
+      close: async () => {
+        await client.close().catch(() => undefined);
+        await adapter.close();
+        clientToAgent.end();
+      },
+      onExit: () => () => undefined,
+    };
+  };
+  const h = makeHarness(t, { stores: {}, hubOptions: { handlerFactory: nativeFactory } });
+  h.stateDb.upsertCustomAgent({ agentId: "native", name: "Native AAP", protocol: "aap", command: "/opt/native", args: [], env: {}, gateway: null, providerId: null, enabled: true });
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+  h.hub.start();
+  await waitFor(() => h.hub.runtimeInfo("native").status === "running", "native running");
+  assert.equal(h.hub.runtimeInfo("native").protocol, "aap");
+  await h.hub.refreshSessions({ force: true });
+  assert.deepEqual((await aap.getSessions()).sessions.map((s) => s.id), ["native:n_1"]);
+
+  const created = await aap.createSession({ agent: "native", cwd: "/work/native", title: "From AA" });
+  const id = created.session.id;
+  assert.ok(id.startsWith("native:native_new_"));
+  assert.equal((await aap.renameSession(id, "Renamed")).session.title, "Renamed");
+  assert.deepEqual(await aap.setSelections(id, { model: "m2" }).then((r) => r.selections.find((s) => s.id === "model")?.value), "m2");
+  const sent = await aap.send({ session_id: id, client_msg_id: "n-cm1", parts: [{ type: "text", text: "hello native" }] });
+  assert.equal(sent.outcome, "started");
+  // nobody watches this session: the finished turn is unread
+  await waitFor(() => h.stateDb.getSessionMeta(id)?.unread === true, "unread after the turn");
+  assert.equal((await aap.getSession(id)).session.ext?.["aa/unread"], true);
+  const snap = await aap.getSnapshot({ session_id: id });
+  assert.ok(itemTexts(snap).includes(AGENT_REPLY));
+  const user = snap.turns.flatMap((turn) => turn.items).find((i) => i.type === "user");
+  assert.equal(user?.ext?.["aa/author_device_id"], "local:desktop");
+  // opening it reads it
+  const watch = aap.watchSession({ session_id: id })[Symbol.asyncIterator]();
+  await watch.next();
+  assert.equal(h.stateDb.getSessionMeta(id)!.unread, false);
+  await watch.return?.();
+  assert.equal((await aap.deleteSession(id)).ok, true);
+  assert.equal(h.stateDb.getSessionMeta(id), null);
+});

@@ -1,0 +1,1784 @@
+/**
+ * `MultiAgentAapHub`: one first-party AAP handler (`aap.v1.Agents` + `aap.v1.Sessions`) in front of every agent the
+ * user enabled on this device.
+ *
+ * - Session ids are composite, `<agent_id>:<child session id>` (split on the FIRST `:`); calls are routed to the
+ *   agent's own handler (an `AcpAgentAdapter` or a native AAP child) with the child id.
+ * - The workbench overlay (`aa/pinned`, `aa/sort_key`, `aa/unread`) comes from `state.db` `sessions_meta`; the
+ *   sidecar overlay (`aa/author_device_id`, `aa/author_label`, `aa/resolved_by`) from `session_sidecar_items`.
+ *   Neither ever holds a message body. Hydrated timelines live only in the child process' memory.
+ * - Session lists are stale-while-revalidate: `sessions_meta` + `cached_sessions` + what the live children know.
+ *   Lists refresh when an agent is ready, after a turn ends, every 10 minutes for RUNNING agents only (a sleeping
+ *   agent is never woken by it) and on request (2s debounce).
+ * - Idle sleep stops the agent processes (without disabling them) when no client watches, nothing runs and the
+ *   configured idle time has passed; any client activity wakes them. Control-plane callers and background timers
+ *   never wake them.
+ */
+
+import os from "node:os";
+
+import {
+  AapError,
+  cap,
+  type AapHandler,
+  type AgentDescriptor,
+  type AgentsWatchEvent,
+  type AuthenticateResult,
+  type CallOptions,
+  type CommandInvocation,
+  type ContentPart,
+  type CreateSessionRequest,
+  type CreateSessionResponse,
+  type ID,
+  type InspectContextRequest,
+  type InspectContextResponse,
+  type Interaction,
+  type RunSessionActionResponse,
+  type Selection,
+  type SelectionValue,
+  type SendResult,
+  type Session,
+  type SessionCapabilities,
+  type SessionsWatchEvent,
+  type SlotSnapshot,
+  type SlotWatchEvent,
+  type Snapshot,
+  type TimelineItem,
+  type TimelineSlice,
+  type Turn,
+  type WatchEvent,
+} from "@anywhere-labs/aap";
+
+import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
+import { normalizeProjectCwd } from "../../common/paths.js";
+import type { SortMode } from "../../contracts/timeline-types.js";
+import type { CacheDb, CachedSessionSummary } from "../../storage/cache-db.js";
+import type { LogStore } from "../../storage/log-store.js";
+import type { AgentConfigRecord, CustomAgentRecord, StateDb } from "../../storage/state-db.js";
+import {
+  AGENT_CATALOG,
+  findCatalogAgent,
+  resolveAgentLaunchSpec,
+  scanAgents,
+  type AgentLaunchResolution,
+  type AgentProtocol,
+  type AgentScanEntry,
+  type CatalogAgent,
+  type ProbeBinary,
+} from "./agent-catalog.js";
+import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import type { CcSwitchStore } from "./cc-switch.js";
+
+// ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A push queue that is an async iterable (ends on `close`, throws on `fail`). */
+class AsyncQueue<T> implements AsyncIterable<T> {
+  private readonly items: T[] = [];
+  private waiter: (() => void) | null = null;
+  private closed = false;
+  private failure: unknown = undefined;
+  private failed = false;
+
+  push(item: T): void {
+    if (this.closed) return;
+    this.items.push(item);
+    this.wake();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.wake();
+  }
+
+  fail(err: unknown): void {
+    if (this.closed) return;
+    this.failed = true;
+    this.failure = err;
+    this.closed = true;
+    this.wake();
+  }
+
+  private wake(): void {
+    const w = this.waiter;
+    this.waiter = null;
+    w?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<T> {
+    while (true) {
+      while (this.items.length > 0) yield this.items.shift() as T;
+      if (this.closed) {
+        if (this.failed) throw this.failure;
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        this.waiter = resolve;
+      });
+    }
+  }
+}
+
+class Bus<T> {
+  private readonly subs = new Set<(event: T) => void>();
+
+  emit(event: T): void {
+    for (const sub of [...this.subs]) {
+      try {
+        sub(event);
+      } catch {
+        // one subscriber's trouble must not reach the others
+      }
+    }
+  }
+
+  subscribe(fn: (event: T) => void): () => void {
+    this.subs.add(fn);
+    return () => this.subs.delete(fn);
+  }
+}
+
+const noop = (): void => undefined;
+
+function errMessage(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).slice(0, 500);
+}
+
+function isNotFound(err: unknown): boolean {
+  return err instanceof AapError && err.code === "not_found";
+}
+
+/** What the client sees of a session whose agent is not running: it can be listed, but nothing acts on it yet. */
+function coldCapabilities(reason: string): SessionCapabilities {
+  const c = () => cap(true, false, reason);
+  return {
+    send: c(),
+    steer: c(),
+    queue: c(),
+    interrupt: c(),
+    rename: c(),
+    delete: c(),
+    fork: c(),
+    rewind: c(),
+    set_selections: c(),
+    run_command: c(),
+    input_image: c(),
+    input_audio: c(),
+    input_file: c(),
+  };
+}
+
+export function selectionValues(selections: readonly Selection[]): Record<string, SelectionValue> {
+  const values: Record<string, SelectionValue> = {};
+  for (const s of selections) {
+    if (s.kind === "multi") {
+      if (s.values !== undefined) values[s.id] = [...s.values];
+    } else if (s.value !== undefined) {
+      values[s.id] = s.value;
+    }
+  }
+  return values;
+}
+
+function valueFitsSelection(sel: Selection, value: SelectionValue): boolean {
+  if (sel.kind === "toggle") return typeof value === "boolean";
+  if (sel.kind === "multi") {
+    return Array.isArray(value) && (sel.options === undefined || value.every((v) => sel.options!.some((o) => o.value === v)));
+  }
+  return typeof value === "string" && (sel.options === undefined || sel.options.some((o) => o.value === value));
+}
+
+function withSelectionValue(sel: Selection, value: SelectionValue): Selection {
+  if (sel.kind === "multi") return { ...sel, values: value as string[] };
+  return { ...sel, value: value as string | boolean };
+}
+
+// ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const AA_EXT = {
+  pinned: "aa/pinned",
+  sortKey: "aa/sort_key",
+  unread: "aa/unread",
+  authorDeviceId: "aa/author_device_id",
+  authorLabel: "aa/author_label",
+  resolvedBy: "aa/resolved_by",
+  sleeping: "aa/sleeping",
+  processStatus: "aa/process_status",
+  restartRequired: "aa/restart_required",
+} as const;
+
+/** Cached in `cache.db` `agent_caps`: what is known without starting the agent. */
+export interface AgentCapsCache {
+  protocol_version: 1 | 2 | null;
+  agent_capabilities: AgentDescriptor["capabilities"] | null;
+  session_capabilities: SessionCapabilities | null;
+  selections: Selection[];
+  commands: InspectContextResponse["commands"];
+  observed_at: string;
+}
+
+export interface AgentRuntimeInfo {
+  agent_id: string;
+  name: string;
+  kind: "builtin" | "custom";
+  protocol: AgentProtocol;
+  enabled: boolean;
+  status: AgentProcessStatus;
+  /** Enabled, but its process was stopped by idle sleep; a client call wakes it. */
+  sleeping: boolean;
+  restart_required: boolean;
+  last_error: string | null;
+  protocol_version: number | null;
+  started_at: string | null;
+  provider_id: string | null;
+  session_count: number;
+}
+
+export interface MultiAgentAapHubOptions {
+  stateDb: StateDb;
+  cacheDb: CacheDb;
+  logStore?: LogStore;
+  catalog?: readonly CatalogAgent[];
+  ccSwitch?: CcSwitchStore;
+  /** How agents are started (tests inject an adapter over in-memory streams). */
+  handlerFactory?: AgentHandlerFactory;
+  probeBinary?: ProbeBinary;
+  env?: NodeJS.ProcessEnv;
+  /** Who is calling (for sidecar attribution and "does this wake the agents"). Default: the caller ALS. */
+  resolveCaller?: () => CallerIdentity | undefined;
+  now?: () => number;
+  /** Default 10 minutes. */
+  refreshIntervalMs?: number;
+  /** Default 2s. */
+  refreshDebounceMs?: number;
+  /** After a turn ends, the agent's session list is refreshed after this long (default 2s). */
+  turnEndRefreshDelayMs?: number;
+  /** How often idle sleep and the periodic refresh are checked (default 10s). `0` leaves ticks to the caller. */
+  tickIntervalMs?: number;
+  startupTimeoutMs?: number;
+}
+
+interface AgentRuntime {
+  id: string;
+  process: AgentProcess;
+  startPromise: Promise<void> | null;
+  lastDescriptor: AgentDescriptor | null;
+  /** The child's own sessions, by child session id. */
+  childSessions: Map<string, Session>;
+  /** Child session ids the child is known to have registered (cwd aligned) during this process. */
+  aligned: Set<string>;
+  watchAbort: AbortController | null;
+  lastRefreshAt: number;
+  refreshing: Promise<void> | null;
+  turnEndTimer: NodeJS.Timeout | null;
+}
+
+interface SessionsBusEvent {
+  event: SessionsWatchEvent;
+  agentId: string;
+  cwd: string | undefined;
+}
+
+interface MetaBusEvent {
+  composite: string;
+  /** `null`: the session is gone. */
+  session: Session | null;
+}
+
+interface SidecarOverlay {
+  byClientMsg: Map<string, { deviceId: string | null; label: string | null }>;
+  byItem: Map<string, { device_id: string | null; label: string | null; at: string; action_id?: string }>;
+}
+
+const SLOW_REFRESH_PAGE_LIMIT = 50;
+
+// ── The hub ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export class MultiAgentAapHub implements AapHandler {
+  private readonly stateDb: StateDb;
+  private readonly cacheDb: CacheDb;
+  private readonly logStore: LogStore | undefined;
+  private readonly catalog: readonly CatalogAgent[];
+  private readonly ccSwitch: CcSwitchStore | undefined;
+  private readonly factory: AgentHandlerFactory;
+  private readonly probeBinary: ProbeBinary | undefined;
+  private readonly env: NodeJS.ProcessEnv | undefined;
+  private readonly resolveCaller: () => CallerIdentity | undefined;
+  private readonly now: () => number;
+  private readonly refreshIntervalMs: number;
+  private readonly refreshDebounceMs: number;
+  private readonly turnEndRefreshDelayMs: number;
+  private readonly tickIntervalMs: number;
+  private readonly startupTimeoutMs: number | undefined;
+
+  private readonly runtimes = new Map<string, AgentRuntime>();
+  private readonly agentsBus = new Bus<AgentsWatchEvent>();
+  private readonly sessionsBus = new Bus<SessionsBusEvent>();
+  private readonly metaBus = new Bus<MetaBusEvent>();
+  private readonly runtimeBus = new Bus<string>();
+  private readonly overlays = new Map<string, SidecarOverlay>();
+  private readonly interactionIndex = new Map<string, Map<string, { item_id?: string }>>();
+  private readonly lastViewJson = new Map<string, string>();
+  private readonly sessionWatchers = new Map<string, number>();
+
+  private sleeping = false;
+  private lastActivityAt: number;
+  private activeWatchers = 0;
+  private lastScan: AgentScanEntry[] | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private started = false;
+  private disposed = false;
+
+  constructor(options: MultiAgentAapHubOptions) {
+    this.stateDb = options.stateDb;
+    this.cacheDb = options.cacheDb;
+    this.logStore = options.logStore;
+    this.catalog = options.catalog ?? AGENT_CATALOG;
+    this.ccSwitch = options.ccSwitch;
+    this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory();
+    this.probeBinary = options.probeBinary;
+    this.env = options.env;
+    this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
+    this.now = options.now ?? Date.now;
+    this.refreshIntervalMs = options.refreshIntervalMs ?? 10 * 60_000;
+    this.refreshDebounceMs = options.refreshDebounceMs ?? 2000;
+    this.turnEndRefreshDelayMs = options.turnEndRefreshDelayMs ?? 2000;
+    this.tickIntervalMs = options.tickIntervalMs ?? 10_000;
+    this.startupTimeoutMs = options.startupTimeoutMs;
+    this.lastActivityAt = this.now();
+  }
+
+  // ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Start every enabled agent (in the background) and the timers. */
+  start(): void {
+    if (this.started || this.disposed) return;
+    this.started = true;
+    this.lastActivityAt = this.now();
+    for (const id of this.enabledAgentIds()) {
+      const rt = this.runtimeFor(id);
+      void this.startAgent(rt).catch(noop);
+    }
+    if (this.tickIntervalMs > 0) {
+      this.timer = setInterval(() => {
+        this.idleTick();
+        this.refreshTick();
+      }, this.tickIntervalMs);
+      this.timer.unref?.();
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    await Promise.all(
+      [...this.runtimes.values()].map(async (rt) => {
+        if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
+        rt.turnEndTimer = null;
+        rt.watchAbort?.abort();
+        await rt.process.stop().catch(noop);
+      }),
+    );
+  }
+
+  private log(level: "debug" | "info" | "warn" | "error", message: string, fields?: Record<string, unknown>): void {
+    this.logStore?.log(level, "agents", message, fields);
+  }
+
+  // ── Agent registry ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  private customAgents(): CustomAgentRecord[] {
+    return this.stateDb.listCustomAgents();
+  }
+
+  knownAgentIds(): string[] {
+    return [...this.catalog.map((a) => a.id), ...this.customAgents().map((a) => a.agentId)];
+  }
+
+  isKnownAgent(agentId: string): boolean {
+    return findCatalogAgent(this.catalog, agentId) !== undefined || this.stateDb.getCustomAgent(agentId) !== null;
+  }
+
+  isEnabled(agentId: string): boolean {
+    const custom = this.stateDb.getCustomAgent(agentId);
+    if (custom) return custom.enabled;
+    return this.stateDb.getAgentConfig(agentId)?.enabled === true;
+  }
+
+  enabledAgentIds(): string[] {
+    return this.knownAgentIds().filter((id) => this.isEnabled(id));
+  }
+
+  agentName(agentId: string): string {
+    return this.stateDb.getCustomAgent(agentId)?.name ?? findCatalogAgent(this.catalog, agentId)?.name ?? agentId;
+  }
+
+  agentProtocol(agentId: string): AgentProtocol {
+    return this.stateDb.getCustomAgent(agentId)?.protocol ?? findCatalogAgent(this.catalog, agentId)?.protocol ?? "acp";
+  }
+
+  private runtimeFor(agentId: string): AgentRuntime {
+    let rt = this.runtimes.get(agentId);
+    if (rt) return rt;
+    const process = new AgentProcess({
+      agentId,
+      title: this.agentName(agentId),
+      factory: this.factory,
+      defaultCwd: this.defaultCwd(),
+      logStore: this.logStore,
+      ...(this.startupTimeoutMs !== undefined ? { startupTimeoutMs: this.startupTimeoutMs } : {}),
+    });
+    rt = {
+      id: agentId,
+      process,
+      startPromise: null,
+      lastDescriptor: null,
+      childSessions: new Map(),
+      aligned: new Set(),
+      watchAbort: null,
+      lastRefreshAt: 0,
+      refreshing: null,
+      turnEndTimer: null,
+    };
+    const created = rt;
+    process.onChange((p, prev) => this.onProcessChange(created, p, prev));
+    this.runtimes.set(agentId, rt);
+    return rt;
+  }
+
+  private defaultCwd(): string {
+    return this.stateDb.getSettings().defaultCwd ?? os.homedir();
+  }
+
+  /** Enabled agents' runtime information (for `aa.v3.Agents/list`). */
+  listRuntimeInfo(): AgentRuntimeInfo[] {
+    return this.knownAgentIds().map((id) => this.runtimeInfo(id));
+  }
+
+  runtimeInfo(agentId: string): AgentRuntimeInfo {
+    const custom = this.stateDb.getCustomAgent(agentId);
+    const config = this.stateDb.getAgentConfig(agentId);
+    const enabled = this.isEnabled(agentId);
+    const rt = this.runtimes.get(agentId);
+    const processStatus = rt?.process.status ?? "disabled";
+    return {
+      agent_id: agentId,
+      name: this.agentName(agentId),
+      kind: custom ? "custom" : "builtin",
+      protocol: this.agentProtocol(agentId),
+      enabled,
+      status: enabled ? processStatus : "disabled",
+      sleeping: enabled && this.sleeping,
+      restart_required: rt?.process.restartRequired ?? false,
+      last_error: rt?.process.lastError ?? null,
+      protocol_version: rt?.process.protocolVersion ?? null,
+      started_at: rt?.process.startedAt ? new Date(rt.process.startedAt).toISOString() : null,
+      provider_id: custom?.providerId ?? config?.providerId ?? null,
+      session_count: enabled ? this.stateDb.listSessionsMeta({ agentId }).length : 0,
+    };
+  }
+
+  // ── Scan & launch ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  async scan(forceRefresh = false): Promise<AgentScanEntry[]> {
+    const entries = await scanAgents({
+      catalog: this.catalog,
+      customAgents: this.customAgents(),
+      cacheDb: this.cacheDb,
+      forceRefresh,
+      ...(this.env ? { env: this.env } : {}),
+      ...(this.probeBinary ? { probeBinary: this.probeBinary } : {}),
+      now: this.now,
+    });
+    this.lastScan = entries;
+    return entries;
+  }
+
+  async resolveSpec(agentId: string): Promise<AgentLaunchResolution> {
+    const scan = await this.scan(false).catch(() => this.lastScan ?? []);
+    const config: AgentConfigRecord | null = this.stateDb.getAgentConfig(agentId);
+    return resolveAgentLaunchSpec({
+      agentId,
+      catalog: this.catalog,
+      config,
+      custom: this.stateDb.getCustomAgent(agentId),
+      program: scan.find((e) => e.agent_id === agentId)?.program ?? null,
+      ccSwitch: this.ccSwitch,
+    });
+  }
+
+  private startAgent(rt: AgentRuntime): Promise<void> {
+    if (rt.process.status === "running") return Promise.resolve();
+    if (rt.startPromise) return rt.startPromise;
+    const promise = (async () => {
+      const resolved = await this.resolveSpec(rt.id);
+      if (!resolved.ok) {
+        rt.process.fail(resolved.error);
+        throw new AapError("internal", resolved.error, { retryable: false });
+      }
+      rt.process.title = this.agentName(rt.id);
+      await rt.process.start(resolved.spec);
+    })().finally(() => {
+      if (rt.startPromise === promise) rt.startPromise = null;
+    });
+    rt.startPromise = promise;
+    return promise;
+  }
+
+  /** The agent's runtime with a running process: wakes a sleeping device and (re)starts the agent when needed. */
+  private async ensureRunning(agentId: string): Promise<AgentRuntime> {
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
+    if (!this.isEnabled(agentId)) throw new AapError("not_found", `Agent ${agentId} is not enabled on this device`);
+    const rt = this.runtimeFor(agentId);
+    if (this.sleeping && this.isWakeCaller()) this.wake();
+    if (rt.process.status !== "running") {
+      try {
+        await this.startAgent(rt);
+      } catch (err) {
+        if (err instanceof AapError) throw err;
+        throw new AapError("internal", `${this.agentName(agentId)} is not available: ${errMessage(err)}`, { retryable: true });
+      }
+    }
+    return rt;
+  }
+
+  private handlerOf(rt: AgentRuntime): AapHandler {
+    const handler = rt.process.handler;
+    if (!handler) throw new AapError("internal", `${this.agentName(rt.id)} is not running`, { retryable: true });
+    return handler;
+  }
+
+  // ── Activity, idle sleep, wake ─────────────────────────────────────────────────────────────────────────────────
+
+  private isWakeCaller(): boolean {
+    return this.resolveCaller()?.kind !== "control_plane";
+  }
+
+  /** Client activity: keeps agents awake and wakes sleeping ones. Control-plane callers do nothing. */
+  private touch(): boolean {
+    if (!this.isWakeCaller()) return false;
+    this.lastActivityAt = this.now();
+    if (this.sleeping) this.wake();
+    return true;
+  }
+
+  isSleeping(): boolean {
+    return this.sleeping;
+  }
+
+  /** A client of `aa.v3.Agents` called: that is client activity (the service already refused control-plane callers). */
+  noteActivity(): void {
+    this.lastActivityAt = this.now();
+    if (this.sleeping) this.wake();
+  }
+
+  /** Whoever changed something about an agent (status, settings, enabled): `listener(agentId)`. */
+  subscribeRuntime(listener: (agentId: string) => void): () => void {
+    return this.runtimeBus.subscribe(listener);
+  }
+
+  /** The last scan, without scanning. */
+  lastScanEntries(): AgentScanEntry[] {
+    return this.lastScan ?? [];
+  }
+
+  /** Make sure the agent is running (waking the device when needed); rejects with why it cannot be. */
+  async ensureStarted(agentId: string): Promise<void> {
+    await this.ensureRunning(agentId);
+  }
+
+  private wake(): void {
+    if (!this.sleeping) return;
+    this.sleeping = false;
+    this.log("info", "waking agents");
+    for (const id of this.enabledAgentIds()) {
+      const rt = this.runtimeFor(id);
+      void this.startAgent(rt).catch(noop);
+      this.broadcastAgent(rt);
+    }
+  }
+
+  private runningTurns(): number {
+    let n = 0;
+    for (const rt of this.runtimes.values()) {
+      for (const s of rt.childSessions.values()) if (s.status === "running" || s.status === "waiting_interaction") n++;
+    }
+    return n;
+  }
+
+  /** Sleep the agents when idle long enough. Returns whether it did. Called by the timer; tests call it directly. */
+  idleTick(): boolean {
+    if (this.sleeping || this.disposed) return false;
+    const seconds = this.stateDb.getSettings().idleSleepSeconds;
+    if (seconds === null || seconds <= 0) return false;
+    if (this.activeWatchers > 0 || this.runningTurns() > 0) return false;
+    const running = [...this.runtimes.values()].filter((rt) => rt.process.status === "running" || rt.process.status === "starting");
+    if (running.length === 0) return false;
+    if (this.now() - this.lastActivityAt < seconds * 1000) return false;
+    this.sleeping = true;
+    this.log("info", "idle: stopping agent processes", { idle_seconds: seconds });
+    for (const rt of running) {
+      void rt.process.stop().catch(noop);
+    }
+    return true;
+  }
+
+  /** Refresh the session lists of RUNNING agents that are due. Never wakes anything. */
+  refreshTick(): void {
+    if (this.sleeping || this.disposed) return;
+    for (const rt of this.runtimes.values()) {
+      if (rt.process.status !== "running") continue;
+      if (this.now() - rt.lastRefreshAt < this.refreshIntervalMs) continue;
+      void this.refreshRuntime(rt, { force: true }).catch((err) => this.log("warn", "periodic refresh failed", { agent_id: rt.id, error: errMessage(err) }));
+    }
+  }
+
+  // ── Process events ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  private onProcessChange(rt: AgentRuntime, p: AgentProcess, previous: AgentProcessStatus): void {
+    if (p.status === "running" && previous !== "running") {
+      this.onProcessReady(rt);
+    } else if (p.status !== "running" && previous === "running") {
+      this.onProcessDown(rt);
+    }
+    if (p.status === "error" || p.status === "disabled") {
+      if (rt.childSessions.size > 0) rt.childSessions.clear();
+    }
+    this.broadcastAgent(rt);
+  }
+
+  private onProcessDown(rt: AgentRuntime): void {
+    rt.watchAbort?.abort();
+    rt.watchAbort = null;
+    rt.childSessions.clear();
+    rt.aligned.clear();
+    if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
+    rt.turnEndTimer = null;
+  }
+
+  private onProcessReady(rt: AgentRuntime): void {
+    rt.aligned.clear();
+    rt.childSessions.clear();
+    this.attachChild(rt);
+    void (async () => {
+      const handler = rt.process.handler;
+      if (!handler) return;
+      try {
+        const { agents } = await handler.getAgents({}, {});
+        const own = agents.find((a) => a.id === rt.id) ?? agents[0];
+        if (own) {
+          rt.lastDescriptor = { ...own, id: rt.id };
+          this.persistCaps(rt, {});
+          this.broadcastAgent(rt);
+        }
+      } catch (err) {
+        this.log("warn", "could not read agent descriptor", { agent_id: rt.id, error: errMessage(err) });
+      }
+      await this.refreshRuntime(rt, { force: true }).catch((err) =>
+        this.log("warn", "initial session refresh failed", { agent_id: rt.id, error: errMessage(err) }),
+      );
+    })();
+  }
+
+  /** The hub's own long-lived subscriptions to a child (not clients: they never count as activity). */
+  private attachChild(rt: AgentRuntime): void {
+    rt.watchAbort?.abort();
+    const handler = rt.process.handler;
+    if (!handler) return;
+    const ac = new AbortController();
+    rt.watchAbort = ac;
+    void (async () => {
+      try {
+        for await (const ev of handler.watchSessions({}, { signal: ac.signal })) {
+          if (ac.signal.aborted) return;
+          this.onChildSessionsEvent(rt, ev);
+        }
+      } catch (err) {
+        if (!ac.signal.aborted) this.log("debug", "child session watch ended", { agent_id: rt.id, error: errMessage(err) });
+      }
+    })();
+    void (async () => {
+      try {
+        for await (const ev of handler.watchAgents({}, { signal: ac.signal })) {
+          if (ac.signal.aborted) return;
+          const d = ev.type === "agents_snapshot" ? (ev.agents.find((a) => a.id === rt.id) ?? ev.agents[0]) : ev.type === "agent_upsert" ? ev.agent : undefined;
+          if (d) {
+            rt.lastDescriptor = { ...d, id: rt.id };
+            this.broadcastAgent(rt);
+          }
+        }
+      } catch (err) {
+        if (!ac.signal.aborted) this.log("debug", "child agent watch ended", { agent_id: rt.id, error: errMessage(err) });
+      }
+    })();
+  }
+
+  private onChildSessionsEvent(rt: AgentRuntime, ev: SessionsWatchEvent): void {
+    if (ev.type === "sessions_snapshot") {
+      const next = new Map(ev.sessions.map((s) => [s.id, s] as const));
+      for (const id of [...rt.childSessions.keys()]) if (!next.has(id)) rt.childSessions.delete(id);
+      for (const s of ev.sessions) this.applyChildSession(rt, s);
+    } else if (ev.type === "session_upsert") {
+      this.applyChildSession(rt, ev.session);
+    } else if (ev.type === "session_deleted") {
+      rt.childSessions.delete(ev.session_id);
+      this.removeSessionLocal(rt.id, ev.session_id);
+    }
+  }
+
+  private applyChildSession(rt: AgentRuntime, s: Session): void {
+    const before = rt.childSessions.get(s.id);
+    rt.childSessions.set(s.id, s);
+    const wasActive = before?.status === "running" || before?.status === "waiting_interaction";
+    const isActive = s.status === "running" || s.status === "waiting_interaction";
+    this.persistChildSession(rt.id, s);
+    if (wasActive && !isActive) {
+      const composite = this.composite(rt.id, s.id);
+      if ((this.sessionWatchers.get(composite) ?? 0) === 0) this.stateDb.updateSessionMeta(composite, { unread: true });
+      this.scheduleTurnEndRefresh(rt);
+    }
+    this.broadcastSession(rt.id, s);
+  }
+
+  private scheduleTurnEndRefresh(rt: AgentRuntime): void {
+    if (rt.turnEndTimer || this.disposed) return;
+    rt.turnEndTimer = setTimeout(() => {
+      rt.turnEndTimer = null;
+      if (rt.process.status !== "running") return;
+      void this.refreshRuntime(rt, { force: true }).catch(noop);
+    }, this.turnEndRefreshDelayMs);
+    rt.turnEndTimer.unref?.();
+  }
+
+  // ── Ids ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  composite(agentId: string, childId: string): string {
+    return `${agentId}:${childId}`;
+  }
+
+  /** Split on the FIRST ':' (child ids may contain more). */
+  parseSessionId(composite: string): { agentId: string; childId: string } {
+    const idx = composite.indexOf(":");
+    if (idx <= 0 || idx === composite.length - 1) throw new AapError("not_found", `Session not found: ${composite}`);
+    const agentId = composite.slice(0, idx);
+    const childId = composite.slice(idx + 1);
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Session not found: ${composite} (unknown agent ${agentId})`);
+    return { agentId, childId };
+  }
+
+  // ── Persistence of what the child tells ────────────────────────────────────────────────────────────────────────
+
+  private persistChildSession(agentId: string, s: Session, batch = false): void {
+    const composite = this.composite(agentId, s.id);
+    const cwd = normalizeProjectCwd(s.cwd ?? this.defaultCwd());
+    const existing = this.stateDb.getSessionMeta(composite);
+    const forkedFrom = s.forked_from ? this.composite(agentId, s.forked_from.session_id) : null;
+    const sameShape =
+      existing !== null &&
+      existing.title === s.title &&
+      existing.cwd === cwd &&
+      existing.updated_at === s.updated_at &&
+      (existing.forked_from ?? null) === forkedFrom;
+    if (!sameShape) {
+      this.stateDb.upsertSessionMeta({
+        id: composite,
+        nativeSessionId: s.id,
+        agentId,
+        cwd,
+        title: s.title,
+        createdAt: s.created_at,
+        updatedAt: s.updated_at,
+        selections: selectionValues(s.selections),
+        ...(forkedFrom ? { forkedFrom } : {}),
+      });
+      this.stateDb.ensureProjectForCwd(cwd);
+    }
+    if (!batch) {
+      this.cacheDb.upsertCachedSession(agentId, { nativeSessionId: s.id, cwd, title: s.title, updatedAt: s.updated_at });
+    }
+  }
+
+  private persistCaps(rt: AgentRuntime, patch: Partial<AgentCapsCache>): void {
+    const previous = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id)?.data;
+    const next: AgentCapsCache = {
+      protocol_version: rt.process.protocolVersion,
+      agent_capabilities: rt.lastDescriptor?.capabilities ?? previous?.agent_capabilities ?? null,
+      session_capabilities: previous?.session_capabilities ?? null,
+      selections: previous?.selections ?? [],
+      commands: previous?.commands ?? [],
+      observed_at: new Date(this.now()).toISOString(),
+      ...patch,
+    };
+    this.cacheDb.setAgentCaps(rt.id, next, rt.process.fingerprint);
+  }
+
+  /** Called by `aa.v3.Agents` when a setting changed: caps cache and scan are stale, launch settings may need a restart. */
+  async onAgentSettingsChanged(agentId: string, options: { restartIfRunning?: boolean } = {}): Promise<{ restart_required: boolean; restarted: boolean }> {
+    this.cacheDb.invalidateAgentCaps(agentId);
+    this.cacheDb.invalidateAgentsScan();
+    this.lastScan = null;
+    const rt = this.runtimes.get(agentId);
+    if (!rt || rt.process.status !== "running") return { restart_required: false, restarted: false };
+    const resolved = await this.resolveSpec(agentId);
+    const changed = !resolved.ok || resolved.spec.fingerprint !== rt.process.fingerprint;
+    if (!changed) return { restart_required: false, restarted: false };
+    if (options.restartIfRunning) {
+      await this.restartAgent(agentId);
+      return { restart_required: false, restarted: true };
+    }
+    rt.process.markRestartRequired();
+    return { restart_required: true, restarted: false };
+  }
+
+  invalidateSubscriptionUsage(agentId: string): void {
+    this.cacheDb.invalidateSubscriptionUsage(agentId);
+  }
+
+  // ── Enable / disable / restart ─────────────────────────────────────────────────────────────────────────────────
+
+  private setEnabledFlag(agentId: string, enabled: boolean): void {
+    if (this.stateDb.getCustomAgent(agentId)) {
+      const c = this.stateDb.getCustomAgent(agentId)!;
+      this.stateDb.upsertCustomAgent({
+        agentId: c.agentId,
+        name: c.name,
+        protocol: c.protocol,
+        command: c.command,
+        args: c.args,
+        env: c.env,
+        gateway: c.gateway,
+        providerId: c.providerId,
+        enabled,
+      });
+    } else {
+      this.stateDb.upsertAgentConfig(agentId, { enabled });
+    }
+  }
+
+  async enableAgent(agentId: string): Promise<AgentRuntimeInfo> {
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
+    this.setEnabledFlag(agentId, true);
+    this.lastActivityAt = this.now();
+    this.sleeping = false;
+    const rt = this.runtimeFor(agentId);
+    this.broadcastAgent(rt);
+    await this.startAgent(rt).catch(noop);
+    return this.runtimeInfo(agentId);
+  }
+
+  /** Disable: stop the process, clear the cached session list, tell the watchers its sessions are gone. */
+  async disableAgent(agentId: string): Promise<AgentRuntimeInfo> {
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
+    this.setEnabledFlag(agentId, false);
+    await this.dropRuntime(agentId);
+    return this.runtimeInfo(agentId);
+  }
+
+  /** The agent is gone (disabled, or a custom agent removed): process stopped, caches cleared, watchers told. */
+  async dropRuntime(agentId: string): Promise<void> {
+    const rt = this.runtimes.get(agentId);
+    const known = this.stateDb.listSessionsMeta({ agentId });
+    if (rt) {
+      rt.watchAbort?.abort();
+      if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
+      rt.turnEndTimer = null;
+      await rt.process.stop().catch(noop);
+      this.runtimes.delete(agentId);
+    }
+    this.cacheDb.deleteAgentCachedSessions(agentId);
+    for (const meta of known) {
+      this.lastViewJson.delete(meta.id);
+      this.sessionsBus.emit({ event: { type: "session_deleted", session_id: meta.id }, agentId, cwd: meta.cwd });
+    }
+    this.agentsBus.emit({ type: "agent_deleted", agent_id: agentId });
+    this.runtimeBus.emit(agentId);
+  }
+
+  /** Remove sessions of an agent for good (the custom agent was removed). */
+  purgeAgentSessions(agentId: string): void {
+    for (const meta of this.stateDb.listSessionsMeta({ agentId })) {
+      this.stateDb.deleteSessionMeta(meta.id);
+      this.overlays.delete(meta.id);
+    }
+    this.cacheDb.deleteAgentCachedSessions(agentId);
+    this.cacheDb.invalidateAgentCaps(agentId);
+    this.cacheDb.invalidateSubscriptionUsage(agentId);
+  }
+
+  async restartAgent(agentId: string): Promise<AgentRuntimeInfo> {
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
+    if (!this.isEnabled(agentId)) throw new AapError("invalid_argument", `Agent ${agentId} is not enabled`);
+    const rt = this.runtimeFor(agentId);
+    this.lastActivityAt = this.now();
+    this.sleeping = false;
+    await rt.process.stop();
+    this.cacheDb.invalidateAgentCaps(agentId);
+    await this.startAgent(rt).catch(noop);
+    return this.runtimeInfo(agentId);
+  }
+
+  // ── Descriptors ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private descriptorOf(rt: AgentRuntime): AgentDescriptor {
+    const status = rt.process.status;
+    const base: AgentDescriptor =
+      rt.lastDescriptor ??
+      ({
+        id: rt.id,
+        title: this.agentName(rt.id),
+        protocol_version: "0.1",
+        status: "starting",
+        auth: { status: "unauthenticated", methods: [] },
+        capabilities: {
+          create_session: cap(true, false, "agent_not_running"),
+          get_sessions: cap(true, true),
+          watch_sessions: cap(true, true),
+          inspect_context: cap(true, true),
+        },
+      } as AgentDescriptor);
+    let descStatus: AgentDescriptor["status"] = base.status;
+    let errorMessage = base.error_message;
+    if (status === "starting") descStatus = "starting";
+    else if (status === "error") {
+      descStatus = "error";
+      errorMessage = rt.process.lastError ?? "agent failed";
+    } else if (status === "disabled") {
+      // asleep (or not started yet): the next client call starts it
+      descStatus = rt.lastDescriptor ? "ready" : "starting";
+    }
+    return {
+      ...base,
+      id: rt.id,
+      title: this.agentName(rt.id),
+      status: descStatus,
+      ...(errorMessage !== undefined ? { error_message: errorMessage } : {}),
+      ext: {
+        ...(base.ext ?? {}),
+        [AA_EXT.processStatus]: status,
+        [AA_EXT.sleeping]: this.sleeping,
+        [AA_EXT.restartRequired]: rt.process.restartRequired,
+      },
+    };
+  }
+
+  private broadcastAgent(rt: AgentRuntime): void {
+    this.runtimeBus.emit(rt.id);
+    if (!this.isEnabled(rt.id)) return;
+    this.agentsBus.emit({ type: "agent_upsert", agent: this.descriptorOf(rt) });
+  }
+
+  private allDescriptors(): AgentDescriptor[] {
+    return this.enabledAgentIds().map((id) => this.descriptorOf(this.runtimeFor(id)));
+  }
+
+  // ── Session views ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  private mapSession(agentId: string, s: Session): Session {
+    const composite = this.composite(agentId, s.id);
+    let meta = this.stateDb.getSessionMeta(composite);
+    if (!meta) {
+      this.persistChildSession(agentId, s);
+      meta = this.stateDb.getSessionMeta(composite);
+    }
+    const forkedFrom = s.forked_from ? { ...s.forked_from, session_id: this.composite(agentId, s.forked_from.session_id) } : undefined;
+    const { forked_from: _drop, ...rest } = s;
+    void _drop;
+    return {
+      ...rest,
+      id: composite,
+      agent: { ...s.agent, id: agentId },
+      native_session_id: s.native_session_id ?? s.id,
+      ...(forkedFrom ? { forked_from: forkedFrom } : {}),
+      ext: {
+        ...(s.ext ?? {}),
+        [AA_EXT.pinned]: meta?.pinned ?? false,
+        [AA_EXT.sortKey]: meta?.sort_key ?? "",
+        [AA_EXT.unread]: meta?.unread ?? false,
+      },
+    };
+  }
+
+  /** A session of an agent that is not running, from what `state.db` kept. */
+  private sessionFromMeta(meta: ReturnType<StateDb["getSessionMeta"]> & object): Session {
+    const agentId = meta.agent_id;
+    return {
+      id: meta.id,
+      agent: { id: agentId, title: this.agentName(agentId) },
+      native_session_id: meta.native_session_id,
+      title: meta.title,
+      cwd: meta.cwd,
+      status: "idle",
+      created_at: meta.created_at,
+      updated_at: meta.updated_at,
+      capabilities: coldCapabilities("agent_not_running"),
+      selections: [],
+      commands: [],
+      actions: [],
+      ...(meta.forked_from ? { forked_from: { session_id: meta.forked_from } } : {}),
+      ext: {
+        [AA_EXT.pinned]: meta.pinned,
+        [AA_EXT.sortKey]: meta.sort_key,
+        [AA_EXT.unread]: meta.unread,
+      },
+    };
+  }
+
+  private viewOfMeta(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): Session {
+    const rt = this.runtimes.get(meta.agent_id);
+    const live = rt?.childSessions.get(meta.native_session_id);
+    return live ? this.mapSession(meta.agent_id, live) : this.sessionFromMeta(meta);
+  }
+
+  private broadcastSession(agentId: string, child: Session): void {
+    const view = this.mapSession(agentId, child);
+    const json = JSON.stringify(view);
+    if (this.lastViewJson.get(view.id) === json) return;
+    this.lastViewJson.set(view.id, json);
+    this.sessionsBus.emit({ event: { type: "session_upsert", session: view }, agentId, cwd: view.cwd });
+    this.metaBus.emit({ composite: view.id, session: view });
+  }
+
+  private removeSessionLocal(agentId: string, childId: string): void {
+    const composite = this.composite(agentId, childId);
+    const meta = this.stateDb.getSessionMeta(composite);
+    this.stateDb.deleteSessionMeta(composite);
+    this.cacheDb.deleteCachedSession(agentId, childId);
+    this.overlays.delete(composite);
+    this.interactionIndex.delete(composite);
+    this.lastViewJson.delete(composite);
+    this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
+    this.metaBus.emit({ composite, session: null });
+  }
+
+  /** `aa.v3.Device` changed pinned / order / unread: push the new overlay to every watcher. */
+  notifySessionMetaChanged(sessionId: string): void {
+    const meta = this.stateDb.getSessionMeta(sessionId);
+    if (!meta) return;
+    const view = this.viewOfMeta(meta);
+    this.lastViewJson.set(view.id, JSON.stringify(view));
+    this.sessionsBus.emit({ event: { type: "session_upsert", session: view }, agentId: meta.agent_id, cwd: view.cwd });
+    this.metaBus.emit({ composite: view.id, session: view });
+  }
+
+  private listViews(filter: { agent?: string | undefined; cwd?: string | undefined }): Session[] {
+    // Self-heal: cached sessions `state.db` lost track of get their `sessions_meta` back (pin/order need a row).
+    for (const row of this.cacheDb.listCachedSessions()) {
+      if (!this.isEnabled(row.agentId)) continue;
+      if (!this.stateDb.getSessionMetaByNative(row.agentId, row.nativeSessionId)) this.persistCachedSummary(row);
+    }
+    const sortMode: SortMode = this.stateDb.getSettings().sortMode;
+    const cwd = filter.cwd ? normalizeProjectCwd(filter.cwd) : undefined;
+    const out: Session[] = [];
+    for (const meta of this.stateDb.listSessionsMeta({ sortMode, ...(filter.agent ? { agentId: filter.agent } : {}), ...(cwd ? { cwd } : {}) })) {
+      if (!this.isEnabled(meta.agent_id)) continue;
+      out.push(this.viewOfMeta(meta));
+    }
+    return out;
+  }
+
+  private persistCachedSummary(row: CachedSessionSummary): void {
+    this.stateDb.upsertSessionMeta({
+      id: this.composite(row.agentId, row.nativeSessionId),
+      nativeSessionId: row.nativeSessionId,
+      agentId: row.agentId,
+      cwd: row.cwd,
+      title: row.title,
+      updatedAt: row.updatedAt,
+    });
+    this.stateDb.ensureProjectForCwd(row.cwd);
+  }
+
+  // ── Refresh ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Refresh session lists of running agents (`agentId` for one). Never starts a process. A refresh within the
+   * debounce window of the previous one is skipped (unless `force`).
+   */
+  async refreshSessions(options: { agentId?: string; force?: boolean } = {}): Promise<{ refreshed: string[]; skipped: Record<string, string> }> {
+    const refreshed: string[] = [];
+    const skipped: Record<string, string> = {};
+    const targets = options.agentId ? [options.agentId] : this.enabledAgentIds();
+    if (options.agentId && !this.isKnownAgent(options.agentId)) throw new AapError("not_found", `Unknown agent: ${options.agentId}`);
+    await Promise.all(
+      targets.map(async (id) => {
+        if (!this.isEnabled(id)) {
+          skipped[id] = "not_enabled";
+          return;
+        }
+        const rt = this.runtimes.get(id);
+        if (!rt || rt.process.status !== "running") {
+          skipped[id] = this.sleeping ? "sleeping" : "not_running";
+          return;
+        }
+        if (!options.force && this.now() - rt.lastRefreshAt < this.refreshDebounceMs) {
+          skipped[id] = "debounced";
+          return;
+        }
+        await this.refreshRuntime(rt, { force: true });
+        refreshed.push(id);
+      }),
+    );
+    return { refreshed, skipped };
+  }
+
+  private refreshRuntime(rt: AgentRuntime, _opts: { force: boolean }): Promise<void> {
+    if (rt.refreshing) return rt.refreshing;
+    const promise = this.doRefresh(rt).finally(() => {
+      if (rt.refreshing === promise) rt.refreshing = null;
+    });
+    rt.refreshing = promise;
+    return promise;
+  }
+
+  private async doRefresh(rt: AgentRuntime): Promise<void> {
+    const handler = rt.process.handler;
+    if (!handler) return;
+    const listed: Session[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < SLOW_REFRESH_PAGE_LIMIT; page++) {
+      const res = await handler.getSessions({ ...(cursor ? { cursor } : {}) }, {});
+      listed.push(...res.sessions);
+      if (!res.next_cursor) break;
+      cursor = res.next_cursor;
+    }
+    // sessions the child's engine holds (created here, or listed earlier) count as present too
+    const present = new Map(listed.map((s) => [s.id, s] as const));
+    const previousIds = new Set(this.stateDb.listSessionsMeta({ agentId: rt.id }).map((m) => m.native_session_id));
+    rt.lastRefreshAt = this.now();
+    if (present.size === 0) {
+      // An agent that lists nothing may simply list per project: what is known stays until it says otherwise.
+      return;
+    }
+    rt.childSessions = new Map(present);
+    this.stateDb.transaction(() => {
+      for (const s of present.values()) this.persistChildSession(rt.id, s, true);
+    });
+    this.cacheDb.replaceAgentCachedSessions(
+      rt.id,
+      [...present.values()].map((s) => ({
+        nativeSessionId: s.id,
+        cwd: normalizeProjectCwd(s.cwd ?? this.defaultCwd()),
+        title: s.title,
+        updatedAt: s.updated_at,
+      })),
+    );
+    for (const id of previousIds) {
+      if (!present.has(id)) this.removeSessionLocal(rt.id, id);
+    }
+    for (const s of present.values()) this.broadcastSession(rt.id, s);
+    this.log("debug", "session list refreshed", { agent_id: rt.id, sessions: present.size });
+  }
+
+  // ── Routing helpers ────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Align the stored cwd of a session the child has not seen in this process (cold open). */
+  private async alignSession(rt: AgentRuntime, composite: string, childId: string): Promise<void> {
+    if (rt.aligned.has(childId)) return;
+    const handler = this.handlerOf(rt);
+    rt.aligned.add(childId);
+    try {
+      await handler.getSession({ session_id: childId }, {});
+      return;
+    } catch (err) {
+      if (!isNotFound(err)) return;
+    }
+    const meta = this.stateDb.getSessionMeta(composite);
+    if (!meta?.cwd) return;
+    try {
+      const res = await handler.getSessions({ cwd: meta.cwd }, {});
+      for (const s of res.sessions) rt.childSessions.set(s.id, s);
+    } catch (err) {
+      this.log("debug", "cwd alignment failed", { agent_id: rt.id, error: errMessage(err) });
+    }
+  }
+
+  private async scoped<T>(
+    composite: string,
+    fn: (handler: AapHandler, childId: string, rt: AgentRuntime) => Promise<T>,
+  ): Promise<T> {
+    this.touch();
+    const { agentId, childId } = this.parseSessionId(composite);
+    const rt = await this.ensureRunning(agentId);
+    await this.alignSession(rt, composite, childId);
+    return fn(this.handlerOf(rt), childId, rt);
+  }
+
+  // ── Sidecar overlay ────────────────────────────────────────────────────────────────────────────────────────────
+
+  private overlayOf(composite: string): SidecarOverlay {
+    let overlay = this.overlays.get(composite);
+    if (overlay) return overlay;
+    overlay = { byClientMsg: new Map(), byItem: new Map() };
+    for (const item of this.stateDb.listSidecarItems(composite)) {
+      if (item.clientMsgId) overlay.byClientMsg.set(item.clientMsgId, { deviceId: item.authorDeviceId, label: item.authorLabel });
+      const itemId = item.extra.item_id;
+      if (item.kind === "interaction" && typeof itemId === "string") {
+        overlay.byItem.set(itemId, {
+          device_id: item.authorDeviceId,
+          label: item.authorLabel,
+          at: item.createdAt,
+          ...(typeof item.extra.action_id === "string" ? { action_id: item.extra.action_id } : {}),
+        });
+      }
+    }
+    this.overlays.set(composite, overlay);
+    return overlay;
+  }
+
+  private mapItem(composite: string, item: TimelineItem): TimelineItem {
+    const overlay = this.overlayOf(composite);
+    if (item.type === "user" && item.client_msg_id) {
+      const author = overlay.byClientMsg.get(item.client_msg_id);
+      if (author) {
+        return {
+          ...item,
+          ext: {
+            ...(item.ext ?? {}),
+            ...(author.deviceId ? { [AA_EXT.authorDeviceId]: author.deviceId } : {}),
+            ...(author.label ? { [AA_EXT.authorLabel]: author.label } : {}),
+          },
+        };
+      }
+    }
+    if (item.type === "tool") {
+      const resolved = overlay.byItem.get(item.id);
+      if (resolved) return { ...item, ext: { ...(item.ext ?? {}), [AA_EXT.resolvedBy]: resolved } };
+    }
+    return item;
+  }
+
+  private mapTurn(composite: string, turn: Turn): Turn {
+    return { ...turn, items: turn.items.map((i) => this.mapItem(composite, i)) };
+  }
+
+  private indexInteractions(composite: string, interactions: readonly Interaction[]): void {
+    const index = new Map<string, { item_id?: string }>();
+    for (const i of interactions) index.set(i.id, i.item_id !== undefined ? { item_id: i.item_id } : {});
+    // keep earlier entries: a late `interact` may name an interaction the latest upsert already dropped
+    const previous = this.interactionIndex.get(composite);
+    if (previous) for (const [k, v] of previous) if (!index.has(k)) index.set(k, v);
+    this.interactionIndex.set(composite, index);
+  }
+
+  private mapSnapshot(agentId: string, composite: string, snap: Snapshot): Snapshot {
+    this.indexInteractions(composite, snap.interactions);
+    return { ...snap, session: this.mapSession(agentId, snap.session), turns: snap.turns.map((t) => this.mapTurn(composite, t)) };
+  }
+
+  private mapWatchEvent(agentId: string, composite: string, ev: WatchEvent): WatchEvent {
+    switch (ev.type) {
+      case "snapshot":
+        return { type: "snapshot", snapshot: this.mapSnapshot(agentId, composite, ev.snapshot) };
+      case "session_upsert":
+        return { type: "session_upsert", session: this.mapSession(agentId, ev.session) };
+      case "session_deleted":
+        return { type: "session_deleted", session_id: composite };
+      case "turn_upsert":
+        return { ...ev, turn: this.mapTurn(composite, ev.turn) };
+      case "item_upsert":
+        return { ...ev, item: this.mapItem(composite, ev.item) };
+      case "interactions_upsert":
+        this.indexInteractions(composite, ev.interactions);
+        return ev;
+      default:
+        return ev;
+    }
+  }
+
+  private mapSlotSnapshot(composite: string, snap: SlotSnapshot): SlotSnapshot {
+    if (snap.kind === "timeline") return { ...snap, turns: snap.turns.map((t) => this.mapTurn(composite, t)) };
+    return snap;
+  }
+
+  private mapSlotEvent(composite: string, ev: SlotWatchEvent): SlotWatchEvent {
+    switch (ev.type) {
+      case "slot_snapshot":
+        return { type: "slot_snapshot", snapshot: this.mapSlotSnapshot(composite, ev.snapshot) };
+      case "turn_upsert":
+        return { ...ev, turn: this.mapTurn(composite, ev.turn) };
+      case "item_upsert":
+        return { ...ev, item: this.mapItem(composite, ev.item) };
+      default:
+        return ev;
+    }
+  }
+
+  private recordSidecar(composite: string, input: { itemKey: string; kind: string; clientMsgId?: string; extra?: Record<string, unknown> }): void {
+    const caller = this.resolveCaller();
+    if (!this.stateDb.getSessionMeta(composite)) return;
+    if (input.clientMsgId && this.stateDb.findSidecarByClientMsgId(composite, input.clientMsgId)) return;
+    this.stateDb.upsertSidecarItem({
+      sessionId: composite,
+      itemKey: input.itemKey,
+      kind: input.kind,
+      authorDeviceId: caller?.clientId ?? null,
+      authorLabel: caller?.label ?? null,
+      ...(input.clientMsgId ? { clientMsgId: input.clientMsgId } : {}),
+      ...(input.extra ? { extra: input.extra } : {}),
+    });
+    this.overlays.delete(composite);
+  }
+
+  // ── AapHandler: agents ─────────────────────────────────────────────────────────────────────────────────────────
+
+  async getAgents(_params: Record<string, never>, _ctx: CallOptions): Promise<{ agents: AgentDescriptor[] }> {
+    this.touch();
+    return { agents: this.allDescriptors() };
+  }
+
+  async *watchAgents(_params: Record<string, never>, ctx: CallOptions): AsyncIterable<AgentsWatchEvent> {
+    const passive = !this.touch();
+    const queue = new AsyncQueue<AgentsWatchEvent>();
+    const unsubscribe = this.agentsBus.subscribe((e) => queue.push(e));
+    const onAbort = () => queue.close();
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    if (!passive) this.activeWatchers++;
+    try {
+      yield { type: "agents_snapshot", agents: this.allDescriptors() };
+      if (ctx.signal?.aborted) return;
+      for await (const ev of queue) yield ev;
+    } finally {
+      unsubscribe();
+      ctx.signal?.removeEventListener("abort", onAbort);
+      if (!passive) {
+        this.activeWatchers--;
+        this.lastActivityAt = this.now();
+      }
+    }
+  }
+
+  private pickAgent(agent: string | undefined): string {
+    if (agent) return agent;
+    const enabled = this.enabledAgentIds();
+    if (enabled.length === 1) return enabled[0] as string;
+    throw new AapError("invalid_argument", "agent is required when more than one agent is enabled");
+  }
+
+  async authenticate(
+    params: { agent?: string; method_id: string; input?: Record<string, string> },
+    ctx: CallOptions,
+  ): Promise<AuthenticateResult> {
+    this.touch();
+    const agentId = this.pickAgent(params.agent);
+    const rt = await this.ensureRunning(agentId);
+    const result = await this.handlerOf(rt).authenticate({ ...params, agent: agentId }, ctx);
+    this.cacheDb.invalidateSubscriptionUsage(agentId);
+    this.cacheDb.invalidateAgentCaps(agentId);
+    try {
+      const { agents } = await this.handlerOf(rt).getAgents({}, {});
+      const own = agents.find((a) => a.id === rt.id) ?? agents[0];
+      if (own) rt.lastDescriptor = { ...own, id: rt.id };
+    } catch {
+      // the child's own watch delivers it
+    }
+    this.broadcastAgent(rt);
+    return result;
+  }
+
+  async inspectContext(params: InspectContextRequest, ctx: CallOptions): Promise<InspectContextResponse> {
+    this.touch();
+    const agentId = this.pickAgent(params.agent);
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
+    if (!this.isEnabled(agentId)) throw new AapError("not_found", `Agent ${agentId} is not enabled on this device`);
+    const rt = this.runtimeFor(agentId);
+    const cached = this.cacheDb.getAgentCaps<AgentCapsCache>(agentId);
+    const cachedData =
+      cached && (cached.sourceFingerprint === null || rt.process.fingerprint === null || cached.sourceFingerprint === rt.process.fingerprint)
+        ? cached.data
+        : null;
+    let base: InspectContextResponse;
+    if (rt.process.status === "running") {
+      base = await this.handlerOf(rt).inspectContext({ ...params, agent: agentId }, ctx);
+    } else if (cachedData) {
+      // fast path: serve the cache; the agent is being started in the background (this call is activity)
+      void this.startAgent(rt).catch(noop);
+      base = {
+        agent: { id: agentId, title: this.agentName(agentId) },
+        ...(params.cwd ? { cwd: params.cwd } : {}),
+        capabilities: cachedData.session_capabilities ?? coldCapabilities("agent_not_running"),
+        selections: [],
+        commands: [],
+      };
+    } else {
+      const started = await this.ensureRunning(agentId);
+      base = await this.handlerOf(started).inspectContext({ ...params, agent: agentId }, ctx);
+    }
+    const selections = base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []);
+    const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
+    const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
+    const draft = params.draft_selections ?? {};
+    const applied = selections.map((sel) => {
+      const wanted = (draft[sel.id] ?? (last[sel.id] as SelectionValue | undefined)) as SelectionValue | undefined;
+      return wanted !== undefined && valueFitsSelection(sel, wanted) ? withSelectionValue(sel, wanted) : sel;
+    });
+    return { ...base, agent: { ...base.agent, id: agentId }, selections: applied, commands };
+  }
+
+  // ── AapHandler: sessions ───────────────────────────────────────────────────────────────────────────────────────
+
+  async getSessions(
+    params: { agent?: string; cwd?: string; cursor?: string; limit?: number },
+    _ctx: CallOptions,
+  ): Promise<{ sessions: Session[]; next_cursor?: string }> {
+    this.touch();
+    const all = this.listViews({ agent: params.agent, cwd: params.cwd });
+    const offset = params.cursor ? Math.max(0, Number.parseInt(params.cursor, 10) || 0) : 0;
+    const limit = params.limit && params.limit > 0 ? params.limit : undefined;
+    const page = limit !== undefined ? all.slice(offset, offset + limit) : all.slice(offset);
+    const next = limit !== undefined && offset + limit < all.length ? String(offset + limit) : undefined;
+    return { sessions: page, ...(next ? { next_cursor: next } : {}) };
+  }
+
+  async *watchSessions(params: { agent?: string; cwd?: string }, ctx: CallOptions): AsyncIterable<SessionsWatchEvent> {
+    const passive = !this.touch();
+    const cwd = params.cwd ? normalizeProjectCwd(params.cwd) : undefined;
+    const queue = new AsyncQueue<SessionsWatchEvent>();
+    const unsubscribe = this.sessionsBus.subscribe(({ event, agentId, cwd: eventCwd }) => {
+      if (params.agent && agentId !== params.agent) return;
+      if (cwd && event.type === "session_upsert" && eventCwd !== cwd) return;
+      queue.push(event);
+    });
+    const onAbort = () => queue.close();
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    if (!passive) this.activeWatchers++;
+    try {
+      yield { type: "sessions_snapshot", sessions: this.listViews({ agent: params.agent, cwd: params.cwd }) };
+      if (ctx.signal?.aborted) return;
+      for await (const ev of queue) yield ev;
+    } finally {
+      unsubscribe();
+      ctx.signal?.removeEventListener("abort", onAbort);
+      if (!passive) {
+        this.activeWatchers--;
+        this.lastActivityAt = this.now();
+      }
+    }
+  }
+
+  async getSession(params: { session_id: ID }, _ctx: CallOptions): Promise<{ session: Session }> {
+    this.touch();
+    const { agentId, childId } = this.parseSessionId(params.session_id);
+    const rt = this.runtimes.get(agentId);
+    if (rt?.process.status === "running" && this.isEnabled(agentId)) {
+      await this.alignSession(rt, params.session_id, childId);
+      const { session } = await this.handlerOf(rt).getSession({ session_id: childId }, {});
+      return { session: this.mapSession(agentId, session) };
+    }
+    const meta = this.stateDb.getSessionMeta(params.session_id);
+    if (!meta || !this.isEnabled(agentId)) throw new AapError("not_found", `Session not found: ${params.session_id}`);
+    // the agent is asleep or starting: answer from the cache (this call wakes it)
+    if (this.isEnabled(agentId) && this.runtimes.get(agentId)?.process.status !== "starting") {
+      void this.ensureRunning(agentId).catch(noop);
+    }
+    return { session: this.sessionFromMeta(meta) };
+  }
+
+  async createSession(params: CreateSessionRequest, ctx: CallOptions): Promise<CreateSessionResponse> {
+    this.touch();
+    const agentId = this.pickAgent(params.agent);
+    const rt = await this.ensureRunning(agentId);
+    const handler = this.handlerOf(rt);
+    const explicit = params.selections ?? {};
+    const lastConfig = this.stateDb.getLastSessionConfig(agentId) ?? {};
+    const { initial_send: initialSend, agent: _agent, ...rest } = params;
+    void _agent;
+    const cwd = params.cwd ?? this.defaultCwd();
+    const created = await handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx);
+    const childId = created.session.id;
+    rt.aligned.add(childId);
+    rt.childSessions.set(childId, created.session);
+    this.persistChildSession(agentId, created.session);
+    const composite = this.composite(agentId, childId);
+
+    // Last config of this agent on this device, best effort: options that no longer exist are skipped.
+    let session = created.session;
+    for (const [id, value] of Object.entries(lastConfig)) {
+      if (id in explicit) continue;
+      const sel = session.selections.find((s) => s.id === id);
+      if (!sel || !valueFitsSelection(sel, value as SelectionValue)) continue;
+      try {
+        await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
+      } catch {
+        // stale option: the agent has its own default
+      }
+    }
+    try {
+      session = (await handler.getSession({ session_id: childId }, ctx)).session;
+      rt.childSessions.set(childId, session);
+    } catch {
+      // keep what create returned
+    }
+    this.persistChildSession(agentId, session);
+    this.stateDb.updateSessionMeta(composite, { selections: selectionValues(session.selections) });
+    this.stateDb.setLastSessionConfig(agentId, { ...lastConfig, ...selectionValues(session.selections) });
+    this.persistCaps(rt, {
+      session_capabilities: session.capabilities,
+      selections: session.selections,
+      commands: session.commands,
+    });
+
+    let sendResult: SendResult | undefined;
+    if (initialSend) {
+      sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
+      try {
+        session = (await handler.getSession({ session_id: childId }, ctx)).session;
+        rt.childSessions.set(childId, session);
+      } catch {
+        // keep
+      }
+    }
+    this.broadcastSession(agentId, session);
+    return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
+  }
+
+  async renameSession(params: { session_id: ID; title: string }, ctx: CallOptions): Promise<{ session: Session }> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.renameSession({ session_id: childId, title: params.title }, ctx);
+      rt.childSessions.set(childId, res.session);
+      this.persistChildSession(rt.id, res.session);
+      this.broadcastSession(rt.id, res.session);
+      return { session: this.mapSession(rt.id, res.session) };
+    });
+  }
+
+  async deleteSession(params: { session_id: ID }, ctx: CallOptions): Promise<{ ok: true }> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.deleteSession({ session_id: childId }, ctx);
+      rt.childSessions.delete(childId);
+      this.removeSessionLocal(rt.id, childId);
+      return res;
+    });
+  }
+
+  async forkSession(
+    params: { session_id: ID; upto_turn_id?: ID; title?: string },
+    ctx: CallOptions,
+  ): Promise<{ session: Session }> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.forkSession({ ...params, session_id: childId }, ctx);
+      rt.aligned.add(res.session.id);
+      rt.childSessions.set(res.session.id, res.session);
+      this.persistChildSession(rt.id, res.session);
+      this.broadcastSession(rt.id, res.session);
+      return { session: this.mapSession(rt.id, res.session) };
+    });
+  }
+
+  async rewindSession(
+    params: { session_id: ID; after_turn_id: ID | null; mode?: "conversation" | "files" | "both" },
+    ctx: CallOptions,
+  ): Promise<{ epoch: string }> {
+    return this.scoped(params.session_id, (handler, childId) => handler.rewindSession({ ...params, session_id: childId }, ctx));
+  }
+
+  async runSessionAction(
+    params: { session_id: ID; action_id: string; input?: string },
+    ctx: CallOptions,
+  ): Promise<RunSessionActionResponse> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.runSessionAction({ ...params, session_id: childId }, ctx);
+      if (res.deleted) {
+        rt.childSessions.delete(childId);
+        this.removeSessionLocal(rt.id, childId);
+      }
+      if (res.created_session) {
+        rt.childSessions.set(res.created_session.id, res.created_session);
+        this.persistChildSession(rt.id, res.created_session);
+      }
+      if (res.session) {
+        rt.childSessions.set(res.session.id, res.session);
+        this.persistChildSession(rt.id, res.session);
+      }
+      return {
+        ...res,
+        ...(res.session ? { session: this.mapSession(rt.id, res.session) } : {}),
+        ...(res.created_session ? { created_session: this.mapSession(rt.id, res.created_session) } : {}),
+      };
+    });
+  }
+
+  async getSnapshot(params: { session_id: ID; max_turns?: number }, ctx: CallOptions): Promise<Snapshot> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const snap = await handler.getSnapshot({ ...params, session_id: childId }, ctx);
+      return this.mapSnapshot(rt.id, params.session_id, snap);
+    });
+  }
+
+  async getTimeline(
+    params: { session_id: ID; slot_id?: ID; epoch?: string; before_turn_seq?: number; max_turns: number },
+    ctx: CallOptions,
+  ): Promise<TimelineSlice> {
+    return this.scoped(params.session_id, async (handler, childId) => {
+      const slice = await handler.getTimeline({ ...params, session_id: childId }, ctx);
+      return { ...slice, turns: slice.turns.map((t) => this.mapTurn(params.session_id, t)) };
+    });
+  }
+
+  async *watchSession(params: { session_id: ID; max_turns?: number }, ctx: CallOptions): AsyncIterable<WatchEvent> {
+    const passive = !this.touch();
+    const composite = params.session_id;
+    const { agentId, childId } = this.parseSessionId(composite);
+    const rt = await this.ensureRunning(agentId);
+    await this.alignSession(rt, composite, childId);
+    const handler = this.handlerOf(rt);
+
+    const inner = new AbortController();
+    const onAbort = () => inner.abort();
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    const queue = new AsyncQueue<WatchEvent>();
+    let ready = false;
+    const pending: WatchEvent[] = [];
+    const unsubscribe = this.metaBus.subscribe((e) => {
+      if (e.composite !== composite) return;
+      const ev: WatchEvent = e.session ? { type: "session_upsert", session: e.session } : { type: "session_deleted", session_id: composite };
+      if (ready) queue.push(ev);
+      else pending.push(ev);
+    });
+    if (!passive) {
+      this.activeWatchers++;
+      this.sessionWatchers.set(composite, (this.sessionWatchers.get(composite) ?? 0) + 1);
+      // the user is looking at it: not unread
+      const meta = this.stateDb.getSessionMeta(composite);
+      if (meta?.unread) {
+        this.stateDb.updateSessionMeta(composite, { unread: false });
+        this.notifySessionMetaChanged(composite);
+      }
+    }
+    void (async () => {
+      try {
+        for await (const ev of handler.watchSession({ session_id: childId, ...(params.max_turns !== undefined ? { max_turns: params.max_turns } : {}) }, { signal: inner.signal })) {
+          queue.push(this.mapWatchEvent(agentId, composite, ev));
+          if (!ready) {
+            ready = true;
+            for (const p of pending.splice(0)) queue.push(p);
+          }
+        }
+        queue.close();
+      } catch (err) {
+        if (inner.signal.aborted) queue.close();
+        else queue.fail(err);
+      }
+    })();
+    try {
+      for await (const ev of queue) yield ev;
+    } finally {
+      unsubscribe();
+      inner.abort();
+      ctx.signal?.removeEventListener("abort", onAbort);
+      if (!passive) {
+        this.activeWatchers--;
+        const n = (this.sessionWatchers.get(composite) ?? 1) - 1;
+        if (n <= 0) this.sessionWatchers.delete(composite);
+        else this.sessionWatchers.set(composite, n);
+        this.lastActivityAt = this.now();
+      }
+    }
+  }
+
+  async send(
+    params: {
+      session_id: ID;
+      slot_id?: ID;
+      client_msg_id: string;
+      parts: ContentPart[];
+      command?: CommandInvocation;
+      delivery?: "auto" | "steer" | "queue";
+    },
+    ctx: CallOptions,
+  ): Promise<SendResult> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const result = await handler.send({ ...params, session_id: childId }, ctx);
+      this.ensureMeta(rt, params.session_id, childId);
+      // who sent it: ids and labels only, never the message
+      this.recordSidecar(params.session_id, {
+        itemKey: `msg:${params.client_msg_id}`,
+        kind: "user_message",
+        clientMsgId: params.client_msg_id,
+        extra: { outcome: result.outcome },
+      });
+      return result;
+    });
+  }
+
+  private ensureMeta(rt: AgentRuntime, composite: string, childId: string): void {
+    if (this.stateDb.getSessionMeta(composite)) return;
+    const s = rt.childSessions.get(childId);
+    if (s) this.persistChildSession(rt.id, s);
+  }
+
+  async cancelQueued(params: { session_id: ID; queue_id: ID }, ctx: CallOptions): Promise<{ ok: true }> {
+    return this.scoped(params.session_id, (handler, childId) => handler.cancelQueued({ ...params, session_id: childId }, ctx));
+  }
+
+  async promoteQueued(params: { session_id: ID; queue_id: ID; mode: "steer" | "interrupt_and_send" }, ctx: CallOptions): Promise<SendResult> {
+    return this.scoped(params.session_id, (handler, childId) => handler.promoteQueued({ ...params, session_id: childId }, ctx));
+  }
+
+  async interrupt(params: { session_id: ID; slot_id?: ID }, ctx: CallOptions): Promise<{ ok: true }> {
+    return this.scoped(params.session_id, (handler, childId) => handler.interrupt({ ...params, session_id: childId }, ctx));
+  }
+
+  async setSelections(
+    params: { session_id: ID; values: Record<string, SelectionValue> },
+    ctx: CallOptions,
+  ): Promise<{ selections: Selection[] }> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.setSelections({ ...params, session_id: childId }, ctx);
+      const composite = params.session_id;
+      this.stateDb.updateSessionMeta(composite, { selections: selectionValues(res.selections) });
+      const last = this.stateDb.getLastSessionConfig(rt.id) ?? {};
+      this.stateDb.setLastSessionConfig(rt.id, { ...last, ...params.values });
+      this.persistCaps(rt, { selections: res.selections });
+      return res;
+    });
+  }
+
+  async runCommand(params: { session_id: ID; command_id: string; args?: string }, ctx: CallOptions): Promise<{ notice?: string }> {
+    return this.scoped(params.session_id, (handler, childId) => handler.runCommand({ ...params, session_id: childId }, ctx));
+  }
+
+  async interact(
+    params: { session_id: ID; interaction_id: ID; action_id: string; input?: unknown },
+    ctx: CallOptions,
+  ): Promise<{ resolved: boolean }> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.interact({ ...params, session_id: childId }, ctx);
+      if (res.resolved) {
+        this.ensureMeta(rt, params.session_id, childId);
+        const itemId = this.interactionIndex.get(params.session_id)?.get(params.interaction_id)?.item_id;
+        this.recordSidecar(params.session_id, {
+          itemKey: `interaction:${params.interaction_id}`,
+          kind: "interaction",
+          extra: { interaction_id: params.interaction_id, action_id: params.action_id, ...(itemId ? { item_id: itemId } : {}) },
+        });
+      }
+      return res;
+    });
+  }
+
+  async getSlot(params: { session_id: ID; slot_id: ID; max_turns?: number }, ctx: CallOptions): Promise<SlotSnapshot> {
+    return this.scoped(params.session_id, async (handler, childId) => {
+      const snap = await handler.getSlot({ ...params, session_id: childId }, ctx);
+      return this.mapSlotSnapshot(params.session_id, snap);
+    });
+  }
+
+  async *watchSlot(params: { session_id: ID; slot_id: ID; max_turns?: number }, ctx: CallOptions): AsyncIterable<SlotWatchEvent> {
+    const passive = !this.touch();
+    const { agentId, childId } = this.parseSessionId(params.session_id);
+    const rt = await this.ensureRunning(agentId);
+    await this.alignSession(rt, params.session_id, childId);
+    const handler = this.handlerOf(rt);
+    if (!passive) this.activeWatchers++;
+    try {
+      for await (const ev of handler.watchSlot({ ...params, session_id: childId }, ctx)) {
+        yield this.mapSlotEvent(params.session_id, ev);
+      }
+    } finally {
+      if (!passive) {
+        this.activeWatchers--;
+        this.lastActivityAt = this.now();
+      }
+    }
+  }
+}
