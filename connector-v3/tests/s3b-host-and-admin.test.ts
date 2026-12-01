@@ -1,0 +1,450 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+
+import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
+import {
+  LocalRouter,
+  Mesh,
+  MeshCallError,
+  PermissionDeniedError,
+  Router,
+  UnauthenticatedError,
+  generateE2EKey,
+} from "meshcall";
+
+import { computeSasCommit } from "../src/common/crockford.js";
+import { connectMeshCall } from "../src/contracts/timeline-types.js";
+import { ConnectorHost, probeLocalAdminOverMesh } from "../src/host/connector-host.js";
+import type { ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
+import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
+import { ConnectorLockError } from "../src/storage/lock.js";
+
+const LOCAL_ADMIN = "aa.v3.LocalAdmin";
+const DEVICE_ADMIN = "aa.v3.DeviceAdmin";
+const SERVER = "https://aa.example.test";
+const AGENT_REPLY = "HOST-AGENT-REPLY";
+
+function makeTempDir(t: test.TestContext, prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function enableStrictMode(t: test.TestContext): void {
+  const prev = process.env.MESHCALL_STRICT;
+  process.env.MESHCALL_STRICT = "1";
+  t.after(() => {
+    if (prev === undefined) delete process.env.MESHCALL_STRICT;
+    else process.env.MESHCALL_STRICT = prev;
+  });
+}
+
+async function waitFor<T>(fn: () => T | Promise<T>, what: string, timeoutMs = 5000): Promise<NonNullable<T>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await fn();
+    if (value) return value as NonNullable<T>;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/** A minimal ACP v2 agent over in-memory streams (real `AcpAgentAdapter` on the other end). */
+const mockAgentFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
+  const clientToAgent = new PassThrough();
+  const agentToClient = new PassThrough();
+  const adapterConn = new AcpJsonRpcConnection(agentToClient, clientToAgent);
+  const agentConn = new AcpJsonRpcConnection(clientToAgent, agentToClient);
+  let n = 0;
+  agentConn.onRequest(async (method, raw) => {
+    const params = (raw ?? {}) as Record<string, unknown>;
+    switch (method) {
+      case "initialize":
+        return {
+          protocolVersion: 2,
+          info: { name: "mock", title: "Mock", version: "1.0.0" },
+          capabilities: { session: { prompt: {}, delete: {}, title: {} } },
+          authMethods: [],
+        };
+      case "session/list":
+        return { sessions: [] };
+      case "session/new":
+        return { sessionId: `mock_${++n}`, configOptions: [] };
+      case "session/prompt": {
+        const sid = String(params.sessionId);
+        setImmediate(() => {
+          agentConn.notify("session/update", {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", messageId: `a_${n}`, content: { type: "text", text: AGENT_REPLY } },
+          });
+          agentConn.notify("session/update", { sessionId: sid, update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" } });
+        });
+        return { messageId: `u_${n}` };
+      }
+      default:
+        return {};
+    }
+  });
+  const adapter = await AcpAgentAdapter.connect(adapterConn, {
+    agentId: spec.agentId,
+    agentTitle: title,
+    defaultCwd,
+    preferredVersion: "auto",
+    strictHardGate: true,
+  });
+  return {
+    handler: adapter,
+    protocolVersion: adapter.negotiatedProtocolVersion,
+    close: async () => {
+      await adapter.close();
+      clientToAgent.end();
+    },
+    onExit: (cb) => adapterConn.onClose(() => cb("mock agent exited")),
+  };
+};
+
+const probe: ProbeBinary = async (programs) => {
+  const hit = programs.includes("claude");
+  return { path: hit ? "/usr/local/bin/claude" : undefined, version: hit ? "1.0.0" : null };
+};
+
+function modeBits(file: string): number {
+  return statSync(file).mode & 0o777;
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("ConnectorHost offline-first boot: ready payload, 0600 files, single instance, LocalAdmin vs local tunnel / token boundary, clean stop", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const dataDir = makeTempDir(t, "aa-s3b-host-");
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    ccSwitchDir: path.join(dataDir, ".cc-switch"),
+    agentHandlerFactory: mockAgentFactory,
+    hubOptions: { probeBinary: probe, tickIntervalMs: 0 },
+    skipLock: false,
+  });
+  const ready = await host.start();
+  let stopped = false;
+  t.after(async () => {
+    if (!stopped) await host.stop();
+  });
+
+  assert.equal(ready.event, "ready");
+  assert.equal(ready.v, 1);
+  assert.equal(ready.logged_in, false);
+  assert.equal(ready.online, false);
+  assert.equal(ready.mode, null);
+  assert.equal(ready.data_dir, dataDir);
+  assert.match(ready.local_tunnel.credential, /^mtun_/);
+  assert.equal(ready.local_tunnel.device_id, host.stateDb.getMachineId());
+  assert.equal(modeBits(path.join(dataDir, "connector.lock")), 0o600);
+  assert.equal(modeBits(path.join(dataDir, "local-admin.json")), 0o600);
+  assert.equal(modeBits(path.join(dataDir, "local-router-auth.json")), 0o600);
+
+  // A second Connector on the same data dir is refused (exit code 4, already_running).
+  const second = new ConnectorHost({ dataDir, mode: "cli", agentHandlerFactory: mockAgentFactory });
+  await assert.rejects(
+    () => second.start(),
+    (err: unknown) => err instanceof ConnectorLockError && err.code === "already_running" && err.exitCode === 4,
+  );
+  assert.ok(existsSync(path.join(dataDir, "connector.lock")), "the first instance keeps its lock");
+
+  // The discovery probe works with the admin token.
+  const discovery = JSON.parse(await (await import("node:fs/promises")).readFile(path.join(dataDir, "local-admin.json"), "utf8"));
+  const probed = await probeLocalAdminOverMesh(discovery, 2000);
+  assert.equal(probed?.pid, process.pid);
+
+  // LocalAdmin with the admin token.
+  await using admin = await Mesh.connect(new Router(ready.router_url), { token: ready.admin_token, retry: false });
+  const status = await admin.unary<Record<string, never>, { logged_in: boolean; instance_nonce: string; host_mode: string; needs_enrollment_choice: boolean }>(LOCAL_ADMIN, "status", {});
+  assert.equal(status.logged_in, false);
+  assert.equal(status.host_mode, "rpc");
+  assert.equal(status.needs_enrollment_choice, false);
+  assert.equal(status.instance_nonce, host.instanceNonce);
+
+  const tunnel = await admin.unary<{ scopes: string[]; principal: string }, { credential: string; device_id: string }>(LOCAL_ADMIN, "open_local_tunnel", {
+    scopes: ["aa.v3.Device", "aap.v1.Sessions"],
+    principal: "cli",
+  } as never);
+  assert.match(tunnel.credential, /^mtun_/);
+  const issued = await admin.unary<{ scopes: string[] }, { token: string; principal: string }>(LOCAL_ADMIN, "issue_local_token", {
+    scopes: ["aa.v3.Device", "aa.v3.Agents", "aap.v1.Agents", "aap.v1.Sessions", "aa.v3.Logs", "aa.v3.Terminals"],
+  } as never);
+  assert.equal(issued.principal, "local_client");
+
+  // Local tunnel: business services without pairing, never LocalAdmin.
+  {
+    await using viaTunnel = await Mesh.connect(new Router(ready.router_url), { tunnel: ready.local_tunnel.credential, retry: false });
+    const info = await viaTunnel.unary<Record<string, never>, { device_id: string; mode: string | null }>("aa.v3.Device", "info", {}, { instance: ready.local_tunnel.device_id });
+    assert.equal(info.mode, null);
+    await assert.rejects(() => viaTunnel.unary(LOCAL_ADMIN, "status", {}, { instance: ready.local_tunnel.device_id }), (err: unknown) => err instanceof PermissionDeniedError);
+  }
+
+  // Local client token: business services yes (Agents / Logs / Terminals list), LocalAdmin never.
+  {
+    await using viaToken = await Mesh.connect(new Router(ready.router_url), { token: issued.token, retry: false });
+    const instance = ready.local_tunnel.device_id;
+    const agents = await connectMeshCall(viaToken, { instance }).getAgents();
+    assert.ok(Array.isArray(agents.agents));
+    const logs = await viaToken.unary<Record<string, unknown>, { entries: unknown[] }>("aa.v3.Logs", "list", {}, { instance });
+    assert.ok(logs.entries.length >= 1);
+    const aaAgents = await viaToken.unary<Record<string, never>, { agents: Array<{ agent_id: string }> }>("aa.v3.Agents", "list", {}, { instance });
+    assert.ok(aaAgents.agents.some((a) => a.agent_id === "claude"));
+    await assert.rejects(() => viaToken.unary(LOCAL_ADMIN, "status", {}), (err: unknown) => err instanceof PermissionDeniedError || err instanceof MeshCallError);
+    // DeviceAdmin is not mounted on LocalMesh at all.
+    await assert.rejects(() => viaToken.unary(DEVICE_ADMIN, "ping", {}, { instance }));
+  }
+
+  // Shutdown via LocalAdmin (graceful, removes lock / discovery / auth file).
+  stopped = true;
+  const shut = await admin.unary<{ reason: string }, { accepted: boolean }>(LOCAL_ADMIN, "shutdown", { reason: "test" });
+  assert.equal(shut.accepted, true);
+  await waitFor(() => !existsSync(path.join(dataDir, "connector.lock")), "connector.lock removal");
+  assert.ok(!existsSync(path.join(dataDir, "local-admin.json")));
+  assert.ok(!existsSync(path.join(dataDir, "local-router-auth.json")));
+});
+
+// ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS pairing, AAP, revoke) → mode switch → logout / unbind", { timeout: 120_000 }, async (t) => {
+  enableStrictMode(t);
+  const dataDir = makeTempDir(t, "aa-s3b-host2-");
+  const workDir = makeTempDir(t, "aa-s3b-work-");
+  await using cloudRouter = await LocalRouter.start({ port: 0 });
+
+  // Mock control plane (HTTP only; the Router is a real one).
+  const requests: Array<{ method: string; path: string; body: Record<string, unknown> | undefined }> = [];
+  let polls = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    const method = init?.method ?? "GET";
+    requests.push({ method, path: url.pathname, body });
+    const json = (status: number, payload?: unknown) =>
+      new Response(payload === undefined ? null : JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
+    const route = `${method} ${url.pathname}`;
+    if (route === "POST /auth/device/start") {
+      return json(200, { device_code: "dc-1", user_code: "K7M2-9P4X", verification_uri: `${SERVER}/claim`, expires_in: 600, interval: 1 });
+    }
+    if (route === "POST /auth/device/poll") {
+      polls += 1;
+      if (polls % 2 === 1) return json(202, { status: "pending" });
+      return json(200, { access_token: `at-${polls}`, refresh_token: "rt-aaaaaaaaaaaaaaaa", expires_in: 3600, access_level: "full", user: { id: "user-1", email: "u@example.test" } });
+    }
+    if (route === "POST /auth/logout") return json(200, { ok: true });
+    if (route === "POST /devices/register") {
+      return json(200, { device: { id: body?.device_id, name: body?.name, platform: body?.platform, connector_version: "x", mode_hint: body?.mode_hint }, device_secret: "device-secret-1" });
+    }
+    if (route === "POST /devices/router-token") {
+      return json(200, {
+        device_id: body?.device_id,
+        principal: "device",
+        tokens: [{ router_id: "r1", router_url: cloudRouter.url, token: "mt_unused", token_id: "tok-1", expires_at: new Date(Date.now() + 3600_000).toISOString() }],
+      });
+    }
+    if (method === "PATCH" && url.pathname.startsWith("/devices/")) return json(200, { device: { id: url.pathname.split("/").pop() } });
+    if (method === "DELETE" && url.pathname.startsWith("/devices/")) return json(204);
+    return json(404, { detail: "no route" });
+  }) as typeof fetch;
+
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    ccSwitchDir: path.join(dataDir, ".cc-switch"),
+    agentHandlerFactory: mockAgentFactory,
+    hubOptions: { probeBinary: probe, tickIntervalMs: 0, turnEndRefreshDelayMs: 3_600_000 },
+    fetchImpl,
+    defaultServerUrl: SERVER,
+    enablePresence: false,
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+  });
+  const ready = await host.start();
+  await using _hostStop = { [Symbol.asyncDispose]: () => host.stop() };
+  await using admin = await Mesh.connect(new Router(ready.router_url), { token: ready.admin_token, retry: false });
+  const la = <T>(method: string, params: Record<string, unknown> = {}) => admin.unary<Record<string, unknown>, T>(LOCAL_ADMIN, method, params);
+
+  // 1. Two-phase login: nothing goes online, enrollment choice is pending.
+  const started = await la<{ user_code: string }>("login_start", { server_url: SERVER, access_level: "full" });
+  assert.equal(started.user_code, "K7M2-9P4X");
+  const pending = await la<{ status: string }>("login_poll");
+  assert.equal(pending.status, "pending");
+  const approved = await la<{ status: string; auth: { logged_in: boolean } | null }>("login_poll");
+  assert.equal(approved.status, "approved");
+  assert.equal(approved.auth?.logged_in, true);
+  let status = await la<{ logged_in: boolean; online: boolean; needs_enrollment_choice: boolean; mode: string | null; device_id: string | null }>("status");
+  assert.equal(status.logged_in, true);
+  assert.equal(status.online, false);
+  assert.equal(status.needs_enrollment_choice, true);
+  assert.equal(host.remoteConnected, false);
+  assert.ok(!requests.some((r) => r.path === "/devices/register"), "nothing registered before the user chooses");
+
+  // 2. First enrollment has no default mode.
+  await assert.rejects(
+    () => la("online"),
+    (err: unknown) => err instanceof MeshCallError && err.code === "invalid_argument" && err.reason === "mode_required",
+  );
+
+  // 3. Explicit encrypted enrollment registers a fresh device id and goes online.
+  const machineId = host.stateDb.getMachineId();
+  await la("online", { mode: "encrypted" });
+  status = await la("status");
+  assert.equal(status.online, true);
+  assert.equal(status.mode, "encrypted");
+  assert.ok(status.device_id && status.device_id !== machineId, "device id is per profile, never the machine id");
+  const register = requests.find((r) => r.path === "/devices/register");
+  assert.equal(register?.body?.mode_hint, "encrypted");
+  assert.equal(register?.body?.device_id, status.device_id);
+  assert.equal(JSON.stringify(requests).includes(machineId), false, "machine_id is never reported to the server");
+  const deviceId = status.device_id as string;
+  const profile = host.stateDb.getProfile(host.stateDb.getActiveProfileId() as string)!;
+  const devicePub = profile.binding!.e2ePublicKey;
+
+  // LocalMesh follows the device id (local tunnel instance = device id).
+  const tunnel = await la<{ device_id: string; credential: string }>("open_local_tunnel", { scopes: ["aa.v3.Device"] });
+  assert.equal(tunnel.device_id, deviceId);
+
+  // 4. Control plane: ping works (and does not wake agents), business services are refused without a sealed paired tunnel.
+  await using control = await Mesh.connect(cloudRouter);
+  const ping = await control.unary<Record<string, never>, { ok: boolean; device_id: string; mode: string }>(DEVICE_ADMIN, "ping", {}, { instance: deviceId });
+  assert.equal(ping.device_id, deviceId);
+  assert.equal(ping.mode, "encrypted");
+  await assert.rejects(
+    () => control.unary("aap.v1.Sessions", "get_sessions", {}, { instance: deviceId }),
+    (err: unknown) => err instanceof PermissionDeniedError,
+  );
+  await assert.rejects(
+    () => control.tunnels.open({ instance: deviceId, scopes: ["aap.v1.Sessions"], principal: "plain-attacker" }),
+    (err: unknown) => err instanceof PermissionDeniedError,
+  );
+
+  // 5. SAS Commit-Reveal pairing relayed through DeviceAdmin; approval only via LocalAdmin.
+  const clientKeys = await generateE2EKey();
+  const pairingId = `pair-${randomBytes(6).toString("hex")}`;
+  const nonceC = new Uint8Array(randomBytes(32));
+  const commit = Buffer.from(
+    computeSasCommit({ deviceId, pairingId, clientPub: new Uint8Array(Buffer.from(clientKeys.publicKey, "base64url")), nonceC }),
+  ).toString("base64url");
+  const pstart = await control.unary<Record<string, unknown>, { device_id: string; d_pub: string; nonce_d: string }>(
+    DEVICE_ADMIN,
+    "pairing_start",
+    { pairing_id: pairingId, c_pub: clientKeys.publicKey, client_label: "Test Phone", commit, platform: "ios" },
+    { instance: deviceId },
+  );
+  assert.equal(pstart.d_pub, devicePub);
+  const preveal = await control.unary<Record<string, unknown>, Record<string, unknown>>(
+    DEVICE_ADMIN,
+    "pairing_reveal",
+    { pairing_id: pairingId, nonce_c: Buffer.from(nonceC).toString("base64url") },
+    { instance: deviceId },
+  );
+  assert.equal("sas_code" in preveal, false, "the relay never sees the SAS code");
+  const pairings = await la<{ pairings: Array<{ pairing_id: string; status: string; sas_code: string | null }> }>("list_pairings");
+  const mine = pairings.pairings.find((p) => p.pairing_id === pairingId);
+  assert.equal(mine?.status, "awaiting_approval");
+  assert.match(mine?.sas_code ?? "", /^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+  await la("resolve_pairing", { pairing_id: pairingId, decision: "approve" });
+  const clients = await la<{ clients: Array<{ client_pub_key: string; client_label: string }> }>("list_clients");
+  assert.deepEqual(clients.clients.map((c) => c.client_pub_key), [clientKeys.publicKey]);
+
+  // 6. Paired client over the sealed Noise_IK tunnel: full AAP round trip with caller attribution.
+  await host.hub.enableAgent("claude");
+  const opened = await control.tunnels.open({
+    instance: deviceId,
+    scopes: ["aap.v1.Agents", "aap.v1.Sessions", "aa.v3.Device"],
+    principal: "user-1",
+    e2eKey: devicePub,
+  });
+  await using clientMesh = await Mesh.connect(cloudRouter, {
+    tunnel: opened.credential,
+    e2eKey: devicePub,
+    e2eIdentity: { privateKey: clientKeys.privateKey, instanceId: deviceId },
+    retry: false,
+  });
+  const aap = connectMeshCall(clientMesh, { instance: deviceId });
+  const created = await aap.createSession({ agent: "claude", cwd: workDir, title: "E2E" });
+  assert.ok(created.session.id.startsWith("claude:"));
+  const sendRes = await aap.send({ session_id: created.session.id, client_msg_id: "cmsg-1", parts: [{ type: "text", text: "hello host" }] });
+  assert.equal(sendRes.outcome, "started");
+  const snapshot = await waitFor(async () => {
+    const snap = await aap.getSnapshot({ session_id: created.session.id });
+    const done = snap.turns[0]?.status === "completed";
+    return done ? snap : null;
+  }, "completed turn");
+  const userItem = snapshot.turns[0]!.items.find((i) => i.type === "user");
+  assert.equal(userItem?.ext?.["aa/author_device_id"], `e2e:${clientKeys.publicKey}`);
+  assert.equal(userItem?.ext?.["aa/author_label"], "Test Phone");
+  const info = await clientMesh.unary<Record<string, never>, { device_id: string }>("aa.v3.Device", "info", {}, { instance: deviceId });
+  assert.equal(info.device_id, deviceId);
+
+  // Unpaired client keys are rejected at the handshake.
+  const strangerKeys = await generateE2EKey();
+  await assert.rejects(async () => {
+    const stranger = await Mesh.connect(cloudRouter, {
+      tunnel: opened.credential,
+      e2eKey: devicePub,
+      e2eIdentity: { privateKey: strangerKeys.privateKey, instanceId: deviceId },
+      retry: false,
+    });
+    try {
+      await stranger.unary("aa.v3.Device", "info", {}, { instance: deviceId });
+    } finally {
+      await stranger.close().catch(() => undefined);
+    }
+  }, (err: unknown) => err instanceof UnauthenticatedError);
+
+  // 7. Revoking the client cuts its live access immediately.
+  await la("revoke_client", { client_pub_key: clientKeys.publicKey });
+  await assert.rejects(
+    () => clientMesh.unary("aa.v3.Device", "info", {}, { instance: deviceId }),
+    (err: unknown) => err instanceof UnauthenticatedError,
+  );
+  const afterRevoke = await la<{ clients: unknown[] }>("list_clients");
+  assert.equal(afterRevoke.clients.length, 0);
+
+  // 8. Mode switch to normal (plain tunnels accepted), MCP toggle.
+  await la("switch_mode", { mode: "normal" });
+  status = await la("status");
+  assert.equal(status.mode, "normal");
+  assert.equal(status.online, true);
+  assert.ok(requests.some((r) => r.method === "PATCH" && r.body?.mode_hint === "normal"));
+  const plain = await control.tunnels.open({ instance: deviceId, scopes: ["aa.v3.Device"], principal: "web-user" });
+  await using plainClient = await Mesh.connect(cloudRouter, { tunnel: plain.credential, retry: false });
+  const plainInfo = await plainClient.unary<Record<string, never>, { device_id: string; mode: string }>("aa.v3.Device", "info", {}, { instance: deviceId });
+  assert.equal(plainInfo.mode, "normal");
+  const mcp = await la<{ allow_mcp: boolean }>("set_mcp", { allow: true });
+  assert.equal(mcp.allow_mcp, true);
+
+  // 9. Normal logout keeps binding + device id; re-login re-uses them without a new choice.
+  const logout = await la<{ logged_out: boolean; unbound: boolean }>("logout");
+  assert.deepEqual(logout, { logged_out: true, unbound: false });
+  status = await la("status");
+  assert.equal(status.logged_in, false);
+  assert.equal(status.online, false);
+  assert.equal(status.device_id, null);
+  assert.ok(host.stateDb.getProfile(profile.profileId)?.binding, "binding kept after normal logout");
+
+  await la("login_start", { server_url: SERVER, access_level: "full" });
+  await waitFor(async () => (await la<{ status: string }>("login_poll")).status === "approved", "second login");
+  status = await la("status");
+  assert.equal(status.needs_enrollment_choice, false);
+  assert.equal(status.device_id, deviceId);
+  await la("online");
+  assert.equal((await la<{ online: boolean }>("status")).online, true);
+
+  // 10. Logout + unbind deletes the profile (and its paired clients).
+  const unbind = await la<{ logged_out: boolean; unbound: boolean }>("logout", { unbind: true });
+  assert.deepEqual(unbind, { logged_out: true, unbound: true });
+  assert.equal(host.stateDb.getProfile(profile.profileId), null);
+  assert.ok(requests.some((r) => r.method === "DELETE" && r.path === `/devices/${deviceId}`));
+  status = await la("status");
+  assert.equal(status.device_id, null);
+  const afterTunnel = await la<{ device_id: string }>("open_local_tunnel", { scopes: ["aa.v3.Device"] });
+  assert.equal(afterTunnel.device_id, machineId, "local instance falls back to the machine id");
+});

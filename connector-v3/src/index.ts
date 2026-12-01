@@ -30,3 +30,4 @@ export * from "./runtime/agents/cc-switch.js";
 export * from "./runtime/agents/multi-agent-aap-hub.js";
 export * from "./runtime/agents/subscription-usage.js";
 export * from "./services/agents-service.js";
+export * from "./host/connector-host.js";

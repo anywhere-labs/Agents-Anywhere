@@ -376,6 +376,28 @@ export class DeviceGate {
     return removed;
   }
 
+  /**
+   * Aborts the in-flight calls/streams of one paired client (or of every client of `profileId` when
+   * `clientPubKey` is omitted) WITHOUT touching the allowlist: the client may simply reconnect.
+   * Returns how many in-flight calls were tracked at that moment.
+   */
+  closePeerSessions(profileId: string, clientPubKey?: string): number {
+    const error = new UnauthenticatedError("Client sessions were closed by the device", {
+      retryable: true,
+      details: { reason: "sessions_closed" },
+    });
+    let count = 0;
+    for (const [key, controller] of [...this.peerControllers.entries()]) {
+      const [pid, peer] = key.split("\0");
+      if (pid !== profileId) continue;
+      if (clientPubKey !== undefined && peer !== clientPubKey) continue;
+      count += this.activeCallCounts.get(key) ?? 0;
+      this.peerControllers.delete(key);
+      controller.abort(error);
+    }
+    return count;
+  }
+
   /** Server interceptor for `LocalMesh`. */
   createLocalInterceptor(): ServerInterceptor {
     return async (ctx: RpcContext, _request: unknown, next: ServerCallNext): Promise<unknown> => {
