@@ -57,7 +57,7 @@ flowchart TB
 
 ### 1.1 技术栈与 MeshCall 框架特性
 
-- **运行时**：Node.js + TypeScript + `meshcall` (`v0.4.0+`) + `node-pty` + WebCrypto + 内置 `meshcall-router` + 内置 `frpc`（Apache-2.0，随包分发并在 `NOTICE` 保留声明）。
+- **运行时**：Node.js（`>= 22.5`，使用内置 `node:sqlite`）+ TypeScript + `meshcall` (`v0.5.0+`) + `node-pty` + WebCrypto + 内置 `meshcall-router` + 内置 `frpc`（Apache-2.0，随包分发并在 `NOTICE` 保留声明）。
 - **MeshCall 能力运用**：
   - 强类型 Zod Schema + `@service` / 完整 `description` 与方法语义标注（`read_only` / `idempotent` / `destructive`），开启 `MESHCALL_STRICT=1`。
   - 所有设备业务与 `DeviceAdmin` 服务为 `targeted: true`（绑定 `instanceId = active_device_id`）；`aa.v3.LocalAdmin` 为 `targeted: false`（单本机实例）。
@@ -73,9 +73,9 @@ flowchart TB
 | **`aa.v3.LocalAdmin`** | **仅 `LocalMesh`** | `false` | 仅本机宿主（Desktop 主进程 / CLI）凭 `admin_token` 调用：生命周期与停机（`status`, `watch_status`, `shutdown`）、账号登录与 Token 托管（`auth_status`, `login_start`, `login_poll`, `login_watch`, `get_access_token`, `logout`）、显式声明加密与上线（`online`, `offline`, `switch_mode`, `set_mcp`）、签发本机隧道/Token（`open_local_tunnel`, `issue_local_token`）、跨设备 SAS 配对审批（`list_pairings`, `watch_pairings`, `resolve_pairing`）、已配对白名单管理（`list_clients`, `add_client`, `revoke_client`）、缓存清理（`clear_cache`） |
 | **`aa.v3.DeviceAdmin`** | **仅 `RemoteMesh`** | `true` | 控制面无业务内容管理通道（无隧道，加密/普通模式均接受）：`ping`、`close_tunnel_sessions`、`check_update`、`rename` + **SAS 公开交换中转**（`pairing_start`, `pairing_reveal`, `pairing_status`）。严禁读写会话或擅自改模式/白名单 |
 | **`aa.v3.Sessions`** | `LocalMesh` + `RemoteMesh` | `true` | 薄 ACP 客户端 + Timeline 对话服务（`list`, `watch_list`, `refresh_list`, `get_snapshot`, `watch`, `get_slot_snapshot`, `watch_slot`, `start_turn`, `steer_turn`, `interrupt_turn`, `answer_interaction`, `fork_turn`, `rewind_turn` 等，详见 1.3） |
-| **`aa.v3.Agents`** | `LocalMesh` + `RemoteMesh` | `true` | 从原 `aa.v3.Device` 拆出的独立 Agent 管理服务：安装探测、**设备本地 Agent 设置读写（`agents.json` / `custom-agents.json`）**、**启用 / 禁用 / 重启 ACP 进程**、增删自定义 Agent、安装与登录、CC Switch Provider、订阅用量（详见 1.4） |
+| **`aa.v3.Agents`** | `LocalMesh` + `RemoteMesh` | `true` | 从原 `aa.v3.Device` 拆出的独立 Agent 管理服务：安装探测、**设备本地 Agent 设置读写（`state.db` `agent_configs` / `custom_agents` 表）**、**启用 / 禁用 / 重启 ACP 进程**、增删自定义 Agent、安装与登录、CC Switch Provider、订阅用量（详见 1.4） |
 | **`aa.v3.Terminals`** | `LocalMesh` + `RemoteMesh` | `true` | 伪终端服务（`list`, `create`, `resize`, `close`, `attach` [duplex]） |
-| **`aa.v3.Device`** | `LocalMesh` + `RemoteMesh` | `true` | 设备状态与全局设置（含空闲休眠时长）、**设备级项目实体管理（`projects.json`：`cwd` 持久化、自定义名称、置顶与排序）**、**FS 目录列举/文件读写（支持本地与远程对话直接引用路径）**、Git status/diff、小附件与云盘大文件拉取、已配对客户端查询与撤销（**移除旧 `create_pairing`**） |
+| **`aa.v3.Device`** | `LocalMesh` + `RemoteMesh` | `true` | 设备状态与全局设置（含空闲休眠时长、列表排序模式）、**设备级项目实体管理（`state.db` `projects` 表：`cwd` 持久化、自定义名称、置顶与排序）**、**FS 目录列举/文件读写（支持本地与远程对话直接引用路径）**、Git status/diff、小附件与云盘大文件拉取、已配对客户端查询与撤销（**移除旧 `create_pairing`**） |
 | **`aa.v3.Logs`** | `LocalMesh` + `RemoteMesh` | `true` | 持久化轮转日志服务（仅 `list` 与 `watch` 两方法，详见 1.5） |
 | **`aa.v3.Previews`** | `LocalMesh` + `RemoteMesh` | `true` | 本地端口 FRP 公网预览服务（`list`, `open`, `update`, `close`, `watch`，详见第 5 节） |
 
@@ -109,15 +109,15 @@ flowchart TB
 #### 磁盘持久化边界与会话列表刷新机制（零消息正文，轻量辅助元数据合成）
 - **绝不落盘消息正文、工具输出与 diff**；消息内容以 ACP 服务器为唯一真相来源，按需通过 ACP 历史回放（v2 `session/resume({ replayFrom: { type: "start" } })` / v1 `session/load`）水合到内存并实时投影。
 - **会话列表刷新时机（由 Connector 自身编排，事件驱动 + 定时兜底）**：
-  1. **SWR 瞬时返回**：客户端请求 `list` / `watch_list` 时，立刻合并 `sessions-meta.json` 与磁盘缓存 `cache/sessions/*.json` 返回，实现侧边栏秒开；
-  2. **进程就绪即刷**：任一已启用 Agent 的 ACP 进程刚启动/重启完成（`initialize` 通过）→ 立刻调 `session/list` 更新磁盘缓存并通过 `watch_list` 推送；
-  3. **写操作即时同步**：经 AA 创建、删除、重命名、分叉或 Turn 结束后立即更新本地 `meta` 与缓存并推送；
-  4. **定期异步兜底刷新（默认每 10 分钟）**：对当前处于 `running` 态的已启用 Agent，若距上次 `session/list` 超过 10 分钟，后台自动异步刷新一次 `session/list` 并写回磁盘缓存，以同步用户在本地终端直接新开的外部会话（**绝不唤醒休眠中的 Agent**）；
+  1. **SWR 瞬时返回**：客户端请求 `list` / `watch_list` 时，立刻合并 `state.db`（`sessions_meta` 表）与 `cache/cache.db`（`cached_sessions` 表）返回，实现侧边栏秒开；
+  2. **进程就绪即刷**：任一已启用 Agent 的 ACP 进程刚启动/重启完成（`initialize` 通过）→ 立刻调 `session/list` 更新缓存库并通过 `watch_list` 推送；
+  3. **写操作即时同步**：经 AA 创建、删除、重命名、分叉或 Turn 结束后立即更新本地 `sessions_meta` 与 `cached_sessions` 表并推送；
+  4. **定期异步兜底刷新（默认每 10 分钟）**：对当前处于 `running` 态的已启用 Agent，若距上次 `session/list` 超过 10 分钟，后台自动异步刷新一次 `session/list` 并写回 `cached_sessions` 表，以同步用户在本地终端直接新开的外部会话（**绝不唤醒休眠中的 Agent**）；
   5. **手动强制刷新**：客户端可显式调用 `aa.v3.Sessions/refresh_list({ agent_id? })`（带短防抖）。
 - **内存水合与进程同生命周期**：内存中水合出的 Timeline 与对应 ACP 进程绑定，**随 ACP 进程一起销毁**；进程闲置销毁时间由用户设置决定，不另设独立的内存淘汰策略。
-- **仅落盘两类轻量数据**：
-  1. 驱动侧边栏的会话 `meta`（含 `acp_session_id`、`agent`、`cwd`、`title`、`pinned`、`unread`、`updated_at`、上次 `config`）；
-  2. **辅助关联元数据（Sidecar）**：记录 ACP 本身缺失的界面信息——每条消息/每轮的发信设备与作者、精确时间戳、审批处理人与处理设备、`client_msg_id` 映射。水合时按 **`messageId` / `toolCallId` 优先精确匹配**，对暂未发 `messageId` 的旧 ACP v1 Agent 用 **`turn_index` + 摘要兜底** 关联合成。
+- **仅落盘两类轻量数据（存于 `state.db`）**：
+  1. 驱动侧边栏的会话 `meta`（`sessions_meta` 表，含 `acp_session_id`、`agent`、`cwd`、`title`、`pinned`、`sort_key`、`unread`、`updated_at`、上次 `config`）；
+  2. **辅助关联元数据（Sidecar）**：`session_sidecar_items` 表按会话与索引记录 ACP 本身缺失的界面信息——每条消息/每轮的发信设备与作者、精确时间戳、审批处理人与处理设备、`client_msg_id` 映射。水合时按 **`messageId` / `toolCallId` 优先精确匹配**，对暂未发 `messageId` 的旧 ACP v1 Agent 用 **`turn_index` + 摘要兜底** 关联合成。
 
 #### ACP 双驱动架构（硬门槛：必须同时支持会话列举与历史回放）
 - **硬门槛（按协议版本区分，已实测 `claude-agent-acp@0.112.0`、`codex-acp@2.10.0`、`@openma/pi-acp@0.1.8`）**：会话列表完全来自 `session/list`，打开会话水合完全依赖历史回放，两者缺一不可，不做降级：
@@ -138,13 +138,13 @@ flowchart TB
   - 进程状态清晰收敛为 4 态：`disabled`（未启用） / `starting`（启动与 `initialize` 协商中） / `running`（运行中） / `error`（异常退出，附最后错误并可重启）。
   - 仅保留 3 个用户操作：**启用（打开开关）**、**禁用（关闭开关，停进程并清会话列表缓存）**、**重启（杀掉旧进程并重开，释放旧内存 Timeline，使新配置立即生效）**。
   - **拉起与空闲休眠**：新扫描到的已安装 Agent 默认为 `disabled`（由用户按需打开主力 Agent 开关）；有客户端活跃时，所有已启用 Agent 均保持 `running`；当所有客户端断开且无运行中 Turn/后台任务超过**用户设定的闲置时长**（可配置永不休眠或 N 分钟）时，优雅关闭 ACP 进程（连同内存 Timeline 销毁），下次任一客户端连接时（包括经隧道连接加密设备、只拉会话列表）自动拉起全部已启用 Agent。控制面 `DeviceAdmin/ping` 与后台定时巡检**绝不唤醒**休眠中的 Agent。
-  - **闲置时长只有一个全局设置**，存于 `dataDir/settings.json`、经 `aa.v3.Device` 读写，作用于全部 Agent；Agent 设置里不再有单独的休眠项。
+  - **闲置时长只有一个全局设置**，存于 `state.db`（`kv` 表 `settings`）、经 `aa.v3.Device` 读写，作用于全部 Agent；Agent 设置里不再有单独的休眠项。
 - **Agent 设置保存在工作设备本地并统一经 RPC 读写**：
-  - 持久化在 `dataDir/agents.json`（内置 Agent 本地覆盖）与 `dataDir/custom-agents.json`（自定义 Agent），权限 `0600`，**绝不上传云端 Server，绝不把 `env` 值写入日志**。
+  - 持久化在 `state.db` 的 `agent_configs`（内置 Agent 本地覆盖）与 `custom_agents`（自定义 Agent）表（库文件权限 `0600`），**绝不上传云端 Server，绝不把 `env` 值写入日志**。
   - 设置项包含：`enabled`、`program`/`command`/`args`、`env`、`gateway`、`provider`（所选 CC Switch Provider 的 id）等。
-  - **新对话的配置不设默认项**：新建对话沿用该 Agent 在本设备**最近一次新建对话时**的配置（模型、模式等，`dataDir/last-session-config.json`），从未建过时取 Agent 自身的默认值。
+  - **新对话的配置不设默认项**：新建对话沿用该 Agent 在本设备**最近一次新建对话时**的配置（模型、模式等，存于 `state.db` `last_session_config` 表），从未建过时取 Agent 自身的默认值。
   - **「模型与订阅」基于 CC Switch（Powered by CC Switch，MIT）**：
-    - Provider 数据就是用户本机 CC Switch 的数据库 `~/.cc-switch/cc-switch.db`（`providers` 表），AA 不另存一份 Provider 列表；AA 可以增删改该表的行（远端与未安装 CC Switch 的设备也能管理），**绝不修改 `is_current`、`live-state.json`、`settings.json`、日志模式或表结构**。
+    - Provider 数据就是用户本机 CC Switch 的数据库 `~/.cc-switch/cc-switch.db`（`providers` 表），由 Connector 通过 Node 内置 **`node:sqlite` (`DatabaseSync`)** 直接读写（零第三方原生编译依赖）；AA 不另存一份 Provider 列表，可以增删改该表的行（远端与未安装 CC Switch 的设备也能管理），**绝不修改 `is_current`、`live-state.json`、`settings.json`、日志模式或表结构**。
     - 为某个 Agent 选定 Provider **只作用于 AA 拉起的进程**：启动时把该 Provider 的 `settings_config` 转换为 env / 会话 `_meta` / ACP `providers/set`；不切换 CC Switch 的当前项，也不改写 Agent 自身的配置文件。
     - 订阅用量移植自 CC Switch 的实现（保留 MIT 声明）。
   - 通过 `aa.v3.Agents` 的 `list`、`watch`、`refresh_scan`、`get_settings`、`update_settings`、`add_custom`、`remove_custom`、`enable`、`disable`、`restart`、`install`、`sign_in`、`list_providers`/`save_provider`/`remove_provider`、`subscription_usage` 统一读写；本机与已授权远端客户端完全同构，**一律拒绝 MCP 与控制面直接调用**。变更启动类参数（`command`/`args`/`env`/`gateway`）时标记 `restart_required` 或按请求参数立即重启进程。
@@ -160,16 +160,18 @@ flowchart TB
 
 ### 1.6 缓存架构（真相 / 磁盘缓存 / 纯内存缓存三层分离）
 
-严格分离不可重建的持久真相（`dataDir/`）与可随时删除重建的派生缓存（`dataDir/cache/`，0700/0600，支持 `aa-connector cache clear`）：
-- **存储方式**：按模块拆分的独立小 JSON 文件 + 原子写入（临时文件 → `rename`），统一带 `{ schema_version, updated_at, source_fingerprint?, data }` 信封；不上 SQLite（避免 Node/Electron 跨平台原生编译坑），损坏或版本不符直接丢弃重建。
-- **绝不进磁盘缓存**：对话消息正文 / 工具输出 / diff、任何私钥 / Token / API Key / 用户 `env` 值。
+严格分离不可重建的持久真相（`dataDir/state.db`）与可随时删除重建的派生缓存（`dataDir/cache/cache.db`，`0700`/`0600`，支持 `aa-connector cache clear`）：
+- **存储底座（Node 内置 `node:sqlite` 双库分离）**：使用 Node.js（`>= 22.5`）标准库自带的 **`node:sqlite` (`DatabaseSync`)**，**零第三方 C++ 原生编译依赖**（避免 Electron / 跨平台 ABI 问题）；两库均开启 `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;`，文件权限 `0600`。
+  - **`state.db`** 存不可重建的用户/设备真相与 Sidecar，带迁移版本号（`PRAGMA user_version`），事务原子更新；
+  - **`cache/cache.db`** 存可随时重建的派生缓存，统一记录 `schema_version`、`updated_at`、`source_fingerprint`；损坏、版本不符或执行 `cache clear` 时直接删除重建，绝不影响 `state.db`。
+- **绝不进磁盘（`state.db` 与 `cache.db` 均禁止）**：对话消息正文 / 工具输出 / diff、任何明文私钥以外的未授权凭据缓存（用户 `env` 值仅存于 `state.db` `0600` 的 `agent_configs` 中，绝不进 `cache.db` 或日志）。
 
-| 缓存项 | 位置 | 缓存内容 | 刷新与失效策略 |
+| 缓存项 | 位置（`cache/cache.db` 表） | 缓存内容 | 刷新与失效策略 |
 | --- | --- | --- | --- |
-| Agent 安装探测 | `cache/agents-scan.json` | 已安装路径、版本、登录方式 | 启动后后台扫一次；短窗（30s）命中，超窗异步重扫；安装/卸载/手动刷新/改自定义 Agent 立即失效 |
-| Agent 能力与配置项 | `cache/agent-caps/<agent_id>.json` | ACP 版本、`capabilities`、`configOptions`（模型/模式列表） | 新建对话页先返缓存秒开；每次 `initialize` / `config_option_update` 写回；二进制 `mtime`/版本变化或改配置/CC Switch 立即失效 |
-| 已启用 Agent 会话列表 | `cache/sessions/<agent_id>.json` | `session/list` 轻量摘要（`acp_session_id, cwd, title, updated_at`） | SWR 秒开；进程就绪即刷、写操作即时更新、**运行态 Agent 超过 10 分钟未刷则后台定期异步刷新**（不唤醒休眠进程）、支持手动刷新；禁用 Agent 时删除缓存 |
-| 订阅用量 | `cache/usage/<agent_id>.json` | 订阅额度与重置时间 | 60s TTL；手动刷新或 Turn 结束后节流刷新；登录/Provider 变更失效 |
+| Agent 安装探测 | `agents_scan` | 已安装路径、版本、登录方式 | 启动后后台扫一次；短窗（30s）命中，超窗异步重扫；安装/卸载/手动刷新/改自定义 Agent 立即失效 |
+| Agent 能力与配置项 | `agent_caps` | ACP 版本、`capabilities`、`configOptions`（模型/模式列表） | 新建对话页先返缓存秒开；每次 `initialize` / `config_option_update` 写回；二进制 `mtime`/版本变化或改配置/CC Switch 立即失效 |
+| 已启用 Agent 会话列表 | `cached_sessions` | `session/list` 轻量摘要（`acp_session_id, cwd, title, updated_at`） | SWR 秒开；进程就绪即刷、写操作即时更新、**运行态 Agent 超过 10 分钟未刷则后台定期异步刷新**（不唤醒休眠进程）、支持手动刷新；禁用 Agent 时删除缓存 |
+| 订阅用量 | `subscription_usage` | 订阅额度与重置时间 | 60s TTL；手动刷新或 Turn 结束后节流刷新；登录/Provider 变更失效 |
 | Git 分支摘要 | 纯内存（不落盘） | 会话目录分支名 | 10~30s TTL，打开会话或 Turn 结束后懒刷新 |
 | 水合 Timeline / Slot | **纯内存（绑定 ACP 进程，绝不落盘）** | `Turn[] / Item(seq)[] / Interactions / Subagent Slots` | 首次打开经 ACP 历史回放（v2 `session/resume` / v1 `session/load`）水合，运行期实时推更新，`rewind` 重拉，**随 ACP 进程销毁** |
 
@@ -181,34 +183,25 @@ flowchart TB
 
 ```text
 dataDir/
-├── machine.json                           # 机器级稳定 UUID (machine_id)，仅本机离线身份，绝不上报任何 Server
-├── active-profile.json                    # 当前活跃的 (server_url, user_id) 指针，离线时为 null
-├── settings.json (0600)                   # 机器级全局设置（如空闲休眠时长、默认目录等）
-├── projects.json (0600)                   # 机器级项目实体（cwd、自定义名称、置顶、sort_key）
-├── sessions-meta.json                     # 机器级对话 meta（含 pinned/sort_key）+ 辅助关联元数据（不含消息正文）
-├── agents.json / custom-agents.json (0600)# 机器级 ACP Agent 本地设置（含启用开关与 env）
-├── last-session-config.json               # 每个 Agent 最近一次新建对话时的配置（新对话沿用）
-├── local-router-auth.json (0600)          # 本机 meshcall-router 随机账密
-├── connector.lock (0600)                  # 单实例进程互斥锁（pid, started_at, instance_nonce, mode）
+├── state.db (0600, WAL)                   # 不可重建真相库 (node:sqlite):
+│                                          #   - kv: machine_id(仅本机离线), active_profile_id, settings(空闲休眠/列表排序模式)
+│                                          #   - last_session_config, agent_configs, custom_agents
+│                                          #   - projects, sessions_meta, session_sidecar_items(无正文)
+│                                          #   - profiles(按 sha256(server_url+user_id) 隔离): auth, binding(含 mode/密钥), pending_login
+│                                          #   - paired_clients: 各档案独立的远端已配对客户端公钥白名单
+├── local-router-auth.json (0600)          # 本机 meshcall-router 子进程随机账密
+├── connector.lock (0600)                  # 单实例进程互斥锁（在打开 SQLite 前用 wx 原子创建）
 ├── local-admin.json (0600)                # 运行中 Connector 本机发现文件（含 instance_nonce，取代 admin.sock）
-├── logs/connector-NNNNNN.ndjson (0600)    # ≤ 10 MiB 轮转日志
-├── cache/ (0700)                          # 可随时安全删除重建的派生磁盘缓存
-│   ├── agents-scan.json
-│   ├── agent-caps/<agent_id>.json
-│   ├── sessions/<agent_id>.json
-│   └── usage/<agent_id>.json
-└── profiles/<sha256(server_url + user_id)>/   # 严格按 (server, account) 隔离
-    ├── auth.json (0600)                   # 用户级 access_token / refresh_token / access_level / user
-    ├── binding.json (0600)                # enroll_online, mode(无默认), device_id, device_secret, e2e_keypair, allow_mcp, device_name
-    ├── paired-clients.json (0600)         # 该档案独立的远端已配对客户端公钥白名单
-    └── pending-login.json (0600)          # 非交互式 login start 临时态（完成后删）
+├── logs/connector-NNNNNN.ndjson (0600)    # ≤ 10 MiB 轮转日志（独立文本流，防 DB 异常丢日志）
+└── cache/ (0700)                          # 可随时安全删除重建的派生磁盘缓存目录
+    └── cache.db (0600, WAL)               # 缓存库: agents_scan, agent_caps, cached_sessions, subscription_usage
 ```
 
-- **首次登录某 `(server_url, user_id)`**：档案下无 `binding.json` → 强制要求用户显式选择「是否注册上线」以及（若上线）「`encrypted` 或 `normal`（无默认）」→ 持久化后再上线。
-- **设备 ID 策略（按档案独立 UUID）**：`machine_id` 只作本机离线身份（本机隧道等），**绝不上报给任何 Server**。每个 `(server_url, user_id)` 档案首次注册上线时都新生成独立的 UUID `device_id`、全新 X25519 密钥对与空白白名单，写入该档案的 `binding.json`；服务端返回该 ID 已被占用时重新生成。不同 Server / 账号之间无法通过设备 ID 关联同一台机器，且**零主键冲突、零密钥串号、零旧配对泄漏**。
+- **首次登录某 `(server_url, user_id)`**：`state.db` 中该档案无 `binding` 记录 → 强制要求用户显式选择「是否注册上线」以及（若上线）「`encrypted` 或 `normal`（无默认）」→ 持久化后再上线。
+- **设备 ID 策略（按档案独立 UUID）**：`machine_id` 只作本机离线身份（本机隧道等），**绝不上报给任何 Server**。每个 `(server_url, user_id)` 档案首次注册上线时都新生成独立的 UUID `device_id`、全新 X25519 密钥对与空白白名单，写入该档案在 `state.db` 中的 `profiles` 记录；服务端返回该 ID 已被占用时重新生成。不同 Server / 账号之间无法通过设备 ID 关联同一台机器，且**零主键冲突、零密钥串号、零旧配对泄漏**。
 - **退出登录 vs 解绑**：
-  - **普通退出（Logout）**：立即断开云端 `RemoteMesh` 与 `presence`，向 Server 吊销 `refresh_token` 并删除 `auth.json`，退回离线态；保留该档案的 `binding.json` / 密钥 / 白名单，便于**同一账号再次登回**时免重做手机 SAS 配对（若设备已在云端被删，探测失效后自动清空档案重选）。
-  - **退出并解绑（`--unbind`）**：通知 Server 删除设备记录并彻底删除本机对应 `profiles/<id>/` 目录。
+  - **普通退出（Logout）**：立即断开云端 `RemoteMesh` 与 `presence`，向 Server 吊销 `refresh_token` 并清空 `state.db` 中该档案的 `auth` 字段，退回离线态；保留该档案的 `binding` / 密钥 / `paired_clients` 白名单，便于**同一账号再次登回**时免重做手机 SAS 配对（若设备已在云端被删，探测失效后自动清空档案重选）。
+  - **退出并解绑（`--unbind`）**：通知 Server 删除设备记录并彻底删除 `state.db` 中对应 `profile_id` 的档案与 `paired_clients` 记录。
 
 ### 1.8 双接口规范与单实例进程互斥（彻底淘汰 `admin.sock`）
 
@@ -237,7 +230,7 @@ dataDir/
 
 仅加密模式设备需要配对（普通模式直接接受客户端隧道）。Server 只中转公开信息，**视为不可信信道**：协议保证恶意 Server 无法在用户不察觉的情况下插入中间人。
 
-**角色与密钥**：客户端 `C`（Web / 另一台 Desktop / 移动端）持有静态 X25519 密钥对 `(c_priv, c_pub)`；设备 `D`（Connector 当前档案）持有 `binding.json` 中的 `(d_priv, d_pub)`。
+**角色与密钥**：客户端 `C`（Web / 另一台 Desktop / 移动端）持有静态 X25519 密钥对 `(c_priv, c_pub)`；设备 `D`（Connector 当前档案）持有 `state.db` 中该档案 `binding` 的 `(d_priv, d_pub)`。
 
 **流程（经 `aa.v3.Control` → `aa.v3.DeviceAdmin` 中转）**：
 
@@ -247,7 +240,7 @@ dataDir/
 | 2. 响应 | `D → C` | `device_id`、`d_pub`、`nonce_d`（32 字节随机数，明文） |
 | 3. `pairing_reveal` | `C → D` | `nonce_c`；D 重新计算并校验 `commit`，不一致立即作废该 `pairing_id` 并计入失败次数 |
 | 4. 计算核对码 | 双方各自 | `sas = SHA-256("aa-v3/sas/code" ‖ device_id ‖ pairing_id ‖ c_pub ‖ d_pub ‖ nonce_c ‖ nonce_d)`（同上长度前缀编码），取前 40 bit 编码为 8 位 Crockford Base32，按 `XXXX-XXXX` 展示 |
-| 5. 双端人工确认 | — | C 端用户核对后点「确认一致」，C 才信任 `d_pub`；D 端 Desktop 弹窗（或 CLI `pair approve <id>`）展示同一核对码与 `client_label`，经 `LocalAdmin/resolve_pairing` 同意后才把 `c_pub` 写入该档案 `paired-clients.json` |
+| 5. 双端人工确认 | — | C 端用户核对后点「确认一致」，C 才信任 `d_pub`；D 端 Desktop 弹窗（或 CLI `pair approve <id>`）展示同一核对码与 `client_label`，经 `LocalAdmin/resolve_pairing` 同意后才把 `c_pub` 写入 `state.db` 中该档案的 `paired_clients` 表 |
 | 6. 建立隧道 | `C ↔ D` | C 以 `d_pub` 发起 `Noise_IK_25519_AESGCM_SHA256`；首次握手成功即配对完成（`pairing_status` 仅用于 UI 提示设备侧是否已点同意，不作为信任依据） |
 
 **安全要点**：
@@ -286,7 +279,8 @@ dataDir/
 
 ## 2. 第二层：Desktop（`desktop-v3`）
 
-- **Electron 安全与协议特性**：
+- **Electron 安全与协议特性（要求 Electron `>= 35`，内置 Node `>= 22.14`）**：
+  - `ELECTRON_RUN_AS_NODE=1` 拉起 Connector 时原生具备 `node:sqlite`，无需额外二进制或原生模块重编；
   - 渲染窗口 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`；所有 IPC 校验来源为 `app://aa/`；OS Keychain 走 `safeStorage`（Linux 拒 `basic_text`）；本地签名包属于 **`verified_app`（绿锁）**。
   - `app://aa/` 托管 `web-v3` 静态导出并反代 `/api/control/*` & `/api/remote`（免 CORS），`webRequest` 剥离 WebSocket `Origin` 头；**修正 `resolveStaticFile` 使真实静态文件优先于动态 `_` 占位符**。
 - **极薄主进程（删除 `admin-client.ts`、`connector.log` 接管、`qrcode`、5 秒轮询、停机重启注册）**：
@@ -402,7 +396,7 @@ dataDir/
 ## 7. 项目机制、设备色标与自定义持久化排序
 
 ### 7.1 项目实体（设备级持久化 `cwd`）
-- **一个项目 = 工作设备上的一个规范化绝对路径 `cwd`**，持久化保存在工作设备 Connector 的 `dataDir/projects.json`（通过 RPC 读写）：
+- **一个项目 = 工作设备上的一个规范化绝对路径 `cwd`**，持久化保存在工作设备 Connector 的 `state.db` `projects` 表（通过 RPC 读写）：
   `{ id, cwd, name, pinned, sort_key, archived, created_at, updated_at }`
 - 默认 `name` 取目录名，**支持用户自定义项目名称**。
 - **多 Agent 共存**：一个项目下可包含多种 Agent（Claude Code、Codex、Pi 等）的多个对话——业务层级统一为 **`设备 → 项目 (cwd) → 对话（每条对话标注对应 Agent 图标）`**。
@@ -414,12 +408,15 @@ dataDir/
   - **灰色圆点** = 该设备**离线**。
 - 跨设备与侧边栏视图中，**每个项目前面显示所属设备对应颜色的圆点**——彩色标明项目归属哪台在线设备，灰色表示所属设备已下线。
 
-### 7.3 可自定义且持久化的列表顺序（Fractional Indexing）
-- 参考 Cursor / Codex / Zed / Linear / Slack / Notion 的多端协同实践，采用 **Fractional Indexing（字典序分数索引 `sort_key`）+ `pinned`**：
-  - 每次拖拽调整顺序仅修改被拖动那 1 条记录的 `sort_key = midpoint(prev, next)`，避免整数重排引起的全表写与多端并发冲突。
+### 7.3 可自定义且持久化的列表顺序（Fractional Indexing + 全列表模式切换）
+- 参考 Cursor / Codex / Zed / Linear / Slack / Notion 的多端协同实践，采用 **Fractional Indexing（字典序分数索引 `sort_key`）+ `pinned` + 排序模式切换**：
+  - 每次拖拽调整顺序仅修改被拖动那 1 条记录的 `sort_key = midpoint(prev, next)`，避免整数重排引起的全表写与多端并发冲突；
+  - 支持全列表在两种排序模式间切换（存账号级/本机设置，默认 `recent`）：
+    1. **`recent`（按最近活跃，默认）**：置顶项（`pinned = 1`）居顶并按 `sort_key ASC` 排列；未置顶项按 `updated_at DESC` 自动冒泡；
+    2. **`manual`（全局手动拖拽排序）**：全列表（置顶区与未置顶区各自内部）均按 `sort_key ASC` 排列，用户可自由拖拽任意项目或对话，活跃更新不打乱手动顺序。
 - **持久化分层**：
-  - **设备内项目顺序 & 项目内对话顺序**（`pinned` + `sort_key`）：持久化在工作设备 Connector（`projects.json` / `sessions-meta.json`），经 RPC 读写，离线与多端一致；
-  - **跨设备全局 UI 偏好**（设备顺序、设备自定义颜色、排序模式、全局置顶顺序）：保存在账号级轻量偏好（离线 Desktop 存本地，登录后随账号同步；只记 ID/颜色/顺序键，不含正文）；
+  - **设备内项目顺序 & 项目内对话顺序**（`pinned` + `sort_key`）：持久化在工作设备 Connector 的 `state.db`（`projects` / `sessions_meta` 表，配复合索引），经 RPC 读写，离线与多端一致；
+  - **跨设备全局 UI 偏好**（设备顺序、设备自定义颜色、排序模式 `recent | manual`、全局置顶顺序）：保存在账号级轻量偏好（离线 Desktop 存本地，登录后随账号同步；只记 ID/颜色/顺序键，不含正文）；
   - **Orches 对话列表顺序**：同样用 `pinned` + `sort_key` 随 Orches 元数据同步。
 
 ---
@@ -457,16 +454,18 @@ v3 不再手写一份与代码平行的 JSON Schema 契约目录；**定义类�
 - **跨设备配对**：Commit-Reveal SAS 协议细节见 1.9。
 - **预览鉴权**：推荐独立可注册域名，`__Host-` host-only Cookie，网关剥离鉴权 Cookie 后再转发给 dev server，见第 5 节。
 - **契约**：代码即契约（Zod / Pydantic → MeshCall 客户端与 OpenAPI），不手写平行契约目录，见第 8 节。
-- **MeshCall 拓扑**：云端为多 Router 网络，接入任一边缘 Router 即等同接入整个 Mesh，并通过 Router 内置端点服务获取集群内多个可用边缘端点用于故障转移（集群未落地前单 Router 同引导地址无缝运行）；用户工作设备上的本机 Router 始终由 Connector 启动、不属于云端网络；局域网直连放到下一期，见 1.10。
+- **MeshCall 拓扑**：`meshcall v0.5.0` 已落地集群与边缘故障转移（`#88`）；云端为多 Router 网络，接入任一边缘 Router 即等同接入整个 Mesh，并通过 Router 内置端点服务获取集群内多个可用边缘端点用于故障转移；用户工作设备上的本机 Router 始终由 Connector 启动、不属于云端网络；局域网直连放到下一期，见 1.10。
 - **经典模式服务端缓存**：Server 在 Redis 中按 `(user_id, device_id)` 缓存普通设备的轻量项目/会话摘要（标题、`cwd`、更新时间；TTL + 扇出回填 + 变化触发刷新），不存正文、不落 PG、不缓存加密设备。这是「Server 不存会话数据」原则对普通设备摘要的明确例外。
 - **新对话配置**：沿用该 Agent 最近一次新建对话时的配置，不设 `default_config`。
 - **进程休眠**：只有一个全局闲置时长；任一客户端连接（含经隧道连接加密设备、只拉会话列表）即拉起全部已启用 Agent；仅控制面 `DeviceAdmin/ping` 与后台定时巡检不唤醒。
-- **Provider**：直接读写 CC Switch 数据库的 `providers` 行，选择只作用于 AA 拉起的进程。
+- **Provider**：使用 Node 内置 `node:sqlite` 直接读写 CC Switch 数据库的 `providers` 行，选择只作用于 AA 拉起的进程。
+- **本地存储底座**：Connector 采用 Node 内置 `node:sqlite`（`DatabaseSync`，WAL 模式，`0600`）双库物理分离：`state.db`（不可重建真相 + Sidecar）与 `cache/cache.db`（可随时清空重建的派生缓存），零第三方原生编译依赖，见 1.6 与 1.7。
+- **自定义列表排序**：支持全列表在「`recent` 按最近活跃（默认，置顶区按 `sort_key`、未置顶区按活跃冒泡）」与「`manual` 全局手动拖拽排序（全列表按 `sort_key`）」间切换，见 7.3。
 - **`⌘J`**：改为跳转到 Orches。
 - **QuickJS `aa` 对象权限**：可调用的设备与 `/mcp` 相同（仅普通模式 + 开启 `allow_mcp`），见 6.1。
 - **本机信任边界**：能操作用户电脑的就是用户本人；读得到 `dataDir` 中 0600 文件的本机进程（含 CLI）可经 `LocalAdmin/get_access_token` 拿到与 Desktop 相同的 Token，暂不按调用方分级。
 - **单实例进程互斥**：按 `dataDir` 互斥（默认共享 `~/.agents-anywhere/connector-v3`，即一般单机仅运行一个 Connector；显式 `--data-dir` 可隔离多实例）；采用零原生依赖的原子 `wx` 锁文件（`connector.lock`）+ `LocalAdmin/status` 活体探活 + 原子 `rename` 陈旧锁回收；第二个 `serve` 默认拒绝启动，Desktop 遇到兼容外部 Connector 时自动附着（退出不杀）、遇到僵死/不兼容锁时弹窗决策，见 1.8 与第 2 节。
 
-### 局部待拍板细节（动工到对应模块前确认）
-1. **自定义对话排序交互范围**：支持全列表在「按最近活跃 / 自定义拖拽排序」间切换，还是仅「置顶区自由拖拽 + 未置顶区按最近活跃冒泡」。
+### 局部待拍板细节（已全部拍板）
+- 无剩余阻塞项，已具备全面进入 `connector-v3` 代码实现的条件。
 

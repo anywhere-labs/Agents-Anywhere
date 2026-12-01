@@ -16,13 +16,13 @@ Typed streaming RPC over WebSocket and HTTP across Python, TypeScript and Go.
      - `server_stream`: single request → stream of output items (`@stream` returning `AsyncIterator[Out]`).
       - `client_stream`: initial parameters + stream of input items → single response (`@mutates` with `AsyncIterator[In]` as its last parameter).
       - `duplex`: initial parameters + concurrent bidirectional item stream (`@mutates(reason="…")` with `DuplexChannel[In, Out]` as its last parameter, returning `None`).
-   - **Targeted services** (`@service("…", targeted=True)`): services whose instances hold distinct in-memory state (a session, a loaded model, an actor). Instead of load-balancing across instances, callers must pass `instance="<instance_id>"` to address a specific instance.
+   - **Targeted services** (`@service("…", targeted=True)`): services whose instances hold distinct in-memory state (a session, a loaded model, an actor). Instead of load-balancing across instances, callers address a specific instance: a generated client is bound to one when it is constructed, a raw call passes `instance="<instance_id>"`.
 2. **Layer 2 — Router (`Router` / `LocalRouter`)**:
    Peers never connect directly to each other's ports; all services and clients connect to a stateless **Router** (`ws://127.0.0.1:8765` by default) that maintains the live service registry, validates deadlines, deduplicates idempotent calls and load-balances across healthy instances.
-   - `Router(url=None)` is a pure endpoint descriptor pointing to an external Router (`ws://`, `wss://`, `http://`, `https://`, `unix://`, `pipe://`, or a list of failover URLs; defaults to `MESHCALL_ROUTER_URL` or `"ws://127.0.0.1:8765"`).
+   - `Router(url=None)` is a pure endpoint descriptor pointing to an external Router (`ws://`, `wss://`, `http://`, `https://`, `unix://`, `pipe://`, or a list of failover URLs; defaults to `MESHCALL_ROUTER_URL` or `"ws://127.0.0.1:8765"`). When cluster edge Routers advertise `--cluster-public-url`, Go, Python, TypeScript, Swift, and JVM WebSocket runtimes automatically discover healthy sibling edges via `meshcall.router.v1.Endpoints/list` and fail over across them on reconnect (never downgrading `wss://` to `ws://`).
    - `LocalRouter(port=0, ...)` manages a local `meshcall-router` OS subprocess. Start it explicitly with `async with LocalRouter(port=0) as router:` (Python) / `await using router = await LocalRouter.start(...)` (TypeScript) / `meshcall.StartLocalRouter(ctx, ...)` (Go), or pass an unstarted `LocalRouter(port=8765)` directly to `Mesh(...)` to let `Mesh` start and stop the subprocess automatically.
 3. **Layer 3 — Mesh (`Mesh(router)`)**:
-   The peer runtime in your process. A `Mesh` connects to a `Router` or `LocalRouter`, mounts local services (`mesh.mount(svc)` then `mesh.run()` or `async with mesh.serve():` in Python, `await mesh.serve()` or `await using _ = await mesh.startServing()` in TypeScript, `mesh.Serve(ctx)` in Go), multiplexes outgoing client calls over one shared connection, and exposes the Router's built-in services on `mesh.registry` (`list() -> list[RegistryService]` where each item has `.name`, `.version`, `.description`, `.targeted`, `.instances`, `.methods`; `describe(service)`) and `mesh.auth` (`whoami`, `issue_token`, `renew_token`, `revoke_token`, `list_tokens`). A temporary token's expiry refuses new connections only (live ones stay up until `revoke_token`); `renew_token(token_id, ttl_seconds=…)` extends it without a new secret (`invalid_argument` / `token_expired` once expired or revoked: issue a new one); `ttl_seconds` may reach the Router's `--token-max-ttl` (30 days by default). `issue_token` also accepts an optional `principal` (up to 512 UTF-8 bytes) that the Router injects as `meshcall-token-principal` on every routed call (exposed on Router connections as `ctx.token_principal` / `ctx.tokenPrincipal` / `ctx.TokenPrincipal`, stripped if forged by a caller, and scoped into unary idempotency deduplication).
+   The peer runtime in your process. A `Mesh` connects to a `Router` or `LocalRouter`, mounts local services (`mesh.mount(svc)` then `mesh.run()` or `async with mesh.serve():` in Python, `await mesh.serve()` or `await using _ = await mesh.startServing()` in TypeScript, `mesh.Serve(ctx)` in Go), multiplexes outgoing client calls over one shared connection, and exposes the Router's built-in services on `mesh.registry` (`list() -> list[RegistryService]` where each item has `.name`, `.version`, `.description`, `.targeted`, `.instances`, `.methods`; `describe(service)`) and `mesh.auth` (`whoami`, `issue_token`, `renew_token`, `revoke_token`, `list_tokens`). A temporary token's expiry refuses new connections only (live ones stay up until `revoke_token`); `renew_token(token_id, ttl_seconds=…)` extends it without a new secret (`invalid_argument` / `token_expired` once expired or revoked: issue a new one); a holder whose credential is replaced elsewhere passes a function instead of the value (`token=` / `tunnel=` in Python and TypeScript, `WithTokenSource` / `WithTunnelSource` in Go), which the runtime asks before every connection and again when the Router refuses the old credential; `ttl_seconds` may reach the Router's `--token-max-ttl` (30 days by default). `issue_token` also accepts an optional `principal` (up to 512 UTF-8 bytes) that the Router injects as `meshcall-token-principal` on every routed call (exposed on Router connections as `ctx.token_principal` / `ctx.tokenPrincipal` / `ctx.TokenPrincipal`, stripped if forged by a caller, and scoped into unary idempotency deduplication).
 4. **Layer 4 — Generated Client (`<Service>Client(mesh)`)**:
    Generated by `meshcall generate`. Takes a `Mesh`, exposes typed methods with the **exact same business parameter list and order** as the server handler, and configures per-call transport options (`timeout`, `idle_timeout`, `metadata`, `idempotency_key`, `instance`) via `.with_options(...)` / `.withOptions(...)` / `.WithOptions(...)`.
 
@@ -75,8 +75,9 @@ Swagger UI or a client generator); `GET /v1/services` is the Registry.
 `meshcall call … --http` does the same from the CLI. In a browser or edge
 runtime, pass `new Mesh(new Router("wss://…"), { token })` (or `{ tunnel }`)
 from `meshcall/web` to the generated TypeScript client: `wss://` is a
-WebSocket with every shape including duplex (credentials go in `hello`),
-`https://` the HTTP API without duplex; add `--http-cors-origin` for pages on
+WebSocket with every shape including duplex plus `mesh.mount(...)` /
+`mesh.startServing()` (credentials go in `hello`),
+`https://` the HTTP API without duplex or serving; add `--http-cors-origin` for pages on
 other origins.
 
 ## Read errors
@@ -88,7 +89,7 @@ Every error has `code`, `message`, `details.source` (`client` | `router` |
 | --- | --- | --- |
 | `invalid_argument` | your request failed validation; `details.violations` lists `{path, code, message}` per field. `reason: instance_required` means the service is targeted; `idempotency_key_on_duplex` that duplex calls take no key; `reserved_metadata` that a metadata key starts with `meshcall-` (any case) | fix the named fields; pass `--instance` / `instance=` for targeted services; drop the key; rename the metadata key |
 | `method_not_found` | wrong service or method | the hint lists available methods |
-| `unavailable` | no instance (`no_instances`), instance lost, every breaker open (`circuit_open`), the named instance is unknown / draining, a tunnel's instance is reconnecting (`instance_offline`), or the Router is stopping (`router_draining`, `router_shutdown`) | `router inspect`; retry if `retryable` (another Router if you have several) |
+| `unavailable` | no instance (`no_instances`), instance lost, every breaker open (`circuit_open`), the named instance is unknown / draining, a tunnel or lost cluster node's instance is reconnecting (`instance_offline`), an in-flight cluster forward lost its node (`node_lost`), another cluster node still holds the `instance_id` (`4503` `instance_id_held`), the cluster store is unreachable (`4503` `cluster_store_unavailable`), or the Router is stopping (`router_draining`, `router_shutdown`) | `router inspect`; retry if `retryable` (or retry registration on `4503`) |
 | `resource_exhausted` | Router, connection or every instance at capacity (`overloaded`); a tunnel at its `max_connections` (HTTP 429 / close 4429); a request, response or stream item over the frame limit (`frame_too_large`, not retryable) | back off and retry; split oversized data into stream items |
 | `protocol_error` | a stream item beyond the consumer's credit (`flow_control_violation`) or another frame that broke the protocol | fix the producer; regenerate a hand-patched client |
 | `deadline_exceeded` | `timeout_ms` elapsed (source says who noticed) | raise the timeout or make the handler faster |
@@ -238,8 +239,10 @@ you edit so warnings fail fast with a `hint` that says exactly what to add):
   field in TypeScript decorators and Go struct tags / `meshcall.Doc(...)`).
 - A service whose instances hold distinct state (a session, a loaded model,
   an actor) is `targeted=True` / `targeted: true`: callers must name the
-  instance (`instance="worker-3"`, generated clients require it, handlers
-  read `ctx.instance_id` / `ctx.instanceId`).
+  instance: a generated client is bound to one when constructed
+  (`WorkerClient(mesh, instance="worker-3")`, `new WorkerClient(mesh, "worker-3")`,
+  `NewWorkerClient(mesh, "worker-3")`); handlers read `ctx.instance_id` /
+  `ctx.instanceId`.
 - `@query` marks pure reads (`read_only=True, idempotent=True`); `@mutates(idempotent=...)`
   or `@mutates(destructive=True)` marks state-changing methods. Retry policies
   only retry idempotent calls.
@@ -438,8 +441,8 @@ my_app/
   the caller from `ctx.tunnel` (id, principal), never from metadata; an
   issuer account or API key calls `mesh.tunnels.open(instance=…, scopes=…,
   principal=…)` and hands the `mtun_…` credential to the client, which
-  connects with `Mesh(router, tunnel=cred)`. Targeted clients still pass
-  `instance` (the tunnel's id). Bind registration credentials with
+  connects with `Mesh(router, tunnel=cred)`. Targeted clients are
+  constructed with the tunnel's instance id. Bind registration credentials with
   `instance_ids` so nothing can impersonate the instance. When the Router
   must not read the traffic, seal it end to end: give the instance a key
   pair once (`generate_e2e_key()` / `generateE2EKey()` /
@@ -474,3 +477,5 @@ my_app/
   (default and maximum 64 MiB); send larger data as a stream.
   `--outbox-size` (default 256 MiB, at least the frame size) is how much a
   peer that stops reading may be owed before the Router disconnects it.
+  For multi-node edge clusters backed by etcd, configure `--cluster-etcd`,
+  `--cluster-listen`, and `--cluster-key-file` (or `MESHCALL_ROUTER_CLUSTER_KEY`).
