@@ -179,7 +179,9 @@ export async function probeLocalAdminOverMesh(
   }
 }
 
-interface PendingLogin {
+export const PENDING_LOGIN_KV_KEY = "pending_login";
+
+export interface PersistedPendingLogin {
   serverUrl: string;
   deviceCode: string;
   userCode: string;
@@ -188,6 +190,9 @@ interface PendingLogin {
   accessLevel: LocalAdminAccessLevel;
   expiresAtMs: number;
   intervalSeconds: number;
+}
+
+interface PendingLogin extends PersistedPendingLogin {
   settled: LocalAdminLoginState | null;
 }
 
@@ -331,6 +336,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       }
 
       this.#stateDb = new StateDb(this.dataDir);
+      const savedPending = this.#stateDb.getKv<PersistedPendingLogin>(PENDING_LOGIN_KV_KEY);
+      if (savedPending && typeof savedPending.expiresAtMs === "number") {
+        if (savedPending.expiresAtMs > Date.now()) {
+          this.#pendingLogin = { ...savedPending, settled: null };
+        } else {
+          this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+        }
+      }
       this.#cacheDb = new CacheDb(this.dataDir);
       this.#logStore = new LogStore(this.dataDir, { stderrEcho: this.hostMode === "cli" });
       this.#cloud = this.options.cloudClient ?? new CloudClient({ ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}) });
@@ -722,7 +735,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       accessLevel: input.accessLevel,
       clientName: this.options.deviceName ?? os.hostname(),
     });
-    this.#pendingLogin = {
+    const persisted: PersistedPendingLogin = {
       serverUrl,
       deviceCode: started.deviceCode,
       userCode: started.userCode,
@@ -731,8 +744,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       accessLevel: input.accessLevel,
       expiresAtMs: Date.parse(started.expiresAt),
       intervalSeconds: started.intervalSeconds,
-      settled: null,
     };
+    this.#pendingLogin = { ...persisted, settled: null };
+    this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, persisted);
     this.#emitStatus();
     return {
       server_url: serverUrl,
@@ -754,18 +768,24 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       if (pending.settled) return pending.settled;
       if (pending.expiresAtMs <= Date.now()) {
         this.#pendingLogin = null;
+        this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
         return { status: "expired", interval_seconds: null, auth: null };
       }
       const result = await this.#cloud.pollDeviceLogin(pending.serverUrl, pending.deviceCode);
       switch (result.status) {
         case "pending":
         case "slow_down": {
-          if (result.intervalSeconds) pending.intervalSeconds = result.intervalSeconds;
+          if (result.intervalSeconds && result.intervalSeconds !== pending.intervalSeconds) {
+            pending.intervalSeconds = result.intervalSeconds;
+            const { settled: _settled, ...persisted } = pending;
+            this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, persisted);
+          }
           return { status: result.status, interval_seconds: pending.intervalSeconds, auth: null };
         }
         case "denied":
         case "expired": {
           this.#pendingLogin = null;
+          this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
           return { status: result.status, interval_seconds: null, auth: null };
         }
         case "approved": {
@@ -781,6 +801,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           });
           this.#stateDb.setActiveProfileId(profileId);
           this.#pendingLogin = null;
+          this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
           await this.#syncLocalInstance();
           const settled: LocalAdminLoginState = { status: "approved", interval_seconds: null, auth: this.#authStatusSync() };
           this.#emitStatus();
@@ -842,6 +863,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#stateDb.setActiveProfileId(null);
       }
       this.#pendingLogin = null;
+      this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
       this.#routerToken = null;
       await this.#syncLocalInstance();
       this.#setConnection("offline");

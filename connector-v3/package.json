@@ -17,7 +17,9 @@
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "yarn build && node --no-warnings=ExperimentalWarning --test dist/tests/*.test.js",
-    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test"
+    "contracts:generate": "MESHCALL_STRICT=1 yarn build && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs generate && yarn build",
+    "contracts:check": "MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs check",
+    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check"
   },
   "dependencies": {
     "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",

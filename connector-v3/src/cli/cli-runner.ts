@@ -1,0 +1,1039 @@
+/**
+ * Single-writer `aa-connector` CLI and `serve --rpc` host entrypoint (spec §1.8).
+ *
+ * - Only `serve` acquires `connector.lock`.
+ * - Every other command first probes `local-admin.json` (`aa.v3.LocalAdmin/status`):
+ *   - If a live `serve` is running: ALL operations route through local MeshCall RPC using the
+ *     generated typed clients (`LocalAdminClient`, `AgentsClient`, `LogsClient`, `PreviewsClient`),
+ *     never touching `state.db` or `cache.db` directly.
+ *   - If no `serve` is running: runtime-only commands exit with `EXIT_NOT_RUNNING (3)`, while
+ *     offline-capable commands safely operate on `dataDir` (refusing mutation if a wedged lock exists).
+ */
+
+import { existsSync } from "node:fs";
+import type { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { Mesh, MeshCallError, Router } from "meshcall";
+
+import {
+  AgentsClient,
+  LocalAdminClient,
+  LogsClient,
+  PreviewsClient,
+} from "../../generated/clients/index.js";
+import {
+  EXIT_ERROR,
+  EXIT_NOT_RUNNING,
+  EXIT_OK,
+  EXIT_USAGE,
+} from "../common/caller.js";
+import { resolveDataDir } from "../common/paths.js";
+import type { DeviceMode } from "../contracts/timeline-types.js";
+import { CloudHttpError } from "../host/cloud-client.js";
+import {
+  CONNECTOR_VERSION,
+  ConnectorHost,
+  probeLocalAdminOverMesh,
+  type ConnectorHostOptions,
+} from "../host/connector-host.js";
+import type { ProbeBinary } from "../runtime/agents/agent-catalog.js";
+import type { LocalAdminAccessLevel } from "../services/local-admin-service.js";
+import {
+  ConnectorLockError,
+  defaultIsPidAlive,
+  lockFilePath,
+  readLocalAdminDiscovery,
+  readLockFile,
+  type LocalAdminDiscovery,
+  type LocalAdminProbeResult,
+} from "../storage/lock.js";
+import type { LogLevel } from "../storage/log-store.js";
+import {
+  offlineAgentSettings,
+  offlineClearCache,
+  offlineListAgents,
+  offlineListClients,
+  offlineLoginPoll,
+  offlineLoginStart,
+  offlineLoginStatus,
+  offlineLogout,
+  offlineLogs,
+  offlineMcp,
+  offlineMode,
+  offlineRevokeClient,
+  offlineAddClient,
+  offlineStatus,
+  type OfflineAgentSettingsPatch,
+  type OfflineContext,
+} from "./offline-ops.js";
+
+export interface CliIo {
+  stdout?: Pick<Writable, "write">;
+  stderr?: Pick<Writable, "write">;
+  stdin?: Readable;
+  isTTY?: boolean;
+  env?: NodeJS.ProcessEnv;
+  /** Test seam: injected fetch for offline CloudClient and `serve` ConnectorHost. */
+  fetchImpl?: typeof fetch;
+  /** Test seam: injected binary probe for offline `agents list`. */
+  probeBinary?: ProbeBinary;
+  /** Test seam: extra options merged into `ConnectorHost` when running `serve`. */
+  hostOptions?: Partial<ConnectorHostOptions>;
+  /** Override whether `serve` attaches process SIGINT/SIGTERM listeners (default true). */
+  installSignalHandlers?: boolean;
+}
+
+class CliUsageError extends Error {
+  readonly exitCode = EXIT_USAGE;
+  readonly code = "invalid_usage";
+  constructor(message: string) {
+    super(message);
+    this.name = "CliUsageError";
+  }
+}
+
+class CliNotRunningError extends Error {
+  readonly exitCode = EXIT_NOT_RUNNING;
+  readonly code = "not_running";
+  readonly dataDir: string;
+  constructor(dataDir: string, command: string) {
+    super(`Connector is not running for ${dataDir}; '${command}' requires a live 'aa-connector serve' instance`);
+    this.name = "CliNotRunningError";
+    this.dataDir = dataDir;
+  }
+}
+
+interface ParsedArgs {
+  positionals: string[];
+  booleans: Set<string>;
+  values: Map<string, string[]>;
+}
+
+const VALUE_FLAGS = new Set([
+  "data-dir",
+  "host",
+  "port",
+  "server",
+  "device-name",
+  "reason",
+  "wait-ms",
+  "access-level",
+  "mode",
+  "command",
+  "args",
+  "arg",
+  "env",
+  "unset-env",
+  "gateway",
+  "provider",
+  "name",
+  "lines",
+  "level",
+  "source",
+  "code",
+  "label",
+  "pub-key",
+  "platform",
+  "visibility",
+  "ttl-minutes",
+  "title",
+  "scopes",
+  "ttl",
+  "principal",
+]);
+
+const BOOLEAN_FLAGS = new Set([
+  "json",
+  "non-interactive",
+  "help",
+  "version",
+  "rpc",
+  "shutdown-on-stdin-close",
+  "replace",
+  "unbind",
+  "watch",
+  "follow",
+  "refresh",
+  "all",
+  "wait",
+  "tunnel",
+  "restart",
+  "clear-command",
+  "clear-args",
+  "clear-gateway",
+  "clear-provider",
+]);
+
+const SHORT_FLAGS: Record<string, { name: string; takesValue: boolean }> = {
+  h: { name: "help", takesValue: false },
+  v: { name: "version", takesValue: false },
+  f: { name: "follow", takesValue: false },
+  n: { name: "lines", takesValue: true },
+};
+
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const booleans = new Set<string>();
+  const values = new Map<string, string[]>();
+
+  const pushValue = (key: string, val: string) => {
+    const arr = values.get(key) ?? [];
+    arr.push(val);
+    values.set(key, arr);
+  };
+
+  let endOfFlags = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (endOfFlags) {
+      positionals.push(token);
+      continue;
+    }
+    if (token === "--") {
+      endOfFlags = true;
+      continue;
+    }
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      const name = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+      const inlineVal = eq >= 0 ? token.slice(eq + 1) : undefined;
+      if (BOOLEAN_FLAGS.has(name)) {
+        if (inlineVal !== undefined) {
+          if (inlineVal === "true" || inlineVal === "1") booleans.add(name);
+          else if (inlineVal === "false" || inlineVal === "0") booleans.delete(name);
+          else throw new CliUsageError(`Invalid boolean value for --${name}: ${inlineVal}`);
+        } else {
+          booleans.add(name);
+        }
+        continue;
+      }
+      if (VALUE_FLAGS.has(name)) {
+        const val = inlineVal !== undefined ? inlineVal : argv[++i];
+        if (val === undefined) throw new CliUsageError(`Flag --${name} requires a value`);
+        pushValue(name, val);
+        continue;
+      }
+      throw new CliUsageError(`Unknown flag: --${name}`);
+    }
+    if (token.startsWith("-") && token.length === 2) {
+      const short = SHORT_FLAGS[token.slice(1)];
+      if (!short) throw new CliUsageError(`Unknown flag: ${token}`);
+      if (short.takesValue) {
+        const val = argv[++i];
+        if (val === undefined) throw new CliUsageError(`Flag ${token} requires a value`);
+        pushValue(short.name, val);
+      } else {
+        booleans.add(short.name);
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+  return { positionals, booleans, values };
+}
+
+function lastVal(parsed: ParsedArgs, name: string): string | undefined {
+  const arr = parsed.values.get(name);
+  return arr && arr.length > 0 ? arr[arr.length - 1] : undefined;
+}
+
+function allVals(parsed: ParsedArgs, name: string): string[] {
+  return parsed.values.get(name) ?? [];
+}
+
+function parsePositiveInt(raw: string, label: string, min = 1, max = Number.MAX_SAFE_INTEGER): number {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new CliUsageError(`${label} must be an integer between ${min} and ${max} (got "${raw}")`);
+  }
+  return n;
+}
+
+function parseModeArg(raw: string): DeviceMode {
+  if (raw === "encrypted" || raw === "normal") return raw;
+  throw new CliUsageError(`Invalid mode "${raw}" (expected "encrypted" or "normal")`);
+}
+
+function parseBoolArg(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  if (lower === "on" || lower === "true" || lower === "1" || lower === "yes") return true;
+  if (lower === "off" || lower === "false" || lower === "0" || lower === "no") return false;
+  throw new CliUsageError(`Invalid boolean "${raw}" (expected on|off|true|false)`);
+}
+
+function parseLogLevel(raw: string): LogLevel {
+  if (raw === "debug" || raw === "info" || raw === "warn" || raw === "error") return raw;
+  throw new CliUsageError(`Invalid log level "${raw}" (expected debug|info|warn|error)`);
+}
+
+function parseAccessLevel(raw: string): LocalAdminAccessLevel {
+  if (raw === "device" || raw === "full") return raw;
+  throw new CliUsageError(`Invalid access level "${raw}" (expected device|full)`);
+}
+
+function formatErrorObject(err: unknown): { exitCode: number; error: Record<string, unknown> } {
+  if (err instanceof ConnectorLockError) {
+    return { exitCode: err.exitCode, error: err.toStructuredError() };
+  }
+  if (err instanceof CliUsageError) {
+    return { exitCode: err.exitCode, error: { code: err.code, message: err.message } };
+  }
+  if (err instanceof CliNotRunningError) {
+    return {
+      exitCode: err.exitCode,
+      error: { code: err.code, message: err.message, data_dir: err.dataDir },
+    };
+  }
+  if (err instanceof MeshCallError) {
+    return {
+      exitCode: EXIT_ERROR,
+      error: {
+        code: err.reason ?? err.code,
+        rpc_code: err.code,
+        message: err.message,
+        ...(err.details ? { details: err.details } : {}),
+      },
+    };
+  }
+  if (err instanceof CloudHttpError) {
+    return {
+      exitCode: EXIT_ERROR,
+      error: {
+        code: err.code ?? `http_${err.status}`,
+        status: err.status,
+        message: err.message,
+      },
+    };
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return { exitCode: EXIT_ERROR, error: { code: "error", message } };
+}
+
+function usageText(): string {
+  return [
+    `aa-connector v${CONNECTOR_VERSION} — Agents Anywhere v3 Connector CLI`,
+    "",
+    "Usage: aa-connector [global flags] <command> [args...]",
+    "",
+    "Global flags:",
+    "  --data-dir <dir>        Override data directory (default: ~/.agents-anywhere/connector-v3)",
+    "  --json                  Machine-readable JSON / NDJSON output (implies --non-interactive)",
+    "  --non-interactive       Never prompt or block interactively",
+    "  -v, --version           Print version",
+    "  -h, --help              Show this help",
+    "",
+    "Commands:",
+    "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H] [--port P]",
+    "  stop [--reason R] [--wait-ms N]",
+    "  status [--watch]",
+    "  login [start|poll|status] [--server URL] [--access-level device|full] [--wait]",
+    "  logout [--unbind]",
+    "  online [--mode encrypted|normal]",
+    "  offline",
+    "  mode [encrypted|normal]",
+    "  mcp [on|off|true|false]",
+    "  agents [list [--refresh] | enable <id> | disable <id> | restart <id> | settings <id> ...]",
+    "  logs [--lines N] [--follow] [--level debug|info|warn|error] [--source S]",
+    "  pair [list [--all] | watch | approve <id> [--code XXXX-XXXX] | reject <id>]",
+    "  clients [list | add <pub_key> --label <label> [--platform P] | revoke <pub_key>]",
+    "  previews [list | open <port> [--host H] [--visibility private|public] [--ttl-minutes M] [--title T] | update <id> ... | close <id>]",
+    "  cache clear",
+    "  local-token [--scopes s1,s2] [--ttl N] [--principal P] [--tunnel]",
+    "",
+  ].join("\n");
+}
+
+interface LiveConnection {
+  discovery: LocalAdminDiscovery;
+  probe: LocalAdminProbeResult;
+  mesh: Mesh;
+  localAdmin: LocalAdminClient;
+  close(): Promise<void>;
+}
+
+async function connectLiveAdmin(dataDir: string): Promise<LiveConnection | null> {
+  const discovery = readLocalAdminDiscovery(dataDir);
+  if (!discovery) return null;
+  const probe = await probeLocalAdminOverMesh(discovery, 1500);
+  if (!probe) return null;
+  const mesh = await Mesh.connect(new Router(discovery.router_url), {
+    token: discovery.admin_token,
+    retry: false,
+  });
+  return {
+    discovery,
+    probe,
+    mesh,
+    localAdmin: new LocalAdminClient(mesh),
+    close: () => mesh.close().catch(() => undefined),
+  };
+}
+
+/** Resolves the live business instance id via `LocalAdmin/open_local_tunnel` without reading SQLite. */
+async function resolveLiveInstanceId(live: LiveConnection, serviceName: string): Promise<string> {
+  const tun = await live.localAdmin.open_local_tunnel([serviceName], 300, "cli");
+  return tun.device_id;
+}
+
+async function stopRunningInstance(
+  dataDir: string,
+  reason: string,
+  waitMs: number,
+): Promise<{ stopped: true; pid: number } | null> {
+  const live = await connectLiveAdmin(dataDir);
+  if (!live) return null;
+  const pid = live.probe.pid;
+  const nonce = live.probe.instance_nonce ?? live.discovery.instance_nonce;
+  try {
+    await live.localAdmin.shutdown(reason);
+  } finally {
+    await live.close();
+  }
+  const deadline = Date.now() + waitMs;
+  const lPath = lockFilePath(dataDir);
+  while (Date.now() < deadline) {
+    if (!existsSync(lPath)) return { stopped: true, pid };
+    const current = readLockFile(dataDir);
+    if (!current || (nonce && current.instance_nonce !== nonce)) return { stopped: true, pid };
+    if (pid !== process.pid && !defaultIsPidAlive(pid)) return { stopped: true, pid };
+    await delay(50);
+  }
+  throw new Error(`Timed out waiting ${waitMs}ms for Connector (pid ${pid}) to stop`);
+}
+
+function buildAgentSettingsPatch(parsed: ParsedArgs): {
+  patch: OfflineAgentSettingsPatch;
+  restartIfRunning: boolean;
+} {
+  const patch: OfflineAgentSettingsPatch = {};
+  const name = lastVal(parsed, "name");
+  if (name !== undefined) patch.name = name;
+
+  if (parsed.booleans.has("clear-command")) patch.command = null;
+  else {
+    const cmd = lastVal(parsed, "command");
+    if (cmd !== undefined) patch.command = cmd;
+  }
+
+  if (parsed.booleans.has("clear-args")) {
+    patch.args = null;
+  } else {
+    const repeatedArgs = allVals(parsed, "arg");
+    const csvArgs = lastVal(parsed, "args");
+    if (repeatedArgs.length > 0) {
+      patch.args = repeatedArgs;
+    } else if (csvArgs !== undefined) {
+      patch.args = csvArgs === "" ? [] : csvArgs.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+  }
+
+  const envEntries = allVals(parsed, "env");
+  if (envEntries.length > 0) {
+    const envSet: Record<string, string> = {};
+    for (const pair of envEntries) {
+      const eq = pair.indexOf("=");
+      if (eq <= 0) throw new CliUsageError(`Invalid --env value "${pair}" (expected KEY=VALUE)`);
+      envSet[pair.slice(0, eq)] = pair.slice(eq + 1);
+    }
+    patch.env_set = envSet;
+  }
+  const unsetEnv = allVals(parsed, "unset-env");
+  if (unsetEnv.length > 0) patch.env_remove = unsetEnv;
+
+  if (parsed.booleans.has("clear-gateway")) patch.gateway = null;
+  else {
+    const gw = lastVal(parsed, "gateway");
+    if (gw !== undefined) patch.gateway = gw;
+  }
+
+  if (parsed.booleans.has("clear-provider")) patch.provider_id = null;
+  else {
+    const prov = lastVal(parsed, "provider");
+    if (prov !== undefined) patch.provider_id = prov;
+  }
+
+  return { patch, restartIfRunning: parsed.booleans.has("restart") };
+}
+
+function formatTextOutput(command: string, data: unknown): string {
+  if (data === null || data === undefined) return "ok\n";
+  if (command === "logs" && typeof data === "object" && "entries" in (data as Record<string, unknown>)) {
+    const entries = (data as { entries: Array<{ ts: string; level: string; source: string; message: string }> }).entries;
+    if (entries.length === 0) return "(no log entries)\n";
+    return entries.map((e) => `[${e.ts}] ${e.level.toUpperCase()} [${e.source}] ${e.message}`).join("\n") + "\n";
+  }
+  return `${JSON.stringify(data, null, 2)}\n`;
+}
+
+// ── serve ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+async function runServe(
+  parsed: ParsedArgs,
+  dataDir: string,
+  io: Required<Pick<CliIo, "stdout" | "stderr" | "stdin" | "env">> & CliIo,
+): Promise<number> {
+  const isRpc = parsed.booleans.has("rpc");
+  const isJson = parsed.booleans.has("json");
+  const shutdownOnStdinClose = parsed.booleans.has("shutdown-on-stdin-close");
+  const replace = parsed.booleans.has("replace");
+  const hostOpt = lastVal(parsed, "host");
+  const portRaw = lastVal(parsed, "port");
+  const portOpt = portRaw !== undefined ? parsePositiveInt(portRaw, "--port", 0, 65535) : undefined;
+  const serverOpt = lastVal(parsed, "server");
+  const deviceNameOpt = lastVal(parsed, "device-name");
+
+  if (replace) {
+    await stopRunningInstance(dataDir, "cli_replace", 10_000);
+  }
+
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  let host: ConnectorHost | null = null;
+  let stopping = false;
+  const triggerStop = () => {
+    if (stopping) return;
+    stopping = true;
+    void (host ? host.stop() : Promise.resolve())
+      .catch(() => undefined)
+      .finally(() => resolveDone());
+  };
+
+  const options: ConnectorHostOptions = {
+    ...(io.hostOptions ?? {}),
+    dataDir,
+    mode: isRpc ? "rpc" : "cli",
+    ...(hostOpt !== undefined ? { host: hostOpt } : {}),
+    ...(portOpt !== undefined ? { port: portOpt } : {}),
+    ...(serverOpt !== undefined ? { defaultServerUrl: serverOpt } : {}),
+    ...(deviceNameOpt !== undefined ? { deviceName: deviceNameOpt } : {}),
+    ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}),
+    onShutdownRequested: async () => {
+      triggerStop();
+    },
+  };
+  host = new ConnectorHost(options);
+
+  const installSignals = io.installSignalHandlers !== false;
+  const onSignal = () => triggerStop();
+  if (installSignals) {
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+  }
+  const onStdinEnd = () => triggerStop();
+  const onStdinError = () => undefined;
+  if (shutdownOnStdinClose) {
+    io.stdin.on("error", onStdinError);
+    io.stdin.once("end", onStdinEnd);
+    io.stdin.once("close", onStdinEnd);
+    io.stdin.resume();
+  }
+
+  try {
+    const ready = await host.start();
+    if (isRpc || isJson) {
+      io.stdout.write(`${JSON.stringify(ready)}\n`);
+    } else {
+      io.stdout.write(
+        `aa-connector v${ready.connector_version} ready at ${ready.router_url} (data_dir=${ready.data_dir})\n`,
+      );
+    }
+    if (shutdownOnStdinClose && (io.stdin.readableEnded || io.stdin.destroyed)) {
+      triggerStop();
+    }
+    await done;
+    return EXIT_OK;
+  } catch (err) {
+    await host.stop().catch(() => undefined);
+    const { exitCode, error } = formatErrorObject(err);
+    if (isRpc) {
+      // Spec §1.8: stdout stays strictly reserved for the single ready line; pre-ready fatal errors go to stderr.
+      io.stderr.write(`${JSON.stringify({ ok: false, error })}\n`);
+    } else if (isJson) {
+      io.stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
+    } else {
+      io.stderr.write(`Error [${String(error.code ?? "error")}]: ${String(error.message ?? err)}\n`);
+    }
+    return exitCode;
+  } finally {
+    if (installSignals) {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
+    if (shutdownOnStdinClose) {
+      io.stdin.off("end", onStdinEnd);
+      io.stdin.off("close", onStdinEnd);
+      io.stdin.off("error", onStdinError);
+      io.stdin.pause();
+    }
+  }
+}
+
+// ── main dispatcher ──────────────────────────────────────────────────────────────────────────────────────────────
+
+export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promise<number> {
+  const stdout = rawIo.stdout ?? process.stdout;
+  const stderr = rawIo.stderr ?? process.stderr;
+  const stdin = rawIo.stdin ?? process.stdin;
+  const env = rawIo.env ?? process.env;
+  const isTTY = rawIo.isTTY ?? Boolean(process.stdout.isTTY && process.stdin.isTTY);
+
+  let parsed: ParsedArgs;
+  try {
+    parsed = parseArgs(argv);
+  } catch (err) {
+    const wantsJson = argv.includes("--json");
+    const wantsRpc = argv.includes("--rpc");
+    const { exitCode, error } = formatErrorObject(err);
+    if (wantsRpc) stderr.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else if (wantsJson) stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else stderr.write(`Error: ${String(error.message)}\n`);
+    return exitCode;
+  }
+
+  const isJson = parsed.booleans.has("json");
+  const isRpc = parsed.booleans.has("rpc");
+  const nonInteractive = isJson || parsed.booleans.has("non-interactive") || !isTTY;
+
+  if (parsed.booleans.has("version")) {
+    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { version: CONNECTOR_VERSION } })}\n`);
+    else stdout.write(`${CONNECTOR_VERSION}\n`);
+    return EXIT_OK;
+  }
+  if (parsed.booleans.has("help") || parsed.positionals.length === 0) {
+    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: usageText() } })}\n`);
+    else stdout.write(usageText());
+    return EXIT_OK;
+  }
+
+  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env);
+  const [command, ...rest] = parsed.positionals;
+
+  if (command === "serve") {
+    return runServe(parsed, dataDir, { ...rawIo, stdout, stderr, stdin, env });
+  }
+
+  const offlineCtx: OfflineContext = {
+    dataDir,
+    env,
+    ...(rawIo.fetchImpl ? { fetchImpl: rawIo.fetchImpl } : {}),
+    ...(rawIo.probeBinary ? { probeBinary: rawIo.probeBinary } : {}),
+    ...(lastVal(parsed, "server") ? { defaultServerUrl: lastVal(parsed, "server") } : {}),
+    ...(lastVal(parsed, "device-name") ? { deviceName: lastVal(parsed, "device-name") } : {}),
+  };
+
+  const emitResult = (data: unknown) => {
+    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data })}\n`);
+    else stdout.write(formatTextOutput(command!, data));
+  };
+
+  const emitEvent = (event: unknown, textLine?: string) => {
+    if (isJson) stdout.write(`${JSON.stringify(event)}\n`);
+    else stdout.write(`${textLine ?? JSON.stringify(event)}\n`);
+  };
+
+  let live: LiveConnection | null = null;
+  try {
+    live = await connectLiveAdmin(dataDir);
+
+    switch (command) {
+      case "stop": {
+        if (!live) throw new CliNotRunningError(dataDir, "stop");
+        const reason = lastVal(parsed, "reason") ?? "cli_stop";
+        const waitMsRaw = lastVal(parsed, "wait-ms");
+        const waitMs = waitMsRaw !== undefined ? parsePositiveInt(waitMsRaw, "--wait-ms", 100, 120_000) : 10_000;
+        const pid = live.probe.pid;
+        const nonce = live.probe.instance_nonce ?? live.discovery.instance_nonce;
+        await live.localAdmin.shutdown(reason);
+        await live.close();
+        live = null;
+        const deadline = Date.now() + waitMs;
+        const lPath = lockFilePath(dataDir);
+        while (Date.now() < deadline) {
+          if (!existsSync(lPath)) break;
+          const current = readLockFile(dataDir);
+          if (!current || (nonce && current.instance_nonce !== nonce)) break;
+          if (pid !== process.pid && !defaultIsPidAlive(pid)) break;
+          await delay(50);
+        }
+        emitResult({ stopped: true, pid });
+        return EXIT_OK;
+      }
+
+      case "status": {
+        const watch = parsed.booleans.has("watch");
+        if (watch) {
+          if (!live) throw new CliNotRunningError(dataDir, "status --watch");
+          for await (const item of live.localAdmin.watch_status()) {
+            emitEvent(item);
+          }
+          return EXIT_OK;
+        }
+        if (live) {
+          const st = await live.localAdmin.status();
+          emitResult({ running: true, ...st });
+        } else {
+          emitResult(await offlineStatus(offlineCtx));
+        }
+        return EXIT_OK;
+      }
+
+      case "login": {
+        const sub = rest[0];
+        if (sub === "status") {
+          const auth = live ? await live.localAdmin.auth_status() : await offlineLoginStatus(offlineCtx);
+          emitResult(auth);
+          return EXIT_OK;
+        }
+        if (sub === "poll") {
+          const polled = live ? await live.localAdmin.login_poll() : await offlineLoginPoll(offlineCtx);
+          emitResult(polled);
+          return EXIT_OK;
+        }
+        if (sub !== undefined && sub !== "start") {
+          throw new CliUsageError(`Unknown login subcommand: ${sub} (expected start|poll|status)`);
+        }
+        const serverUrl = lastVal(parsed, "server");
+        const accessRaw = lastVal(parsed, "access-level");
+        const accessLevel = accessRaw !== undefined ? parseAccessLevel(accessRaw) : undefined;
+        const shouldWait = parsed.booleans.has("wait") || (sub === undefined && !nonInteractive);
+
+        const started = live
+          ? await live.localAdmin.login_start(serverUrl, accessLevel)
+          : await offlineLoginStart(offlineCtx, {
+              ...(serverUrl !== undefined ? { serverUrl } : {}),
+              ...(accessLevel !== undefined ? { accessLevel } : {}),
+            });
+
+        if (!shouldWait) {
+          emitResult(started);
+          return EXIT_OK;
+        }
+
+        if (isJson) {
+          emitEvent({ type: "started", ...started });
+        } else {
+          stdout.write(
+            `Open ${started.verification_uri_complete ?? started.verification_uri} and confirm code ${started.user_code}\n`,
+          );
+        }
+
+        if (live) {
+          for await (const state of live.localAdmin.login_watch()) {
+            emitEvent(state, `Login status: ${state.status}`);
+            if (state.status === "approved") return EXIT_OK;
+            if (state.status === "denied" || state.status === "expired") return EXIT_ERROR;
+          }
+          return EXIT_OK;
+        }
+
+        while (true) {
+          const state = await offlineLoginPoll(offlineCtx);
+          emitEvent(state, `Login status: ${state.status}`);
+          if (state.status === "approved") return EXIT_OK;
+          if (state.status === "denied" || state.status === "expired" || state.status === "none") {
+            return EXIT_ERROR;
+          }
+          await delay((state.interval_seconds ?? 5) * 1000);
+        }
+      }
+
+      case "logout": {
+        const unbind = parsed.booleans.has("unbind");
+        const res = live ? await live.localAdmin.logout(unbind) : await offlineLogout(offlineCtx, { unbind });
+        emitResult(res);
+        return EXIT_OK;
+      }
+
+      case "online": {
+        if (!live) throw new CliNotRunningError(dataDir, "online");
+        const modeRaw = lastVal(parsed, "mode") ?? rest[0];
+        const mode = modeRaw !== undefined ? parseModeArg(modeRaw) : undefined;
+        const st = await live.localAdmin.online(mode);
+        emitResult(st);
+        return EXIT_OK;
+      }
+
+      case "offline": {
+        if (!live) throw new CliNotRunningError(dataDir, "offline");
+        const st = await live.localAdmin.offline();
+        emitResult(st);
+        return EXIT_OK;
+      }
+
+      case "mode": {
+        const modeRaw = rest[0] ?? lastVal(parsed, "mode");
+        if (modeRaw === undefined) {
+          if (live) {
+            const st = await live.localAdmin.status();
+            emitResult({ mode: st.mode, allow_mcp: st.allow_mcp, device_id: st.device_id });
+          } else {
+            emitResult(await offlineMode(offlineCtx));
+          }
+          return EXIT_OK;
+        }
+        const nextMode = parseModeArg(modeRaw);
+        if (live) {
+          const st = await live.localAdmin.switch_mode(nextMode);
+          emitResult({ mode: st.mode, allow_mcp: st.allow_mcp, device_id: st.device_id });
+        } else {
+          emitResult(await offlineMode(offlineCtx, nextMode));
+        }
+        return EXIT_OK;
+      }
+
+      case "mcp": {
+        const arg = rest[0];
+        if (arg === undefined) {
+          if (live) {
+            const st = await live.localAdmin.status();
+            emitResult({ allow_mcp: st.allow_mcp, mode: st.mode });
+          } else {
+            emitResult(await offlineMcp(offlineCtx));
+          }
+          return EXIT_OK;
+        }
+        const allow = parseBoolArg(arg);
+        if (live) {
+          const res = await live.localAdmin.set_mcp(allow);
+          emitResult(res);
+        } else {
+          emitResult(await offlineMcp(offlineCtx, allow));
+        }
+        return EXIT_OK;
+      }
+
+      case "agents": {
+        const sub = rest[0] ?? "list";
+        if (sub === "list") {
+          const refresh = parsed.booleans.has("refresh");
+          if (live) {
+            const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+            const client = new AgentsClient(live.mesh, instanceId);
+            emitResult(refresh ? await client.refresh_scan() : await client.list());
+          } else {
+            emitResult(await offlineListAgents(offlineCtx, refresh));
+          }
+          return EXIT_OK;
+        }
+        if (sub === "enable" || sub === "disable" || sub === "restart") {
+          const agentId = rest[1];
+          if (!agentId) throw new CliUsageError(`agents ${sub} requires <agent_id>`);
+          if (!live) throw new CliNotRunningError(dataDir, `agents ${sub}`);
+          const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+          const client = new AgentsClient(live.mesh, instanceId);
+          const info =
+            sub === "enable"
+              ? await client.enable(agentId)
+              : sub === "disable"
+                ? await client.disable(agentId)
+                : await client.restart(agentId);
+          emitResult(info);
+          return EXIT_OK;
+        }
+        if (sub === "settings") {
+          const agentId = rest[1];
+          if (!agentId) throw new CliUsageError("agents settings requires <agent_id>");
+          const { patch, restartIfRunning } = buildAgentSettingsPatch(parsed);
+          const hasPatch = Object.keys(patch).length > 0;
+          if (live) {
+            const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+            const client = new AgentsClient(live.mesh, instanceId);
+            if (!hasPatch) {
+              emitResult(await client.get_settings(agentId));
+            } else {
+              emitResult(
+                await client.update_settings(
+                  agentId,
+                  patch.name,
+                  patch.command,
+                  patch.args,
+                  patch.env_set,
+                  patch.env_remove,
+                  patch.gateway,
+                  patch.provider_id,
+                  restartIfRunning || undefined,
+                ),
+              );
+            }
+          } else {
+            emitResult(await offlineAgentSettings(offlineCtx, agentId, hasPatch ? patch : undefined));
+          }
+          return EXIT_OK;
+        }
+        throw new CliUsageError(`Unknown agents subcommand: ${sub} (expected list|enable|disable|restart|settings)`);
+      }
+
+      case "logs": {
+        const linesRaw = lastVal(parsed, "lines");
+        const lines = linesRaw !== undefined ? parsePositiveInt(linesRaw, "--lines", 1, 1000) : 100;
+        const levelRaw = lastVal(parsed, "level");
+        const level = levelRaw !== undefined ? parseLogLevel(levelRaw) : undefined;
+        const source = lastVal(parsed, "source");
+        const follow = parsed.booleans.has("follow");
+
+        if (follow) {
+          if (!live) throw new CliNotRunningError(dataDir, "logs --follow");
+          const instanceId = await resolveLiveInstanceId(live, "aa.v3.Logs");
+          const client = new LogsClient(live.mesh, instanceId);
+          for await (const entry of client.watch(lines, undefined, level, source)) {
+            emitEvent(entry, `[${entry.ts}] ${entry.level.toUpperCase()} [${entry.source}] ${entry.message}`);
+          }
+          return EXIT_OK;
+        }
+
+        if (live) {
+          const instanceId = await resolveLiveInstanceId(live, "aa.v3.Logs");
+          const client = new LogsClient(live.mesh, instanceId);
+          emitResult(await client.list(lines, undefined, level, source));
+        } else {
+          emitResult(offlineLogs(offlineCtx, { lines, ...(level ? { level } : {}), ...(source ? { source } : {}) }));
+        }
+        return EXIT_OK;
+      }
+
+      case "pair": {
+        if (!live) throw new CliNotRunningError(dataDir, "pair");
+        const sub = rest[0] ?? "list";
+        if (sub === "list") {
+          const includeTerminal = parsed.booleans.has("all");
+          emitResult(await live.localAdmin.list_pairings(includeTerminal));
+          return EXIT_OK;
+        }
+        if (sub === "watch") {
+          for await (const ev of live.localAdmin.watch_pairings()) {
+            emitEvent(ev);
+          }
+          return EXIT_OK;
+        }
+        if (sub === "approve" || sub === "reject") {
+          const pairingId = rest[1];
+          if (!pairingId) throw new CliUsageError(`pair ${sub} requires <pairing_id>`);
+          const sasCode = lastVal(parsed, "code");
+          emitResult(await live.localAdmin.resolve_pairing(pairingId, sub, sasCode));
+          return EXIT_OK;
+        }
+        throw new CliUsageError(`Unknown pair subcommand: ${sub} (expected list|watch|approve|reject)`);
+      }
+
+      case "clients": {
+        const sub = rest[0] ?? "list";
+        if (sub === "list") {
+          emitResult(live ? await live.localAdmin.list_clients() : await offlineListClients(offlineCtx));
+          return EXIT_OK;
+        }
+        if (sub === "add") {
+          const pubKey = rest[1] ?? lastVal(parsed, "pub-key");
+          const label = lastVal(parsed, "label") ?? rest[2];
+          const platform = lastVal(parsed, "platform");
+          if (!pubKey || !label) {
+            throw new CliUsageError("clients add requires <client_pub_key> --label <label>");
+          }
+          const added = live
+            ? await live.localAdmin.add_client(pubKey, label, platform)
+            : await offlineAddClient(offlineCtx, {
+                clientPubKey: pubKey,
+                clientLabel: label,
+                ...(platform !== undefined ? { platform } : {}),
+              });
+          emitResult(added);
+          return EXIT_OK;
+        }
+        if (sub === "revoke") {
+          const pubKey = rest[1] ?? lastVal(parsed, "pub-key");
+          if (!pubKey) throw new CliUsageError("clients revoke requires <client_pub_key>");
+          const revoked = live
+            ? await live.localAdmin.revoke_client(pubKey)
+            : await offlineRevokeClient(offlineCtx, pubKey);
+          emitResult(revoked);
+          return EXIT_OK;
+        }
+        throw new CliUsageError(`Unknown clients subcommand: ${sub} (expected list|add|revoke)`);
+      }
+
+      case "previews": {
+        if (!live) throw new CliNotRunningError(dataDir, "previews");
+        const sub = rest[0] ?? "list";
+        const instanceId = await resolveLiveInstanceId(live, "aa.v3.Previews");
+        const client = new PreviewsClient(live.mesh, instanceId);
+        if (sub === "list") {
+          emitResult(await client.list());
+          return EXIT_OK;
+        }
+        if (sub === "open") {
+          const portRaw = rest[1] ?? lastVal(parsed, "port");
+          if (!portRaw) throw new CliUsageError("previews open requires <port>");
+          const port = parsePositiveInt(portRaw, "<port>", 1, 65535);
+          const localHost = lastVal(parsed, "host");
+          const visRaw = lastVal(parsed, "visibility");
+          if (visRaw !== undefined && visRaw !== "private" && visRaw !== "public") {
+            throw new CliUsageError(`Invalid --visibility "${visRaw}" (expected private|public)`);
+          }
+          const ttlRaw = lastVal(parsed, "ttl-minutes");
+          const ttlMinutes = ttlRaw !== undefined ? parsePositiveInt(ttlRaw, "--ttl-minutes", 1, 1440) : undefined;
+          const title = lastVal(parsed, "title");
+          emitResult(await client.open(port, localHost, visRaw, ttlMinutes, title));
+          return EXIT_OK;
+        }
+        if (sub === "update") {
+          const previewId = rest[1];
+          if (!previewId) throw new CliUsageError("previews update requires <preview_id>");
+          const visRaw = lastVal(parsed, "visibility");
+          if (visRaw !== undefined && visRaw !== "private" && visRaw !== "public") {
+            throw new CliUsageError(`Invalid --visibility "${visRaw}" (expected private|public)`);
+          }
+          const title = lastVal(parsed, "title");
+          emitResult(await client.update(previewId, visRaw, title));
+          return EXIT_OK;
+        }
+        if (sub === "close") {
+          const previewId = rest[1];
+          if (!previewId) throw new CliUsageError("previews close requires <preview_id>");
+          emitResult(await client.close(previewId));
+          return EXIT_OK;
+        }
+        throw new CliUsageError(`Unknown previews subcommand: ${sub} (expected list|open|update|close)`);
+      }
+
+      case "cache": {
+        const sub = rest[0];
+        if (sub !== "clear") {
+          throw new CliUsageError(`Unknown cache subcommand: ${sub ?? "(missing)"} (expected clear)`);
+        }
+        const res = live ? await live.localAdmin.clear_cache() : await offlineClearCache(offlineCtx);
+        emitResult(res);
+        return EXIT_OK;
+      }
+
+      case "local-token": {
+        if (!live) throw new CliNotRunningError(dataDir, "local-token");
+        const scopesRaw = lastVal(parsed, "scopes");
+        const scopes = scopesRaw
+          ? scopesRaw.split(",").map((s) => s.trim()).filter(Boolean)
+          : undefined;
+        const ttlRaw = lastVal(parsed, "ttl");
+        const ttl = ttlRaw !== undefined ? parsePositiveInt(ttlRaw, "--ttl", 60, 86_400) : undefined;
+        const principal = lastVal(parsed, "principal");
+        const res = parsed.booleans.has("tunnel")
+          ? await live.localAdmin.open_local_tunnel(scopes, ttl, principal)
+          : await live.localAdmin.issue_local_token(scopes, ttl, principal);
+        emitResult(res);
+        return EXIT_OK;
+      }
+
+      default:
+        throw new CliUsageError(`Unknown command: ${command}`);
+    }
+  } catch (err) {
+    const { exitCode, error } = formatErrorObject(err);
+    if (isRpc) stderr.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else if (isJson) stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else stderr.write(`Error [${String(error.code ?? "error")}]: ${String(error.message ?? err)}\n`);
+    return exitCode;
+  } finally {
+    if (live) await live.close();
+  }
+}

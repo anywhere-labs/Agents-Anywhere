@@ -1,0 +1,678 @@
+/**
+ * Offline data-dir operations for `aa-connector` CLI when no `serve` process is running (spec §1.8).
+ *
+ * Every mutating helper first verifies `connector.lock` is not held by a wedged Connector process
+ * (throwing `ConnectorLockError` with `EXIT_LOCK_UNRESPONSIVE = 5` if so), and always closes its
+ * SQLite handles in `finally`.
+ */
+
+import os from "node:os";
+
+import { InvalidArgumentError, MeshCallError } from "meshcall";
+
+import { EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
+import { canonicalizeServerUrl, computeProfileId } from "../common/paths.js";
+import type { DeviceMode } from "../contracts/timeline-types.js";
+import { CloudClient } from "../host/cloud-client.js";
+import {
+  CONNECTOR_VERSION,
+  PENDING_LOGIN_KV_KEY,
+  type PersistedPendingLogin,
+} from "../host/connector-host.js";
+import {
+  AGENT_CATALOG,
+  findCatalogAgent,
+  scanAgents,
+  type ProbeBinary,
+} from "../runtime/agents/agent-catalog.js";
+import { ccSwitchAppOf } from "../runtime/agents/cc-switch.js";
+import type {
+  LocalAdminAccessLevel,
+  LocalAdminAuthStatus,
+  LocalAdminLoginStart,
+  LocalAdminLoginState,
+} from "../services/local-admin-service.js";
+import { CacheDb } from "../storage/cache-db.js";
+import {
+  ConnectorLockError,
+  defaultIsConnectorProcess,
+  defaultIsPidAlive,
+  readLockFile,
+} from "../storage/lock.js";
+import { LogStore, type LogLevel, type LogListResult } from "../storage/log-store.js";
+import { StateDb, type PairedClientRecord, type ProfileRecord } from "../storage/state-db.js";
+
+export interface OfflineContext {
+  dataDir: string;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  defaultServerUrl?: string;
+  deviceName?: string;
+  probeBinary?: ProbeBinary;
+  isPidAlive?: (pid: number) => boolean;
+  isConnectorProcess?: (pid: number) => Promise<boolean>;
+}
+
+export interface OfflineStatusResult {
+  running: false;
+  pid: number;
+  connector_version: string;
+  data_dir: string;
+  logged_in: boolean;
+  online: false;
+  mode: DeviceMode | null;
+  needs_enrollment_choice: boolean;
+  active_profile_id: string | null;
+  server_url: string | null;
+  user: { id: string; email?: string; name?: string } | null;
+  device_id: string | null;
+  device_name: string | null;
+  allow_mcp: boolean;
+  e2e_public_key: string | null;
+  connection: "offline";
+  last_error: string | null;
+  lock_unresponsive?: boolean;
+  lock_pid?: number;
+}
+
+export interface OfflineAgentSettingsPatch {
+  name?: string;
+  command?: string | null;
+  args?: string[] | null;
+  env_set?: Record<string, string>;
+  env_remove?: string[];
+  gateway?: string | null;
+  provider_id?: string | null;
+}
+
+function failedPrecondition(reason: string, message: string): MeshCallError {
+  return new MeshCallError("failed_precondition", message, {
+    retryable: false,
+    details: { reason },
+  });
+}
+
+function assertClientPubKey(raw: string): string {
+  const trimmed = raw.trim();
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(trimmed, "base64url");
+  } catch {
+    throw new InvalidArgumentError("client_pub_key must be base64url", {
+      details: { field: "client_pub_key", reason: "invalid_pub_key" },
+    });
+  }
+  if (bytes.length !== 32 || bytes.toString("base64url") !== trimmed) {
+    throw new InvalidArgumentError("client_pub_key must be a 32-byte X25519 key in unpadded base64url", {
+      details: { field: "client_pub_key", reason: "invalid_pub_key" },
+    });
+  }
+  return trimmed;
+}
+
+/** Checks whether `connector.lock` is held by a live but unresponsive Connector process. */
+export async function checkWedgedLock(ctx: OfflineContext): Promise<{ pid: number } | null> {
+  const lock = readLockFile(ctx.dataDir);
+  if (!lock) return null;
+  const isAlive = ctx.isPidAlive ?? defaultIsPidAlive;
+  if (!isAlive(lock.pid)) return null;
+  const isConn = ctx.isConnectorProcess ?? defaultIsConnectorProcess;
+  if (await isConn(lock.pid)) {
+    return { pid: lock.pid };
+  }
+  return null;
+}
+
+export async function assertNotWedged(ctx: OfflineContext): Promise<void> {
+  const wedged = await checkWedgedLock(ctx);
+  if (wedged) {
+    throw new ConnectorLockError({
+      code: "lock_held_unresponsive",
+      exitCode: EXIT_LOCK_UNRESPONSIVE,
+      message: `A Connector process (pid ${wedged.pid}) holds ${ctx.dataDir}/connector.lock but LocalAdmin is unresponsive`,
+      dataDir: ctx.dataDir,
+      pid: wedged.pid,
+    });
+  }
+}
+
+function withStateDb<T>(dataDir: string, fn: (db: StateDb) => T): T {
+  const db = new StateDb(dataDir);
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+async function withStateDbAsync<T>(dataDir: string, fn: (db: StateDb) => Promise<T>): Promise<T> {
+  const db = new StateDb(dataDir);
+  try {
+    return await fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+function activeProfileOf(db: StateDb): ProfileRecord | null {
+  const id = db.getActiveProfileId();
+  return id ? db.getProfile(id) : null;
+}
+
+function authStatusOf(db: StateDb): LocalAdminAuthStatus {
+  const profile = activeProfileOf(db);
+  const pending = db.getKv<PersistedPendingLogin>(PENDING_LOGIN_KV_KEY);
+  return {
+    logged_in: Boolean(profile?.auth),
+    profile_id: profile?.profileId ?? null,
+    server_url: profile?.serverUrl ?? null,
+    user: profile?.auth
+      ? {
+          id: profile.userId,
+          ...(profile.auth.user.email ? { email: profile.auth.user.email } : {}),
+          ...(profile.auth.user.name ? { name: profile.auth.user.name } : {}),
+        }
+      : null,
+    access_level: profile?.auth?.accessLevel ?? null,
+    expires_at: profile?.auth?.expiresAt ?? null,
+    needs_enrollment_choice: Boolean(profile?.auth) && !profile?.binding,
+    pending_login:
+      pending && typeof pending.expiresAtMs === "number" && pending.expiresAtMs > Date.now()
+        ? {
+            server_url: pending.serverUrl,
+            user_code: pending.userCode,
+            verification_uri: pending.verificationUri,
+            verification_uri_complete: pending.verificationUriComplete,
+            access_level: pending.accessLevel,
+            expires_at: new Date(pending.expiresAtMs).toISOString(),
+          }
+        : null,
+  };
+}
+
+function toClientInfo(record: PairedClientRecord) {
+  return {
+    client_pub_key: record.clientPubKey,
+    client_label: record.clientLabel,
+    platform: record.platform,
+    paired_at: record.pairedAt,
+    last_seen_at: record.lastSeenAt,
+  };
+}
+
+function createCloud(ctx: OfflineContext): CloudClient {
+  return new CloudClient({ ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}) });
+}
+
+// ── status ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export async function offlineStatus(ctx: OfflineContext): Promise<OfflineStatusResult> {
+  const wedged = await checkWedgedLock(ctx);
+  return withStateDb(ctx.dataDir, (db) => {
+    const profile = activeProfileOf(db);
+    const binding = profile?.binding ?? null;
+    return {
+      running: false,
+      pid: 0,
+      connector_version: CONNECTOR_VERSION,
+      data_dir: ctx.dataDir,
+      logged_in: Boolean(profile?.auth),
+      online: false,
+      mode: binding?.mode ?? null,
+      needs_enrollment_choice: Boolean(profile?.auth) && !binding,
+      active_profile_id: profile?.profileId ?? null,
+      server_url: profile?.serverUrl ?? null,
+      user: profile?.auth
+        ? {
+            id: profile.userId,
+            ...(profile.auth.user.email ? { email: profile.auth.user.email } : {}),
+            ...(profile.auth.user.name ? { name: profile.auth.user.name } : {}),
+          }
+        : null,
+      device_id: binding?.deviceId ?? null,
+      device_name: binding?.deviceName ?? null,
+      allow_mcp: binding?.allowMcp ?? false,
+      e2e_public_key: binding?.e2ePublicKey ?? null,
+      connection: "offline",
+      last_error: wedged ? `Connector process ${wedged.pid} holds lock but LocalAdmin is unresponsive` : null,
+      ...(wedged ? { lock_unresponsive: true, lock_pid: wedged.pid } : {}),
+    };
+  });
+}
+
+// ── login / logout ───────────────────────────────────────────────────────────────────────────────────────────────
+
+export async function offlineLoginStatus(ctx: OfflineContext): Promise<LocalAdminAuthStatus> {
+  return withStateDb(ctx.dataDir, (db) => authStatusOf(db));
+}
+
+export async function offlineLoginStart(
+  ctx: OfflineContext,
+  input: { serverUrl?: string; accessLevel?: LocalAdminAccessLevel },
+): Promise<LocalAdminLoginStart> {
+  await assertNotWedged(ctx);
+  const accessLevel: LocalAdminAccessLevel = input.accessLevel ?? "device";
+  const env = ctx.env ?? process.env;
+  return withStateDbAsync(ctx.dataDir, async (db) => {
+    const rawServer =
+      input.serverUrl ?? activeProfileOf(db)?.serverUrl ?? ctx.defaultServerUrl ?? env.AA_SERVER_URL ?? "";
+    const serverUrl = canonicalizeServerUrl(rawServer);
+    if (serverUrl === "") {
+      throw new InvalidArgumentError("server_url is required (pass --server or set AA_SERVER_URL)", {
+        details: { field: "server_url", reason: "server_url_required" },
+      });
+    }
+    if (!/^https?:\/\//iu.test(serverUrl)) {
+      throw new InvalidArgumentError("server_url must be an http(s) URL", {
+        details: { field: "server_url", reason: "invalid_server_url" },
+      });
+    }
+    const cloud = createCloud(ctx);
+    const started = await cloud.startDeviceLogin(serverUrl, {
+      accessLevel,
+      clientName: ctx.deviceName ?? os.hostname(),
+    });
+    const persisted: PersistedPendingLogin = {
+      serverUrl,
+      deviceCode: started.deviceCode,
+      userCode: started.userCode,
+      verificationUri: started.verificationUri,
+      verificationUriComplete: started.verificationUriComplete ?? null,
+      accessLevel,
+      expiresAtMs: Date.parse(started.expiresAt),
+      intervalSeconds: started.intervalSeconds,
+    };
+    db.setKv(PENDING_LOGIN_KV_KEY, persisted);
+    return {
+      server_url: serverUrl,
+      user_code: started.userCode,
+      verification_uri: started.verificationUri,
+      verification_uri_complete: started.verificationUriComplete ?? null,
+      access_level: accessLevel,
+      expires_at: started.expiresAt,
+      interval_seconds: started.intervalSeconds,
+    };
+  });
+}
+
+export async function offlineLoginPoll(ctx: OfflineContext): Promise<LocalAdminLoginState> {
+  await assertNotWedged(ctx);
+  return withStateDbAsync(ctx.dataDir, async (db) => {
+    const pending = db.getKv<PersistedPendingLogin>(PENDING_LOGIN_KV_KEY);
+    if (!pending) {
+      const auth = authStatusOf(db);
+      return { status: "none", interval_seconds: null, auth: auth.logged_in ? auth : null };
+    }
+    if (pending.expiresAtMs <= Date.now()) {
+      db.setKv(PENDING_LOGIN_KV_KEY, null);
+      return { status: "expired", interval_seconds: null, auth: null };
+    }
+    const cloud = createCloud(ctx);
+    const result = await cloud.pollDeviceLogin(pending.serverUrl, pending.deviceCode);
+    switch (result.status) {
+      case "pending":
+      case "slow_down": {
+        const nextInterval = result.intervalSeconds ?? pending.intervalSeconds;
+        if (nextInterval !== pending.intervalSeconds) {
+          db.setKv(PENDING_LOGIN_KV_KEY, { ...pending, intervalSeconds: nextInterval });
+        }
+        return { status: result.status, interval_seconds: nextInterval, auth: null };
+      }
+      case "denied":
+      case "expired": {
+        db.setKv(PENDING_LOGIN_KV_KEY, null);
+        return { status: result.status, interval_seconds: null, auth: null };
+      }
+      case "approved": {
+        const user = result.tokens.user;
+        const profileId = computeProfileId(pending.serverUrl, user.id);
+        db.upsertProfileAuth(profileId, pending.serverUrl, user.id, {
+          accessToken: result.tokens.accessToken,
+          ...(result.tokens.refreshToken ? { refreshToken: result.tokens.refreshToken } : {}),
+          accessLevel: result.tokens.accessLevel ?? pending.accessLevel,
+          ...(result.tokens.expiresAt ? { expiresAt: result.tokens.expiresAt } : {}),
+          user,
+        });
+        db.setActiveProfileId(profileId);
+        db.setKv(PENDING_LOGIN_KV_KEY, null);
+        return { status: "approved", interval_seconds: null, auth: authStatusOf(db) };
+      }
+    }
+  });
+}
+
+export async function offlineLogout(
+  ctx: OfflineContext,
+  input: { unbind: boolean },
+): Promise<{ logged_out: boolean; unbound: boolean }> {
+  await assertNotWedged(ctx);
+  return withStateDbAsync(ctx.dataDir, async (db) => {
+    const profile = activeProfileOf(db);
+    db.setKv(PENDING_LOGIN_KV_KEY, null);
+    if (!profile) return { logged_out: false, unbound: false };
+    const cloud = createCloud(ctx);
+    const auth = profile.auth;
+    if (auth?.refreshToken) {
+      await cloud.logoutToken(profile.serverUrl, auth.refreshToken, auth.accessToken).catch(() => undefined);
+    }
+    let unbound = false;
+    if (input.unbind) {
+      if (auth && profile.binding) {
+        await cloud.deleteDevice(profile.serverUrl, auth.accessToken, profile.binding.deviceId).catch(() => undefined);
+      }
+      unbound = db.deleteProfile(profile.profileId);
+    } else {
+      db.clearProfileAuth(profile.profileId);
+      db.setActiveProfileId(null);
+    }
+    return { logged_out: true, unbound };
+  });
+}
+
+// ── mode / mcp ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+export async function offlineMode(
+  ctx: OfflineContext,
+  nextMode?: DeviceMode,
+): Promise<{ mode: DeviceMode | null; allow_mcp: boolean; device_id: string | null }> {
+  if (nextMode !== undefined) await assertNotWedged(ctx);
+  return withStateDbAsync(ctx.dataDir, async (db) => {
+    const profile = activeProfileOf(db);
+    if (nextMode === undefined) {
+      return {
+        mode: profile?.binding?.mode ?? null,
+        allow_mcp: profile?.binding?.allowMcp ?? false,
+        device_id: profile?.binding?.deviceId ?? null,
+      };
+    }
+    if (!profile?.binding) {
+      throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll via 'aa-connector online --mode <encrypted|normal>'");
+    }
+    const binding = profile.binding;
+    const allowMcp = nextMode === "encrypted" ? false : binding.allowMcp;
+    if (binding.mode !== nextMode || binding.allowMcp !== allowMcp) {
+      db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+        ...binding,
+        mode: nextMode,
+        allowMcp,
+      });
+      if (profile.auth) {
+        const cloud = createCloud(ctx);
+        await cloud
+          .updateDevice(profile.serverUrl, profile.auth.accessToken, binding.deviceId, {
+            modeHint: nextMode,
+            ...(nextMode === "encrypted" ? { e2ePublicKeyHint: binding.e2ePublicKey } : {}),
+          })
+          .catch(() => undefined);
+      }
+    }
+    return { mode: nextMode, allow_mcp: allowMcp, device_id: binding.deviceId };
+  });
+}
+
+export async function offlineMcp(
+  ctx: OfflineContext,
+  allow?: boolean,
+): Promise<{ allow_mcp: boolean; mode: DeviceMode | null }> {
+  if (allow !== undefined) await assertNotWedged(ctx);
+  return withStateDb(ctx.dataDir, (db) => {
+    const profile = activeProfileOf(db);
+    if (allow === undefined) {
+      return {
+        allow_mcp: profile?.binding?.allowMcp ?? false,
+        mode: profile?.binding?.mode ?? null,
+      };
+    }
+    if (!profile?.binding) {
+      throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll first");
+    }
+    if (allow && profile.binding.mode === "encrypted") {
+      throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
+    }
+    const next = profile.binding.mode === "encrypted" ? false : allow;
+    db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+      ...profile.binding,
+      allowMcp: next,
+    });
+    return { allow_mcp: next, mode: profile.binding.mode };
+  });
+}
+
+// ── clients ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export async function offlineListClients(ctx: OfflineContext) {
+  return withStateDb(ctx.dataDir, (db) => {
+    const profile = activeProfileOf(db);
+    if (!profile) return { profile_id: null as string | null, clients: [] as ReturnType<typeof toClientInfo>[] };
+    return {
+      profile_id: profile.profileId,
+      clients: db.listPairedClients(profile.profileId).map(toClientInfo),
+    };
+  });
+}
+
+export async function offlineAddClient(
+  ctx: OfflineContext,
+  input: { clientPubKey: string; clientLabel: string; platform?: string },
+) {
+  await assertNotWedged(ctx);
+  const pubKey = assertClientPubKey(input.clientPubKey);
+  const label = input.clientLabel.trim();
+  if (!label) {
+    throw new InvalidArgumentError("client_label must not be empty", {
+      details: { field: "client_label", reason: "invalid_client_label" },
+    });
+  }
+  return withStateDb(ctx.dataDir, (db) => {
+    const profile = activeProfileOf(db);
+    if (!profile) {
+      throw failedPrecondition("no_active_profile", "No active profile (log in first)");
+    }
+    const record = db.upsertPairedClient({
+      profileId: profile.profileId,
+      clientPubKey: pubKey,
+      clientLabel: label,
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+    });
+    return toClientInfo(record);
+  });
+}
+
+export async function offlineRevokeClient(ctx: OfflineContext, clientPubKey: string) {
+  await assertNotWedged(ctx);
+  return withStateDb(ctx.dataDir, (db) => {
+    const profile = activeProfileOf(db);
+    if (!profile) {
+      throw failedPrecondition("no_active_profile", "No active profile (log in first)");
+    }
+    return {
+      client_pub_key: clientPubKey,
+      revoked: db.revokePairedClient(profile.profileId, clientPubKey),
+    };
+  });
+}
+
+// ── agents (offline list & settings) ─────────────────────────────────────────────────────────────────────────────
+
+function agentSettingsView(db: StateDb, agentId: string) {
+  const custom = db.getCustomAgent(agentId);
+  if (custom) {
+    return {
+      agent_id: agentId,
+      kind: "custom" as const,
+      name: custom.name,
+      protocol: custom.protocol,
+      enabled: custom.enabled,
+      command: custom.command,
+      args: custom.args,
+      env_keys: Object.keys(custom.env).sort(),
+      gateway: custom.gateway,
+      provider_id: custom.providerId,
+      updated_at: custom.updatedAt,
+    };
+  }
+  const catalogAgent = findCatalogAgent(AGENT_CATALOG, agentId);
+  if (!catalogAgent) {
+    throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, {
+      retryable: false,
+      details: { reason: "agent_not_found", agent_id: agentId },
+    });
+  }
+  const config = db.getAgentConfig(agentId);
+  return {
+    agent_id: agentId,
+    kind: "builtin" as const,
+    name: catalogAgent.name,
+    protocol: catalogAgent.protocol,
+    enabled: config?.enabled ?? false,
+    command: config?.command ?? null,
+    args: config?.args ?? null,
+    env_keys: Object.keys(config?.env ?? {}).sort(),
+    gateway: config?.gateway ?? null,
+    provider_id: config?.providerId ?? null,
+    updated_at: config?.updatedAt ?? null,
+  };
+}
+
+export async function offlineListAgents(ctx: OfflineContext, forceRefresh = false) {
+  const db = new StateDb(ctx.dataDir);
+  const cacheDb = new CacheDb(ctx.dataDir);
+  try {
+    const customAgents = db.listCustomAgents();
+    const scan = await scanAgents({
+      catalog: AGENT_CATALOG,
+      customAgents,
+      cacheDb,
+      forceRefresh,
+      env: ctx.env ?? process.env,
+      ...(ctx.probeBinary ? { probeBinary: ctx.probeBinary } : {}),
+    });
+    const scanMap = new Map(scan.map((e) => [e.agent_id, e]));
+    const ids = [...AGENT_CATALOG.map((a) => a.id), ...customAgents.map((a) => a.agentId)];
+    const agents = ids.map((id) => {
+      const custom = db.getCustomAgent(id);
+      const catalog = findCatalogAgent(AGENT_CATALOG, id);
+      const cfg = db.getAgentConfig(id);
+      const entry = scanMap.get(id);
+      return {
+        agent_id: id,
+        name: custom?.name ?? catalog?.name ?? id,
+        kind: custom ? ("custom" as const) : ("builtin" as const),
+        protocol: custom?.protocol ?? catalog?.protocol ?? ("acp" as const),
+        enabled: custom ? custom.enabled : (cfg?.enabled ?? false),
+        status: "disabled" as const,
+        sleeping: false,
+        restart_required: false,
+        protocol_version: null,
+        last_error: null,
+        provider_id: custom?.providerId ?? cfg?.providerId ?? null,
+        installed: entry?.installed ?? false,
+        program: entry?.program ?? null,
+        version: entry?.version ?? null,
+        website: entry?.website ?? null,
+        login: entry?.login ?? null,
+        install_methods: entry?.install_methods ?? [],
+      };
+    });
+    return { agents };
+  } finally {
+    cacheDb.close();
+    db.close();
+  }
+}
+
+export async function offlineAgentSettings(
+  ctx: OfflineContext,
+  agentId: string,
+  patch?: OfflineAgentSettingsPatch,
+) {
+  if (patch && Object.keys(patch).length > 0) {
+    await assertNotWedged(ctx);
+  }
+  const db = new StateDb(ctx.dataDir);
+  const cacheDb = new CacheDb(ctx.dataDir);
+  try {
+    if (!patch || Object.keys(patch).length === 0) {
+      return agentSettingsView(db, agentId);
+    }
+    const custom = db.getCustomAgent(agentId);
+    const catalog = findCatalogAgent(AGENT_CATALOG, agentId);
+    if (!custom && !catalog) {
+      throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, {
+        retryable: false,
+        details: { reason: "agent_not_found", agent_id: agentId },
+      });
+    }
+    if (patch.provider_id && ccSwitchAppOf(agentId) === undefined) {
+      throw new InvalidArgumentError(`${agentId} cannot use a CC Switch provider`, {
+        details: { reason: "provider_unsupported" },
+      });
+    }
+    const touchesEnv = patch.env_set !== undefined || patch.env_remove !== undefined;
+    const mergeEnv = (current: Record<string, string> | null | undefined): Record<string, string> => {
+      const next = { ...(current ?? {}), ...(patch.env_set ?? {}) };
+      for (const key of patch.env_remove ?? []) delete next[key];
+      return next;
+    };
+    if (custom) {
+      if (patch.command === null) {
+        throw new InvalidArgumentError("a custom agent needs a command", {
+          details: { reason: "command_required" },
+        });
+      }
+      db.upsertCustomAgent({
+        agentId: custom.agentId,
+        name: patch.name ?? custom.name,
+        protocol: custom.protocol,
+        command: patch.command ?? custom.command,
+        args: patch.args === undefined ? custom.args : (patch.args ?? []),
+        env: touchesEnv ? mergeEnv(custom.env) : custom.env,
+        gateway: patch.gateway === undefined ? custom.gateway : patch.gateway,
+        providerId: patch.provider_id === undefined ? custom.providerId : patch.provider_id,
+        enabled: custom.enabled,
+      });
+    } else {
+      const existing = db.getAgentConfig(agentId);
+      db.upsertAgentConfig(agentId, {
+        ...(patch.command !== undefined ? { command: patch.command } : {}),
+        ...(patch.args !== undefined ? { args: patch.args } : {}),
+        ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
+        ...(patch.gateway !== undefined ? { gateway: patch.gateway } : {}),
+        ...(patch.provider_id !== undefined ? { providerId: patch.provider_id } : {}),
+      });
+    }
+    if (patch.provider_id !== undefined) cacheDb.invalidateSubscriptionUsage(agentId);
+    return {
+      settings: agentSettingsView(db, agentId),
+      restart_required: false,
+      restarted: false,
+    };
+  } finally {
+    cacheDb.close();
+    db.close();
+  }
+}
+
+// ── logs & cache ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+export function offlineLogs(
+  ctx: OfflineContext,
+  options: { lines?: number; level?: LogLevel; source?: string },
+): LogListResult {
+  return LogStore.readOffline(ctx.dataDir, {
+    limit: options.lines ?? 100,
+    ...(options.level ? { min_level: options.level } : {}),
+    ...(options.source ? { source: options.source } : {}),
+  });
+}
+
+export async function offlineClearCache(ctx: OfflineContext): Promise<{ cleared: true }> {
+  await assertNotWedged(ctx);
+  const cacheDb = new CacheDb(ctx.dataDir);
+  try {
+    cacheDb.clearAll();
+    return { cleared: true };
+  } finally {
+    cacheDb.close();
+  }
+}
