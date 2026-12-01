@@ -12,8 +12,8 @@ import { installSqliteWarningFilter } from "../common/warnings.js";
 import type {
   DeviceMode,
   ProjectRecord,
-  SessionMeta,
   SortMode,
+  WorkbenchSessionMeta,
 } from "../contracts/timeline-types.js";
 
 installSqliteWarningFilter();
@@ -48,9 +48,12 @@ export interface AgentConfigRecord {
   updatedAt: string;
 }
 
+export type CustomAgentProtocol = "acp" | "aap";
+
 export interface CustomAgentRecord {
   agentId: string;
   name: string;
+  protocol: CustomAgentProtocol;
   command: string;
   args: string[];
   env: Record<string, string>;
@@ -216,6 +219,7 @@ export class StateDb {
         CREATE TABLE IF NOT EXISTS custom_agents (
           agent_id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
+          protocol TEXT NOT NULL DEFAULT 'acp',
           command TEXT NOT NULL,
           args_json TEXT NOT NULL,
           env_json TEXT NOT NULL,
@@ -243,7 +247,7 @@ export class StateDb {
 
         CREATE TABLE IF NOT EXISTS sessions_meta (
           id TEXT PRIMARY KEY,
-          acp_session_id TEXT NOT NULL,
+          native_session_id TEXT NOT NULL,
           agent_id TEXT NOT NULL,
           cwd TEXT NOT NULL,
           title TEXT NOT NULL,
@@ -252,9 +256,9 @@ export class StateDb {
           unread INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
-          config_json TEXT NOT NULL DEFAULT '{}',
+          selections_json TEXT NOT NULL DEFAULT '{}',
           forked_from TEXT,
-          UNIQUE (agent_id, acp_session_id)
+          UNIQUE (agent_id, native_session_id)
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_recent
           ON sessions_meta (pinned DESC, updated_at DESC);
@@ -492,6 +496,7 @@ export class StateDb {
     return {
       agentId: String(row.agent_id),
       name: String(row.name),
+      protocol: row.protocol === "aap" ? "aap" : "acp",
       command: String(row.command),
       args: parseJson<string[]>(row.args_json, []),
       env: parseJson<Record<string, string>>(row.env_json, {}),
@@ -518,17 +523,21 @@ export class StateDb {
   }
 
   upsertCustomAgent(
-    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt">,
+    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol"> & {
+      protocol?: CustomAgentProtocol;
+    },
   ): CustomAgentRecord {
     const existing = this.getCustomAgent(input.agentId);
+    const protocol: CustomAgentProtocol = input.protocol ?? existing?.protocol ?? "acp";
     const now = nowIso();
     const createdAt = existing?.createdAt ?? now;
     this.db
       .prepare(
-        `INSERT INTO custom_agents (agent_id, name, command, args_json, env_json, gateway, provider_id, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            name = excluded.name,
+           protocol = excluded.protocol,
            command = excluded.command,
            args_json = excluded.args_json,
            env_json = excluded.env_json,
@@ -540,6 +549,7 @@ export class StateDb {
       .run(
         input.agentId,
         input.name,
+        protocol,
         input.command,
         JSON.stringify(input.args),
         JSON.stringify(input.env),
@@ -549,7 +559,7 @@ export class StateDb {
         createdAt,
         now,
       );
-    return { ...input, createdAt, updatedAt: now };
+    return { ...input, protocol, createdAt, updatedAt: now };
   }
 
   removeCustomAgent(agentId: string): boolean {
@@ -693,11 +703,11 @@ export class StateDb {
 
   // --- Sessions meta ---
 
-  private mapSessionMeta(row: SqlRow): SessionMeta {
+  private mapSessionMeta(row: SqlRow): WorkbenchSessionMeta {
     return {
       id: String(row.id),
-      acp_session_id: String(row.acp_session_id),
-      agent: String(row.agent_id),
+      native_session_id: String(row.native_session_id),
+      agent_id: String(row.agent_id),
       cwd: String(row.cwd),
       title: String(row.title),
       pinned: Number(row.pinned) === 1,
@@ -705,7 +715,7 @@ export class StateDb {
       unread: Number(row.unread) === 1,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
-      config: parseJson<Record<string, unknown>>(row.config_json, {}),
+      selections: parseJson<Record<string, unknown>>(row.selections_json, {}),
       ...(row.forked_from !== null ? { forked_from: String(row.forked_from) } : {}),
     };
   }
@@ -717,23 +727,23 @@ export class StateDb {
     return row ? String(row.sort_key) : null;
   }
 
-  getSessionMeta(id: string): SessionMeta | null {
+  getSessionMeta(id: string): WorkbenchSessionMeta | null {
     const row = this.db.prepare("SELECT * FROM sessions_meta WHERE id = ?").get(id) as
       | SqlRow
       | undefined;
     return row ? this.mapSessionMeta(row) : null;
   }
 
-  getSessionMetaByAcp(agentId: string, acpSessionId: string): SessionMeta | null {
+  getSessionMetaByNative(agentId: string, nativeSessionId: string): WorkbenchSessionMeta | null {
     const row = this.db
-      .prepare("SELECT * FROM sessions_meta WHERE agent_id = ? AND acp_session_id = ?")
-      .get(agentId, acpSessionId) as SqlRow | undefined;
+      .prepare("SELECT * FROM sessions_meta WHERE agent_id = ? AND native_session_id = ?")
+      .get(agentId, nativeSessionId) as SqlRow | undefined;
     return row ? this.mapSessionMeta(row) : null;
   }
 
   upsertSessionMeta(input: {
     id?: string;
-    acpSessionId: string;
+    nativeSessionId: string;
     agentId: string;
     cwd: string;
     title: string;
@@ -741,13 +751,13 @@ export class StateDb {
     unread?: boolean;
     createdAt?: string;
     updatedAt?: string;
-    config?: Record<string, unknown>;
+    selections?: Record<string, unknown>;
     forkedFrom?: string | null;
-  }): SessionMeta {
+  }): WorkbenchSessionMeta {
     const normalizedCwd = normalizeProjectCwd(input.cwd);
     const existing =
       (input.id ? this.getSessionMeta(input.id) : null) ??
-      this.getSessionMetaByAcp(input.agentId, input.acpSessionId);
+      this.getSessionMetaByNative(input.agentId, input.nativeSessionId);
     const now = nowIso();
     if (existing) {
       const nextPinned = input.pinned ?? existing.pinned;
@@ -755,7 +765,7 @@ export class StateDb {
       if (input.pinned !== undefined && input.pinned !== existing.pinned) {
         sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
       }
-      const updated: SessionMeta = {
+      const updated: WorkbenchSessionMeta = {
         ...existing,
         cwd: normalizedCwd,
         title: input.title,
@@ -763,7 +773,7 @@ export class StateDb {
         sort_key: sortKey,
         unread: input.unread ?? existing.unread,
         updated_at: input.updatedAt ?? now,
-        config: input.config ?? existing.config,
+        selections: input.selections ?? existing.selections,
         ...(input.forkedFrom !== undefined
           ? input.forkedFrom
             ? { forked_from: input.forkedFrom }
@@ -775,7 +785,7 @@ export class StateDb {
       this.db
         .prepare(
           `UPDATE sessions_meta
-           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, config_json = ?, forked_from = ?
+           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ?, forked_from = ?
            WHERE id = ?`,
         )
         .run(
@@ -785,28 +795,28 @@ export class StateDb {
           updated.sort_key,
           updated.unread ? 1 : 0,
           updated.updated_at,
-          JSON.stringify(updated.config),
+          JSON.stringify(updated.selections),
           updated.forked_from ?? null,
           updated.id,
         );
       return updated;
     }
 
-    const id = input.id ?? randomUUID();
+    const id = input.id ?? `${input.agentId}:${input.nativeSessionId}`;
     const pinned = input.pinned ?? false;
     const sortKey = midpoint(this.lastSessionSortKey(pinned), null);
     const createdAt = input.createdAt ?? now;
     const updatedAt = input.updatedAt ?? createdAt;
-    const config = input.config ?? {};
+    const selections = input.selections ?? {};
     const unread = input.unread ?? false;
     this.db
       .prepare(
-        `INSERT INTO sessions_meta (id, acp_session_id, agent_id, cwd, title, pinned, sort_key, unread, created_at, updated_at, config_json, forked_from)
+        `INSERT INTO sessions_meta (id, native_session_id, agent_id, cwd, title, pinned, sort_key, unread, created_at, updated_at, selections_json, forked_from)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
-        input.acpSessionId,
+        input.nativeSessionId,
         input.agentId,
         normalizedCwd,
         input.title,
@@ -815,13 +825,13 @@ export class StateDb {
         unread ? 1 : 0,
         createdAt,
         updatedAt,
-        JSON.stringify(config),
+        JSON.stringify(selections),
         input.forkedFrom ?? null,
       );
     return {
       id,
-      acp_session_id: input.acpSessionId,
-      agent: input.agentId,
+      native_session_id: input.nativeSessionId,
+      agent_id: input.agentId,
       cwd: normalizedCwd,
       title: input.title,
       pinned,
@@ -829,7 +839,7 @@ export class StateDb {
       unread,
       created_at: createdAt,
       updated_at: updatedAt,
-      config,
+      selections,
       ...(input.forkedFrom ? { forked_from: input.forkedFrom } : {}),
     };
   }
@@ -838,7 +848,7 @@ export class StateDb {
     cwd?: string;
     agentId?: string;
     sortMode?: SortMode;
-  }): SessionMeta[] {
+  }): WorkbenchSessionMeta[] {
     const clauses: string[] = [];
     const params: SQLInputValue[] = [];
     if (opts?.cwd) {
@@ -868,9 +878,9 @@ export class StateDb {
       pinned?: boolean;
       unread?: boolean;
       updatedAt?: string;
-      config?: Record<string, unknown>;
+      selections?: Record<string, unknown>;
     },
-  ): SessionMeta | null {
+  ): WorkbenchSessionMeta | null {
     const existing = this.getSessionMeta(id);
     if (!existing) return null;
     const nextPinned = patch.pinned ?? existing.pinned;
@@ -878,18 +888,18 @@ export class StateDb {
     if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
       sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
     }
-    const updated: SessionMeta = {
+    const updated: WorkbenchSessionMeta = {
       ...existing,
       title: patch.title ?? existing.title,
       pinned: nextPinned,
       sort_key: sortKey,
       unread: patch.unread ?? existing.unread,
       updated_at: patch.updatedAt ?? existing.updated_at,
-      config: patch.config ?? existing.config,
+      selections: patch.selections ?? existing.selections,
     };
     this.db
       .prepare(
-        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, config_json = ? WHERE id = ?`,
+        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ? WHERE id = ?`,
       )
       .run(
         updated.title,
@@ -897,7 +907,7 @@ export class StateDb {
         updated.sort_key,
         updated.unread ? 1 : 0,
         updated.updated_at,
-        JSON.stringify(updated.config),
+        JSON.stringify(updated.selections),
         id,
       );
     return updated;
@@ -907,7 +917,7 @@ export class StateDb {
     id: string,
     prevId: string | null,
     nextId: string | null,
-  ): SessionMeta | null {
+  ): WorkbenchSessionMeta | null {
     const target = this.getSessionMeta(id);
     if (!target) return null;
     const prev = prevId ? this.getSessionMeta(prevId) : null;

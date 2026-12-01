@@ -9,16 +9,22 @@ import {
 
 import {
   mcpForbiddenError,
+  runWithCaller,
   type CallerIdentity,
   type MeshSurface,
 } from "../common/caller.js";
+import {
+  AAP_MESHCALL_AGENTS_SERVICE,
+  AAP_MESHCALL_SESSIONS_SERVICE,
+} from "../contracts/timeline-types.js";
 import type { ProfileRecord, StateDb } from "../storage/state-db.js";
 
 export const LOCAL_ADMIN_SERVICE = "aa.v3.LocalAdmin";
 export const DEVICE_ADMIN_SERVICE = "aa.v3.DeviceAdmin";
 
 export const BUSINESS_SERVICES: ReadonlySet<string> = new Set([
-  "aa.v3.Sessions",
+  AAP_MESHCALL_AGENTS_SERVICE,
+  AAP_MESHCALL_SESSIONS_SERVICE,
   "aa.v3.Agents",
   "aa.v3.Terminals",
   "aa.v3.Device",
@@ -41,6 +47,7 @@ export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   "get_settings",
   "list_projects",
   "list_clients",
+  "list_paired_clients",
   "fs_list",
   "fs_read",
   "git_status",
@@ -49,7 +56,8 @@ export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
 
 /** Read-only summary methods permitted for control-plane fanout in normal mode (even if `allowMcp` is false). */
 export const CONTROL_PLANE_SUMMARY_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ["aa.v3.Sessions", new Set(["list"])],
+  [AAP_MESHCALL_SESSIONS_SERVICE, new Set(["get_sessions"])],
+  [AAP_MESHCALL_AGENTS_SERVICE, new Set(["get_agents"])],
   ["aa.v3.Device", new Set(["info", "list_projects"])],
 ]);
 
@@ -118,18 +126,19 @@ function isLocalAdminPrincipal(principal: string | null): boolean {
  * per AA v3 architecture spec §1.1, §1.2, and §1.9.
  *
  * - `LocalMesh`: `aa.v3.LocalAdmin` requires local admin credentials (never a tunnel);
- *   the 6 business services are available locally without pairing; `aa.v3.DeviceAdmin` is refused.
+ *   the 7 business services (`aap.v1.Agents`, `aap.v1.Sessions`, `aa.v3.{Agents,Terminals,Device,Logs,Previews}`)
+ *   are available locally without pairing; `aa.v3.DeviceAdmin` is refused.
  * - `RemoteMesh`:
  *   - `aa.v3.LocalAdmin` is always refused.
  *   - `aa.v3.DeviceAdmin` is allowed only for non-tunnel control-plane callers in both modes.
- *   - Business 6 services:
+ *   - Business 7 services:
  *     - `encrypted` mode: requires sealed `Noise_IK` E2E tunnel (`ctx.tunnel?.sealed && ctx.e2e?.peerKey`)
  *       whose `peerKey` is currently present in `StateDb.getPairedClient`. Every in-flight call/stream
  *       is raced against a per-peer revocation signal so `revokeClient` immediately aborts active work.
- *     - `normal` mode: accepts client tunnels; rejects direct non-tunnel calls to `Agents`, `Terminals`,
+ *     - `normal` mode: accepts client tunnels; rejects direct non-tunnel calls to `aa.v3.Agents`, `Terminals`,
  *       `Logs`, `Previews`, and mutating `Device` methods with `mcpForbiddenError`; gates MCP calls on
  *       `binding.allowMcp === true`; permits control-plane read-only summary methods
- *       (`aa.v3.Sessions/list`, `aa.v3.Device/info`, `aa.v3.Device/list_projects`).
+ *       (`aap.v1.Sessions/get_sessions`, `aap.v1.Agents/get_agents`, `aa.v3.Device/info`, `aa.v3.Device/list_projects`).
  */
 export class DeviceGate {
   private readonly stateDb: StateDb;
@@ -373,30 +382,32 @@ export class DeviceGate {
       const caller = this.resolveCaller("local", ctx);
       this.callers.set(ctx, caller);
 
-      if (ctx.service === DEVICE_ADMIN_SERVICE) {
-        throw new PermissionDeniedError("aa.v3.DeviceAdmin is only available on RemoteMesh", {
-          retryable: false,
-          details: { reason: "remote_only_service", service: ctx.service },
-        });
-      }
-
-      if (ctx.service === LOCAL_ADMIN_SERVICE) {
-        if (caller.kind !== "local_admin" || ctx.tunnel !== null) {
-          throw new PermissionDeniedError("aa.v3.LocalAdmin requires local admin credentials", {
+      return runWithCaller(caller, async () => {
+        if (ctx.service === DEVICE_ADMIN_SERVICE) {
+          throw new PermissionDeniedError("aa.v3.DeviceAdmin is only available on RemoteMesh", {
             retryable: false,
-            details: { reason: "local_admin_required", service: ctx.service },
+            details: { reason: "remote_only_service", service: ctx.service },
           });
         }
-        return next();
-      }
 
-      if (BUSINESS_SERVICES.has(ctx.service)) {
-        return next();
-      }
+        if (ctx.service === LOCAL_ADMIN_SERVICE) {
+          if (caller.kind !== "local_admin" || ctx.tunnel !== null) {
+            throw new PermissionDeniedError("aa.v3.LocalAdmin requires local admin credentials", {
+              retryable: false,
+              details: { reason: "local_admin_required", service: ctx.service },
+            });
+          }
+          return next();
+        }
 
-      throw new PermissionDeniedError(`Service ${ctx.service} is not allowed on LocalMesh`, {
-        retryable: false,
-        details: { reason: "service_not_allowed", service: ctx.service },
+        if (BUSINESS_SERVICES.has(ctx.service)) {
+          return next();
+        }
+
+        throw new PermissionDeniedError(`Service ${ctx.service} is not allowed on LocalMesh`, {
+          retryable: false,
+          details: { reason: "service_not_allowed", service: ctx.service },
+        });
       });
     };
   }
@@ -407,104 +418,106 @@ export class DeviceGate {
       const caller = this.resolveCaller("remote", ctx);
       this.callers.set(ctx, caller);
 
-      if (ctx.service === LOCAL_ADMIN_SERVICE) {
-        throw new PermissionDeniedError("aa.v3.LocalAdmin is only available on LocalMesh", {
-          retryable: false,
-          details: { reason: "local_only_service", service: ctx.service },
-        });
-      }
-
-      if (ctx.service === DEVICE_ADMIN_SERVICE) {
-        if (ctx.tunnel !== null) {
-          throw new PermissionDeniedError("aa.v3.DeviceAdmin does not accept client tunnels", {
+      return runWithCaller(caller, async () => {
+        if (ctx.service === LOCAL_ADMIN_SERVICE) {
+          throw new PermissionDeniedError("aa.v3.LocalAdmin is only available on LocalMesh", {
             retryable: false,
-            details: { reason: "tunnel_forbidden", service: ctx.service },
-          });
-        }
-        if (caller.kind === "mcp") {
-          throw mcpForbiddenError(ctx.service);
-        }
-        return next();
-      }
-
-      if (!BUSINESS_SERVICES.has(ctx.service)) {
-        throw new PermissionDeniedError(`Service ${ctx.service} is not allowed on RemoteMesh`, {
-          retryable: false,
-          details: { reason: "service_not_allowed", service: ctx.service },
-        });
-      }
-
-      const profile = this.getActiveProfile();
-      if (!profile || !profile.binding) {
-        throw new PermissionDeniedError("Device has no active online binding", {
-          retryable: false,
-          details: { reason: "device_not_bound" },
-        });
-      }
-
-      const { mode, allowMcp } = profile.binding;
-
-      if (mode === "encrypted") {
-        if (
-          ctx.tunnel?.sealed !== true ||
-          ctx.e2e === null ||
-          ctx.e2e.peerKey === null ||
-          ctx.e2e.peerKey.length === 0 ||
-          (ctx.e2e.pairingId !== null && ctx.e2e.pairingId !== "")
-        ) {
-          throw createE2EPeerRequiredError();
-        }
-
-        const peerKey = ctx.e2e.peerKey;
-        const scopeKey = peerScopeKey(profile.profileId, peerKey);
-        const paired = this.stateDb.getPairedClient(profile.profileId, peerKey);
-        if (!paired) {
-          if (this.revokedPeers.has(scopeKey)) {
-            throw createClientRevokedError();
-          }
-          throw new UnauthenticatedError("Client peer key is not paired", {
-            retryable: false,
-            details: { reason: "client_not_paired" },
+            details: { reason: "local_only_service", service: ctx.service },
           });
         }
 
-        return this.runWithPeerRevocation(profile.profileId, peerKey, next);
-      }
-
-      if (mode === "normal") {
-        if (ctx.tunnel !== null) {
-          return next();
-        }
-
-        if (DIRECT_CALL_FORBIDDEN_SERVICES.has(ctx.service)) {
-          throw mcpForbiddenError(ctx.service);
-        }
-
-        if (ctx.service === "aa.v3.Device" && !DEVICE_READ_ONLY_METHODS.has(ctx.method)) {
-          throw mcpForbiddenError(ctx.service);
-        }
-
-        if (caller.kind === "mcp") {
-          if (!allowMcp) {
-            throw new PermissionDeniedError("MCP access is disabled for this device", {
+        if (ctx.service === DEVICE_ADMIN_SERVICE) {
+          if (ctx.tunnel !== null) {
+            throw new PermissionDeniedError("aa.v3.DeviceAdmin does not accept client tunnels", {
               retryable: false,
-              details: { reason: "mcp_disabled" },
+              details: { reason: "tunnel_forbidden", service: ctx.service },
             });
           }
+          if (caller.kind === "mcp") {
+            throw mcpForbiddenError(ctx.service);
+          }
           return next();
         }
 
-        // control_plane direct read-only summary methods
-        if (CONTROL_PLANE_SUMMARY_METHODS.get(ctx.service)?.has(ctx.method)) {
-          return next();
+        if (!BUSINESS_SERVICES.has(ctx.service)) {
+          throw new PermissionDeniedError(`Service ${ctx.service} is not allowed on RemoteMesh`, {
+            retryable: false,
+            details: { reason: "service_not_allowed", service: ctx.service },
+          });
         }
 
-        throw mcpForbiddenError(ctx.service);
-      }
+        const profile = this.getActiveProfile();
+        if (!profile || !profile.binding) {
+          throw new PermissionDeniedError("Device has no active online binding", {
+            retryable: false,
+            details: { reason: "device_not_bound" },
+          });
+        }
 
-      throw new PermissionDeniedError("Unsupported device security mode", {
-        retryable: false,
-        details: { reason: "invalid_device_mode" },
+        const { mode, allowMcp } = profile.binding;
+
+        if (mode === "encrypted") {
+          if (
+            ctx.tunnel?.sealed !== true ||
+            ctx.e2e === null ||
+            ctx.e2e.peerKey === null ||
+            ctx.e2e.peerKey.length === 0 ||
+            (ctx.e2e.pairingId !== null && ctx.e2e.pairingId !== "")
+          ) {
+            throw createE2EPeerRequiredError();
+          }
+
+          const peerKey = ctx.e2e.peerKey;
+          const scopeKey = peerScopeKey(profile.profileId, peerKey);
+          const paired = this.stateDb.getPairedClient(profile.profileId, peerKey);
+          if (!paired) {
+            if (this.revokedPeers.has(scopeKey)) {
+              throw createClientRevokedError();
+            }
+            throw new UnauthenticatedError("Client peer key is not paired", {
+              retryable: false,
+              details: { reason: "client_not_paired" },
+            });
+          }
+
+          return this.runWithPeerRevocation(profile.profileId, peerKey, next);
+        }
+
+        if (mode === "normal") {
+          if (ctx.tunnel !== null) {
+            return next();
+          }
+
+          if (DIRECT_CALL_FORBIDDEN_SERVICES.has(ctx.service)) {
+            throw mcpForbiddenError(ctx.service);
+          }
+
+          if (ctx.service === "aa.v3.Device" && !DEVICE_READ_ONLY_METHODS.has(ctx.method)) {
+            throw mcpForbiddenError(ctx.service);
+          }
+
+          if (caller.kind === "mcp") {
+            if (!allowMcp) {
+              throw new PermissionDeniedError("MCP access is disabled for this device", {
+                retryable: false,
+                details: { reason: "mcp_disabled" },
+              });
+            }
+            return next();
+          }
+
+          // control_plane direct read-only summary methods
+          if (CONTROL_PLANE_SUMMARY_METHODS.get(ctx.service)?.has(ctx.method)) {
+            return next();
+          }
+
+          throw mcpForbiddenError(ctx.service);
+        }
+
+        throw new PermissionDeniedError("Unsupported device security mode", {
+          retryable: false,
+          details: { reason: "invalid_device_mode" },
+        });
       });
     };
   }

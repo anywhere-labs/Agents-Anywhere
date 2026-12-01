@@ -20,9 +20,14 @@
     "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test"
   },
   "dependencies": {
+    "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-acp": "file:../vendor/aap/anywhere-labs-aap-adapter-acp-0.1.0.tgz",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
     "meshcall": "^0.5.0"
+  },
+  "resolutions": {
+    "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz"
   },
   "optionalDependencies": {
     "@lydell/node-pty": "^1.1.0"

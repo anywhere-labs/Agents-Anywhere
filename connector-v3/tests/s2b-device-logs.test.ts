@@ -135,6 +135,7 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   t.after(() => stateDb.close());
 
   const revokedHooks: Array<{ clientPubKey: string; profileId: string }> = [];
+  const changedSessionIds: string[] = [];
 
   const resolveCaller = (ctx: RpcContext): CallerIdentity => {
     if (ctx.metadata["x-caller-kind"] === "mcp") {
@@ -151,6 +152,9 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     resolveCaller,
     onRevokeClient: (clientPubKey, profileId) => {
       revokedHooks.push({ clientPubKey, profileId });
+    },
+    onSessionMetaChanged: (sessionId) => {
+      changedSessionIds.push(sessionId);
     },
   });
 
@@ -607,4 +611,58 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     {},
   );
   assert.equal(pairedAfter.clients.length, 0);
+
+  // 8. Workbench session metadata overlay mutations (pin, reorder, read) + MCP rejection
+  const sessA = stateDb.upsertSessionMeta({
+    nativeSessionId: "nat-a",
+    agentId: "claude",
+    cwd: workDir,
+    title: "Session A",
+    unread: true,
+  });
+  const sessB = stateDb.upsertSessionMeta({
+    nativeSessionId: "nat-b",
+    agentId: "codex",
+    cwd: workDir,
+    title: "Session B",
+    unread: true,
+  });
+
+  // MCP caller is forbidden from session metadata mutations
+  await assert.rejects(
+    () => call("set_session_pinned", { session_id: sessA.id, pinned: true }, { "x-caller-kind": "mcp" }),
+    (err: unknown) => err instanceof MeshCallError && err.code === "permission_denied",
+  );
+
+  // Unknown session returns not_found
+  await assert.rejects(
+    () => call("mark_session_read", { session_id: "claude:does-not-exist" }),
+    (err: unknown) => err instanceof MeshCallError && err.code === "not_found",
+  );
+
+  // Reorder sessB before sessA
+  const reorderedB = await call<
+    { session_id: string; prev_id?: string | null; next_id?: string | null },
+    { id: string; sort_key: string }
+  >("reorder_session", { session_id: sessB.id, prev_id: null, next_id: sessA.id });
+  assert.equal(reorderedB.id, sessB.id);
+  assert.deepEqual(
+    stateDb.listSessionsMeta({ cwd: workDir, sortMode: "manual" }).map((s) => s.id),
+    [sessB.id, sessA.id],
+  );
+
+  // Pin sessA and mark it read
+  const pinnedA = await call<
+    { session_id: string; pinned: boolean },
+    { id: string; pinned: boolean }
+  >("set_session_pinned", { session_id: sessA.id, pinned: true });
+  assert.equal(pinnedA.pinned, true);
+  assert.equal(stateDb.listSessionsMeta({ cwd: workDir, sortMode: "manual" })[0]?.id, sessA.id);
+
+  const readA = await call<
+    { session_id: string; unread?: boolean },
+    { id: string; unread: boolean }
+  >("mark_session_read", { session_id: sessA.id });
+  assert.equal(readA.unread, false);
+  assert.deepEqual(changedSessionIds, [sessB.id, sessA.id, sessA.id]);
 });

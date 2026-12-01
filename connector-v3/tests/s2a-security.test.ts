@@ -26,12 +26,17 @@ import {
   type Tunnel,
 } from "meshcall";
 
+import { getCurrentCaller } from "../src/common/caller.js";
 import {
   computeSasCode,
   computeSasCommit,
   formatSasCode,
   normalizeSasCode,
 } from "../src/common/crockford.js";
+import {
+  AAP_MESHCALL_AGENTS_SERVICE,
+  AAP_MESHCALL_SESSIONS_SERVICE,
+} from "../src/contracts/timeline-types.js";
 import {
   DeviceGate,
   SasPairingManager,
@@ -940,8 +945,8 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   const localClientCaller = gate.resolveCaller(
     "local",
     makeMockCtx({
-      service: "aa.v3.Sessions",
-      method: "list",
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method: "get_sessions",
       tunnel: { id: "mtun-local", principal: "desktop-renderer", scopes: [], sealed: false },
     }),
   );
@@ -952,8 +957,8 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   const e2eCaller = gate.resolveCaller(
     "remote",
     makeMockCtx({
-      service: "aa.v3.Sessions",
-      method: "list",
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method: "get_sessions",
       tunnel: sealedTunnel,
       e2e: {
         protocol: "Noise_IK_25519_AESGCM_SHA256",
@@ -971,7 +976,7 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   const plainTunnel: Tunnel = { id: "tun-plain", principal: "web:user-1", scopes: [], sealed: false };
   const plainCaller = gate.resolveCaller(
     "remote",
-    makeMockCtx({ service: "aa.v3.Sessions", method: "list", tunnel: plainTunnel }),
+    makeMockCtx({ service: AAP_MESHCALL_SESSIONS_SERVICE, method: "get_sessions", tunnel: plainTunnel }),
   );
   assert.equal(plainCaller.kind, "remote_plain_client");
   assert.equal(plainCaller.clientId, "principal:web:user-1");
@@ -979,15 +984,19 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
 
   const mcpByPrincipal = gate.resolveCaller(
     "remote",
-    makeMockCtx({ service: "aa.v3.Sessions", method: "list", tokenPrincipal: "mcp:orches-1" }),
+    makeMockCtx({
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method: "get_sessions",
+      tokenPrincipal: "mcp:orches-1",
+    }),
   );
   assert.equal(mcpByPrincipal.kind, "mcp");
 
   const mcpByMeta = gate.resolveCaller(
     "remote",
     makeMockCtx({
-      service: "aa.v3.Sessions",
-      method: "list",
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method: "get_sessions",
       tokenPrincipal: "control:server",
       metadata: { "aa-caller": "mcp" },
     }),
@@ -1067,9 +1076,10 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     (err: unknown) => err instanceof PermissionDeniedError && err.reason === "tunnel_forbidden",
   );
 
-  // --- RemoteMesh normal mode: client tunnels allowed on all 6 business services ---
+  // --- RemoteMesh normal mode: client tunnels allowed on all 7 business services ---
   for (const svc of [
-    "aa.v3.Sessions",
+    AAP_MESHCALL_AGENTS_SERVICE,
+    AAP_MESHCALL_SESSIONS_SERVICE,
     "aa.v3.Agents",
     "aa.v3.Terminals",
     "aa.v3.Device",
@@ -1078,7 +1088,7 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   ]) {
     assert.equal(
       await remoteInterceptor(
-        makeMockCtx({ service: svc, method: "list", tunnel: plainTunnel }),
+        makeMockCtx({ service: svc, method: "get_sessions", tunnel: plainTunnel }),
         {},
         okNext,
       ),
@@ -1086,10 +1096,28 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     );
   }
 
+  // Verify AsyncLocalStorage caller propagation via runWithCaller in both local & remote interceptors
+  const observedLocalCaller = await localInterceptor(
+    makeMockCtx({ service: AAP_MESHCALL_SESSIONS_SERVICE, method: "get_sessions" }),
+    {},
+    async () => getCurrentCaller(),
+  );
+  assert.equal((observedLocalCaller as { kind?: string } | undefined)?.kind, "local_admin");
+  const observedRemoteCaller = await remoteInterceptor(
+    makeMockCtx({ service: AAP_MESHCALL_SESSIONS_SERVICE, method: "get_sessions", tunnel: plainTunnel }),
+    {},
+    async () => getCurrentCaller(),
+  );
+  assert.equal(
+    (observedRemoteCaller as { clientId?: string } | undefined)?.clientId,
+    "principal:web:user-1",
+  );
+
   // --- RemoteMesh normal mode (allowMcp = false) ---
   // Control-plane read-only summary methods permitted even when allowMcp === false
   for (const [svc, method] of [
-    ["aa.v3.Sessions", "list"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions"],
+    [AAP_MESHCALL_AGENTS_SERVICE, "get_agents"],
     ["aa.v3.Device", "info"],
     ["aa.v3.Device", "list_projects"],
   ] as const) {
@@ -1105,10 +1133,12 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
 
   // Control-plane non-summary or mutating calls rejected with mcp_forbidden
   for (const [svc, method] of [
-    ["aa.v3.Sessions", "start_turn"],
-    ["aa.v3.Sessions", "get_snapshot"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "send"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "get_snapshot"],
+    [AAP_MESHCALL_AGENTS_SERVICE, "authenticate"],
     ["aa.v3.Device", "update_settings"],
-    ["aa.v3.Device", "revoke_client"],
+    ["aa.v3.Device", "set_session_pinned"],
+    ["aa.v3.Device", "revoke_paired_client"],
     ["aa.v3.Agents", "list"],
     ["aa.v3.Terminals", "list"],
     ["aa.v3.Logs", "list"],
@@ -1125,12 +1155,29 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     );
   }
 
-  // MCP with allowMcp === false gets mcp_disabled on Sessions & read-only Device,
-  // and mcp_forbidden on Agents/Terminals/Logs/Previews & mutating Device
+  // MCP with allowMcp === false gets mcp_disabled on AAP Agents/Sessions & read-only Device,
+  // and mcp_forbidden on aa.v3.{Agents,Terminals,Logs,Previews} & mutating Device
   await assert.rejects(
     () =>
       remoteInterceptor(
-        makeMockCtx({ service: "aa.v3.Sessions", method: "list", tokenPrincipal: "mcp:client-1" }),
+        makeMockCtx({
+          service: AAP_MESHCALL_SESSIONS_SERVICE,
+          method: "get_sessions",
+          tokenPrincipal: "mcp:client-1",
+        }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && err.reason === "mcp_disabled",
+  );
+  await assert.rejects(
+    () =>
+      remoteInterceptor(
+        makeMockCtx({
+          service: AAP_MESHCALL_AGENTS_SERVICE,
+          method: "get_agents",
+          tokenPrincipal: "mcp:client-1",
+        }),
         {},
         okNext,
       ),
@@ -1166,10 +1213,26 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     allowMcp: true,
   });
 
-  // MCP now allowed on Sessions & read-only Device
+  // MCP now allowed on AAP Agents/Sessions & read-only Device
   assert.equal(
     await remoteInterceptor(
-      makeMockCtx({ service: "aa.v3.Sessions", method: "start_turn", tokenPrincipal: "mcp:client-1" }),
+      makeMockCtx({
+        service: AAP_MESHCALL_SESSIONS_SERVICE,
+        method: "send",
+        tokenPrincipal: "mcp:client-1",
+      }),
+      {},
+      okNext,
+    ),
+    "ok",
+  );
+  assert.equal(
+    await remoteInterceptor(
+      makeMockCtx({
+        service: AAP_MESHCALL_AGENTS_SERVICE,
+        method: "get_agents",
+        tokenPrincipal: "mcp:client-1",
+      }),
       {},
       okNext,
     ),
@@ -1184,15 +1247,16 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     "ok",
   );
 
-  // Even with allowMcp = true, Agents/Terminals/Logs/Previews & mutating Device STILL throw mcp_forbidden!
+  // Even with allowMcp = true, aa.v3.{Agents,Terminals,Logs,Previews} & mutating Device STILL throw mcp_forbidden!
   for (const [svc, method] of [
     ["aa.v3.Agents", "list"],
     ["aa.v3.Terminals", "create"],
     ["aa.v3.Logs", "list"],
     ["aa.v3.Previews", "open"],
     ["aa.v3.Device", "update_settings"],
+    ["aa.v3.Device", "set_session_pinned"],
     ["aa.v3.Device", "fs_write"],
-    ["aa.v3.Device", "revoke_client"],
+    ["aa.v3.Device", "revoke_paired_client"],
   ] as const) {
     await assert.rejects(
       () =>
@@ -1259,6 +1323,7 @@ const SessionListOut = z
     caller_kind: z.string(),
     caller_client_id: z.string(),
     caller_label: z.string().nullable(),
+    als_client_id: z.string().nullable(),
   })
   .meta({ id: "S2ASessionListOut" });
 
@@ -1266,6 +1331,7 @@ const WatchEventOut = z
   .object({
     seq: z.number().int(),
     note: z.string(),
+    als_client_id: z.string().nullable(),
   })
   .meta({ id: "S2AWatchEventOut" });
 
@@ -1275,8 +1341,8 @@ const PingOut = z
   })
   .meta({ id: "S2APingOut" });
 
-@service("aa.v3.Sessions", {
-  description: "Stage 2A E2E security integration test Sessions service.",
+@service(AAP_MESHCALL_SESSIONS_SERVICE, {
+  description: "Stage 2A E2E security integration test AAP Sessions service.",
   targeted: true,
 })
 class S2ATestSessionsService {
@@ -1292,12 +1358,14 @@ class S2ATestSessionsService {
     input: {},
     output: SessionListOut,
   })
-  async list(ctx: RpcContext) {
+  async get_sessions(ctx: RpcContext) {
     const caller = this.gate.getCaller(ctx);
+    const alsCaller = getCurrentCaller();
     return {
       caller_kind: caller?.kind ?? "unknown",
       caller_client_id: caller?.clientId ?? "unknown",
       caller_label: caller?.label ?? null,
+      als_client_id: alsCaller?.clientId ?? null,
     };
   }
 
@@ -1307,7 +1375,11 @@ class S2ATestSessionsService {
     output: WatchEventOut,
   })
   async *watch(ctx: RpcContext) {
-    yield { seq: 1, note: "subscribed" };
+    yield {
+      seq: 1,
+      note: "subscribed",
+      als_client_id: getCurrentCaller()?.clientId ?? null,
+    };
     try {
       await new Promise<void>((resolve) => {
         if (ctx.signal.aborted) {
@@ -1429,7 +1501,7 @@ test(
 
     // 2. Control plane direct call to business service in encrypted mode is rejected
     await assert.rejects(
-      () => controlMesh.unary("aa.v3.Sessions", "list", {}, { instance: deviceId }),
+      () => controlMesh.unary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId }),
       (err: unknown) => err instanceof PermissionDeniedError && err.reason === "e2e_peer_required",
     );
 
@@ -1438,7 +1510,7 @@ test(
       () =>
         controlMesh.tunnels.open({
           instance: deviceId,
-          scopes: ["aa.v3.Sessions"],
+          scopes: [AAP_MESHCALL_SESSIONS_SERVICE],
           principal: "plain-attacker",
         }),
       (err: unknown) => err instanceof PermissionDeniedError && err.reason === "tunnel_rejected",
@@ -1447,7 +1519,7 @@ test(
     // 4. Open sealed E2E tunnel pinning device public key
     const opened = await controlMesh.tunnels.open({
       instance: deviceId,
-      scopes: ["aa.v3.Sessions"],
+      scopes: [AAP_MESHCALL_SESSIONS_SERVICE],
       principal: "user-1",
       e2eKey: deviceKeys.publicKey,
     });
@@ -1460,7 +1532,7 @@ test(
         retry: false,
       });
       await assert.rejects(
-        () => nkClient.unary("aa.v3.Sessions", "list", {}, { instance: deviceId }),
+        () => nkClient.unary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId }),
         (err: unknown) => err instanceof PermissionDeniedError && err.reason === "e2e_peer_required",
       );
     }
@@ -1478,7 +1550,7 @@ test(
           },
           retry: false,
         });
-        await pskClient.unary("aa.v3.Sessions", "list", {}, { instance: deviceId });
+        await pskClient.unary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId });
       },
       (err: unknown) => err instanceof UnauthenticatedError,
     );
@@ -1495,12 +1567,12 @@ test(
           },
           retry: false,
         });
-        await unpairedClient.unary("aa.v3.Sessions", "list", {}, { instance: deviceId });
+        await unpairedClient.unary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId });
       },
       (err: unknown) => err instanceof UnauthenticatedError,
     );
 
-    // 5. Paired Noise_IK client succeeds with full caller attribution
+    // 5. Paired Noise_IK client succeeds with full caller attribution + AsyncLocalStorage propagation
     await using pairedClient = await Mesh.connect(router, {
       tunnel: opened.credential,
       e2eKey: deviceKeys.publicKey,
@@ -1513,24 +1585,34 @@ test(
 
     const listRes = await pairedClient.unary<
       Record<string, never>,
-      { caller_kind: string; caller_client_id: string; caller_label: string | null }
-    >("aa.v3.Sessions", "list", {}, { instance: deviceId });
+      {
+        caller_kind: string;
+        caller_client_id: string;
+        caller_label: string | null;
+        als_client_id: string | null;
+      }
+    >(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId });
     assert.deepEqual(listRes, {
       caller_kind: "remote_e2e_client",
       caller_client_id: `e2e:${pairedKeys.publicKey}`,
       caller_label: "Paired MacBook",
+      als_client_id: `e2e:${pairedKeys.publicKey}`,
     });
     assert.ok(stateDb.getPairedClient(profileId, pairedKeys.publicKey)?.lastSeenAt !== null);
 
-    // 6. Start a long-lived server stream, receive item #1, then revokeClient mid-stream
+    // 6. Start a long-lived server stream, receive item #1 (with ALS caller), then revokeClient mid-stream
     const watchStream = pairedClient.serverStream<
       Record<string, never>,
-      { seq: number; note: string }
-    >("aa.v3.Sessions", "watch", {}, { instance: deviceId });
+      { seq: number; note: string; als_client_id: string | null }
+    >(AAP_MESHCALL_SESSIONS_SERVICE, "watch", {}, { instance: deviceId });
 
     const first = await watchStream.next();
     assert.equal(first.done, false);
-    assert.deepEqual(first.value, { seq: 1, note: "subscribed" });
+    assert.deepEqual(first.value, {
+      seq: 1,
+      note: "subscribed",
+      als_client_id: `e2e:${pairedKeys.publicKey}`,
+    });
     assert.equal(gate.getActivePeerCallCount(pairedKeys.publicKey, profileId), 1);
 
     const peerAbortSignal = gate.getPeerAbortSignal(pairedKeys.publicKey, profileId);
@@ -1558,7 +1640,7 @@ test(
 
     // 7. Subsequent calls on the SAME still-open E2E Mesh are immediately blocked
     await assert.rejects(
-      () => pairedClient.unary("aa.v3.Sessions", "list", {}, { instance: deviceId }),
+      () => pairedClient.unary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId }),
       (err: unknown) =>
         err instanceof UnauthenticatedError && err.reason === "client_revoked",
     );
@@ -1575,7 +1657,7 @@ test(
           },
           retry: false,
         });
-        await reconnectingClient.unary("aa.v3.Sessions", "list", {}, { instance: deviceId });
+        await reconnectingClient.unary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", {}, { instance: deviceId });
       },
       (err: unknown) => err instanceof UnauthenticatedError,
     );

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { MeshCallError } from "meshcall";
 
 export const EXIT_OK = 0;
@@ -27,6 +29,16 @@ export interface CallerIdentity {
   tunnelId?: string;
   tunnelSealed?: boolean;
   tokenPrincipal?: string;
+}
+
+const callerStorage = new AsyncLocalStorage<CallerIdentity>();
+
+export function runWithCaller<T>(caller: CallerIdentity, fn: () => T): T {
+  return callerStorage.run(caller, fn);
+}
+
+export function getCurrentCaller(): CallerIdentity | undefined {
+  return callerStorage.getStore();
 }
 
 export function epochMismatchError(expectedEpoch: string, actualEpoch: string): MeshCallError {

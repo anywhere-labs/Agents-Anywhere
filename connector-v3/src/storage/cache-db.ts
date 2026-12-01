@@ -22,7 +22,7 @@ export interface CacheEnvelope<T> {
 
 export interface CachedSessionSummary {
   agentId: string;
-  acpSessionId: string;
+  nativeSessionId: string;
   cwd: string;
   title: string;
   updatedAt: string;
@@ -88,13 +88,13 @@ export class CacheDb {
 
       CREATE TABLE IF NOT EXISTS cached_sessions (
         agent_id TEXT NOT NULL,
-        acp_session_id TEXT NOT NULL,
+        native_session_id TEXT NOT NULL,
         cwd TEXT NOT NULL,
         title TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         raw_json TEXT NOT NULL DEFAULT '{}',
         synced_at TEXT NOT NULL,
-        PRIMARY KEY (agent_id, acp_session_id)
+        PRIMARY KEY (agent_id, native_session_id)
       );
       CREATE INDEX IF NOT EXISTS idx_cached_sessions_updated
         ON cached_sessions (updated_at DESC);
@@ -258,7 +258,7 @@ export class CacheDb {
     }
     return {
       agentId: String(row.agent_id),
-      acpSessionId: String(row.acp_session_id),
+      nativeSessionId: String(row.native_session_id),
       cwd: String(row.cwd),
       title: String(row.title),
       updatedAt: String(row.updated_at),
@@ -281,7 +281,7 @@ export class CacheDb {
   replaceAgentCachedSessions(
     agentId: string,
     sessions: ReadonlyArray<{
-      acpSessionId: string;
+      nativeSessionId: string;
       cwd: string;
       title?: string;
       updatedAt?: string;
@@ -293,13 +293,13 @@ export class CacheDb {
     try {
       this.db.prepare("DELETE FROM cached_sessions WHERE agent_id = ?").run(agentId);
       const stmt = this.db.prepare(
-        `INSERT INTO cached_sessions (agent_id, acp_session_id, cwd, title, updated_at, raw_json, synced_at)
+        `INSERT INTO cached_sessions (agent_id, native_session_id, cwd, title, updated_at, raw_json, synced_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const s of sessions) {
         stmt.run(
           agentId,
-          s.acpSessionId,
+          s.nativeSessionId,
           normalizeProjectCwd(s.cwd),
           s.title ?? "",
           s.updatedAt ?? syncedAt,
@@ -321,7 +321,7 @@ export class CacheDb {
   upsertCachedSession(
     agentId: string,
     session: {
-      acpSessionId: string;
+      nativeSessionId: string;
       cwd: string;
       title?: string;
       updatedAt?: string;
@@ -331,9 +331,9 @@ export class CacheDb {
     const syncedAt = nowIso();
     this.db
       .prepare(
-        `INSERT INTO cached_sessions (agent_id, acp_session_id, cwd, title, updated_at, raw_json, synced_at)
+        `INSERT INTO cached_sessions (agent_id, native_session_id, cwd, title, updated_at, raw_json, synced_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(agent_id, acp_session_id) DO UPDATE SET
+         ON CONFLICT(agent_id, native_session_id) DO UPDATE SET
            cwd = excluded.cwd,
            title = excluded.title,
            updated_at = excluded.updated_at,
@@ -342,7 +342,7 @@ export class CacheDb {
       )
       .run(
         agentId,
-        session.acpSessionId,
+        session.nativeSessionId,
         normalizeProjectCwd(session.cwd),
         session.title ?? "",
         session.updatedAt ?? syncedAt,
@@ -351,10 +351,10 @@ export class CacheDb {
       );
   }
 
-  deleteCachedSession(agentId: string, acpSessionId: string): void {
+  deleteCachedSession(agentId: string, nativeSessionId: string): void {
     this.db
-      .prepare("DELETE FROM cached_sessions WHERE agent_id = ? AND acp_session_id = ?")
-      .run(agentId, acpSessionId);
+      .prepare("DELETE FROM cached_sessions WHERE agent_id = ? AND native_session_id = ?")
+      .run(agentId, nativeSessionId);
   }
 
   deleteAgentCachedSessions(agentId: string): void {

@@ -11,14 +11,14 @@
 3. **本机与远端物理隔离**：在 Connector 中通过两个独立的 MeshCall `Mesh` 实例（`LocalMesh` vs `RemoteMesh`）隔离权限边界，绝不依赖请求 metadata 判断来源。
 4. **两阶段登录、显式无默认加密上线**：Connector 先通过统一 Device Flow 登录获取用户级凭据（此时不注册设备、不连云端）；首次登录某 `(server_url, user_id)` 档案时，必须由用户手动显式选择「是否注册上线」以及「`encrypted` / `normal`（无默认值）」，持久化后才接入云端——零安全空隙窗口。
 5. **防中间人且极简的跨设备配对**：废除旧的 `aa-pair://` 二维码/长链接、10 位手输配对码与 `Noise_IKpsk2`，统一改为 **Commit-Reveal + 8 位 Crockford Base32 SAS 核对码 + 双端确认**（Desktop 主审批弹窗，CLI 仅作 headless 兜底），配对后直接走 `Noise_IK_25519_AESGCM_SHA256`。
-6. **薄 ACP 客户端**：Connector 不再持久化对话消息正文，也不持久化/重放事件；仅持久化界面元数据与轻量辅助关联元数据，由 ACP 协议的历史回放（v2 `session/resume`，v1 `session/load`）还原内容并合成对外暴露的 `Timeline / Turn / Item(seq) + Meta + Interactions + Subagent/Task 槽位` 模型。
+6. **第一方 Anywhere Agent Protocol（`@anywhere-labs/aap` v0.1）+ 薄会话水合底座**：应用层（Web / Desktop / 移动端 / CLI）直接通过第一方 AAP 协议（`aap.v1.Agents` + `aap.v1.Sessions`）与 Agent 交互。Connector 不落盘对话正文与事件流，仅持久化界面元数据与轻量辅助关联元数据（Sidecar）；当前外部 Agent 经 `@anywhere-labs/aap-adapter-acp`（ACP v2 / v1 自动协商双驱动）桥接为 AAP，下一版本针对具备私有协议的 Agent（如 Codex、Claude Code）提供底层原生协议适配器（`adapters/codex`、`adapters/claude`）。
 7. **产品形态范围**：Orches 作为独立子产品纳入本方案（支持实验性 Orches 模式与经典模式切换）；移动端前端留到最后再设计，当前仅保持跨端契约干净。
 
 ```mermaid
 flowchart TB
   subgraph LocalHost["工作设备本机"]
     subgraph Conn["Connector 进程 (Node.js + TS)"]
-      Core["薄 ACP 客户端 (AcpV2Driver + AcpV1Driver)<br/>TimelineEngine / TerminalManager<br/>LogStore(≤10MiB) / PreviewManager(frpc)<br/>DeviceGate (SAS + Noise_IK)"]
+      Core["多 Agent AAP 中枢 (MultiAgentAapHub)<br/>@anywhere-labs/aap + @anywhere-labs/aap-adapter-acp (v2/v1)<br/>TerminalManager / LogStore(≤10MiB) / PreviewManager(frpc)<br/>DeviceGate (SAS + Noise_IK)"]
       LocalMesh["LocalMesh<br/>(本机受信任入口, 免配对)"]
       RemoteMesh["RemoteMesh<br/>(严格 DeviceGate)"]
       Core --- LocalMesh
@@ -26,11 +26,11 @@ flowchart TB
     end
 
     LocalRouter["内嵌 meshcall-router<br/>127.0.0.1:随机端口<br/>0600 随机账密, 无 anonymous"]
-    LocalMesh <-->|"业务六件套 + 仅本机 LocalAdmin"| LocalRouter
+    LocalMesh <-->|"业务 7 服务 (含 AAP) + 仅本机 LocalAdmin"| LocalRouter
 
     CLI["CLI (aa-connector)<br/>TTY 交互 / --json 严格非交互"] -.->|"读 0600 local-admin.json<br/>调 LocalAdmin / Logs"| LocalRouter
     DesktopMain["Desktop 主进程 (Electron)<br/>serve --rpc 读 stdout 握手 JSON"] <-->|"调 LocalAdmin<br/>watch_status / watch_pairings<br/>get_access_token"| LocalRouter
-    DesktopUI["Desktop 渲染层 (web-v3 静态导出)<br/>app://aa/ (verified_app 绿锁)"] <-->|"本机普通隧道 mtun_...<br/>业务六件套, 免配对"| LocalRouter
+    DesktopUI["Desktop 渲染层 (web-v3 静态导出)<br/>app://aa/ (verified_app 绿锁)"] <-->|"本机普通隧道 mtun_...<br/>业务 7 服务 (含 AAP), 免配对"| LocalRouter
   end
 
   subgraph Cloud["云端控制面 + 路由 + 预览网关"]
@@ -43,7 +43,7 @@ flowchart TB
 
   Remote["远端客户端<br/>Web (web_browser 灰锁)<br/>另一台 Desktop / 移动端 (绿锁)"]
 
-  RemoteMesh <-->|"业务六件套 (加密强制 Noise_IK)<br/>+ 仅远端 DeviceAdmin"| CloudRouter
+  RemoteMesh <-->|"业务 7 服务 (加密强制 Noise_IK)<br/>+ 仅远端 DeviceAdmin"| CloudRouter
   Conn -->|"HTTP: /auth/device/*, /devices/register<br/>/devices/router-token, /previews"| Server
   Conn -.->|"frpc (TLS) 按需代理本地 host:port"| FrpGw
   DesktopUI -->|"经主进程 app:// 代理"| Server
@@ -57,80 +57,73 @@ flowchart TB
 
 ### 1.1 技术栈与 MeshCall 框架特性
 
-- **运行时**：Node.js（`>= 22.5`，使用内置 `node:sqlite`）+ TypeScript + `meshcall` (`v0.5.0+`) + `node-pty` + WebCrypto + 内置 `meshcall-router` + 内置 `frpc`（Apache-2.0，随包分发并在 `NOTICE` 保留声明）。
+- **运行时**：Node.js（`>= 22.5`，使用内置 `node:sqlite`）+ TypeScript + `meshcall` (`v0.5.0+`) + `@anywhere-labs/aap` (`0.1.x`) + `@anywhere-labs/aap-adapter-acp` (`0.1.x`) + `node-pty` + WebCrypto + 内置 `meshcall-router` + 内置 `frpc`（Apache-2.0，随包分发并在 `NOTICE` 保留声明）。
 - **MeshCall 能力运用**：
   - 强类型 Zod Schema + `@service` / 完整 `description` 与方法语义标注（`read_only` / `idempotent` / `destructive`），开启 `MESHCALL_STRICT=1`。
-  - 所有设备业务与 `DeviceAdmin` 服务为 `targeted: true`（绑定 `instanceId = active_device_id`）；`aa.v3.LocalAdmin` 为 `targeted: false`（单本机实例）。
-  - 四种通信形态各司其职：`unary`（查询/操作）、`server_stream`（Timeline 更新、日志流、本机状态/配对审批流、预览状态流，自动信用流控）、`client_stream`（控制面心跳 `presence`）、`duplex`（仅 `Terminals/attach`）。
+  - 所有设备业务（含 AAP 服务 `aap.v1.Agents`、`aap.v1.Sessions`）与 `DeviceAdmin` 服务为 `targeted: true`（绑定 `instanceId = active_device_id`）；`aa.v3.LocalAdmin` 为 `targeted: false`（单本机实例）。
+  - 四种通信形态各司其职：`unary`（查询/操作）、`server_stream`（AAP 实时订阅流、日志流、本机状态/配对审批流、预览状态流，自动信用流控）、`client_stream`（控制面心跳 `presence`）、`duplex`（仅 `Terminals/attach`）。
   - **两张独立网络、两套凭据**：`LocalMesh` 注册在本机 Router，`RemoteMesh` 连云端多 Router 网络中的某个边缘 Router（见 1.10）；Connector 同时加入两者，任何一方都不是另一方的上行。
   - `LocalRouter` 绑定 `127.0.0.1` 随机端口 + 0600 随机账密（无 `anonymous`），对外签发带 scope 的 `mt_` token 与**本机普通隧道 `mtun_...`**（使渲染层连接本机与连接远端隧道在调用代码上 100% 一致，均无需手动传 `instance`）。
-  - 仅 `RemoteMesh` 启用 `DeviceGate`：加密模式在 MeshCall 挂载层启用 `requireE2E: true` + `requireE2EPeer: true` + `authorizeE2EPeer`，仅接受已完成 `Noise_IK_25519_AESGCM_SHA256` 双向认证的已配对客户端（彻底移除 `Noise_IKpsk2`）。
+  - 仅 `RemoteMesh` 启用 `DeviceGate`：加密模式在 MeshCall 挂载层启用 `requireE2E: true` + `requireE2EPeer: true` + `authorizeE2EPeer`，仅接受已完成 `Noise_IK_25519_AESGCM_SHA256` 双向认证的已配对客户端（彻底移除 `Noise_IKpsk2`）；拦截器同时通过 `AsyncLocalStorage` 将已校验的调用方身份注入业务处理链，供 AAP 中枢记录轻量 Sidecar 归属。
 
-### 1.2 双 Mesh 物理隔离与 8 个服务清单
+### 1.2 双 Mesh 物理隔离与 9 个服务清单
 
 | 服务 | 挂载位置 | `targeted` | 门控与职责 |
 | --- | --- | --- | --- |
 | **`aa.v3.LocalAdmin`** | **仅 `LocalMesh`** | `false` | 仅本机宿主（Desktop 主进程 / CLI）凭 `admin_token` 调用：生命周期与停机（`status`, `watch_status`, `shutdown`）、账号登录与 Token 托管（`auth_status`, `login_start`, `login_poll`, `login_watch`, `get_access_token`, `logout`）、显式声明加密与上线（`online`, `offline`, `switch_mode`, `set_mcp`）、签发本机隧道/Token（`open_local_tunnel`, `issue_local_token`）、跨设备 SAS 配对审批（`list_pairings`, `watch_pairings`, `resolve_pairing`）、已配对白名单管理（`list_clients`, `add_client`, `revoke_client`）、缓存清理（`clear_cache`） |
 | **`aa.v3.DeviceAdmin`** | **仅 `RemoteMesh`** | `true` | 控制面无业务内容管理通道（无隧道，加密/普通模式均接受）：`ping`、`close_tunnel_sessions`、`check_update`、`rename` + **SAS 公开交换中转**（`pairing_start`, `pairing_reveal`, `pairing_status`）。严禁读写会话或擅自改模式/白名单 |
-| **`aa.v3.Sessions`** | `LocalMesh` + `RemoteMesh` | `true` | 薄 ACP 客户端 + Timeline 对话服务（`list`, `watch_list`, `refresh_list`, `get_snapshot`, `watch`, `get_slot_snapshot`, `watch_slot`, `start_turn`, `steer_turn`, `interrupt_turn`, `answer_interaction`, `fork_turn`, `rewind_turn` 等，详见 1.3） |
-| **`aa.v3.Agents`** | `LocalMesh` + `RemoteMesh` | `true` | 从原 `aa.v3.Device` 拆出的独立 Agent 管理服务：安装探测、**设备本地 Agent 设置读写（`state.db` `agent_configs` / `custom_agents` 表）**、**启用 / 禁用 / 重启 ACP 进程**、增删自定义 Agent、安装与登录、CC Switch Provider、订阅用量（详见 1.4） |
+| **`aap.v1.Agents`** | `LocalMesh` + `RemoteMesh` | `true` | 第一方 AAP v0.1 Agent 发现、认证状态订阅与新建会话前上下文预取（`get_agents`, `watch_agents`, `authenticate`, `inspect_context`），由 `@anywhere-labs/aap/meshcall` 提供 |
+| **`aap.v1.Sessions`** | `LocalMesh` + `RemoteMesh` | `true` | 第一方 AAP v0.1 多 Agent 会话中枢（`get_sessions`, `watch_sessions`, `get_session`, `create`, `rename`, `delete`, `fork`, `rewind`, `run_action`, `get_snapshot`, `get_timeline`, `watch`, `send`, `cancel_queued`, `promote_queued`, `interrupt`, `set_selections`, `run_command`, `interact`, `get_slot`, `watch_slot`，详见 1.3） |
+| **`aa.v3.Agents`** | `LocalMesh` + `RemoteMesh` | `true` | 设备级 Agent 运维服务：安装探测、**设备本地 Agent 设置读写（`state.db` `agent_configs` / `custom_agents` 表，支持 `protocol: "acp" \| "aap"`）**、**启用 / 禁用 / 重启进程**、增删自定义 Agent、安装与登录、CC Switch Provider、订阅用量（详见 1.4） |
 | **`aa.v3.Terminals`** | `LocalMesh` + `RemoteMesh` | `true` | 伪终端服务（`list`, `create`, `resize`, `close`, `attach` [duplex]） |
-| **`aa.v3.Device`** | `LocalMesh` + `RemoteMesh` | `true` | 设备状态与全局设置（含空闲休眠时长、列表排序模式）、**设备级项目实体管理（`state.db` `projects` 表：`cwd` 持久化、自定义名称、置顶与排序）**、**FS 目录列举/文件读写（支持本地与远程对话直接引用路径）**、Git status/diff、小附件与云盘大文件拉取、已配对客户端查询与撤销（**移除旧 `create_pairing`**） |
+| **`aa.v3.Device`** | `LocalMesh` + `RemoteMesh` | `true` | 设备状态与全局设置（含空闲休眠时长、列表排序模式）、**设备级项目实体管理（`state.db` `projects` 表）**、**工作台会话元信息变更（`set_session_pinned`, `reorder_session`, `mark_session_read`）**、**FS 目录列举/文件读写（支持本地与远程对话直接引用路径）**、Git status/diff、小附件与云盘大文件拉取、已配对客户端查询与撤销 |
 | **`aa.v3.Logs`** | `LocalMesh` + `RemoteMesh` | `true` | 持久化轮转日志服务（仅 `list` 与 `watch` 两方法，详见 1.5） |
 | **`aa.v3.Previews`** | `LocalMesh` + `RemoteMesh` | `true` | 本地端口 FRP 公网预览服务（`list`, `open`, `update`, `close`, `watch`，详见第 5 节） |
 
-> 业务六件套（`Sessions` / `Agents` / `Terminals` / `Device` / `Logs` / `Previews`）在 `LocalMesh` 上免配对直通；在 `RemoteMesh` 上加密模式仅接受已配对 `Noise_IK` 隧道（拒绝明文、未配对、MCP），普通模式接受客户端隧道（其中 `Agents`、`Terminals`、`Logs`、`Previews` 及 `Device` 写操作一律拒绝 MCP 与控制面直接调用）。
+> 7 个业务服务（`aap.v1.Agents` / `aap.v1.Sessions` / `aa.v3.Agents` / `aa.v3.Terminals` / `aa.v3.Device` / `aa.v3.Logs` / `aa.v3.Previews`）在 `LocalMesh` 上免配对直通；在 `RemoteMesh` 上加密模式仅接受已配对 `Noise_IK` 隧道（拒绝明文、未配对、MCP），普通模式接受客户端隧道（其中 `aa.v3.Agents`、`Terminals`、`Logs`、`Previews` 及 `Device` 写操作一律拒绝 MCP 与控制面直接调用；控制面只读摘要扇出仅放行 `aap.v1.Sessions/get_sessions`、`aap.v1.Agents/get_agents`、`aa.v3.Device/info` 与 `aa.v3.Device/list_projects`）。
 
-### 1.3 薄 ACP 客户端与 Timeline 模型（`aa.v3.Sessions`）
+### 1.3 第一方 AAP 协议与多 Agent 会话中枢（`aap.v1.Agents` + `aap.v1.Sessions`）
 
-#### 对外对话数据模型（面向 UI 直接渲染，不暴露 ACP）
-1. **主对话 `snapshot`（`get_snapshot({ id, limit?, before_seq?, epoch? })`）**：
-   - **`meta`**：会话轻量元数据（`id`, `acp_session_id`, `agent`, `cwd`, `branch`, `title`, `pinned`, `unread`, `created_at`, `updated_at`, `config`, `capabilities`, `forked_from`）。
-   - **`load`**：水合状态 `{ state: "loading" | "ready" | "failed", error?: { code, message, retryable } }`。历史回放（ACP v2 为 `session/resume({ replayFrom: { type: "start" } })`，ACP v1 为 `session/load`）失败（例如 Codex 拒绝加载「创建时所用模型供应商已不在配置中」的会话、ACP 进程启动失败、会话已被外部删除）时返回 `failed` 并附原因，`timeline` 为空、`meta` 照常可用；客户端展示明确的「无法打开」提示与可行操作（重试 / 改回供应商 / 删除），不得无限转圈。
-   - **`timeline_epoch`**：本次水合的不透明标识。Timeline 每次经历史回放重新生成（ACP 进程启动/重启/休眠后唤醒、`rewind_turn`、重新加载）都换一个新 epoch，**`seq` 只在同一 epoch 内单调且有意义**。`before_seq` 分页请求须同时带 `epoch`，epoch 不匹配时返回 `epoch_mismatch` 错误，客户端整体重拉 `get_snapshot`；远端设备离线只读缓存同样以 epoch 为单位整体替换。（注：`before_seq` 分页只减少传输量，ACP 侧冷打开水合仍通过 `session/resume({ replayFrom: { type: "start" } })` 或 `session/load` 完整回放历史。）
-   - **`timeline: Turn[]` + `cutoff_seq` + `has_more`**：
-     - 一个 **`Turn`** 代表用户发出消息到 AI 主动结束（或被打断/出错）的一整轮对话：`{ turn_id, status: "running" | "completed" | "interrupted" | "error", started_at, ended_at?, items: TimelineItem[] }`。
-     - 每个 **`TimelineItem`** 持有全局单调递增的 **`seq`**（用户消息、steer 注入消息、文本、思考、工具调用、子代理引用卡片、压缩等），支持按 `before_seq` 向上分页且按整 Turn 对齐不截断。
-   - **`interactions`**：非聊天正文的交互与侧边状态——审批（`approvals` 待处理 + 已处理记录，多端抢答首答生效）、非聊天内容错误/告警（`errors`）、`goals`、`plans`、排队消息（`queued`）、上下文用量（`usage`）。
-   - **`subagents` / `tasks`（仅摘要与引用！）**：主 `snapshot` 只带槽位摘要（`id, kind: "subagent" | "task", title, agent_type?, status, background, started_at, ended_at?, item_count`），**不把子会话全量消息塞进主快照**；客户端点开需要时再按需调用独立槽位接口 `get_slot_snapshot(session_id, slot_id)` 与 `watch_slot(session_id, slot_id)`，内部采用与主 timeline 相同的结构。
-2. **实时订阅 `watch`（`timeline_update` server stream）**：
-   - **不持久化事件，不提供事件重放**：`get_snapshot` 保证读到最新状态，`watch` 保证推送订阅时刻之后的最新幂等 upsert；断线、慢消费掉帧或 `rewind_turn` 后客户端直接重拉 `get_snapshot`。
-   - 推送事件类型：
-     - `turn_upsert`（新增 Turn 并附带初始 items，或更新 Turn 状态）
-     - `item_upsert`（新增或更新某个 Turn 内的若干 `TimelineItem`）
-     - `slot_upsert`（更新某个 subagent / 后台任务槽位的摘要引用）
-     - `meta_upsert`（更新 `meta`）
-     - `interactions_upsert`（更新审批、错误、goal、plan、队列、用量）
-     - `load_upsert`（水合状态变化：`loading` → `ready` / `failed`）
-     - `snapshot_required`（`timeline_epoch` 变化时发出，例如 `rewind_turn`、进程重启后重新水合或整条 timeline 重放，携带新 `epoch`，要求客户端拉取新 `snapshot`）
-   - 所有 `watch` 事件都带当前 `epoch`，客户端收到与本地不一致的 epoch 时丢弃该事件并重拉 `get_snapshot`。
-3. **写操作**：`start_turn`（带 `client_msg_id` 幂等）、`steer_turn`、`interrupt_turn`、`answer_interaction`、`fork_turn`（按能力）、`rewind_turn`（按能力，广播 `snapshot_required`）、`queue_cancel` / `steer_queued`、`set_config`、`rename`、`pin`、`mark_read`、`delete`。
+#### 对外会话模型（第一方 AAP v0.1，直接驱动多端渲染）
+应用层统一通过 `@anywhere-labs/aap/meshcall`（`connectMeshCall`）接入，遵循 AAP v0.1 的 8 条状态机不变量（详见 `anywhere-agent-protocol/spec/v0.1/`）：
+1. **全局唯一复合会话 ID 与工作台叠加层**：
+   - Connector 的 `MultiAgentAapHub` 将多台 Agent 的会话聚合到同一套 AAP 接口下，对外暴露的 `Session.id` 统一采用 **`<agent_id>:<native_session_id>`**，同时保留 `Session.native_session_id` 指向底层原生 ID；
+   - AA 工作台专属字段（置顶、分数索引排序、未读角标）不修改 AAP 核心 Schema，统一持久化在 `state.db` 的 `sessions_meta` 表并通过 `Session.ext["aa/pinned"]`、`Session.ext["aa/sort_key"]`、`Session.ext["aa/unread"]` 透出，变更入口位于 `aa.v3.Device`（`set_session_pinned` / `reorder_session` / `mark_session_read`），变更后即时向 `watch_sessions` / `watch` 推送 `session_upsert`。
+2. **首帧完整快照、有界二维时间线与三重标识**：
+   - `sessions.watch` 与 `sessions.get_snapshot` 返回的 `Snapshot` 包含：`session`（含动态 `capabilities`、`selections`、`commands`、`actions`、`usage`）、`load`（`{ state: "loading" | "ready" | "failed", error? }`）、`epoch`、`turns`（按 `turn.seq` 升序且严格满足 `turns.length <= max_turns`）、`has_more`、`queued`、`interactions`、`slots`；
+   - 向上翻页走 `sessions.get_timeline({ session_id, slot_id?, epoch?, before_turn_seq?, max_turns })`，`epoch` 变化时返回 `epoch_mismatch` 提示重拉快照；
+   - 条目分离 `id`（同 `epoch` 内不变的主键）、`stable_id`（底层落盘后晚绑定补填）和 `client_msg_id`（发送去重与乐观消息无闪烁合并键）；客户端使用 `@anywhere-labs/aap` 的 `applyWatchEvent` / `mergeTimelineSlice` / `resolveItemRenderKey` 直接归约。
+3. **状态化交互与多态懒加载槽位**：
+   - 工具权限审批、澄清提问表单、计划审阅、OAuth 跳转及常驻 Goal 控制条统一建模为 `Snapshot.interactions`，通过 `sessions.interact` 响应（一次性门控由首个有效响应原子关闭，并发后到者收到 `interaction_closed`）；
+   - 子代理对话（`timeline`）、计划文档（`document`）、步骤清单（`checklist`）与后台日志（`log`）收敛在二级 `Slot` 中，主快照仅带 `SlotSummary`，点开时按需调用 `get_slot` / `watch_slot`；子槽位阻塞交互自动携带 `slot_id` 冒泡至父会话。
+4. **首帧快照 + 整项幂等替换（零事件重放）**：
+   - `watch_agents` / `watch_sessions` / `watch` / `watch_slot` 首帧固定下发完整当前快照，后续 `turn_upsert` / `item_upsert` / `session_upsert` / `interactions_upsert` / `queued_upsert` / `slot_summary_upsert` 均为实体完整最新态；断线重连只需重新订阅即可对齐，无需重放历史事件。
+   - 退订流或断网仅释放观察者，绝不中断后台运行中的轮次；停止执行一律由显式调用 `sessions.interrupt` 触发。
 
 #### 磁盘持久化边界与会话列表刷新机制（零消息正文，轻量辅助元数据合成）
-- **绝不落盘消息正文、工具输出与 diff**；消息内容以 ACP 服务器为唯一真相来源，按需通过 ACP 历史回放（v2 `session/resume({ replayFrom: { type: "start" } })` / v1 `session/load`）水合到内存并实时投影。
-- **会话列表刷新时机（由 Connector 自身编排，事件驱动 + 定时兜底）**：
-  1. **SWR 瞬时返回**：客户端请求 `list` / `watch_list` 时，立刻合并 `state.db`（`sessions_meta` 表）与 `cache/cache.db`（`cached_sessions` 表）返回，实现侧边栏秒开；
-  2. **进程就绪即刷**：任一已启用 Agent 的 ACP 进程刚启动/重启完成（`initialize` 通过）→ 立刻调 `session/list` 更新缓存库并通过 `watch_list` 推送；
-  3. **写操作即时同步**：经 AA 创建、删除、重命名、分叉或 Turn 结束后立即更新本地 `sessions_meta` 与 `cached_sessions` 表并推送；
-  4. **定期异步兜底刷新（默认每 10 分钟）**：对当前处于 `running` 态的已启用 Agent，若距上次 `session/list` 超过 10 分钟，后台自动异步刷新一次 `session/list` 并写回 `cached_sessions` 表，以同步用户在本地终端直接新开的外部会话（**绝不唤醒休眠中的 Agent**）；
-  5. **手动强制刷新**：客户端可显式调用 `aa.v3.Sessions/refresh_list({ agent_id? })`（带短防抖）。
-- **内存水合与进程同生命周期**：内存中水合出的 Timeline 与对应 ACP 进程绑定，**随 ACP 进程一起销毁**；进程闲置销毁时间由用户设置决定，不另设独立的内存淘汰策略。
+- **绝不落盘消息正文、工具输出与 diff**；会话历史由底层 Agent 自身维护，按需通过适配器历史回放水合到内存并实时投影。
+- **会话列表刷新时机（由 Connector `MultiAgentAapHub` 编排，事件驱动 + 定时兜底）**：
+  1. **SWR 瞬时返回**：客户端调用 `aap.v1.Sessions/get_sessions` 或 `watch_sessions` 时，立刻合并 `state.db`（`sessions_meta` 表）与 `cache/cache.db`（`cached_sessions` 表）返回并按 `sort_mode` 排序，实现侧边栏秒开；
+  2. **进程就绪即刷**：任一已启用 Agent 启动/重启完成 → 立刻刷新会话列表写回 `cached_sessions` 并通过 `watch_sessions` 推送；
+  3. **写操作即时同步**：经 AA 创建、删除、重命名、分叉、置顶/排序或轮次结束后立即更新本地 `sessions_meta` 与 `cached_sessions` 表并推送；
+  4. **定期异步兜底刷新（默认每 10 分钟）**：对当前处于 `running` 态的已启用 Agent，若距上次列表刷新超过 10 分钟，后台自动异步刷新一次写回 `cached_sessions` 表，以同步用户在本地终端直接新开的外部会话（**绝不唤醒休眠中的 Agent**）；
+  5. **手动强制刷新**：客户端可显式调用 `aa.v3.Agents/refresh_sessions({ agent_id? })`（带短防抖）。
+- **内存水合与进程同生命周期**：内存中水合出的 `AapSessionEngine` 状态与对应 Agent 子进程绑定，**随进程一起销毁**；进程闲置销毁时间由用户设置决定，不另设独立的内存淘汰策略。
 - **仅落盘两类轻量数据（存于 `state.db`）**：
-  1. 驱动侧边栏的会话 `meta`（`sessions_meta` 表，含 `acp_session_id`、`agent`、`cwd`、`title`、`pinned`、`sort_key`、`unread`、`updated_at`、上次 `config`）；
-  2. **辅助关联元数据（Sidecar）**：`session_sidecar_items` 表按会话与索引记录 ACP 本身缺失的界面信息——每条消息/每轮的发信设备与作者、精确时间戳、审批处理人与处理设备、`client_msg_id` 映射。水合时按 **`messageId` / `toolCallId` 优先精确匹配**，对暂未发 `messageId` 的旧 ACP v1 Agent 用 **`turn_index` + 摘要兜底** 关联合成。
+  1. 驱动侧边栏的工作台会话元数据（`sessions_meta` 表，含 `id`、`(agent_id, native_session_id)`、`cwd`、`title`、`pinned`、`sort_key`、`unread`、`updated_at`、`selections_json`、`forked_from`）；
+  2. **辅助关联元数据（Sidecar）**：`session_sidecar_items` 表记录每条发信或审批的来源设备与标签、精确时间戳、`client_msg_id` 映射（严禁写入正文），由 `MultiAgentAapHub` 通过 `ext["aa/author_device_id"]`、`ext["aa/author_label"]`、`ext["aa/resolved_by"]` 叠加到快照与流事件上。
 
-#### ACP 双驱动架构（硬门槛：必须同时支持会话列举与历史回放）
-- **硬门槛（按协议版本区分，已实测 `claude-agent-acp@0.112.0`、`codex-acp@2.10.0`、`@openma/pi-acp@0.1.8`）**：会话列表完全来自 `session/list`，打开会话水合完全依赖历史回放，两者缺一不可，不做降级：
-  - **ACP v2 驱动**：握手按 v2 `initialize` 参数格式（`info` + `capabilities`）发送；v2 将 `session/list` 与 `session/resume`（支持 `replayFrom: { type: "start" }` 回放）升为基线必选方法，硬门槛检查 **`result.capabilities?.session != null`** 即可。
-  - **ACP v1 驱动**：硬门槛检查 **`result.agentCapabilities?.loadSession === true && result.agentCapabilities?.sessionCapabilities?.list != null`**；历史水合走 `session/load`。
-- **双驱动隔离（遵循 ACP 官方 side-by-side 迁移规范）**：
-  - **`AcpV2Driver`（主驱动，优先协商 `protocolVersion: 2`）**：原生对接 Claude Code（`@agentclientprotocol/claude-agent-acp`）、Codex（`@agentclientprotocol/codex-acp`）及后续 v2 Agent；以 `session/resume({ replayFrom: { type: "start" } })` 水合历史（不传 `replayFrom` 可仅恢复不回放），利用基线 `resource_link` 与 `session/prompt` 幂等键、异步 `session/prompt` + `state_update`、基线 Subagent 与 Background Work、多 Plan 与统一 Patch-by-ID；`ClientCapabilities` 不再包含 IDE 式 `fs`/`terminal` 代理。
-  - **`AcpV1Driver`（独立可插拔驱动，自动降级协商 `protocolVersion: 1`）**：对接 Pi（`@openma/pi-acp`）、OpenCode、Gemini CLI、Copilot CLI、Goose、Kimi、Qwen 等，**补齐 2026-11 最新 ACP v1 能力**：`session/load`、`session/list`、可选 `messageId`、Subagent 子会话 opt-in、`usage_update`、预标准扩展 **`_session/steering`**（以 `_meta.steering.supported` 判定原生 `steer: "native"`）、`session/fork`（unstable）以及 `resource_link`。未来生态迁完 v2 可整文件删除，零侵入主干。
+#### 运行时适配路线（当前 ACP v2/v1 适配 → 下一版本原生私有协议适配）
+- **当前接入层（`@anywhere-labs/aap-adapter-acp`）**：通过 `AcpAgentAdapter` 自动协商 ACP v2 / v1，并保持“同时支持会话列表与历史回放”硬门槛：
+  - **ACP v2 驱动**（优先协商 `protocolVersion: 2`）：检查 `capabilities.session != null`，以 `session/resume({ replayFrom: { type: "start" } })` 水合历史、非阻塞 `session/prompt` + `state_update` 驱动轮次；
+  - **ACP v1 驱动**（自动降级协商 `protocolVersion: 1`）：检查 `agentCapabilities.loadSession === true && sessionCapabilities.list != null`，以 `session/load` 水合历史、后台包装阻塞式 `session/prompt`、支持 `_session/steering` 与旧版 `modes`；
+  - 适配器在本地拦截 ACP 的 `session/request_permission` / `elicitation/create` 反向请求并转为 AAP `Interaction`，将增量 chunk 合并为整项 `item_upsert`，并将计划与子代理映射为 `Slot`。
+- **原生 AAP 与下一版本私有协议适配器**：`custom_agents` 已支持 `protocol: "acp" | "aap"`（原生 AAP 子进程通过 `stdio` NDJSON 直接接入）；下一版本针对 Codex、Claude Code 等具备私有协议的 Agent，将在 `anywhere-agent-protocol` 新增底层原生适配器（`adapters/codex`、`adapters/claude`），Connector 仅替换运行时装配即可无缝升级，Server 与所有客户端零改动。
 
 #### 文件与附件对称模型
-- **优先直接引用路径**（映射到 ACP `resource_link` / 文件路径引用）：
+- **宿主机路径引用（零 Base64 信令帧）**：AAP 的 `ContentPart`（`file_ref` 与 `attachment`）统一传递宿主文件系统路径 `path`：
   - 本机（Desktop 离线或本机直连）：直接引用本地文件路径，不拷贝不上传；
-  - 远端控制某台设备：既可从客户端上传附件到被控设备（小文件走 RPC `save_attachment`，大文件走云盘密文中转 `fetch_drive_file`），也可**直接通过 `aa.v3.Device` 的 FS 接口浏览被控设备目录并在对话中引用被控设备上的路径**，与离线模式行为完全对称。
+  - 远端控制某台设备：既可从客户端上传附件到被控设备（小文件走 `aa.v3.Device/save_attachment`，大文件走云盘密文中转 `aa.v3.Device/fetch_drive_file`，均以 `0600` 落盘返回 `path`），也可**直接通过 `aa.v3.Device` 的 FS 接口浏览被控设备目录并在对话中引用被控设备路径**，与离线模式行为完全对称；需要内联字节的旧协议由同机适配器按本地 `path` 读取转换。
 
 ### 1.4 Agent 进程管理与设备本地设置（`aa.v3.Agents`）
 
@@ -169,8 +162,8 @@ flowchart TB
 | 缓存项 | 位置（`cache/cache.db` 表） | 缓存内容 | 刷新与失效策略 |
 | --- | --- | --- | --- |
 | Agent 安装探测 | `agents_scan` | 已安装路径、版本、登录方式 | 启动后后台扫一次；短窗（30s）命中，超窗异步重扫；安装/卸载/手动刷新/改自定义 Agent 立即失效 |
-| Agent 能力与配置项 | `agent_caps` | ACP 版本、`capabilities`、`configOptions`（模型/模式列表） | 新建对话页先返缓存秒开；每次 `initialize` / `config_option_update` 写回；二进制 `mtime`/版本变化或改配置/CC Switch 立即失效 |
-| 已启用 Agent 会话列表 | `cached_sessions` | `session/list` 轻量摘要（`acp_session_id, cwd, title, updated_at`） | SWR 秒开；进程就绪即刷、写操作即时更新、**运行态 Agent 超过 10 分钟未刷则后台定期异步刷新**（不唤醒休眠进程）、支持手动刷新；禁用 Agent 时删除缓存 |
+| Agent 能力与配置项 | `agent_caps` | 协议版本、`capabilities`、最近观测到的 `selections` / `commands` | 新建对话页 `inspect_context` 缓存补全与秒开；进程初始化及配置变更时写回；二进制 `mtime`/版本变化或改配置/CC Switch 立即失效 |
+| 已启用 Agent 会话列表 | `cached_sessions` | 会话轻量摘要（`agent_id, native_session_id, cwd, title, updated_at`） | SWR 秒开；进程就绪即刷、写操作即时更新、**运行态 Agent 超过 10 分钟未刷则后台定期异步刷新**（不唤醒休眠进程）、支持手动刷新；禁用 Agent 时删除缓存 |
 | 订阅用量 | `subscription_usage` | 订阅额度与重置时间 | 60s TTL；手动刷新或 Turn 结束后节流刷新；登录/Provider 变更失效 |
 | Git 分支摘要 | 纯内存（不落盘） | 会话目录分支名 | 10~30s TTL，打开会话或 Turn 结束后懒刷新 |
 | 水合 Timeline / Slot | **纯内存（绑定 ACP 进程，绝不落盘）** | `Turn[] / Item(seq)[] / Interactions / Subagent Slots` | 首次打开经 ACP 历史回放（v2 `session/resume` / v1 `session/load`）水合，运行期实时推更新，`rewind` 重拉，**随 ACP 进程销毁** |
@@ -208,7 +201,7 @@ dataDir/
 - **接口一：RPC 模式（`aa-connector serve --rpc [--shutdown-on-stdin-close]`）**
   - 日志绝不写 stdio（`stderr` 仅保留 RPC 就绪前的启动致命错误）；就绪后向 `stdout` 输出**单行 JSON**：
     `{ v: 1, event: "ready", router_url, http_url, admin_token, local_tunnel: { credential, device_id, expires_at }, logged_in, online, mode, e2e_public_key, connector_version, data_dir }`。
-  - 宿主后续全部通过本机 `meshcall-router` 调 `aa.v3.LocalAdmin` 与业务六件套。
+  - 宿主后续全部通过本机 `meshcall-router` 调 `aa.v3.LocalAdmin` 与业务 7 服务。
 - **接口二：CLI 模式（Headless 运维、脚本、云编排）**
   - 默认 TTY 文本模式允许交互；带 `--json` / `--non-interactive` 或非 TTY **强制非交互**（单条命令一个原子动作，状态通过参数 / 环境变量 / `dataDir` 文件传递，输出 `{ ok, data | error }` 或 NDJSON，带规范退出码）。
   - 核心命令：`serve [--replace]`、`stop`、`login [start|poll|status]`、`logout [--unbind]`、`online --mode <encrypted|normal>`、`offline`、`status`、`mode`、`mcp`、`agents [list|enable|disable|restart|settings]`、`logs [--lines N] [--follow]`、`pair [watch|list|approve|reject]`、`clients [list|add|revoke]`、`previews [list|open|update|close]`、`cache clear`、`local-token`。
@@ -290,7 +283,7 @@ dataDir/
      - **遇到版本不兼容或僵死无响应锁** → 弹窗由用户明确选择「停止旧进程并接管」或「退出」，绝不静默损坏 `dataDir`。
   2. 连本机 `LocalRouter` 调 `aa.v3.LocalAdmin`：订阅 `watch_status`（驱动托盘与前端状态）和 **`watch_pairings`（跨设备 SAS 配对主审批端：后台时弹原生系统通知并唤起窗口弹出审批框）**；
   3. **账号单点登录托管**：Desktop 不维护第二套登录栈，通过 `LocalAdmin/login_start(access_level="full")` 触发浏览器 OAuth 授权，并通过 `LocalAdmin/get_access_token` 获取 Connector 自动续期的完整用户级 Token 去调 Server 服务；登出/换号与 Connector 原子同步；
-  4. 向渲染层下发本机普通隧道 `{ routerUrl, credential, deviceId }`（Connector 重启或切换活跃档案时通过 `onLocalConnection` 推送刷新），让渲染层直连本机业务六件套。
+  4. 向渲染层下发本机普通隧道 `{ routerUrl, credential, deviceId }`（Connector 重启或切换活跃档案时通过 `onLocalConnection` 推送刷新），让渲染层直连本机业务 7 服务（含 `aap.v1.Agents` / `aap.v1.Sessions`）。
 
 ---
 
@@ -306,7 +299,7 @@ dataDir/
 - **设备注册与上线强约束**：
   - `POST /devices/register` 接收客户端/Connector 生成的 UUID `device_id`（校验未被其他用户占用）、**强制必填 `mode_hint: "encrypted" | "normal"`（无默认值）**，加密模式必填 `e2e_public_key_hint`；未声明有效模式拒绝签发设备 Router Token 与上线。
 - **控制面 `aa.v3.Control` 扩展**：
-  - `TUNNEL_SCOPES` 统一包含 6 个业务服务：`aa.v3.Sessions`、`aa.v3.Agents`、`aa.v3.Terminals`、`aa.v3.Device`、`aa.v3.Logs`、`aa.v3.Previews`。
+  - `TUNNEL_SCOPES` 统一包含 7 个业务服务：`aap.v1.Agents`、`aap.v1.Sessions`、`aa.v3.Agents`、`aa.v3.Terminals`、`aa.v3.Device`、`aa.v3.Logs`、`aa.v3.Previews`。
   - 新增 3 个 SAS 配对公开信息中转方法：`pairing_start`、`pairing_reveal`、`pairing_status`（校验设备归属后转发 `DeviceAdmin`，服务端不接触私钥也不参与决策）。
   - 普通设备聚合与缓存代理：针对经典模式下「列出所有未加密设备的最近会话与项目」等跨设备 RPC，`server-v3` 作为代理层扇出查询在线普通设备，并在 **Redis** 中按 `(user_id, device_id)` 缓存每台普通设备的轻量项目/会话摘要（不存正文、**绝不缓存加密设备**），通过扇出回填与设备变化通知保持新鲜，既实现侧边栏秒开也支持普通设备短暂离线时的只读展示；加密设备推送依然严格剥离一切正文。
 
@@ -427,7 +420,8 @@ v3 不再手写一份与代码平行的 JSON Schema 契约目录；**定义类�
 
 | 接口 | 契约来源 | 生成物 |
 | --- | --- | --- |
-| Connector 的 MeshCall 服务（`aa.v3.LocalAdmin` / `DeviceAdmin` / 业务六件套） | `connector-v3` 中的 Zod Schema + `@service` 定义（含 `description` 与 `read_only` / `idempotent` / `destructive` 标注，`MESHCALL_STRICT=1`） | `meshcall generate` 生成 TypeScript 客户端供 `web-v3` / `desktop-v3` 使用；移动端届时生成 Swift / Kotlin 客户端 |
+| 第一方 AAP 会话协议（`aap.v1.Agents` / `aap.v1.Sessions`） | `@anywhere-labs/aap` 源码中的 Zod v4 Schema 与 `@anywhere-labs/aap/meshcall`（`MESHCALL_STRICT=1`，导出 `spec/v0.1/schema.json`） | TS 端直接使用 `@anywhere-labs/aap/meshcall`（`connectMeshCall` + `reducer.ts`）；移动端按契约生成 Swift / Kotlin 客户端 |
+| Connector 的 AA 外围服务（`aa.v3.LocalAdmin` / `DeviceAdmin` / `Agents` / `Terminals` / `Device` / `Logs` / `Previews`） | `connector-v3` 中的 Zod Schema + `@service` 定义（含 `description` 与 `read_only` / `idempotent` / `destructive` 标注，`MESHCALL_STRICT=1`） | `meshcall generate` 生成 TypeScript 客户端供 `web-v3` / `desktop-v3` 使用；移动端届时生成 Swift / Kotlin 客户端 |
 | Server 的 MeshCall 服务（`aa.v3.Control`） | `server-v3` 中的 Pydantic 模型 + `@service` 定义 | 同上，生成 TypeScript 客户端 |
 | Server 的 HTTP 端点（`/auth/*`、`/devices/*`、`/previews`、`/drive/*`、`/assistant/*`、`/admin/*` 等） | Pydantic v2 请求/响应模型，FastAPI 导出 OpenAPI | 由 OpenAPI 生成 `web-v3` 与 `connector-v3` 使用的 TypeScript 类型；`openapi.json` 快照入库便于审阅变更 |
 | 外部格式（`frps` HTTP Plugin 回调、ACP、Tokens Anywhere） | 对方的规范 | 手写 Pydantic / Zod 模型，不生成 |
@@ -448,8 +442,8 @@ v3 不再手写一份与代码平行的 JSON Schema 契约目录；**定义类�
 - **Web 预览权限**：暂设 `private` / `public` 两档，管理后台可精确到人分别授予开启 `private` 或 `public` 预览的权限，并支持实时下线；`frpc`（Apache-2.0）随包内置分发。
 - **OIDC 状态同步**：服务端自签 `device` / `full` Token，定期回查上游 OIDC 同步账号状态与 `entitlements`。
 - **移动端**：移动端前端留到最后再设计。
-- **ACP 硬门槛**：同时支持会话列举与历史回放的 Agent 才可用，不做降级（v2 检查 `capabilities.session != null`，以 `session/resume({ replayFrom: { type: "start" } })` 回放；v1 检查 `loadSession === true && sessionCapabilities.list != null`，以 `session/load` 回放）。
-- **Timeline 版本**：`snapshot` 带 `timeline_epoch`，`seq` 仅在同一 epoch 内有效；`snapshot` 带水合状态 `load`，加载失败明确报错。
+- **第一方 AAP 会话协议**：应用层直接使用 `@anywhere-labs/aap` v0.1（`aap.v1.Agents` + `aap.v1.Sessions`），多 Agent 会话 ID 统一采用 `<agent_id>:<native_session_id>`，AA 工作台置顶/排序/未读与 Sidecar 归属通过 `ext["aa/*"]` 无侵入叠加；当前通过 `@anywhere-labs/aap-adapter-acp`（ACP v2 / v1 双驱动 + 列表/回放硬门槛）接入，下一版本提供 Codex / Claude Code 原生私有协议适配器。
+- **Timeline 版本**：`Snapshot` 带 `epoch` 与水合状态 `load`，`turns.length <= max_turns`，`seq` 仅在同一 `epoch` 内有效，加载失败明确报错。
 - **设备 ID**：每个 `(server, account)` 档案独立生成 UUID `device_id`，`machine_id` 不上报。
 - **跨设备配对**：Commit-Reveal SAS 协议细节见 1.9。
 - **预览鉴权**：推荐独立可注册域名，`__Host-` host-only Cookie，网关剥离鉴权 Cookie 后再转发给 dev server，见第 5 节。

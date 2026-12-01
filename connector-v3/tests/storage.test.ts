@@ -76,19 +76,51 @@ test("StateDb enforces zero-message-body sidecar guard and profile logout vs unb
   t.after(() => db.close());
 
   const s1 = db.upsertSessionMeta({
-    acpSessionId: "acp-1",
+    nativeSessionId: "native-1",
     agentId: "claude",
     cwd: "/tmp/work",
     title: "Session 1",
     updatedAt: "2026-12-01T01:00:00.000Z",
+    selections: { model: "claude-sonnet-4" },
   });
   const s2 = db.upsertSessionMeta({
-    acpSessionId: "acp-2",
+    nativeSessionId: "native-2",
     agentId: "codex",
     cwd: "/tmp/work",
     title: "Session 2",
     updatedAt: "2026-12-01T02:00:00.000Z",
   });
+  assert.equal(s1.id, "claude:native-1");
+  assert.equal(s1.native_session_id, "native-1");
+  assert.equal(s1.agent_id, "claude");
+  assert.deepEqual(s1.selections, { model: "claude-sonnet-4" });
+  assert.equal(db.getSessionMetaByNative("claude", "native-1")?.id, s1.id);
+
+  // Custom agents support both `acp` (default) and first-party `aap` protocols.
+  const customAcp = db.upsertCustomAgent({
+    agentId: "custom-acp",
+    name: "My ACP Agent",
+    command: "/usr/local/bin/my-acp",
+    args: ["--stdio"],
+    env: {},
+    gateway: null,
+    providerId: null,
+    enabled: true,
+  });
+  assert.equal(customAcp.protocol, "acp");
+  const customAap = db.upsertCustomAgent({
+    agentId: "custom-aap",
+    name: "My AAP Agent",
+    protocol: "aap",
+    command: "/usr/local/bin/my-aap",
+    args: [],
+    env: { AAP_MODE: "native" },
+    gateway: null,
+    providerId: null,
+    enabled: true,
+  });
+  assert.equal(customAap.protocol, "aap");
+  assert.equal(db.getCustomAgent("custom-aap")?.protocol, "aap");
   db.reorderSession(s2.id, null, s1.id);
   assert.deepEqual(
     db.listSessionsMeta({ cwd: "/tmp/work", sortMode: "manual" }).map((s) => s.id),
@@ -181,9 +213,10 @@ test("CacheDb stores SWR sessions, recovers automatically from corruption, and c
   assert.equal(cache.getAgentsScan().get("claude")?.sourceFingerprint, "fp-1");
 
   cache.replaceAgentCachedSessions("claude", [
-    { acpSessionId: "s-1", cwd: "/tmp/repo", title: "First", updatedAt: "2026-12-01T00:00:00.000Z" },
+    { nativeSessionId: "s-1", cwd: "/tmp/repo", title: "First", updatedAt: "2026-12-01T00:00:00.000Z" },
   ]);
   assert.equal(cache.listCachedSessions("claude").length, 1);
+  assert.equal(cache.listCachedSessions("claude")[0]?.nativeSessionId, "s-1");
 
   cache.clearAll();
   assert.equal(cache.listCachedSessions().length, 0);

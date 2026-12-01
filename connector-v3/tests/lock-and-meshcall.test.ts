@@ -4,17 +4,24 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { LocalRouter, Mesh, query, service, z } from "meshcall";
+import { contractWarnings, LocalRouter, Mesh, query, service, z } from "meshcall";
 
 import {
+  AapAgentsMeshService,
+  AapError,
+  AapSessionEngine,
+  AapSessionsMeshService,
+  connectMeshCall,
   ConnectorLock,
   ConnectorLockError,
+  createAapMeshServices,
   EXIT_ALREADY_RUNNING,
   EXIT_LOCK_UNRESPONSIVE,
   localAdminFilePath,
   lockFilePath,
   readLocalAdminDiscovery,
   readLockFile,
+  type AapHandler,
 } from "../src/index.js";
 
 function makeTempDir(t: test.TestContext): string {
@@ -165,4 +172,87 @@ test("meshcall@0.5.0 LocalRouter + strict @service smoke test", { timeout: 15_00
     { text: "stage1" },
   );
   assert.deepEqual(res, { echoed: "ok:stage1" });
+});
+
+test("@anywhere-labs/aap/meshcall services mount under MESHCALL_STRICT=1 and round-trip via connectMeshCall", { timeout: 15_000 }, async (t) => {
+  const prevStrict = process.env.MESHCALL_STRICT;
+  process.env.MESHCALL_STRICT = "1";
+  t.after(() => {
+    if (prevStrict === undefined) delete process.env.MESHCALL_STRICT;
+    else process.env.MESHCALL_STRICT = prevStrict;
+  });
+
+  assert.equal(contractWarnings(AapAgentsMeshService).length, 0);
+  assert.equal(contractWarnings(AapSessionsMeshService).length, 0);
+
+  const engine = new AapSessionEngine();
+  engine.upsertAgent({
+    id: "claude",
+    title: "Claude Code",
+    version: "1.0.0",
+    protocol_version: "0.1",
+    status: "ready",
+    auth: { status: "authenticated", methods: [] },
+    capabilities: {
+      create_session: { supported: true, available: true },
+      get_sessions: { supported: true, available: true },
+      watch_sessions: { supported: true, available: true },
+      inspect_context: { supported: true, available: true },
+    },
+  });
+
+  const unsupported = async (): Promise<never> => {
+    throw new AapError("unsupported_capability", "not implemented in phase-a smoke stub");
+  };
+  const handler: AapHandler = {
+    getAgents: async () => ({ agents: engine.getAgents() }),
+    watchAgents: (_params, ctx) => engine.watchAgents(ctx.signal),
+    authenticate: unsupported,
+    inspectContext: unsupported,
+    getSessions: async (params) => ({ sessions: engine.listSessions(params) }),
+    watchSessions: (params, ctx) => engine.watchSessions(params, ctx.signal),
+    getSession: async ({ session_id }) => ({ session: engine.getSession(session_id) }),
+    createSession: unsupported,
+    renameSession: unsupported,
+    deleteSession: unsupported,
+    forkSession: unsupported,
+    rewindSession: unsupported,
+    runSessionAction: unsupported,
+    getSnapshot: async ({ session_id, max_turns }) => engine.getSnapshot(session_id, max_turns),
+    getTimeline: async (params) => engine.getTimeline(params),
+    watchSession: ({ session_id, max_turns }, ctx) =>
+      engine.watchSession(session_id, max_turns, ctx.signal),
+    send: unsupported,
+    cancelQueued: unsupported,
+    promoteQueued: unsupported,
+    interrupt: unsupported,
+    setSelections: unsupported,
+    runCommand: unsupported,
+    interact: unsupported,
+    getSlot: async ({ session_id, slot_id, max_turns }) =>
+      engine.getSlotSnapshot(session_id, slot_id, max_turns),
+    watchSlot: ({ session_id, slot_id, max_turns }, ctx) =>
+      engine.watchSlot(session_id, slot_id, max_turns, ctx.signal),
+  };
+
+  const [agentsSvc, sessionsSvc] = createAapMeshServices(handler);
+  await using router = await LocalRouter.start({ port: 0 });
+  const serverMesh = new Mesh(router)
+    .mount(agentsSvc, { instanceId: "dev-aap-1", accessLog: false, strict: true })
+    .mount(sessionsSvc, { instanceId: "dev-aap-1", accessLog: false, strict: true });
+  await using _serving = await serverMesh.startServing({
+    instanceId: "dev-aap-1",
+    accessLog: false,
+    strict: true,
+  });
+
+  await using clientMesh = await Mesh.connect(router);
+  const aap = connectMeshCall(clientMesh, { instance: "dev-aap-1" });
+  const { agents } = await aap.getAgents();
+  assert.equal(agents.length, 1);
+  assert.equal(agents[0]?.id, "claude");
+  assert.equal(agents[0]?.protocol_version, "0.1");
+
+  const { sessions } = await aap.getSessions();
+  assert.deepEqual(sessions, []);
 });

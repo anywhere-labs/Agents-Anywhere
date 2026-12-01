@@ -7,6 +7,7 @@ import {
   DeviceModeSchema,
   ProjectRecordSchema,
   SortModeSchema,
+  WorkbenchSessionMetaSchema,
   type SortMode,
 } from "../contracts/timeline-types.js";
 import {
@@ -180,6 +181,7 @@ export interface DeviceServiceOptions {
   deviceName?: string;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   onRevokeClient?: (clientPubKey: string, profileId: string) => void | Promise<void>;
+  onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
   fetchImpl?: typeof fetch;
 }
 
@@ -226,6 +228,7 @@ export class DeviceService {
     clientPubKey: string,
     profileId: string,
   ) => void | Promise<void>;
+  private readonly onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
   private readonly fetchImpl?: typeof fetch;
 
   constructor(options: DeviceServiceOptions) {
@@ -235,6 +238,7 @@ export class DeviceService {
     this.deviceName = options.deviceName;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.onRevokeClient = options.onRevokeClient;
+    this.onSessionMetaChanged = options.onSessionMetaChanged;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -433,6 +437,90 @@ export class DeviceService {
     this.assertWriteAllowed(ctx);
     const deleted = this.stateDb.deleteProject(id);
     return { id, deleted };
+  }
+
+  @mutates({
+    description: "Pin or unpin a workbench session in local device state.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      pinned: z.boolean(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async set_session_pinned(session_id: string, pinned: boolean, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const updated = this.stateDb.updateSessionMeta(session_id, { pinned });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      prev_id: z.string().min(1).nullable().optional(),
+      next_id: z.string().min(1).nullable().optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async reorder_session(
+    session_id: string,
+    prev_id: string | null | undefined,
+    next_id: string | null | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      const updated = this.stateDb.reorderSession(session_id, prev_id ?? null, next_id ?? null);
+      if (!updated) {
+        throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+          retryable: false,
+          details: { reason: "session_not_found", session_id },
+        });
+      }
+      if (this.onSessionMetaChanged) {
+        await this.onSessionMetaChanged(session_id);
+      }
+      return updated;
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Mark a workbench session as read (or explicitly toggle its unread badge) in local device state.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      unread: z.boolean().optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async mark_session_read(session_id: string, unread: boolean | undefined, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const updated = this.stateDb.updateSessionMeta(session_id, { unread: unread ?? false });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
   }
 
   @query({
