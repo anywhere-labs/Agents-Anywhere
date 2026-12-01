@@ -7,6 +7,7 @@ import { checkComponentStyles } from './check-component-styles.ts'
 
 interface Manifest {
   name: string
+  icon?: string
   exports: Record<string, string | { types: string; default: string }>
   dsh: {
     bundle: { patch: string }
@@ -16,6 +17,9 @@ interface Manifest {
 
 const root = new URL('../', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8')) as Manifest
+
+assert.ok(manifest.icon, 'package.json must declare icon')
+await access(new URL(manifest.icon, root))
 
 for (const target of Object.values(manifest.exports)) {
   for (const file of typeof target === 'string' ? [target] : [target.types, target.default]) {

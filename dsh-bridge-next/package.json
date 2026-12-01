@@ -2,6 +2,7 @@
   "name": "@agents-anywhere/dsh-bridge-next",
   "version": "2.2.0",
   "description": "Agents Anywhere onboarding, Connector management and event-driven session runtime for DeepSeek Harness",
+  "icon": "./icon.svg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/anywhere-labs/Agents-Anywhere.git",
@@ -20,11 +21,13 @@
       "default": "./lib/client.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "icon.svg",
     "locale",
     "docs",
     "cordis.patch.yml",
