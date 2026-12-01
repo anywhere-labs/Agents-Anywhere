@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 960 450" role="img" aria-labelledby="title description">
+  <title id="title">随时随地，连接本机 Agent</title>
+  <desc id="description">通过 Agents Anywhere 从手机、平板或 Web 连接本机设备，远程使用 DSH、Codex、Claude Code 等 Agent 会话，支持提问与审批、文件与终端；Agent 仍在本地运行，支持 Cloud 或自建服务。</desc>
+  <rect width="960" height="450" rx="15" fill="#F5F6FC"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="48" y="65" font-size="32" font-weight="600" fill="#202B49">随时随地，连接本机 Agent</text>
+    <text x="48" y="99" font-size="17" fill="#7A859E">通过 Agents Anywhere，从手机、平板或 Web 远程使用本机 DSH 及其他 Agent</text>
+    <rect x="48" y="144" width="212" height="216" rx="18" fill="#E9ECF5"/>
+    <rect x="48" y="138" width="212" height="216" rx="18" fill="#FFFFFF" stroke="#DFE4EF" stroke-width="1.5"/>
+    <text x="72" y="172" font-size="15" font-weight="600" fill="#7A859E">你的设备</text>
+    <g fill="#38425A" font-size="18">
+      <text x="112" y="218">手机</text>
+      <text x="112" y="270">平板</text>
+      <text x="112" y="322">Web 浏览器</text>
+    </g>
+    <g fill="none" stroke="#6374AF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="78" y="199" width="14" height="24" rx="3"/><path d="M83 219h4"/>
+      <rect x="74" y="255" width="22" height="17" rx="3"/><path d="M92 261.5v4"/>
+      <circle cx="85" cy="315" r="10"/><path d="M75 315h20"/><ellipse cx="85" cy="315" rx="4.5" ry="10"/>
+    </g>
+    <g fill="none" stroke="#AAB5D1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M276 246h232m-225-6-7 6 7 6m218-12 7 6-7 6"/>
+    </g>
+    <rect x="307" y="223" width="170" height="46" rx="23" fill="#4D6BFE"/>
+    <text x="392" y="252" text-anchor="middle" font-size="15.5" font-weight="600" fill="#FFFFFF">Agents Anywhere</text>
+    <rect x="524" y="144" width="388" height="216" rx="18" fill="#E9ECF5"/>
+    <rect x="524" y="138" width="388" height="216" rx="18" fill="#FFFFFF" stroke="#DFE4EF" stroke-width="1.5"/>
+    <text x="548" y="174" font-size="20" font-weight="600" fill="#202B49">本机设备</text>
+    <rect x="548" y="194" width="340" height="88" rx="12" fill="#EEF1FF"/>
+    <g fill="none" stroke="#4D6BFE" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M569 210h20a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-13l-7 5v-5a4 4 0 0 1-4-4v-12a4 4 0 0 1 4-4z"/>
+      <path d="M572 218h14m-14 6h9"/>
+    </g>
+    <text x="606" y="228" font-size="19" font-weight="600" fill="#38425A">多 Agent 实时会话</text>
+    <text x="566" y="260" font-size="16" fill="#7A859E">支持 DSH、Codex、Claude Code 等</text>
+    <rect x="548" y="296" width="164" height="36" rx="10" fill="#F5F6FC"/>
+    <rect x="724" y="296" width="164" height="36" rx="10" fill="#F5F6FC"/>
+    <text x="630" y="320" text-anchor="middle" font-size="16" fill="#38425A">提问与审批</text>
+    <text x="806" y="320" text-anchor="middle" font-size="16" fill="#38425A">文件与终端</text>
+    <circle cx="55" cy="398" r="4" fill="#4D6BFE"/>
+    <text x="70" y="404" font-size="16" fill="#7A859E">Agent 仍在本地运行，支持 Cloud 或自建服务</text>
+  </g>
+</svg>
