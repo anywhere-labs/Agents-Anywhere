@@ -1,0 +1,1027 @@
+/**
+ * `ConnectorSupervisor`: thin Electron main-process supervisor for `connector-v3` (spec §2).
+ *
+ * Replaces legacy `admin.sock` polling, `connector.log` scraping, `qrcode`, and restart-to-register
+ * with a pure MeshCall `LocalAdminClient` over the local `meshcall-router`:
+ *   1. Probes `dataDir/local-admin.json` (`aa.v3.LocalAdmin/status`):
+ *      - Live & compatible version -> `attached` mode (connects without spawning; NEVER kills on quit).
+ *      - Live & incompatible version -> `conflict` mode (waits for user `replace` or `quit`).
+ *      - Not running -> `managed` mode (`ELECTRON_RUN_AS_NODE=1` + `serve --rpc --shutdown-on-stdin-close`,
+ *        parses single-line `ready` JSON on stdout; closes child stdin on quit for graceful shutdown).
+ *   2. Streams `watch_status` (drives tray + UI + automatic `onLocalConnection` tunnel refresh when
+ *      `active_device_id` changes on enrollment/logout/unbind) and `watch_pairings` (drives SAS
+ *      approval popups & native OS notifications).
+ *   3. Hosts single-sign-on (`login_start(access_level="full")`, `get_access_token`, `logout`).
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
+import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { Mesh, Router } from "meshcall";
+
+import {
+  LocalAdminClient,
+  type LocalAdminAccessToken,
+  type LocalAdminAuthStatus,
+  type LocalAdminLoginStart,
+  type LocalAdminLoginState,
+  type LocalAdminLogoutResponse,
+  type LocalAdminMcpResponse,
+  type LocalAdminPairing,
+  type LocalAdminPairingEvent,
+  type LocalAdminResolvePairingResponse,
+  type LocalAdminStatus,
+  type PairedClientsListResponse,
+  type RevokePairedClientResponse,
+} from "../../generated/local-admin.js";
+import type {
+  ConflictAction,
+  DesktopConflictInfo,
+  DesktopLocalConnection,
+  DesktopOwnershipMode,
+  DesktopStateSnapshot,
+  DeviceMode,
+} from "../shared/bridge.js";
+
+export const EXPECTED_CONNECTOR_VERSION = "3.0.0-alpha.1";
+
+const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
+const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
+const PROBE_TIMEOUT_MS = 1_500;
+const READY_TIMEOUT_MS = 20_000;
+const STOP_TIMEOUT_MS = 8_000;
+const BACKOFF_INITIAL_MS = 1_000;
+const BACKOFF_MAX_MS = 30_000;
+
+interface LocalAdminDiscoveryFile {
+  v: 1;
+  pid: number;
+  instance_nonce: string;
+  mode: "cli" | "rpc";
+  connector_version: string;
+  router_url: string;
+  http_url?: string;
+  admin_token: string;
+  data_dir: string;
+}
+
+interface ConnectorLockFile {
+  v: 1;
+  pid: number;
+  started_at: string;
+  instance_nonce: string;
+  connector_version?: string;
+}
+
+interface ConnectorReadyPayload {
+  v: 1;
+  event: "ready";
+  router_url: string;
+  http_url: string | null;
+  admin_token: string;
+  local_tunnel: { credential: string; device_id: string; expires_at: string };
+  logged_in: boolean;
+  online: boolean;
+  mode: DeviceMode | null;
+  e2e_public_key: string | null;
+  connector_version: string;
+  data_dir: string;
+}
+
+export interface ConnectorSupervisorOptions {
+  /** Entry script for `connector-v3` (`desktop-entry.mjs` or `connector-v3/dist/src/cli.js`). */
+  entry: string;
+  /** Node / Electron executable (`process.execPath`). */
+  execPath: string;
+  /** Shared Connector data directory (`~/.agents-anywhere/connector-v3`). */
+  dataDir: string;
+  /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
+  env: () => NodeJS.ProcessEnv;
+  /** Expected Connector version for attach compatibility (default `3.0.0-alpha.1`). */
+  expectedVersion?: string;
+  /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
+  extraServeArgs?: string[];
+  /** Automatically respawn crashed managed child with exponential backoff (default true). */
+  autoRestart?: boolean;
+  /** Invoked when a live incompatible Connector or wedged lock requires user decision. */
+  onConflict?: (conflict: DesktopConflictInfo) => void;
+  /** Invoked once per new `awaiting_approval` SAS pairing (for native notifications / window raise). */
+  onPairingApprovalNeeded?: (pairing: LocalAdminPairing) => void;
+  /** Invoked when user chooses `"quit"` during conflict resolution. */
+  onQuitRequested?: () => void;
+  /** Invoked to open the browser during `loginStart` when `openBrowser !== false`. */
+  openExternal?: (url: string) => Promise<void> | void;
+  /** Optional fallback server URL when `loginStart` is called without an explicit `serverUrl`. */
+  getDefaultServerUrl?: () => string;
+}
+
+function parseMajorMinor(version: string): [number, number] | null {
+  const match = /^v?(\d+)\.(\d+)/u.exec(version.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2])];
+}
+
+/** Compatible iff both parse as semver with matching `major.minor` (e.g. `3.0.*`). */
+export function isCompatibleConnectorVersion(found: string, expected: string): boolean {
+  const f = parseMajorMinor(found);
+  const e = parseMajorMinor(expected);
+  if (!f || !e) return found.trim() === expected.trim();
+  return f[0] === e[0] && f[1] === e[1];
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readJsonFile<T>(filePath: string): T | null {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+function readDiscovery(dataDir: string): LocalAdminDiscoveryFile | null {
+  const raw = readJsonFile<Partial<LocalAdminDiscoveryFile>>(path.join(dataDir, "local-admin.json"));
+  if (
+    raw &&
+    raw.v === 1 &&
+    typeof raw.router_url === "string" &&
+    typeof raw.admin_token === "string" &&
+    typeof raw.instance_nonce === "string"
+  ) {
+    return raw as LocalAdminDiscoveryFile;
+  }
+  return null;
+}
+
+function readLock(dataDir: string): ConnectorLockFile | null {
+  const raw = readJsonFile<Partial<ConnectorLockFile>>(path.join(dataDir, "connector.lock"));
+  if (raw && raw.v === 1 && typeof raw.pid === "number" && typeof raw.instance_nonce === "string") {
+    return raw as ConnectorLockFile;
+  }
+  return null;
+}
+
+function isActivePairing(p: LocalAdminPairing): boolean {
+  return p.status === "pending_reveal" || p.status === "awaiting_approval";
+}
+
+function parseStderrStructuredError(stderr: string): Record<string, unknown> | null {
+  const lines = stderr.trim().split("\n").filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(lines[i]!) as { ok?: boolean; error?: Record<string, unknown> };
+      if (parsed && parsed.ok === false && parsed.error && typeof parsed.error === "object") {
+        return parsed.error;
+      }
+    } catch {
+      // ignore non-json line
+    }
+  }
+  return null;
+}
+
+export class ConnectorSupervisor extends EventEmitter {
+  readonly options: ConnectorSupervisorOptions;
+  readonly expectedVersion: string;
+
+  #ownership: DesktopOwnershipMode = "stopped";
+  #conflict: DesktopConflictInfo | null = null;
+  #status: LocalAdminStatus | null = null;
+  #localConnection: DesktopLocalConnection | null = null;
+  #pendingPairings: LocalAdminPairing[] = [];
+  #lastError: string | null = null;
+
+  #child: ChildProcess | null = null;
+  #adminMesh: Mesh | null = null;
+  #localAdmin: LocalAdminClient | null = null;
+  #watchAbort: AbortController | null = null;
+  #loginWatchAbort: AbortController | null = null;
+  #refreshTimer: NodeJS.Timeout | null = null;
+  #restartTimer: NodeJS.Timeout | null = null;
+  #restartAttempts = 0;
+
+  #generation = 0;
+  #stopping = false;
+  #notifiedPairingIds = new Set<string>();
+  #lastObservedDeviceId: string | null | undefined = undefined;
+  #mutex: Promise<unknown> = Promise.resolve();
+
+  constructor(options: ConnectorSupervisorOptions) {
+    super();
+    this.options = options;
+    this.expectedVersion = options.expectedVersion ?? EXPECTED_CONNECTOR_VERSION;
+  }
+
+  get dataDir(): string {
+    return this.options.dataDir;
+  }
+
+  getState(): DesktopStateSnapshot {
+    return {
+      ownership: this.#ownership,
+      conflict: this.#conflict ? { ...this.#conflict } : null,
+      status: this.#status ? { ...this.#status } : null,
+      localConnection: this.#localConnection ? { ...this.#localConnection } : null,
+      pendingPairings: this.#pendingPairings.map((p) => ({ ...p })),
+      lastError: this.#lastError,
+      dataDir: this.dataDir,
+    };
+  }
+
+  #exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#mutex.then(fn, fn);
+    this.#mutex = run.catch(() => undefined);
+    return run;
+  }
+
+  #emitState(): void {
+    this.emit("state", this.getState());
+  }
+
+  #emitLocalConnection(): void {
+    this.emit("localConnection", this.#localConnection ? { ...this.#localConnection } : null);
+  }
+
+  #requireAdmin(): LocalAdminClient {
+    if (!this.#localAdmin) {
+      throw new Error("Connector is not connected");
+    }
+    return this.#localAdmin;
+  }
+
+  async #probeDiscovery(discovery: LocalAdminDiscoveryFile, timeoutMs = PROBE_TIMEOUT_MS): Promise<LocalAdminStatus | null> {
+    let mesh: Mesh | undefined;
+    const work = (async () => {
+      mesh = await Mesh.connect(new Router(discovery.router_url), {
+        token: discovery.admin_token,
+        retry: false,
+      });
+      const client = new LocalAdminClient(mesh);
+      return await client.status({ timeoutMs });
+    })();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+    });
+    try {
+      return await Promise.race([work.catch(() => null), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      void work.catch(() => undefined);
+      if (mesh) await mesh.close().catch(() => undefined);
+    }
+  }
+
+  // ── Lifecycle: start / attach / managed / conflict / stop ──────────────────────────────────────────────────────
+
+  async start(): Promise<DesktopStateSnapshot> {
+    return this.#exclusive(async () => {
+      this.#stopping = false;
+      this.#clearTimers();
+      if ((this.#ownership === "managed" || this.#ownership === "attached") && this.#adminMesh) {
+        return this.getState();
+      }
+      await this.#startInternal();
+      return this.getState();
+    });
+  }
+
+  async #startInternal(): Promise<void> {
+    const generation = ++this.#generation;
+    this.#ownership = "starting";
+    this.#conflict = null;
+    this.#lastError = null;
+    this.#emitState();
+
+    // Step 1: Probe any already-running Connector via local-admin.json.
+    const attachedOrConflicted = await this.#tryAttachExisting(generation);
+    if (attachedOrConflicted || this.#stopping || generation !== this.#generation) return;
+
+    // Step 2: Spawn managed Connector via `serve --rpc --shutdown-on-stdin-close`.
+    await this.#spawnManaged(generation);
+  }
+
+  async #tryAttachExisting(generation: number): Promise<boolean> {
+    const discovery = readDiscovery(this.dataDir);
+    if (!discovery) return false;
+    const probed = await this.#probeDiscovery(discovery, PROBE_TIMEOUT_MS);
+    if (!probed) return false;
+    if (this.#stopping || generation !== this.#generation) return true;
+
+    if (!isCompatibleConnectorVersion(probed.connector_version, this.expectedVersion)) {
+      const conflict: DesktopConflictInfo = {
+        kind: "incompatible_version",
+        pid: probed.pid,
+        foundVersion: probed.connector_version,
+        expectedVersion: this.expectedVersion,
+        dataDir: this.dataDir,
+        message: `运行中的外部 Connector 版本（${probed.connector_version}）与当前 Desktop（${this.expectedVersion}）不兼容`,
+      };
+      this.#ownership = "conflict";
+      this.#conflict = conflict;
+      this.#status = null;
+      this.#localConnection = null;
+      this.#emitLocalConnection();
+      this.#emitState();
+      this.options.onConflict?.(conflict);
+      return true;
+    }
+
+    const mesh = await Mesh.connect(new Router(discovery.router_url), {
+      token: discovery.admin_token,
+      retry: false,
+    });
+    if (this.#stopping || generation !== this.#generation) {
+      await mesh.close().catch(() => undefined);
+      return true;
+    }
+    const admin = new LocalAdminClient(mesh);
+    const tun = await admin.open_local_tunnel(undefined, LOCAL_TUNNEL_TTL_SECONDS, "desktop");
+    if (this.#stopping || generation !== this.#generation) {
+      await mesh.close().catch(() => undefined);
+      return true;
+    }
+
+    this.#adminMesh = mesh;
+    this.#localAdmin = admin;
+    this.#ownership = "attached";
+    this.#conflict = null;
+    this.#status = probed;
+    this.#lastObservedDeviceId = probed.device_id;
+    this.#lastError = null;
+    this.#localConnection = {
+      routerUrl: tun.router_url,
+      httpUrl: tun.http_url,
+      credential: tun.credential,
+      deviceId: tun.device_id,
+      expiresAt: tun.expires_at,
+    };
+    this.#emitLocalConnection();
+    this.#emitState();
+    this.#startWatchLoops(generation);
+    this.#scheduleTunnelRefresh(generation);
+    return true;
+  }
+
+  #childEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...this.options.env() };
+    env.ELECTRON_RUN_AS_NODE = "1";
+    env.AA_CONNECTOR_DATA_DIR = this.dataDir;
+    return env;
+  }
+
+  async #spawnManaged(generation: number): Promise<void> {
+    const args = [
+      this.options.entry,
+      "serve",
+      "--rpc",
+      "--shutdown-on-stdin-close",
+      "--data-dir",
+      this.dataDir,
+      ...(this.options.extraServeArgs ?? []),
+    ];
+
+    const child = spawn(this.options.execPath, args, {
+      env: this.#childEnv(),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.#child = child;
+
+    let stderrBuf = "";
+    let stdoutBuf = "";
+    let settled = false;
+    let resolveReady!: (payload: ConnectorReadyPayload) => void;
+    let rejectReady!: (err: Error & { exitCode?: number | null; structured?: Record<string, unknown> | null }) => void;
+
+    const readyPromise = new Promise<ConnectorReadyPayload>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrBuf.length < 32_768) stderrBuf += chunk.toString("utf8");
+    });
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      stdoutBuf += chunk.toString("utf8");
+      const nl = stdoutBuf.indexOf("\n");
+      if (nl < 0) return;
+      const line = stdoutBuf.slice(0, nl).trim();
+      if (!line) return;
+      settled = true;
+      try {
+        const parsed = JSON.parse(line) as ConnectorReadyPayload;
+        if (parsed.v !== 1 || parsed.event !== "ready" || typeof parsed.router_url !== "string") {
+          rejectReady(new Error(`Unexpected ready payload from Connector: ${line}`));
+        } else {
+          resolveReady(parsed);
+        }
+      } catch (err) {
+        rejectReady(new Error(`Failed to parse Connector ready JSON: ${String(err)}`));
+      }
+    });
+
+    child.once("error", (err) => {
+      if (!settled) {
+        settled = true;
+        rejectReady(err);
+      }
+    });
+
+    child.once("exit", (code, signal) => {
+      if (this.#child === child) this.#child = null;
+      if (!settled) {
+        settled = true;
+        const structured = parseStderrStructuredError(stderrBuf);
+        const msg =
+          typeof structured?.message === "string"
+            ? structured.message
+            : stderrBuf.trim() || `Connector exited before ready (code=${code}, signal=${signal})`;
+        const err = new Error(msg) as Error & {
+          exitCode?: number | null;
+          structured?: Record<string, unknown> | null;
+        };
+        err.exitCode = code;
+        err.structured = structured;
+        rejectReady(err);
+        return;
+      }
+
+      // Unexpected crash after ready while in managed mode.
+      if (!this.#stopping && generation === this.#generation && this.#ownership === "managed") {
+        void this.#handleManagedCrash(generation, code, signal);
+      }
+    });
+
+    let ready: ConnectorReadyPayload;
+    const readyTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        rejectReady(new Error(`Timed out after ${READY_TIMEOUT_MS}ms waiting for Connector ready`));
+      }
+    }, READY_TIMEOUT_MS);
+
+    try {
+      ready = await readyPromise.finally(() => clearTimeout(readyTimer));
+    } catch (err) {
+      const e = err as Error & { exitCode?: number | null; structured?: Record<string, unknown> | null };
+      if (this.#child === child) {
+        this.#child = null;
+        await this.#terminateChild(child);
+      }
+      if (this.#stopping || generation !== this.#generation) return;
+
+      // Race: an external Connector just started (exit code 4 = already_running) -> attach to it!
+      if (e.exitCode === 4 || e.structured?.code === "already_running") {
+        const attached = await this.#tryAttachExisting(generation);
+        if (attached) return;
+      }
+
+      // Wedged / unresponsive Connector lock (exit code 5) -> ask user, never silently kill.
+      if (e.exitCode === 5 || e.structured?.code === "lock_held_unresponsive") {
+        const lock = readLock(this.dataDir);
+        const pid = typeof e.structured?.pid === "number" ? e.structured.pid : lock?.pid;
+        const conflict: DesktopConflictInfo = {
+          kind: "unresponsive_lock",
+          ...(pid !== undefined ? { pid } : {}),
+          expectedVersion: this.expectedVersion,
+          dataDir: this.dataDir,
+          message:
+            typeof e.structured?.message === "string"
+              ? e.structured.message
+              : `旧 Connector 进程${pid ? `（PID ${pid}）` : ""}持有锁但无响应`,
+        };
+        this.#ownership = "conflict";
+        this.#conflict = conflict;
+        this.#lastError = conflict.message;
+        this.#emitState();
+        this.options.onConflict?.(conflict);
+        return;
+      }
+
+      this.#ownership = "error";
+      this.#lastError = e.message;
+      this.#emitState();
+      this.#scheduleBackoffRestart(generation);
+      return;
+    }
+
+    if (this.#stopping || generation !== this.#generation) {
+      await this.#terminateChild(child);
+      return;
+    }
+
+    const mesh = await Mesh.connect(new Router(ready.router_url), {
+      token: ready.admin_token,
+      retry: false,
+    });
+    if (this.#stopping || generation !== this.#generation) {
+      await mesh.close().catch(() => undefined);
+      await this.#terminateChild(child);
+      return;
+    }
+
+    const admin = new LocalAdminClient(mesh);
+    const status = await admin.status();
+    if (this.#stopping || generation !== this.#generation) {
+      await mesh.close().catch(() => undefined);
+      await this.#terminateChild(child);
+      return;
+    }
+
+    this.#adminMesh = mesh;
+    this.#localAdmin = admin;
+    this.#ownership = "managed";
+    this.#conflict = null;
+    this.#status = status;
+    this.#lastObservedDeviceId = status.device_id;
+    this.#lastError = null;
+    this.#restartAttempts = 0;
+    this.#localConnection = {
+      routerUrl: ready.router_url,
+      httpUrl: ready.http_url,
+      credential: ready.local_tunnel.credential,
+      deviceId: ready.local_tunnel.device_id,
+      expiresAt: ready.local_tunnel.expires_at,
+    };
+    this.#emitLocalConnection();
+    this.#emitState();
+    this.#startWatchLoops(generation);
+    this.#scheduleTunnelRefresh(generation);
+  }
+
+  async #handleManagedCrash(
+    generation: number,
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): Promise<void> {
+    if (this.#stopping || generation !== this.#generation) return;
+    await this.#teardownStreamsAndMesh();
+    this.#localConnection = null;
+    this.#status = null;
+    this.#pendingPairings = [];
+    this.#ownership = "error";
+    this.#lastError = `Managed Connector exited unexpectedly (code=${code}, signal=${signal})`;
+    this.#emitLocalConnection();
+    this.#emitState();
+    this.#scheduleBackoffRestart(generation);
+  }
+
+  #scheduleBackoffRestart(generation: number): void {
+    if (this.options.autoRestart === false || this.#stopping || this.#restartTimer) return;
+    const delayMs = Math.min(BACKOFF_INITIAL_MS * 2 ** this.#restartAttempts, BACKOFF_MAX_MS);
+    this.#restartAttempts += 1;
+    this.#restartTimer = setTimeout(() => {
+      this.#restartTimer = null;
+      if (this.#stopping || generation !== this.#generation) return;
+      void this.#exclusive(async () => {
+        if (this.#stopping || generation !== this.#generation) return;
+        await this.#startInternal();
+      }).catch(() => undefined);
+    }, delayMs);
+    this.#restartTimer.unref();
+  }
+
+  // ── Watch loops & automatic tunnel refresh ─────────────────────────────────────────────────────────────────────
+
+  #startWatchLoops(generation: number): void {
+    this.#watchAbort?.abort();
+    const abort = new AbortController();
+    this.#watchAbort = abort;
+    void this.#runStatusWatch(generation, abort.signal);
+    void this.#runPairingsWatch(generation, abort.signal);
+  }
+
+  async #runStatusWatch(generation: number, signal: AbortSignal): Promise<void> {
+    const admin = this.#localAdmin;
+    if (!admin) return;
+    try {
+      for await (const st of admin.watch_status({ signal })) {
+        if (signal.aborted || generation !== this.#generation) return;
+        const prevDeviceId = this.#lastObservedDeviceId;
+        this.#status = st;
+        this.#lastObservedDeviceId = st.device_id;
+
+        const instanceChanged =
+          (st.device_id !== null && this.#localConnection?.deviceId !== st.device_id) ||
+          (st.device_id === null && prevDeviceId !== undefined && prevDeviceId !== null);
+        const expiringSoon =
+          !this.#localConnection ||
+          Date.parse(this.#localConnection.expiresAt) - Date.now() <= LOCAL_TUNNEL_REFRESH_MARGIN_MS;
+
+        if (instanceChanged || expiringSoon) {
+          await this.#refreshLocalConnectionInternal(generation).catch(() => undefined);
+        }
+        this.#emitState();
+      }
+    } catch {
+      if (signal.aborted || this.#stopping || generation !== this.#generation) return;
+    }
+
+    // If an external Connector shut down while attached, clear attached state cleanly.
+    if (!signal.aborted && !this.#stopping && generation === this.#generation && this.#ownership === "attached") {
+      await this.#teardownStreamsAndMesh();
+      this.#ownership = "stopped";
+      this.#status = null;
+      this.#localConnection = null;
+      this.#pendingPairings = [];
+      this.#emitLocalConnection();
+      this.#emitState();
+    }
+  }
+
+  async #runPairingsWatch(generation: number, signal: AbortSignal): Promise<void> {
+    const admin = this.#localAdmin;
+    if (!admin) return;
+    try {
+      for await (const ev of admin.watch_pairings({ signal })) {
+        if (signal.aborted || generation !== this.#generation) return;
+        if (ev.type === "snapshot" && ev.pairings) {
+          this.#pendingPairings = ev.pairings.filter(isActivePairing);
+          for (const p of this.#pendingPairings) this.#maybeNotifyPairing(p);
+        } else if (ev.type === "pairing_updated" && ev.pairing) {
+          const updated = ev.pairing;
+          const rest = this.#pendingPairings.filter((p) => p.pairing_id !== updated.pairing_id);
+          this.#pendingPairings = isActivePairing(updated) ? [...rest, updated] : rest;
+          this.#maybeNotifyPairing(updated);
+        }
+        this.emit("pairingEvent", ev);
+        this.#emitState();
+      }
+    } catch {
+      // Stream closes on disconnect/abort.
+    }
+  }
+
+  #maybeNotifyPairing(pairing: LocalAdminPairing): void {
+    if (pairing.status !== "awaiting_approval" || !pairing.sas_code) return;
+    if (this.#notifiedPairingIds.has(pairing.pairing_id)) return;
+    this.#notifiedPairingIds.add(pairing.pairing_id);
+    this.options.onPairingApprovalNeeded?.(pairing);
+  }
+
+  #scheduleTunnelRefresh(generation: number): void {
+    if (this.#refreshTimer) {
+      clearTimeout(this.#refreshTimer);
+      this.#refreshTimer = null;
+    }
+    const conn = this.#localConnection;
+    if (!conn || this.#stopping || generation !== this.#generation) return;
+    const msUntilRefresh = Math.max(
+      10_000,
+      Date.parse(conn.expiresAt) - Date.now() - LOCAL_TUNNEL_REFRESH_MARGIN_MS,
+    );
+    this.#refreshTimer = setTimeout(() => {
+      this.#refreshTimer = null;
+      if (this.#stopping || generation !== this.#generation) return;
+      void this.#refreshLocalConnectionInternal(generation).catch(() => undefined);
+    }, Math.min(msUntilRefresh, 2_147_000_000));
+    this.#refreshTimer.unref();
+  }
+
+  async #refreshLocalConnectionInternal(generation: number): Promise<DesktopLocalConnection> {
+    const admin = this.#requireAdmin();
+    const tun = await admin.open_local_tunnel(undefined, LOCAL_TUNNEL_TTL_SECONDS, "desktop");
+    if (generation !== this.#generation) {
+      return {
+        routerUrl: tun.router_url,
+        httpUrl: tun.http_url,
+        credential: tun.credential,
+        deviceId: tun.device_id,
+        expiresAt: tun.expires_at,
+      };
+    }
+    this.#localConnection = {
+      routerUrl: tun.router_url,
+      httpUrl: tun.http_url,
+      credential: tun.credential,
+      deviceId: tun.device_id,
+      expiresAt: tun.expires_at,
+    };
+    this.#emitLocalConnection();
+    this.#scheduleTunnelRefresh(generation);
+    return { ...this.#localConnection };
+  }
+
+  async refreshLocalConnection(): Promise<DesktopLocalConnection> {
+    return this.#refreshLocalConnectionInternal(this.#generation);
+  }
+
+  // ── Conflict resolution & stop ─────────────────────────────────────────────────────────────────────────────────
+
+  async resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot> {
+    if (action === "quit") {
+      this.options.onQuitRequested?.();
+      return this.getState();
+    }
+    return this.#exclusive(async () => {
+      const conflict = this.#conflict;
+      if (action === "replace" && conflict) {
+        if (conflict.kind === "incompatible_version") {
+          await this.#shutdownExistingForReplace();
+        } else if (conflict.kind === "unresponsive_lock" && conflict.pid) {
+          await this.#killUnresponsivePid(conflict.pid);
+        }
+      }
+      this.#stopping = false;
+      this.#clearTimers();
+      await this.#startInternal();
+      return this.getState();
+    });
+  }
+
+  async #shutdownExistingForReplace(): Promise<void> {
+    const discovery = readDiscovery(this.dataDir);
+    if (!discovery) return;
+    const oldPid = discovery.pid;
+    const oldNonce = discovery.instance_nonce;
+    let mesh: Mesh | undefined;
+    try {
+      mesh = await Mesh.connect(new Router(discovery.router_url), {
+        token: discovery.admin_token,
+        retry: false,
+      });
+      await new LocalAdminClient(mesh).shutdown("desktop_replace");
+    } catch {
+      // fall through to lock check
+    } finally {
+      if (mesh) await mesh.close().catch(() => undefined);
+    }
+    const deadline = Date.now() + STOP_TIMEOUT_MS;
+    const lPath = path.join(this.dataDir, "connector.lock");
+    while (Date.now() < deadline) {
+      if (!existsSync(lPath)) return;
+      const cur = readLock(this.dataDir);
+      if (!cur || cur.instance_nonce !== oldNonce) return;
+      if (oldPid !== process.pid && !isPidAlive(oldPid)) return;
+      await delay(50);
+    }
+  }
+
+  async #killUnresponsivePid(pid: number): Promise<void> {
+    if (pid === process.pid || !isPidAlive(pid)) return;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      return;
+    }
+    const softDeadline = Date.now() + 3_000;
+    while (Date.now() < softDeadline) {
+      if (!isPidAlive(pid)) return;
+      await delay(50);
+    }
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      return;
+    }
+    const hardDeadline = Date.now() + 2_000;
+    while (Date.now() < hardDeadline) {
+      if (!isPidAlive(pid)) return;
+      await delay(50);
+    }
+  }
+
+  /**
+   * Stops the supervisor cleanly:
+   * - In `attached` mode: ONLY disconnects our Mesh; the external Connector stays alive.
+   * - In `managed` mode: closes child stdin (`--shutdown-on-stdin-close`) and waits for clean exit.
+   */
+  async stop(): Promise<DesktopStateSnapshot> {
+    return this.#exclusive(async () => {
+      this.#stopping = true;
+      this.#generation += 1;
+      this.#clearTimers();
+      const prevMode = this.#ownership;
+      const child = this.#child;
+      this.#child = null;
+
+      await this.#teardownStreamsAndMesh();
+      if (prevMode === "managed" && child) {
+        await this.#terminateChild(child);
+      }
+
+      this.#ownership = "stopped";
+      this.#conflict = null;
+      this.#status = null;
+      this.#localConnection = null;
+      this.#pendingPairings = [];
+      this.#lastError = null;
+      this.#lastObservedDeviceId = undefined;
+      this.#emitLocalConnection();
+      this.#emitState();
+      return this.getState();
+    });
+  }
+
+  async stopForQuit(): Promise<void> {
+    await this.stop();
+  }
+
+  #clearTimers(): void {
+    if (this.#refreshTimer) {
+      clearTimeout(this.#refreshTimer);
+      this.#refreshTimer = null;
+    }
+    if (this.#restartTimer) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = null;
+    }
+  }
+
+  async #teardownStreamsAndMesh(): Promise<void> {
+    this.#watchAbort?.abort();
+    this.#watchAbort = null;
+    this.#loginWatchAbort?.abort();
+    this.#loginWatchAbort = null;
+    const mesh = this.#adminMesh;
+    this.#adminMesh = null;
+    this.#localAdmin = null;
+    if (mesh) await mesh.close().catch(() => undefined);
+  }
+
+  async #terminateChild(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+    });
+    // Preferred graceful path: close stdin (`--shutdown-on-stdin-close`).
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore broken pipe
+    }
+    const soft = await Promise.race([exited.then(() => true), delay(STOP_TIMEOUT_MS).then(() => false)]);
+    if (soft) return;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      return;
+    }
+    const term = await Promise.race([exited.then(() => true), delay(2_000).then(() => false)]);
+    if (term) return;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already gone
+    }
+    await Promise.race([exited, delay(1_000)]);
+  }
+
+  // ── Delegated LocalAdmin RPCs (SSO, enrollment, pairings) ──────────────────────────────────────────────────────
+
+  async authStatus(): Promise<LocalAdminAuthStatus> {
+    return this.#requireAdmin().auth_status();
+  }
+
+  async loginStart(input?: {
+    serverUrl?: string;
+    openBrowser?: boolean;
+    watch?: boolean;
+  }): Promise<LocalAdminLoginStart> {
+    const admin = this.#requireAdmin();
+    const serverUrl = input?.serverUrl?.trim() || this.options.getDefaultServerUrl?.().trim() || undefined;
+    const started = await admin.login_start(serverUrl, "full");
+    if (input?.openBrowser !== false && this.options.openExternal) {
+      const target = started.verification_uri_complete ?? started.verification_uri;
+      if (/^https?:\/\//u.test(target)) {
+        await Promise.resolve(this.options.openExternal(target)).catch(() => undefined);
+      }
+    }
+    if (input?.watch !== false) {
+      this.#startLoginWatch(this.#generation);
+    }
+    return started;
+  }
+
+  #startLoginWatch(generation: number): void {
+    this.#loginWatchAbort?.abort();
+    const abort = new AbortController();
+    this.#loginWatchAbort = abort;
+    const admin = this.#localAdmin;
+    if (!admin) return;
+    void (async () => {
+      try {
+        for await (const state of admin.login_watch({ signal: abort.signal })) {
+          if (abort.signal.aborted || generation !== this.#generation) return;
+          if (state.status === "approved") {
+            const fresh = await admin.status().catch(() => null);
+            if (fresh && generation === this.#generation) {
+              this.#status = fresh;
+              this.#emitState();
+            }
+            return;
+          }
+          if (state.status === "denied" || state.status === "expired" || state.status === "none") {
+            return;
+          }
+        }
+      } catch {
+        // ignore cancel/close
+      }
+    })();
+  }
+
+  async loginPoll(): Promise<LocalAdminLoginState> {
+    const admin = this.#requireAdmin();
+    const res = await admin.login_poll();
+    if (res.status === "approved") {
+      this.#status = await admin.status();
+      this.#emitState();
+    }
+    return res;
+  }
+
+  async getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken> {
+    return this.#requireAdmin().get_access_token(minValiditySeconds);
+  }
+
+  async logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.logout(options?.unbind ?? false);
+    this.#status = await admin.status();
+    await this.#refreshLocalConnectionInternal(this.#generation).catch(() => undefined);
+    this.#emitState();
+    return res;
+  }
+
+  async enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus> {
+    const admin = this.#requireAdmin();
+    const st = await admin.online(mode);
+    this.#status = st;
+    this.#lastObservedDeviceId = st.device_id;
+    await this.#refreshLocalConnectionInternal(this.#generation);
+    this.#emitState();
+    return st;
+  }
+
+  async goOnline(): Promise<LocalAdminStatus> {
+    const admin = this.#requireAdmin();
+    const st = await admin.online();
+    this.#status = st;
+    this.#lastObservedDeviceId = st.device_id;
+    if (st.device_id && this.#localConnection?.deviceId !== st.device_id) {
+      await this.#refreshLocalConnectionInternal(this.#generation);
+    }
+    this.#emitState();
+    return st;
+  }
+
+  async goOffline(): Promise<LocalAdminStatus> {
+    const admin = this.#requireAdmin();
+    const st = await admin.offline();
+    this.#status = st;
+    this.#emitState();
+    return st;
+  }
+
+  async switchMode(mode: DeviceMode): Promise<LocalAdminStatus> {
+    const admin = this.#requireAdmin();
+    const st = await admin.switch_mode(mode);
+    this.#status = st;
+    this.#emitState();
+    return st;
+  }
+
+  async setMcp(allow: boolean): Promise<LocalAdminMcpResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.set_mcp(allow);
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
+  }
+
+  async listPairings(includeTerminal = false): Promise<LocalAdminPairing[]> {
+    const res = await this.#requireAdmin().list_pairings(includeTerminal);
+    return res.pairings;
+  }
+
+  async resolvePairing(input: {
+    pairingId: string;
+    decision: "approve" | "reject";
+    sasCode?: string;
+  }): Promise<LocalAdminResolvePairingResponse> {
+    return this.#requireAdmin().resolve_pairing(input.pairingId, input.decision, input.sasCode);
+  }
+
+  async listClients(): Promise<PairedClientsListResponse> {
+    return this.#requireAdmin().list_clients();
+  }
+
+  async revokeClient(clientPubKey: string): Promise<RevokePairedClientResponse> {
+    return this.#requireAdmin().revoke_client(clientPubKey);
+  }
+}

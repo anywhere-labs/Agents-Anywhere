@@ -1,0 +1,176 @@
+/**
+ * Typed IPC contract between the Electron main process, sandboxed preload (`window.aaDesktop`),
+ * and the bundled `web-v3` workbench (`app://aa/`).
+ *
+ * Preload (`src/preload/preload.cts`) repeats the IPC channel names verbatim because a sandboxed
+ * preload cannot require sibling files; `tests/core-stores-and-bridge.test.ts` enforces exact parity.
+ */
+
+import type {
+  LocalAdminAccessToken,
+  LocalAdminAuthStatus,
+  LocalAdminLoginStart,
+  LocalAdminLoginState,
+  LocalAdminLogoutResponse,
+  LocalAdminMcpResponse,
+  LocalAdminPairing,
+  LocalAdminPairingEvent,
+  LocalAdminResolvePairingResponse,
+  LocalAdminStatus,
+  PairedClientsListResponse,
+  RevokePairedClientResponse,
+} from "../../generated/local-admin.js";
+
+export type {
+  LocalAdminAccessToken,
+  LocalAdminAuthStatus,
+  LocalAdminLoginStart,
+  LocalAdminLoginState,
+  LocalAdminLogoutResponse,
+  LocalAdminMcpResponse,
+  LocalAdminPairing,
+  LocalAdminPairingEvent,
+  LocalAdminResolvePairingResponse,
+  LocalAdminStatus,
+  PairedClientsListResponse,
+  RevokePairedClientResponse,
+};
+
+export const IPC = {
+  // OS keychain secrets (E2EE keys, Tokens Anywhere / BYOK secrets)
+  secureAvailable: "aa:secure:available",
+  secureGet: "aa:secure:get",
+  secureSet: "aa:secure:set",
+  secureDelete: "aa:secure:delete",
+
+  // Connector host lifecycle (managed / attached / conflict) & local tunnel push
+  connectorGetState: "aa:connector:get-state",
+  connectorStart: "aa:connector:start",
+  connectorStop: "aa:connector:stop",
+  connectorResolveConflict: "aa:connector:resolve-conflict",
+  connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
+  connectorStateEvent: "aa:connector:state-event",
+  connectorLocalConnectionEvent: "aa:connector:local-connection-event",
+
+  // SSO account custody & explicit enrollment (delegated to LocalAdmin)
+  authStatus: "aa:auth:status",
+  authLoginStart: "aa:auth:login-start",
+  authLoginPoll: "aa:auth:login-poll",
+  authGetAccessToken: "aa:auth:get-access-token",
+  authLogout: "aa:auth:logout",
+  authEnrollOnline: "aa:auth:enroll-online",
+  authGoOnline: "aa:auth:go-online",
+  authGoOffline: "aa:auth:go-offline",
+  authSwitchMode: "aa:auth:switch-mode",
+  authSetMcp: "aa:auth:set-mcp",
+
+  // Cross-device SAS pairing approvals & paired clients (delegated to LocalAdmin)
+  pairingsList: "aa:pairings:list",
+  pairingsResolve: "aa:pairings:resolve",
+  pairingsClientsList: "aa:pairings:clients-list",
+  pairingsClientRevoke: "aa:pairings:client-revoke",
+  pairingsEvent: "aa:pairings:event",
+
+  // Desktop settings, shell links & deep links
+  settingsGet: "aa:settings:get",
+  settingsSetControlUrl: "aa:settings:set-control-url",
+  openExternal: "aa:open-external",
+  deepLinkEvent: "aa:deep-link-event",
+} as const;
+
+export type DeviceMode = "normal" | "encrypted";
+
+export type DesktopOwnershipMode =
+  | "stopped"
+  | "starting"
+  | "managed"
+  | "attached"
+  | "conflict"
+  | "error";
+
+export type ConflictAction = "replace" | "retry" | "quit";
+
+export interface DesktopConflictInfo {
+  kind: "incompatible_version" | "unresponsive_lock";
+  pid?: number;
+  foundVersion?: string;
+  expectedVersion: string;
+  dataDir: string;
+  message: string;
+}
+
+/** Plain local tunnel (`mtun_...`) to the 7 local business services on `LocalRouter` (no pairing). */
+export interface DesktopLocalConnection {
+  routerUrl: string;
+  httpUrl: string | null;
+  credential: string;
+  deviceId: string;
+  expiresAt: string;
+}
+
+export interface DesktopStateSnapshot {
+  ownership: DesktopOwnershipMode;
+  conflict: DesktopConflictInfo | null;
+  status: LocalAdminStatus | null;
+  localConnection: DesktopLocalConnection | null;
+  pendingPairings: LocalAdminPairing[];
+  lastError: string | null;
+  dataDir: string;
+}
+
+export interface DesktopSettings {
+  controlUrl: string;
+}
+
+export interface DesktopBridge {
+  readonly version: string;
+  readonly platform: NodeJS.Platform;
+  readonly secureStore: {
+    available(): Promise<boolean>;
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string): Promise<void>;
+    delete(key: string): Promise<void>;
+  };
+  readonly connector: {
+    getState(): Promise<DesktopStateSnapshot>;
+    start(): Promise<DesktopStateSnapshot>;
+    stop(): Promise<DesktopStateSnapshot>;
+    resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>;
+    refreshLocalConnection(): Promise<DesktopLocalConnection>;
+    onState(listener: (state: DesktopStateSnapshot) => void): () => void;
+    onLocalConnection(listener: (conn: DesktopLocalConnection | null) => void): () => void;
+  };
+  readonly auth: {
+    status(): Promise<LocalAdminAuthStatus>;
+    loginStart(input?: {
+      serverUrl?: string;
+      openBrowser?: boolean;
+      watch?: boolean;
+    }): Promise<LocalAdminLoginStart>;
+    loginPoll(): Promise<LocalAdminLoginState>;
+    getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>;
+    logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse>;
+    enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus>;
+    goOnline(): Promise<LocalAdminStatus>;
+    goOffline(): Promise<LocalAdminStatus>;
+    switchMode(mode: DeviceMode): Promise<LocalAdminStatus>;
+    setMcp(allow: boolean): Promise<LocalAdminMcpResponse>;
+  };
+  readonly pairings: {
+    list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>;
+    resolve(input: {
+      pairingId: string;
+      decision: "approve" | "reject";
+      sasCode?: string;
+    }): Promise<LocalAdminResolvePairingResponse>;
+    listClients(): Promise<PairedClientsListResponse>;
+    revokeClient(clientPubKey: string): Promise<RevokePairedClientResponse>;
+    onEvent(listener: (event: LocalAdminPairingEvent) => void): () => void;
+  };
+  readonly settings: {
+    get(): Promise<DesktopSettings>;
+    setControlUrl(url: string): Promise<DesktopSettings>;
+  };
+  openExternal(url: string): Promise<void>;
+  onDeepLink(listener: (route: string) => void): () => void;
+}

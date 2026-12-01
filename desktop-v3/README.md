@@ -1,0 +1,54 @@
+# Agents Anywhere v3 Desktop（`desktop-v3`）
+
+`desktop-v3` 是 Agents Anywhere v3 架构的第二层（Electron 桌面宿主壳），负责托管或附着本机 `connector-v3`、以 `app://aa/`（`verified_app` 绿锁）承载共用前端 `web-v3` 静态导出并反代控制面 HTTP、通过 OS Keychain（`safeStorage`）保护端侧密钥，以及通过原生系统通知与托盘驱动跨设备 SAS 配对审批。
+
+## 已实现功能
+
+- **极薄 Electron 主进程 & 安全边界**：
+  - 要求 Electron `>= 35`（当前 `45.5.0`），主进程以 ESM 运行，沙箱预加载脚本 [preload.cts](src/preload/preload.cts) 编译为 CommonJS `preload.cjs`（`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`），所有 IPC 严格校验来源为 `app://aa/`。
+  - `app://aa/` 静态协议与反代（[app-protocol.ts](src/main/app-protocol.ts)）：真实静态文件优先于 Next.js 动态 `_` 占位符，反代 `/api/control/*` 与 `/api/remote?url=...`（自动剥离 `Origin`/`Cookie`/`Set-Cookie`），并剥离 WebSocket 升级请求的 `Origin` 头。
+  - 在 `web-v3` 静态导出尚未构建前，访问 `app://aa/` 自动展示内建宿主诊断页（[fallback-page.ts](src/main/fallback-page.ts)）。
+- **单实例与 Connector 托管/附着双模式（[connector-supervisor.ts](src/main/connector-supervisor.ts)）**：
+  - 与 `aa-connector` CLI 共享默认数据目录 `~/.agents-anywhere/connector-v3`（支持 `AA_CONNECTOR_DATA_DIR` 覆盖）。
+  - 启动先探活 `local-admin.json`（`aa.v3.LocalAdmin/status`）：
+    - 无运行中实例 → **托管模式（`managed`）**，以 `ELECTRON_RUN_AS_NODE=1` 拉起 `serve --rpc --shutdown-on-stdin-close`，解析单行 `ready` JSON；退出时关闭子进程 `stdin` 优雅停机。
+    - 已有兼容版本外部 Connector → **附着模式（`attached`）**，直接连接其本机 Router，退出时仅断开附着、绝不杀死外部 Connector。
+    - 版本不兼容或锁无响应 → **冲突模式（`conflict`）**，弹窗交由用户显式决定「停止旧进程并接管」或「退出」。
+  - 实时订阅 `watch_status`（驱动托盘、UI 状态并在登录/注册/解绑切换活跃实例时自动经 `onLocalConnection` 推送新的本机 `mtun_...` 隧道）与 `watch_pairings`（后台弹原生系统通知并唤起窗口审批 SAS 配对）。
+  - 单点登录托管：`LocalAdmin/login_start(access_level="full")`、`get_access_token`、`logout` 全部委托 `connector-v3` 原子维护。
+- **OS Keychain & Deep Link**：
+  - `SecureStore`（[secure-store.ts](src/main/secure-store.ts)）：`0600` 原子密文存储，Linux 下显式拒绝 `basic_text` 明文回退。
+  - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `agents-anywhere://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
+- **契约自动生成**：`generated/local-admin.ts` 直接由 `../connector-v3/generated/aa-v3-connector.meshcall.json` 通过 `meshcall generate` 生成，并由 `yarn contracts:check` 校验防漂移。
+
+## 构建、校验与运行
+
+环境要求：Node.js `>= 22.5.0`，Corepack / Yarn 4，并先构建 sibling `../connector-v3`。
+
+```bash
+cd desktop-v3
+
+# 全量 headless 检查（契约漂移校验 + TypeScript 类型检查 + 单元与真实 connector-v3 集成测试）
+corepack yarn check
+
+# 重新同步 LocalAdminClient 契约客户端
+corepack yarn contracts:generate
+
+# 构建主进程 / 打包本机 Connector / 构建 Web（缺 web-v3 时自动写入诊断页）
+corepack yarn build:main
+corepack yarn build:connector
+corepack yarn build:web
+
+# 本地开发启动 Electron 窗口
+corepack yarn dev
+```
+
+## 注意事项
+
+- **不提交 lockfile 与构建产物**：`yarn.lock`、`dist/`、`build/`、`release/`、`.yarn/` 均已忽略。
+- **`ELECTRON_RUN_AS_NODE` 隔离**：[bundle-connector.mjs](scripts/bundle-connector.mjs) 生成的 `desktop-entry.mjs` 会在加载 Connector CLI 前立即删除 `process.env.ELECTRON_RUN_AS_NODE`，防止被 Connector 拉起的 ACP/AAP Agent 误继承。
+
+## 相关文档
+
+- [AA v3 新版全栈架构整理方案（§2 Desktop）](../docs/v3/next-architecture-proposal.md)
+- [connector-v3 说明](../connector-v3/README.md)

@@ -1,0 +1,137 @@
+/**
+ * Sandboxed CommonJS preload (`dist/src/preload/preload.cjs`): exposes the frozen `window.aaDesktop`
+ * bridge to `app://aa/`. A sandboxed preload cannot require local modules, so IPC channel names are
+ * repeated here verbatim and verified against `src/shared/bridge.ts` in unit tests.
+ */
+
+import type { IpcRendererEvent } from "electron";
+import type {
+  ConflictAction,
+  DesktopBridge,
+  DesktopLocalConnection,
+  DesktopSettings,
+  DesktopStateSnapshot,
+  DeviceMode,
+  LocalAdminAccessToken,
+  LocalAdminAuthStatus,
+  LocalAdminLoginStart,
+  LocalAdminLoginState,
+  LocalAdminLogoutResponse,
+  LocalAdminMcpResponse,
+  LocalAdminPairing,
+  LocalAdminPairingEvent,
+  LocalAdminResolvePairingResponse,
+  LocalAdminStatus,
+  PairedClientsListResponse,
+  RevokePairedClientResponse,
+} from "../shared/bridge.js";
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
+
+const IPC = {
+  secureAvailable: "aa:secure:available",
+  secureGet: "aa:secure:get",
+  secureSet: "aa:secure:set",
+  secureDelete: "aa:secure:delete",
+
+  connectorGetState: "aa:connector:get-state",
+  connectorStart: "aa:connector:start",
+  connectorStop: "aa:connector:stop",
+  connectorResolveConflict: "aa:connector:resolve-conflict",
+  connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
+  connectorStateEvent: "aa:connector:state-event",
+  connectorLocalConnectionEvent: "aa:connector:local-connection-event",
+
+  authStatus: "aa:auth:status",
+  authLoginStart: "aa:auth:login-start",
+  authLoginPoll: "aa:auth:login-poll",
+  authGetAccessToken: "aa:auth:get-access-token",
+  authLogout: "aa:auth:logout",
+  authEnrollOnline: "aa:auth:enroll-online",
+  authGoOnline: "aa:auth:go-online",
+  authGoOffline: "aa:auth:go-offline",
+  authSwitchMode: "aa:auth:switch-mode",
+  authSetMcp: "aa:auth:set-mcp",
+
+  pairingsList: "aa:pairings:list",
+  pairingsResolve: "aa:pairings:resolve",
+  pairingsClientsList: "aa:pairings:clients-list",
+  pairingsClientRevoke: "aa:pairings:client-revoke",
+  pairingsEvent: "aa:pairings:event",
+
+  settingsGet: "aa:settings:get",
+  settingsSetControlUrl: "aa:settings:set-control-url",
+  openExternal: "aa:open-external",
+  deepLinkEvent: "aa:deep-link-event",
+} as const;
+
+function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  return ipcRenderer.invoke(channel, ...args) as Promise<T>;
+}
+
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const wrapped = (_event: IpcRendererEvent, payload: T) => listener(payload);
+  ipcRenderer.on(channel, wrapped);
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped);
+  };
+}
+
+const bridge: DesktopBridge = {
+  version: process.versions.electron ? `electron-${process.versions.electron}` : "unknown",
+  platform: process.platform,
+  secureStore: Object.freeze({
+    available: () => invoke<boolean>(IPC.secureAvailable),
+    get: (key: string) => invoke<string | null>(IPC.secureGet, key),
+    set: (key: string, value: string) => invoke<void>(IPC.secureSet, key, value),
+    delete: (key: string) => invoke<void>(IPC.secureDelete, key),
+  }),
+  connector: Object.freeze({
+    getState: () => invoke<DesktopStateSnapshot>(IPC.connectorGetState),
+    start: () => invoke<DesktopStateSnapshot>(IPC.connectorStart),
+    stop: () => invoke<DesktopStateSnapshot>(IPC.connectorStop),
+    resolveConflict: (action: ConflictAction) =>
+      invoke<DesktopStateSnapshot>(IPC.connectorResolveConflict, action),
+    refreshLocalConnection: () =>
+      invoke<DesktopLocalConnection>(IPC.connectorRefreshLocalConnection),
+    onState: (listener: (state: DesktopStateSnapshot) => void) =>
+      subscribe<DesktopStateSnapshot>(IPC.connectorStateEvent, listener),
+    onLocalConnection: (listener: (conn: DesktopLocalConnection | null) => void) =>
+      subscribe<DesktopLocalConnection | null>(IPC.connectorLocalConnectionEvent, listener),
+  }),
+  auth: Object.freeze({
+    status: () => invoke<LocalAdminAuthStatus>(IPC.authStatus),
+    loginStart: (input?: { serverUrl?: string; openBrowser?: boolean; watch?: boolean }) =>
+      invoke<LocalAdminLoginStart>(IPC.authLoginStart, input ?? {}),
+    loginPoll: () => invoke<LocalAdminLoginState>(IPC.authLoginPoll),
+    getAccessToken: (minValiditySeconds?: number) =>
+      invoke<LocalAdminAccessToken>(IPC.authGetAccessToken, minValiditySeconds),
+    logout: (options?: { unbind?: boolean }) =>
+      invoke<LocalAdminLogoutResponse>(IPC.authLogout, options ?? {}),
+    enrollOnline: (mode: DeviceMode) => invoke<LocalAdminStatus>(IPC.authEnrollOnline, mode),
+    goOnline: () => invoke<LocalAdminStatus>(IPC.authGoOnline),
+    goOffline: () => invoke<LocalAdminStatus>(IPC.authGoOffline),
+    switchMode: (mode: DeviceMode) => invoke<LocalAdminStatus>(IPC.authSwitchMode, mode),
+    setMcp: (allow: boolean) => invoke<LocalAdminMcpResponse>(IPC.authSetMcp, allow),
+  }),
+  pairings: Object.freeze({
+    list: (includeTerminal?: boolean) =>
+      invoke<LocalAdminPairing[]>(IPC.pairingsList, includeTerminal ?? false),
+    resolve: (input: { pairingId: string; decision: "approve" | "reject"; sasCode?: string }) =>
+      invoke<LocalAdminResolvePairingResponse>(IPC.pairingsResolve, input),
+    listClients: () => invoke<PairedClientsListResponse>(IPC.pairingsClientsList),
+    revokeClient: (clientPubKey: string) =>
+      invoke<RevokePairedClientResponse>(IPC.pairingsClientRevoke, clientPubKey),
+    onEvent: (listener: (event: LocalAdminPairingEvent) => void) =>
+      subscribe<LocalAdminPairingEvent>(IPC.pairingsEvent, listener),
+  }),
+  settings: Object.freeze({
+    get: () => invoke<DesktopSettings>(IPC.settingsGet),
+    setControlUrl: (url: string) => invoke<DesktopSettings>(IPC.settingsSetControlUrl, url),
+  }),
+  openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
+  onDeepLink: (listener: (route: string) => void) => subscribe<string>(IPC.deepLinkEvent, listener),
+};
+
+contextBridge.exposeInMainWorld("aaDesktop", Object.freeze(bridge));

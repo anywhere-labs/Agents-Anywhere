@@ -1,0 +1,53 @@
+/**
+ * Path resolution for development checkouts and packaged Electron builds.
+ *
+ * Per spec §1.8 & §9, Desktop shares the exact same default Connector `dataDir` as `aa-connector` CLI:
+ * `~/.agents-anywhere/connector-v3` (overrideable via `AA_CONNECTOR_DATA_DIR`).
+ */
+
+import { existsSync } from "node:fs";
+import os from "node:os";
+import * as path from "node:path";
+
+export function resolveConnectorDataDir(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.AA_CONNECTOR_DATA_DIR?.trim() || env.AA_DESKTOP_CONNECTOR_DATA_DIR?.trim();
+  if (explicit) return path.resolve(explicit);
+  return path.join(os.homedir(), ".agents-anywhere", "connector-v3");
+}
+
+export function resolveWebRoot(appRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  return env.AA_DESKTOP_WEB_DIR?.trim()
+    ? path.resolve(env.AA_DESKTOP_WEB_DIR.trim())
+    : path.join(appRoot, "build", "web");
+}
+
+export function resolveConnectorEntry(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  env?: NodeJS.ProcessEnv;
+}): string {
+  const env = options.env ?? process.env;
+  if (env.AA_DESKTOP_CONNECTOR_ENTRY?.trim()) {
+    return path.resolve(env.AA_DESKTOP_CONNECTOR_ENTRY.trim());
+  }
+  if (options.isPackaged) {
+    return path.join(options.resourcesPath, "connector", "desktop-entry.mjs");
+  }
+  const bundled = path.join(options.appRoot, "build", "connector", "desktop-entry.mjs");
+  if (existsSync(bundled)) return bundled;
+  // Dev fallback: run sibling connector-v3 compiled CLI directly.
+  return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
+}
+
+export function resolveIconPath(appRoot: string): string {
+  return path.join(appRoot, "resources", "icon.png");
+}
+
+export function resolveConfigPath(appRoot: string): string {
+  return path.join(appRoot, "config.json");
+}
+
+export function resolveConnectorLogsDir(dataDir: string): string {
+  return path.join(dataDir, "logs");
+}
