@@ -1,0 +1,34 @@
+{
+  "name": "@anywhere-labs/aa-connector-v3",
+  "version": "3.0.0-alpha.1",
+  "description": "Agents Anywhere v3 Connector (local-first MeshCall host, thin ACP v2/v1 runtime, SQLite dual-DB, SAS + Noise_IK gate)",
+  "private": true,
+  "packageManager": "yarn@4.6.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "aa-connector": "./dist/src/cli.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "yarn build && node --no-warnings=ExperimentalWarning --test dist/tests/*.test.js",
+    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test"
+  },
+  "dependencies": {
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "meshcall": "^0.5.0"
+  },
+  "optionalDependencies": {
+    "@lydell/node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
