@@ -1,0 +1,537 @@
+/**
+ * The agents Agents Anywhere knows: their own program (whether it is there says whether the agent is installed), how
+ * it is started (as an ACP agent, or a native AAP child) and how it is installed. The catalog itself is data only;
+ * the functions below look programs up, scan the device (with a 30s cache in `cache.db`) and resolve the command an
+ * agent is started with from catalog → `agent_configs` / `custom_agents` → CC Switch provider.
+ *
+ * Install commands are the ones in each agent's own documentation. Commands only ever come from this catalog, never
+ * from a client.
+ */
+
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
+import type { CacheDb } from "../../storage/cache-db.js";
+import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
+
+export type AgentPlatform = "macos" | "linux" | "windows";
+export type AgentProtocol = "acp" | "aap";
+
+export interface AgentInstallMethod {
+  id: "script" | "npm" | "brew" | "winget" | "uv";
+  platforms: readonly AgentPlatform[];
+  command: string;
+  /** The program the command needs. */
+  needs?: string;
+}
+
+export interface CatalogAgent {
+  id: string;
+  name: string;
+  website: string;
+  protocol: AgentProtocol;
+  /** Its own program, by the names it may have. */
+  programs: readonly string[];
+  /** Folders its installers use that are none of the usual ones (`~`: home). */
+  folders?: readonly string[];
+  /**
+   * How it speaks ACP: its own program with `args`, or an adapter from npm (`npx -y <adapter> …args`), which runs the
+   * program it brings along unless `programEnv` names another.
+   */
+  args?: readonly string[];
+  adapter?: string;
+  programEnv?: string;
+  env?: Readonly<Record<string, string>>;
+  /** What its own program is given to sign in, in a terminal. */
+  login?: readonly string[];
+  install: readonly AgentInstallMethod[];
+}
+
+const UNIX: readonly AgentPlatform[] = ["macos", "linux"];
+const WINDOWS: readonly AgentPlatform[] = ["windows"];
+const ALL: readonly AgentPlatform[] = ["macos", "linux", "windows"];
+
+const script = (command: string): AgentInstallMethod => ({ id: "script", platforms: UNIX, command, needs: "curl" });
+const powershell = (command: string): AgentInstallMethod => ({ id: "script", platforms: WINDOWS, command });
+const npm = (name: string, flags = "", platforms = ALL): AgentInstallMethod => ({
+  id: "npm",
+  platforms,
+  command: `npm install -g ${flags ? `${flags} ` : ""}${name}`,
+  needs: "npm",
+});
+const brew = (name: string, platforms: readonly AgentPlatform[] = ["macos"]): AgentInstallMethod => ({
+  id: "brew",
+  platforms,
+  command: `brew install ${name}`,
+  needs: "brew",
+});
+const winget = (name: string): AgentInstallMethod => ({
+  id: "winget",
+  platforms: WINDOWS,
+  command: `winget install ${name}`,
+  needs: "winget",
+});
+
+/** In the order agents are offered for a new conversation. */
+export const AGENT_CATALOG: readonly CatalogAgent[] = [
+  {
+    id: "claude",
+    name: "Claude Code",
+    website: "https://code.claude.com/docs/en/setup",
+    protocol: "acp",
+    programs: ["claude"],
+    adapter: "@agentclientprotocol/claude-agent-acp",
+    programEnv: "CLAUDE_CODE_EXECUTABLE",
+    install: [
+      script("curl -fsSL https://claude.ai/install.sh | bash"),
+      powershell("irm https://claude.ai/install.ps1 | iex"),
+      brew("--cask claude-code"),
+      winget("Anthropic.ClaudeCode"),
+      npm("@anthropic-ai/claude-code@latest"),
+    ],
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    website: "https://learn.chatgpt.com/docs/codex/cli",
+    protocol: "acp",
+    programs: ["codex"],
+    adapter: "@agentclientprotocol/codex-acp",
+    programEnv: "CODEX_PATH",
+    login: ["login"],
+    install: [script("curl -fsSL https://chatgpt.com/codex/install.sh | sh"), npm("@openai/codex"), brew("--cask codex")],
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    website: "https://antigravity.google/docs/getting-started?tab=cli",
+    protocol: "acp",
+    programs: ["agy"],
+    folders: ["%LOCALAPPDATA%/agy/bin"],
+    args: ["acp"],
+    install: [
+      script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
+      powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
+    ],
+  },
+  {
+    id: "pi",
+    name: "Pi",
+    website: "https://pi.dev",
+    protocol: "acp",
+    programs: ["pi"],
+    folders: ["~/.pi/agent/bin"],
+    adapter: "@openma/pi-acp",
+    // Pi prints a banner as plain agent text right after session/new; it would land in the conversation as a reply.
+    args: ["--quiet-startup"],
+    install: [
+      script("curl -fsSL https://pi.dev/install.sh | sh"),
+      powershell("irm https://pi.dev/install.ps1 | iex"),
+      npm("@earendil-works/pi-coding-agent", "--ignore-scripts"),
+    ],
+  },
+  {
+    id: "amp",
+    name: "Amp",
+    website: "https://ampcode.com/manual",
+    protocol: "acp",
+    programs: ["amp"],
+    adapter: "amp-acp",
+    install: [script("curl -fsSL https://ampcode.com/install.sh | bash")],
+  },
+  {
+    id: "auggie",
+    name: "Auggie",
+    website: "https://docs.augmentcode.com/cli/overview",
+    protocol: "acp",
+    programs: ["auggie"],
+    args: ["--acp"],
+    env: { AUGMENT_DISABLE_AUTO_UPDATE: "1" },
+    login: ["auth", "login"],
+    install: [npm("@augmentcode/auggie")],
+  },
+  {
+    id: "copilot",
+    name: "GitHub Copilot",
+    website: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+    protocol: "acp",
+    programs: ["copilot"],
+    args: ["--acp"],
+    install: [
+      script("curl -fsSL https://gh.io/copilot-install | bash"),
+      winget("GitHub.Copilot"),
+      npm("@github/copilot"),
+      brew("--cask copilot-cli", UNIX),
+    ],
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    website: "https://cursor.com/docs/cli/installation",
+    protocol: "acp",
+    // It is also installed as `agent`, which other programs are called as well.
+    programs: ["cursor-agent"],
+    folders: ["%LOCALAPPDATA%/cursor-agent"],
+    args: ["acp"],
+    login: ["login"],
+    install: [script("curl -fsSL https://cursor.com/install | bash"), powershell("irm 'https://cursor.com/install?win32=true' | iex")],
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    website: "https://opencode.ai/docs",
+    protocol: "acp",
+    programs: ["opencode"],
+    folders: ["~/.opencode/bin"],
+    args: ["acp"],
+    install: [
+      script("curl -fsSL https://opencode.ai/v2/install | bash"),
+      npm("@opencode/cli"),
+      brew("anomalyco/tap/opencode-v2", UNIX),
+    ],
+  },
+  {
+    id: "qwen",
+    name: "Qwen Code",
+    website: "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/",
+    protocol: "acp",
+    programs: ["qwen"],
+    args: ["--acp"],
+    install: [
+      script("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash"),
+      powershell("irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex"),
+      npm("@qwen-code/qwen-code@latest"),
+      brew("qwen-code", UNIX),
+    ],
+  },
+  {
+    id: "kimi",
+    name: "Kimi Code",
+    website: "https://moonshotai.github.io/kimi-code/en/guides/getting-started.html",
+    protocol: "acp",
+    programs: ["kimi"],
+    folders: ["~/.kimi-code/bin"],
+    args: ["acp"],
+    install: [
+      script("curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"),
+      powershell("irm https://code.kimi.com/kimi-code/install.ps1 | iex"),
+      npm("@moonshot-ai/kimi-code"),
+    ],
+  },
+  {
+    id: "goose",
+    name: "goose",
+    website: "https://goose-docs.ai/docs/getting-started/installation",
+    protocol: "acp",
+    programs: ["goose"],
+    args: ["acp"],
+    login: ["configure"],
+    install: [
+      script("curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"),
+      brew("block-goose-cli"),
+    ],
+  },
+  {
+    id: "kilo",
+    name: "Kilo Code",
+    website: "https://kilo.ai/docs/cli",
+    protocol: "acp",
+    programs: ["kilo"],
+    args: ["acp"],
+    login: ["auth", "login"],
+    install: [npm("@kilocode/cli")],
+  },
+];
+
+export function findCatalogAgent(catalog: readonly CatalogAgent[], agentId: string): CatalogAgent | undefined {
+  return catalog.find((agent) => agent.id === agentId);
+}
+
+/** The ways to install it on a platform, the preferred one first. */
+export function installMethods(agent: CatalogAgent, platform: AgentPlatform): AgentInstallMethod[] {
+  return agent.install.filter((method) => method.platforms.includes(platform));
+}
+
+/** Agent ids go into composite session ids (`<agent_id>:<native_session_id>`): no `:` and nothing exotic. */
+export const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
+
+// ── Scan ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface AgentScanEntry {
+  agent_id: string;
+  name: string;
+  kind: "builtin" | "custom";
+  protocol: AgentProtocol;
+  installed: boolean;
+  /** Where its own program was found. */
+  program: string | null;
+  version: string | null;
+  website: string | null;
+  login: string[] | null;
+  install_methods: Array<{ id: AgentInstallMethod["id"]; command: string; needs: string | null }>;
+}
+
+export interface ProbeResult {
+  path: string | undefined;
+  version?: string | null;
+}
+
+export type ProbeBinary = (
+  programs: readonly string[],
+  options: { folders: readonly string[]; env: NodeJS.ProcessEnv },
+) => Promise<ProbeResult>;
+
+/** How long a scan is served from `cache.db` before it is made again. */
+export const AGENTS_SCAN_TTL_MS = 30_000;
+
+export interface ScanAgentsOptions {
+  catalog: readonly CatalogAgent[];
+  customAgents: readonly CustomAgentRecord[];
+  cacheDb: CacheDb;
+  forceRefresh?: boolean;
+  env?: NodeJS.ProcessEnv;
+  probeBinary?: ProbeBinary;
+  platform?: AgentPlatform;
+  now?: () => number;
+}
+
+function platformOf(): AgentPlatform {
+  if (process.platform === "darwin") return "macos";
+  if (process.platform === "win32") return "windows";
+  return "linux";
+}
+
+function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
+  let missing = false;
+  const named = folder.replace(/%([^%]+)%/gu, (_m, name: string) => {
+    const value = env[name];
+    if (!value) missing = true;
+    return value ?? "";
+  });
+  if (missing) return undefined;
+  return named.replace(/^~(?=$|[\\/])/u, () => os.homedir());
+}
+
+function isProgram(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    if (process.platform !== "win32") accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Finds a program by name on `PATH` and in the agents' own installer folders. */
+export function findProgram(
+  names: readonly string[],
+  options: { folders?: readonly string[]; env?: NodeJS.ProcessEnv } = {},
+): string | undefined {
+  const env = options.env ?? process.env;
+  const pathVar = process.platform === "win32" ? (Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "") : (env.PATH ?? "");
+  const exts =
+    process.platform === "win32" ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()) : [""];
+  const dirs = [
+    ...pathVar.split(path.delimiter).filter(Boolean),
+    ...(options.folders ?? []).map((f) => expandFolder(f, env)).filter((f): f is string => f !== undefined),
+  ];
+  for (const name of names) {
+    if (/[\\/]/u.test(name)) {
+      const direct = name.replace(/^~(?=$|[\\/])/u, () => os.homedir());
+      if (isProgram(direct)) return direct;
+      continue;
+    }
+    for (const dir of dirs) {
+      let entries: Set<string>;
+      try {
+        entries = new Set(readdirSync(dir));
+      } catch {
+        continue;
+      }
+      for (const ext of exts) {
+        const file = `${name}${ext}`;
+        if (entries.has(file) && isProgram(path.join(dir, file))) return path.join(dir, file);
+      }
+    }
+  }
+  return undefined;
+}
+
+function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(program, ["--version"], { timeout: 3000, env, windowsHide: true }, (error, stdout) => {
+      if (error) {
+        resolve(null);
+        return;
+      }
+      const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
+      resolve(line ? line.trim().slice(0, 120) : null);
+    });
+  });
+}
+
+/** Default probe: the program on PATH / installer folders, and what it says for `--version`. */
+export const defaultProbeBinary: ProbeBinary = async (programs, { folders, env }) => {
+  const found = findProgram(programs, { folders, env });
+  if (found === undefined) return { path: undefined, version: null };
+  return { path: found, version: await probeVersion(found, env) };
+};
+
+function scanEntryOfCatalog(agent: CatalogAgent, probe: ProbeResult, platform: AgentPlatform): AgentScanEntry {
+  return {
+    agent_id: agent.id,
+    name: agent.name,
+    kind: "builtin",
+    protocol: agent.protocol,
+    installed: probe.path !== undefined,
+    program: probe.path ?? null,
+    version: probe.version ?? null,
+    website: agent.website,
+    login: agent.login ? [...agent.login] : null,
+    install_methods: installMethods(agent, platform).map((m) => ({ id: m.id, command: m.command, needs: m.needs ?? null })),
+  };
+}
+
+function scanEntryOfCustom(agent: CustomAgentRecord, probe: ProbeResult): AgentScanEntry {
+  return {
+    agent_id: agent.agentId,
+    name: agent.name,
+    kind: "custom",
+    protocol: agent.protocol,
+    installed: probe.path !== undefined,
+    program: probe.path ?? null,
+    version: probe.version ?? null,
+    website: null,
+    login: null,
+    install_methods: [],
+  };
+}
+
+/**
+ * Scans the device for the catalog's agents and the user's custom agents. Served from `cache.db` for 30s; a stale
+ * cache (or `forceRefresh`) scans again. Never launches an agent, only looks for (and asks `--version` of) programs.
+ */
+export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanEntry[]> {
+  const now = options.now ?? Date.now;
+  const env = options.env ?? process.env;
+  const probe = options.probeBinary ?? defaultProbeBinary;
+  const platform = options.platform ?? platformOf();
+  const expectedIds = [...options.catalog.map((a) => a.id), ...options.customAgents.map((a) => a.agentId)];
+
+  if (!options.forceRefresh) {
+    const cached = options.cacheDb.getAgentsScan<AgentScanEntry>();
+    if (cached.size > 0 && expectedIds.every((id) => cached.has(id))) {
+      const oldest = Math.min(...[...cached.values()].map((e) => Date.parse(e.updatedAt)));
+      if (Number.isFinite(oldest) && now() - oldest < AGENTS_SCAN_TTL_MS) {
+        return expectedIds.map((id) => cached.get(id)!.data);
+      }
+    }
+  }
+
+  const entries = await Promise.all([
+    ...options.catalog.map(async (agent) =>
+      scanEntryOfCatalog(agent, await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined })), platform),
+    ),
+    ...options.customAgents.map(async (agent) =>
+      scanEntryOfCustom(agent, await probe([agent.command], { folders: [], env }).catch(() => ({ path: undefined }))),
+    ),
+  ]);
+  options.cacheDb.setAgentsScan(entries.map((data) => ({ agentId: data.agent_id, data })));
+  return entries;
+}
+
+// ── Launch spec ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface AgentLaunchSpec {
+  agentId: string;
+  name: string;
+  protocol: AgentProtocol;
+  command: string;
+  args: string[];
+  /** Overlay on the connector's own environment. Contains secrets: never log the values. */
+  env: Record<string, string>;
+  providerId: string | null;
+  /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
+  fingerprint: string;
+}
+
+export type AgentLaunchResolution = { ok: true; spec: AgentLaunchSpec } | { ok: false; error: string };
+
+export interface ResolveAgentLaunchOptions {
+  agentId: string;
+  catalog: readonly CatalogAgent[];
+  config: AgentConfigRecord | null;
+  custom: CustomAgentRecord | null;
+  /** Where the agent's own program was found (from the scan). */
+  program?: string | null;
+  ccSwitch?: CcSwitchStore | undefined;
+}
+
+/** catalog → `agent_configs` / `custom_agents` → CC Switch provider env. */
+export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): AgentLaunchResolution {
+  const { agentId, config, custom, ccSwitch } = options;
+  const catalogAgent = findCatalogAgent(options.catalog, agentId);
+
+  let name: string;
+  let protocol: AgentProtocol;
+  let command: string;
+  let args: string[];
+  let env: Record<string, string> = {};
+  let providerId: string | null;
+
+  if (custom) {
+    name = custom.name;
+    protocol = custom.protocol;
+    command = custom.command;
+    args = [...custom.args];
+    env = { ...custom.env };
+    providerId = custom.providerId;
+  } else if (catalogAgent) {
+    name = catalogAgent.name;
+    protocol = catalogAgent.protocol;
+    const own = options.program ?? catalogAgent.programs[0]!;
+    const baseArgs = [...(catalogAgent.args ?? [])];
+    if (catalogAgent.adapter !== undefined) {
+      command = "npx";
+      args = ["-y", catalogAgent.adapter, ...baseArgs];
+      if (catalogAgent.programEnv !== undefined && options.program) env[catalogAgent.programEnv] = options.program;
+    } else {
+      command = own;
+      args = baseArgs;
+    }
+    env = { ...(catalogAgent.env ?? {}), ...env };
+    if (config?.command) command = config.command;
+    if (config?.args) args = [...config.args];
+    if (config?.env) env = { ...env, ...config.env };
+    providerId = config?.providerId ?? null;
+  } else {
+    return { ok: false, error: `unknown agent: ${agentId}` };
+  }
+
+  if (custom) {
+    // custom agents carry everything themselves; `agent_configs` may still override (never required)
+    if (config?.command) command = config.command;
+    if (config?.args) args = [...config.args];
+    if (config?.env) env = { ...env, ...config.env };
+  }
+
+  if (!command || command.trim() === "") return { ok: false, error: `${name} has no command to start` };
+
+  if (providerId) {
+    const app = ccSwitchAppOf(agentId);
+    if (app === undefined) return { ok: false, error: `${name} cannot use a CC Switch provider` };
+    if (ccSwitch === undefined) return { ok: false, error: "CC Switch is not available on this device" };
+    const launch = ccSwitch.resolveLaunchEnv(app, providerId);
+    if (launch.error !== undefined) return { ok: false, error: launch.error };
+    env = { ...env, ...(launch.env ?? {}) };
+  }
+
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol, providerId }))
+    .digest("hex");
+  return { ok: true, spec: { agentId, name, protocol, command, args, env, providerId, fingerprint } };
+}

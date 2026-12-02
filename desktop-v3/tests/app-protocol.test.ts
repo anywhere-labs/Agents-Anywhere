@@ -1,173 +1,141 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
 
-import { controlProxyTarget, mapDynamicSegments, proxyRequest, resolveStaticFile, serveStatic } from "../src/main/app-protocol";
-import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link";
-import { IPC } from "../src/shared/bridge";
+import {
+  controlProxyTarget,
+  mapDynamicSegments,
+  proxyRequest,
+  resolveStaticFile,
+  serveStatic,
+} from "../src/main/app-protocol.js";
+import { fallbackPageHtml } from "../src/main/fallback-page.js";
 
-const tmp = mkdtempSync(path.join(os.tmpdir(), "aa-dv3-proto-"));
-after(() => rmSync(tmp, { recursive: true, force: true }));
-
-function touch(rel: string, body = rel): void {
-  const full = path.join(tmp, rel);
-  mkdirSync(path.dirname(full), { recursive: true });
-  writeFileSync(full, body);
+function makeWebRoot(t: test.TestContext): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-web-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel: string, content: string) => {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content, "utf8");
+  };
+  write("index.html", "<h1>Home</h1>");
+  write("404.html", "<h1>404</h1>");
+  write("claim.html", "<h1>Claim</h1>");
+  write("devices/claim.html", "<h1>Static Device Claim</h1>");
+  write("devices/_.html", "<h1>Dynamic Device</h1>");
+  write("devices/_.txt", "RSC dynamic device");
+  write("sessions/_/_.html", "<h1>Dynamic Session</h1>");
+  write("sessions/_/_.txt", "RSC dynamic session");
+  write("orches/index.html", "<h1>Orches Home</h1>");
+  write("orches/_.html", "<h1>Dynamic Orches</h1>");
+  write("orches/new.html", "<h1>New Orches</h1>");
+  write("_next/static/chunks/main.js", "console.log('ok');");
+  return dir;
 }
 
-for (const rel of [
-  "index.html",
-  "404.html",
-  "settings.html",
-  "devices/_.html",
-  "devices/_.txt",
-  "devices/_/__next._tree.txt",
-  "sessions/_/_.html",
-  "sessions/_/_.txt",
-  "sessions/_/_/__next.sessions.$d$deviceId.$d$sessionId.__PAGE__.txt",
-  "_next/static/chunks/app.js",
-]) {
-  touch(rel);
-}
+test("resolveStaticFile prefers real static files over dynamic _ placeholders (spec §2 fix)", (t) => {
+  const root = makeWebRoot(t);
 
-describe("static export mapping", () => {
-  it("maps concrete ids of dynamic routes to the placeholder", () => {
-    assert.deepEqual(mapDynamicSegments("/devices/dev_1"), ["devices", "_"]);
-    assert.deepEqual(mapDynamicSegments("/devices/dev_1.txt"), ["devices", "_.txt"]);
-    assert.deepEqual(mapDynamicSegments("/devices/dev_1/__next._tree.txt"), ["devices", "_", "__next._tree.txt"]);
-    assert.deepEqual(mapDynamicSegments("/sessions/dev_1/ses_2"), ["sessions", "_", "_"]);
-    assert.deepEqual(mapDynamicSegments("/sessions/dev_1/ses_2.txt"), ["sessions", "_", "_.txt"]);
-    assert.deepEqual(mapDynamicSegments("/sessions/dev_1/ses_2/__next._full.txt"), ["sessions", "_", "_", "__next._full.txt"]);
-    assert.deepEqual(mapDynamicSegments("/sessions/dev_1"), ["sessions", "dev_1"]);
-    assert.deepEqual(mapDynamicSegments("/settings"), ["settings"]);
-    assert.deepEqual(mapDynamicSegments("/devices"), ["devices"]);
+  // Real static routes win even when they sit under dynamic prefixes.
+  assert.equal(resolveStaticFile(root, "/devices/claim")?.file, path.join(root, "devices", "claim.html"));
+  assert.equal(resolveStaticFile(root, "/orches")?.file, path.join(root, "orches", "index.html"));
+  assert.equal(resolveStaticFile(root, "/orches/new")?.file, path.join(root, "orches", "new.html"));
+  assert.equal(resolveStaticFile(root, "/claim")?.file, path.join(root, "claim.html"));
+  assert.equal(resolveStaticFile(root, "/")?.file, path.join(root, "index.html"));
+
+  // Concrete dynamic IDs fall back to `_` placeholders (both HTML and Next.js RSC `.txt`).
+  assert.equal(resolveStaticFile(root, "/devices/dev-123")?.file, path.join(root, "devices", "_.html"));
+  assert.equal(resolveStaticFile(root, "/devices/dev-123.txt")?.file, path.join(root, "devices", "_.txt"));
+  assert.equal(resolveStaticFile(root, "/sessions/dev-1/ses-2")?.file, path.join(root, "sessions", "_", "_.html"));
+  assert.equal(resolveStaticFile(root, "/sessions/dev-1/ses-2.txt")?.file, path.join(root, "sessions", "_", "_.txt"));
+  assert.equal(resolveStaticFile(root, "/orches/conv-99")?.file, path.join(root, "orches", "_.html"));
+
+  // Map helper sanity check.
+  assert.deepEqual(mapDynamicSegments("/sessions/d1/s2.txt"), ["sessions", "_", "_.txt"]);
+
+  // Unknown paths return 404.html with status 404.
+  const miss = resolveStaticFile(root, "/no-such-page");
+  assert.equal(miss?.status, 404);
+  assert.equal(miss?.file, path.join(root, "404.html"));
+
+  // Path traversal is strictly rejected.
+  assert.equal(resolveStaticFile(root, "/../etc/passwd"), null);
+  assert.equal(resolveStaticFile(root, "/devices/%2e%2e/secret"), null);
+  assert.equal(resolveStaticFile(root, "/devices/foo\\bar"), null);
+});
+
+test("serveStatic sets security headers, immutable cache for _next/static, and fallback HTML when web-v3 absent", async (t) => {
+  const root = makeWebRoot(t);
+
+  const asset = await serveStatic(root, "/_next/static/chunks/main.js");
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(asset.headers.get("x-content-type-options"), "nosniff");
+  assert.match(asset.headers.get("content-type") ?? "", /^text\/javascript/);
+
+  const page = await serveStatic(root, "/devices/claim");
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("cache-control"), "no-cache");
+  assert.equal(await page.text(), "<h1>Static Device Claim</h1>");
+
+  // Empty dir (before web-v3 exists) serves diagnostic fallback HTML on `/`.
+  const emptyDir = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-empty-"));
+  t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
+  const fallback = await serveStatic(emptyDir, "/", fallbackPageHtml());
+  assert.equal(fallback.status, 200);
+  assert.match(await fallback.text(), /window\.aaDesktop/);
+  assert.equal((await serveStatic(emptyDir, "/missing", fallbackPageHtml())).status, 404);
+});
+
+test("controlProxyTarget and proxyRequest forward control-plane calls and strip hop/cookie headers", async () => {
+  assert.equal(
+    controlProxyTarget(new URL("app://aa/api/control/devices?limit=5"), "https://aa.example.test/"),
+    "https://aa.example.test/devices?limit=5",
+  );
+  assert.equal(
+    controlProxyTarget(new URL("app://aa/api/remote?url=https%3A%2F%2Fother.test%2Fauth%2Fme"), ""),
+    "https://other.test/auth/me",
+  );
+  assert.equal(controlProxyTarget(new URL("app://aa/settings"), "https://aa.example.test"), null);
+  assert.throws(() => controlProxyTarget(new URL("app://aa/api/control/me"), ""), /not set/);
+  assert.throws(() => controlProxyTarget(new URL("app://aa/api/remote?url=file:///etc/passwd"), ""), /invalid proxy target/);
+
+  let seenUrl = "";
+  let seenHeaders: Headers | undefined;
+  const req = new Request("app://aa/api/control/auth/me", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer tok-123",
+      cookie: "secret=1",
+      origin: "app://aa",
+      "x-custom": "ok",
+    },
+    body: JSON.stringify({ hello: "world" }),
   });
-
-  it("resolves pages, payloads and assets", () => {
-    const rel = (p: string) => {
-      const hit = resolveStaticFile(tmp, p);
-      return hit && { file: path.relative(tmp, hit.file), status: hit.status };
-    };
-    assert.deepEqual(rel("/"), { file: "index.html", status: 200 });
-    assert.deepEqual(rel("/settings"), { file: "settings.html", status: 200 });
-    assert.deepEqual(rel("/devices/dev_abc"), { file: "devices/_.html", status: 200 });
-    assert.deepEqual(rel("/devices/dev_abc.txt"), { file: "devices/_.txt", status: 200 });
-    assert.deepEqual(rel("/devices/dev_abc/__next._tree.txt"), { file: "devices/_/__next._tree.txt", status: 200 });
-    assert.deepEqual(rel("/sessions/dev_abc/ses%20x"), { file: "sessions/_/_.html", status: 200 });
-    assert.deepEqual(rel("/sessions/a/b/__next.sessions.$d$deviceId.$d$sessionId.__PAGE__.txt"), {
-      file: "sessions/_/_/__next.sessions.$d$deviceId.$d$sessionId.__PAGE__.txt",
+  const res = await proxyRequest(req, "https://aa.example.test/auth/me", async (input, init) => {
+    seenUrl = input;
+    seenHeaders = new Headers(init.headers);
+    return new Response(JSON.stringify({ ok: true }), {
       status: 200,
+      headers: { "content-type": "application/json", "set-cookie": "bad=1", "x-upstream": "yes" },
     });
-    assert.deepEqual(rel("/_next/static/chunks/app.js"), { file: "_next/static/chunks/app.js", status: 200 });
-    assert.deepEqual(rel("/nope"), { file: "404.html", status: 404 });
   });
+  assert.equal(seenUrl, "https://aa.example.test/auth/me");
+  assert.equal(seenHeaders?.get("authorization"), "Bearer tok-123");
+  assert.equal(seenHeaders?.get("x-custom"), "ok");
+  assert.equal(seenHeaders?.get("cookie"), null);
+  assert.equal(seenHeaders?.get("origin"), null);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("set-cookie"), null);
+  assert.equal(res.headers.get("x-upstream"), "yes");
 
-  it("never escapes the export directory", () => {
-    writeFileSync(path.join(path.dirname(tmp), "aa-dv3-secret.txt"), "secret");
-    for (const p of ["/../aa-dv3-secret.txt", "/%2e%2e/aa-dv3-secret.txt", "/devices/..%2f..%2faa-dv3-secret.txt"]) {
-      const hit = resolveStaticFile(tmp, p);
-      assert.ok(hit === null || hit.status === 404 || hit.file.startsWith(tmp), p);
-    }
-    rmSync(path.join(path.dirname(tmp), "aa-dv3-secret.txt"), { force: true });
+  const down = await proxyRequest(new Request("app://aa/api/control/health"), "https://down.test/health", async () => {
+    throw new Error("ECONNREFUSED");
   });
-
-  it("serves files with content types", async () => {
-    const page = await serveStatic(tmp, "/devices/dev_1");
-    assert.equal(page.status, 200);
-    assert.match(page.headers.get("content-type") ?? "", /text\/html/);
-    assert.equal(await page.text(), "devices/_.html");
-    const rsc = await serveStatic(tmp, "/devices/dev_1.txt");
-    assert.equal(rsc.headers.get("content-type"), "text/x-component");
-    const missing = await serveStatic(tmp, "/missing");
-    assert.equal(missing.status, 404);
-    assert.equal(readFileSync(path.join(tmp, "404.html"), "utf8"), await missing.text());
-  });
-});
-
-describe("control proxy", () => {
-  it("maps /api/control to the configured control URL", () => {
-    const target = controlProxyTarget(new URL("app://aa/api/control/auth/login?x=1"), "http://127.0.0.1:8790/");
-    assert.equal(target, "http://127.0.0.1:8790/auth/login?x=1");
-    assert.equal(controlProxyTarget(new URL("app://aa/settings"), "http://x"), null);
-    assert.throws(() => controlProxyTarget(new URL("app://aa/api/control/x"), ""), /control server/);
-  });
-
-  it("maps /api/remote to absolute http(s) URLs only", () => {
-    const url = new URL(`app://aa/api/remote?url=${encodeURIComponent("https://aa.example.com/auth/config")}`);
-    assert.equal(controlProxyTarget(url, ""), "https://aa.example.com/auth/config");
-    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "not a url", ""]) {
-      assert.throws(() => controlProxyTarget(new URL(`app://aa/api/remote?url=${encodeURIComponent(bad)}`), ""), /invalid proxy target/);
-    }
-  });
-
-  it("forwards method, body and safe headers, and strips encoding headers from the answer", async () => {
-    let seen: { url: string; init: RequestInit } | undefined;
-    const fetchImpl = async (url: string, init: RequestInit) => {
-      seen = { url, init };
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 201,
-        headers: { "content-type": "application/json", "content-encoding": "gzip", "set-cookie": "a=b", "x-request-id": "r1" },
-      });
-    };
-    const request = new Request("app://aa/api/control/auth/login", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer t", origin: "app://aa", cookie: "c=d" },
-      body: JSON.stringify({ email: "a" }),
-    });
-    const res = await proxyRequest(request, "http://127.0.0.1:8790/auth/login", fetchImpl);
-    assert.equal(res.status, 201);
-    assert.equal(res.headers.get("content-encoding"), null);
-    assert.equal(res.headers.get("set-cookie"), null);
-    assert.equal(res.headers.get("x-request-id"), "r1");
-    assert.deepEqual(await res.json(), { ok: true });
-    const headers = new Headers(seen!.init.headers);
-    assert.equal(seen!.url, "http://127.0.0.1:8790/auth/login");
-    assert.equal(seen!.init.method, "POST");
-    assert.equal(headers.get("authorization"), "Bearer t");
-    assert.equal(headers.get("origin"), null);
-    assert.equal(headers.get("cookie"), null);
-    assert.ok(seen!.init.body);
-  });
-
-  it("answers 502 when the control server is unreachable, and handles empty answers", async () => {
-    const down = await proxyRequest(new Request("app://aa/api/control/x"), "http://127.0.0.1:1/x", async () => {
-      throw new Error("ECONNREFUSED");
-    });
-    assert.equal(down.status, 502);
-    assert.match(await down.text(), /control_unreachable/);
-    const empty = await proxyRequest(new Request("app://aa/api/control/x"), "http://h/x", async () => new Response(null, { status: 204 }));
-    assert.equal(empty.status, 204);
-  });
-});
-
-describe("deep links", () => {
-  it("maps allowed routes", () => {
-    assert.equal(deepLinkRoute("agents-anywhere://sessions/dev_1/ses_2"), "/sessions/dev_1/ses_2");
-    assert.equal(deepLinkRoute("agents-anywhere:///devices/dev_1"), "/devices/dev_1");
-    assert.equal(deepLinkRoute("agents-anywhere://auth/oidc/callback?code=c&state=s"), "/auth/oidc/callback?code=c&state=s");
-    assert.equal(deepLinkRoute("agents-anywhere://settings"), "/settings");
-  });
-
-  it("rejects everything else", () => {
-    assert.equal(deepLinkRoute("agents-anywhere://evil/../../etc"), null);
-    assert.equal(deepLinkRoute("https://sessions/a/b"), null);
-    assert.equal(deepLinkRoute("agents-anywhere://sessions/a"), null);
-    assert.equal(deepLinkRoute("not a url"), null);
-  });
-
-  it("finds a deep link in argv", () => {
-    assert.equal(deepLinkFromArgv(["/app", "--flag", "agents-anywhere://devices/d1"]), "/devices/d1");
-    assert.equal(deepLinkFromArgv(["/app"]), null);
-  });
-});
-
-describe("preload bridge", () => {
-  it("uses the same IPC channel names as the main process", () => {
-    const source = readFileSync(path.join(__dirname, "..", "..", "src", "preload", "preload.ts"), "utf8");
-    for (const [key, channel] of Object.entries(IPC)) {
-      assert.ok(source.includes(`${key}: "${channel}"`), `${key} → ${channel}`);
-    }
-  });
+  assert.equal(down.status, 502);
+  const body = (await down.json()) as { code: string };
+  assert.equal(body.code, "control_unreachable");
 });

@@ -1,15 +1,29 @@
-// `agents-anywhere://` deep links → workbench routes inside the app.
-//
-//   agents-anywhere://sessions/<deviceId>/<sessionId>   open a conversation
-//   agents-anywhere://devices/<deviceId>                open a device
-//   agents-anywhere://auth/oidc/callback?code=…         OIDC redirect back into the app
-//   agents-anywhere://oauth/tokens/callback?code=…      Tokens Anywhere redirect back into the app
+/**
+ * `agents-anywhere://` deep links -> app-relative workbench routes (spec §2, §4, §6.3):
+ *   agents-anywhere://sessions/<deviceId>/<sessionId>   open a conversation
+ *   agents-anywhere://devices/<deviceId>                open a device
+ *   agents-anywhere://orches[/<conversationId>]         open Orches workbench
+ *   agents-anywhere://claim?code=XXXX-XXXX              device claim page
+ *   agents-anywhere://settings                          open settings
+ *   agents-anywhere://auth/oidc/callback?code=...       OIDC callback
+ *   agents-anywhere://oauth/tokens/callback?code=...    Tokens Anywhere PKCE callback
+ */
 
 export const DEEP_LINK_SCHEME = "agents-anywhere";
 
-const ALLOWED = [/^\/$/u, /^\/sessions\/[^/]+\/[^/]+$/u, /^\/devices\/[^/]+$/u, /^\/settings$/u, /^\/assistant$/u, /^\/auth\/oidc\/callback$/u, /^\/oauth\/tokens\/callback$/u];
+const ALLOWED: ReadonlyArray<RegExp> = [
+  /^\/$/u,
+  /^\/claim$/u,
+  /^\/settings$/u,
+  /^\/orches$/u,
+  /^\/orches\/[^/]+$/u,
+  /^\/devices\/[^/]+$/u,
+  /^\/sessions\/[^/]+\/[^/]+$/u,
+  /^\/auth\/oidc\/callback$/u,
+  /^\/oauth\/tokens\/callback$/u,
+];
 
-/** The app-relative route (path + query) for a deep link, or null when it is not one we open. */
+/** Returns the app-relative route (`path + search`) for a deep link, or `null` if disallowed. */
 export function deepLinkRoute(raw: string): string | null {
   let url: URL;
   try {
@@ -18,8 +32,12 @@ export function deepLinkRoute(raw: string): string | null {
     return null;
   }
   if (url.protocol !== `${DEEP_LINK_SCHEME}:`) return null;
-  // `agents-anywhere://sessions/a/b` parses with host `sessions`; `agents-anywhere:///sessions/a/b` without.
-  const route = `/${[url.host, ...url.pathname.split("/")].filter(Boolean).join("/")}`;
+  // `agents-anywhere://sessions/a/b` parses host="sessions"; `agents-anywhere:///sessions/a/b` has host="".
+  const segments = [url.host, ...url.pathname.split("/")].filter(Boolean);
+  if (segments.some((s) => s === "." || s === ".." || s.includes("\\") || s.includes("\0"))) {
+    return null;
+  }
+  const route = `/${segments.join("/")}`;
   if (!ALLOWED.some((re) => re.test(route))) return null;
   return `${route}${url.search}`;
 }

@@ -130,10 +130,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     startNewConversation,
     deleteConversation,
     encryptionEnabled,
-    drawerOpen,
-    setDrawerOpen,
   } = useAssistant()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const onOrchesRoute = pathname === "/orches" || pathname === "/assistant"
+  const [orchesDrill, setOrchesDrill] = useState<{ open: boolean; route: boolean }>({
+    open: onOrchesRoute,
+    route: onOrchesRoute,
+  })
+  if (orchesDrill.route !== onOrchesRoute) {
+    setOrchesDrill({ open: onOrchesRoute, route: onOrchesRoute })
+  }
 
   // The device the current page belongs to (/sessions/<device>/…, /devices/<device>).
   const routeDeviceId = useMemo(() => {
@@ -186,8 +192,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     if (isMobile) setOpenMobile(false)
   }
 
-  const togglePin = (s: SessionSummary) =>
+  const togglePin = (s: SessionSummary) => {
+    const nextPinned = !isPinned(s)
     setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(s)) }))
+    const dev = devices.find((d) => d.id === s.device_id)
+    if (tunnelManager && dev && dev.presence === "online") {
+      void tunnelManager
+        .setSessionPinned(dev, s.id, nextPinned)
+        .then(() => refreshSessions())
+        .catch(() => undefined)
+    }
+  }
 
   const hasIndicator = (s: SessionSummary) => s.state === "running" || s.state === "waiting" || s.state === "error" || s.unread
 
@@ -399,15 +414,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     )
   }
 
-  /** Orches, docked on the right (Effi's assistant): the row opens and closes it and stays lit while it is open. */
+  /** Orches entry (spec §6.2): in Classic mode drills the left sidebar into Orches and navigates to `/orches`. */
   const orchesRow = (
     <SidebarMenuItem>
       <SidebarMenuButton
-        isActive={drawerOpen}
-        aria-pressed={drawerOpen}
+        isActive={onOrchesRoute}
         onClick={() => {
-          closeOnMobile()
-          setDrawerOpen(!drawerOpen)
+          setOrchesDrill({ open: true, route: true })
+          go("/orches")
         }}
       >
         <OrchesIcon />
@@ -552,6 +566,82 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         {devicesGroup(true)}
       </div>
     )
+  } else if (!preferences.assistantPrimary && orchesDrill.open) {
+    content = (
+      <div
+        key="classic-orches-drill"
+        className="flex flex-col animate-in fade-in slide-in-from-right-6 duration-200 motion-reduce:animate-none"
+      >
+        <SidebarGroup className="pb-0">
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  className="text-muted-foreground"
+                  onClick={() => {
+                    setOrchesDrill({ open: false, route: onOrchesRoute })
+                    if (onOrchesRoute) go("/")
+                  }}
+                >
+                  <ArrowLeftIcon />
+                  <span>{t("shell.backToWorkbench")}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  onClick={async () => {
+                    await startNewConversation()
+                    go("/orches")
+                  }}
+                >
+                  <SquarePenIcon />
+                  <span className="min-w-0 flex-1 truncate">{t("assistant.newChat")}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        <SidebarGroup>
+          <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {conversations.length === 0 && (
+                <SidebarMenuItem>
+                  <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("wb.assistantEmpty")}</p>
+                </SidebarMenuItem>
+              )}
+              {conversations.slice(0, 30).map((conv) => (
+                <SidebarMenuItem key={conv.id}>
+                  <SidebarMenuButton
+                    isActive={onOrchesRoute && conv.id === activeConversationId}
+                    onClick={() => {
+                      selectConversation(conv.id)
+                      if (!onOrchesRoute) go("/orches")
+                      else closeOnMobile()
+                    }}
+                  >
+                    {encryptionEnabled && <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+                    <span className="min-w-0 flex-1 truncate">{conv.title || t("wb.untitled")}</span>
+                  </SidebarMenuButton>
+                  <SidebarMenuBadge className="group-hover/menu-item:opacity-0">
+                    <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                      {shortAgo(conv.updatedAt, locale)}
+                    </span>
+                  </SidebarMenuBadge>
+                  <SidebarMenuAction
+                    showOnHover
+                    aria-label={t("common.delete")}
+                    onClick={() => void deleteConversation(conv.id)}
+                  >
+                    <Trash2Icon />
+                  </SidebarMenuAction>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </div>
+    )
   } else {
     content = (
       <>
@@ -560,7 +650,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <SidebarMenu>
               {newConversationRow()}
               {orchesRow}
-              {driveRow}
+              {/* The drive lives on the cloud server: without an account there is nothing behind it. */}
+              {activeAccount && driveRow}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -595,7 +686,30 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         {content}
       </SidebarContent>
 
-      {/* Bottom Footer Account Switcher (Anywhere UI pattern) */}
+      {/* Bottom Footer Account Switcher (or Local Offline settings shortcut on Desktop) */}
+      {!activeAccount && (
+        <SidebarFooter className="p-2">
+          <Button
+            variant="ghost"
+            className="h-auto w-full justify-start gap-2.5 rounded-full px-2.5 py-2 hover:bg-sidebar-accent"
+            onClick={() => {
+              closeOnMobile()
+              openSettings()
+            }}
+          >
+            <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
+            <div className="flex min-w-0 flex-1 flex-col text-left leading-tight">
+              <span className="truncate text-sm font-medium text-sidebar-foreground">
+                {t("desktop.offlineMode")}
+              </span>
+              <span className="truncate text-xs text-muted-foreground">
+                {t("shell.navSettings")}
+              </span>
+            </div>
+            <SettingsIcon className="size-4 shrink-0 text-muted-foreground" />
+          </Button>
+        </SidebarFooter>
+      )}
       {activeAccount && (
         <SidebarFooter className="p-2">
           <DropdownMenu>

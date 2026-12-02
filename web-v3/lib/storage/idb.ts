@@ -43,7 +43,7 @@ export interface ClientIdentityRecord {
 export interface StoredAccountSession {
   accountId: string
   serverUrl: string
-  authMode: AuthMode
+  authMode: AuthMode | "desktop_sso"
   accessToken: string
   refreshToken: string | null
   idToken?: string | null

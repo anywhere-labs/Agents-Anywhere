@@ -1,0 +1,1211 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
+import { midpoint } from "../common/fractional-index.js";
+import {
+  ensureSecureDirSync,
+  normalizeProjectCwd,
+  setSecureFileModeSync,
+} from "../common/paths.js";
+import { installSqliteWarningFilter } from "../common/warnings.js";
+import type {
+  DeviceMode,
+  ProjectRecord,
+  SortMode,
+  WorkbenchSessionMeta,
+} from "../contracts/timeline-types.js";
+
+installSqliteWarningFilter();
+
+const STATE_SCHEMA_VERSION = 1;
+
+const FORBIDDEN_SIDECAR_KEYS = new Set([
+  "text",
+  "content",
+  "output",
+  "diff",
+  "body",
+  "messages",
+  "tool_output",
+  "tool_input",
+]);
+
+export interface GlobalSettings {
+  idleSleepSeconds: number | null;
+  sortMode: SortMode;
+  defaultCwd: string | null;
+}
+
+export interface AgentConfigRecord {
+  agentId: string;
+  enabled: boolean;
+  command: string | null;
+  args: string[] | null;
+  env: Record<string, string> | null;
+  gateway: string | null;
+  providerId: string | null;
+  updatedAt: string;
+}
+
+export type CustomAgentProtocol = "acp" | "aap";
+
+export interface CustomAgentRecord {
+  agentId: string;
+  name: string;
+  protocol: CustomAgentProtocol;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  gateway: string | null;
+  providerId: string | null;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionSidecarItem {
+  sessionId: string;
+  itemKey: string;
+  kind: string;
+  turnIndex: number | null;
+  summaryHash: string | null;
+  authorDeviceId: string | null;
+  authorLabel: string | null;
+  clientMsgId: string | null;
+  createdAt: string;
+  extra: Record<string, unknown>;
+}
+
+export interface ProfileAuthData {
+  accessToken: string;
+  refreshToken?: string;
+  accessLevel: "device" | "full";
+  expiresAt?: string;
+  user: {
+    id: string;
+    email?: string;
+    name?: string;
+  };
+}
+
+export interface ProfileBindingData {
+  enrollOnline: boolean;
+  mode: DeviceMode;
+  deviceId: string;
+  deviceSecret?: string;
+  e2ePublicKey: string;
+  e2ePrivateKey: string;
+  allowMcp: boolean;
+  deviceName: string;
+}
+
+export interface PendingLoginData {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string;
+  accessLevel: "device" | "full";
+  expiresAt: string;
+  intervalSeconds: number;
+}
+
+export interface ProfileRecord {
+  profileId: string;
+  serverUrl: string;
+  userId: string;
+  auth: ProfileAuthData | null;
+  binding: ProfileBindingData | null;
+  pendingLogin: PendingLoginData | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PairedClientRecord {
+  profileId: string;
+  clientPubKey: string;
+  clientLabel: string;
+  platform: string | null;
+  pairedAt: string;
+  lastSeenAt: string | null;
+}
+
+type SqlRow = Record<string, unknown>;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || raw.length === 0) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseNullableJson<T>(raw: unknown): T | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function assertNoForbiddenSidecarKeys(obj: Record<string, unknown>, pathPrefix = ""): void {
+  for (const [key, value] of Object.entries(obj)) {
+    const lower = key.toLowerCase();
+    if (FORBIDDEN_SIDECAR_KEYS.has(lower)) {
+      throw new RangeError(
+        `Refusing to persist message body field "${pathPrefix}${key}" in session_sidecar_items`,
+      );
+    }
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      assertNoForbiddenSidecarKeys(value as Record<string, unknown>, `${pathPrefix}${key}.`);
+    }
+  }
+}
+
+export class StateDb {
+  readonly dbPath: string;
+  private readonly db: DatabaseSync;
+  private closed = false;
+
+  constructor(dataDir: string) {
+    ensureSecureDirSync(dataDir);
+    this.dbPath = path.join(dataDir, "state.db");
+    this.db = new DatabaseSync(this.dbPath);
+    setSecureFileModeSync(this.dbPath, 0o600);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+    `);
+    this.migrate();
+    this.ensureMachineId();
+  }
+
+  private migrate(): void {
+    const versionRow = this.db.prepare("PRAGMA user_version").get() as SqlRow | undefined;
+    const currentVersion = Number(versionRow?.user_version ?? 0);
+    if (currentVersion === 0) {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS kv (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS last_session_config (
+          agent_id TEXT PRIMARY KEY,
+          config_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_configs (
+          agent_id TEXT PRIMARY KEY,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          command TEXT,
+          args_json TEXT,
+          env_json TEXT,
+          gateway TEXT,
+          provider_id TEXT,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS custom_agents (
+          agent_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          protocol TEXT NOT NULL DEFAULT 'acp',
+          command TEXT NOT NULL,
+          args_json TEXT NOT NULL,
+          env_json TEXT NOT NULL,
+          gateway TEXT,
+          provider_id TEXT,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          cwd TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          sort_key TEXT NOT NULL,
+          archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_projects_recent
+          ON projects (archived, pinned DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_projects_manual
+          ON projects (archived, pinned DESC, sort_key ASC);
+
+        CREATE TABLE IF NOT EXISTS sessions_meta (
+          id TEXT PRIMARY KEY,
+          native_session_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          cwd TEXT NOT NULL,
+          title TEXT NOT NULL,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          sort_key TEXT NOT NULL,
+          unread INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          selections_json TEXT NOT NULL DEFAULT '{}',
+          forked_from TEXT,
+          UNIQUE (agent_id, native_session_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_recent
+          ON sessions_meta (pinned DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_sessions_manual
+          ON sessions_meta (pinned DESC, sort_key ASC);
+        CREATE INDEX IF NOT EXISTS idx_sessions_cwd
+          ON sessions_meta (cwd, pinned DESC, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS session_sidecar_items (
+          session_id TEXT NOT NULL,
+          item_key TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          turn_index INTEGER,
+          summary_hash TEXT,
+          author_device_id TEXT,
+          author_label TEXT,
+          client_msg_id TEXT,
+          created_at TEXT NOT NULL,
+          extra_json TEXT NOT NULL DEFAULT '{}',
+          PRIMARY KEY (session_id, item_key),
+          FOREIGN KEY (session_id) REFERENCES sessions_meta(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_sidecar_client_msg
+          ON session_sidecar_items (session_id, client_msg_id);
+
+        CREATE TABLE IF NOT EXISTS profiles (
+          profile_id TEXT PRIMARY KEY,
+          server_url TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          auth_json TEXT,
+          binding_json TEXT,
+          pending_login_json TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS paired_clients (
+          profile_id TEXT NOT NULL,
+          client_pub_key TEXT NOT NULL,
+          client_label TEXT NOT NULL,
+          platform TEXT,
+          paired_at TEXT NOT NULL,
+          last_seen_at TEXT,
+          PRIMARY KEY (profile_id, client_pub_key),
+          FOREIGN KEY (profile_id) REFERENCES profiles(profile_id) ON DELETE CASCADE
+        );
+
+        PRAGMA user_version = ${STATE_SCHEMA_VERSION};
+      `);
+    } else if (currentVersion > STATE_SCHEMA_VERSION) {
+      throw new Error(
+        `state.db schema version ${currentVersion} is newer than supported version ${STATE_SCHEMA_VERSION}`,
+      );
+    }
+  }
+
+  private ensureMachineId(): void {
+    const existing = this.getKv<string>("machine_id");
+    if (!existing) {
+      this.setKv("machine_id", randomUUID());
+    }
+  }
+
+  transaction<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+
+  // --- KV / Global settings ---
+
+  getKv<T>(key: string): T | null {
+    const row = this.db.prepare("SELECT value_json FROM kv WHERE key = ?").get(key) as
+      | SqlRow
+      | undefined;
+    if (!row) return null;
+    return parseNullableJson<T>(row.value_json);
+  }
+
+  setKv(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        `INSERT INTO kv (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(key, JSON.stringify(value), nowIso());
+  }
+
+  getMachineId(): string {
+    const id = this.getKv<string>("machine_id");
+    if (!id) {
+      const created = randomUUID();
+      this.setKv("machine_id", created);
+      return created;
+    }
+    return id;
+  }
+
+  getActiveProfileId(): string | null {
+    return this.getKv<string | null>("active_profile_id");
+  }
+
+  setActiveProfileId(profileId: string | null): void {
+    this.setKv("active_profile_id", profileId);
+  }
+
+  getSettings(): GlobalSettings {
+    const saved = this.getKv<Partial<GlobalSettings>>("settings") ?? {};
+    return {
+      idleSleepSeconds: saved.idleSleepSeconds === undefined ? 1800 : saved.idleSleepSeconds,
+      sortMode: saved.sortMode === "manual" ? "manual" : "recent",
+      defaultCwd: saved.defaultCwd ?? null,
+    };
+  }
+
+  updateSettings(patch: Partial<GlobalSettings>): GlobalSettings {
+    const current = this.getSettings();
+    const next: GlobalSettings = {
+      idleSleepSeconds:
+        patch.idleSleepSeconds === undefined ? current.idleSleepSeconds : patch.idleSleepSeconds,
+      sortMode: patch.sortMode ?? current.sortMode,
+      defaultCwd: patch.defaultCwd === undefined ? current.defaultCwd : patch.defaultCwd,
+    };
+    this.setKv("settings", next);
+    return next;
+  }
+
+  // --- Last session config ---
+
+  getLastSessionConfig(agentId: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare("SELECT config_json FROM last_session_config WHERE agent_id = ?")
+      .get(agentId) as SqlRow | undefined;
+    if (!row) return null;
+    return parseNullableJson<Record<string, unknown>>(row.config_json);
+  }
+
+  setLastSessionConfig(agentId: string, config: Record<string, unknown>): void {
+    this.db
+      .prepare(
+        `INSERT INTO last_session_config (agent_id, config_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
+      )
+      .run(agentId, JSON.stringify(config), nowIso());
+  }
+
+  // --- Agent configs & custom agents ---
+
+  private mapAgentConfig(row: SqlRow): AgentConfigRecord {
+    return {
+      agentId: String(row.agent_id),
+      enabled: Number(row.enabled) === 1,
+      command: row.command === null ? null : String(row.command),
+      args: parseNullableJson<string[]>(row.args_json),
+      env: parseNullableJson<Record<string, string>>(row.env_json),
+      gateway: row.gateway === null ? null : String(row.gateway),
+      providerId: row.provider_id === null ? null : String(row.provider_id),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  getAgentConfig(agentId: string): AgentConfigRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM agent_configs WHERE agent_id = ?")
+      .get(agentId) as SqlRow | undefined;
+    return row ? this.mapAgentConfig(row) : null;
+  }
+
+  listAgentConfigs(): AgentConfigRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM agent_configs ORDER BY agent_id ASC")
+      .all() as SqlRow[];
+    return rows.map((r) => this.mapAgentConfig(r));
+  }
+
+  upsertAgentConfig(
+    agentId: string,
+    patch: Partial<Omit<AgentConfigRecord, "agentId" | "updatedAt">>,
+  ): AgentConfigRecord {
+    const existing = this.getAgentConfig(agentId);
+    const updatedAt = nowIso();
+    const merged: AgentConfigRecord = {
+      agentId,
+      enabled: patch.enabled ?? existing?.enabled ?? false,
+      command: patch.command === undefined ? (existing?.command ?? null) : patch.command,
+      args: patch.args === undefined ? (existing?.args ?? null) : patch.args,
+      env: patch.env === undefined ? (existing?.env ?? null) : patch.env,
+      gateway: patch.gateway === undefined ? (existing?.gateway ?? null) : patch.gateway,
+      providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
+      updatedAt,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET
+           enabled = excluded.enabled,
+           command = excluded.command,
+           args_json = excluded.args_json,
+           env_json = excluded.env_json,
+           gateway = excluded.gateway,
+           provider_id = excluded.provider_id,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        merged.agentId,
+        merged.enabled ? 1 : 0,
+        merged.command,
+        merged.args === null ? null : JSON.stringify(merged.args),
+        merged.env === null ? null : JSON.stringify(merged.env),
+        merged.gateway,
+        merged.providerId,
+        merged.updatedAt,
+      );
+    return merged;
+  }
+
+  private mapCustomAgent(row: SqlRow): CustomAgentRecord {
+    return {
+      agentId: String(row.agent_id),
+      name: String(row.name),
+      protocol: row.protocol === "aap" ? "aap" : "acp",
+      command: String(row.command),
+      args: parseJson<string[]>(row.args_json, []),
+      env: parseJson<Record<string, string>>(row.env_json, {}),
+      gateway: row.gateway === null ? null : String(row.gateway),
+      providerId: row.provider_id === null ? null : String(row.provider_id),
+      enabled: Number(row.enabled) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listCustomAgents(): CustomAgentRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM custom_agents ORDER BY created_at ASC, agent_id ASC")
+      .all() as SqlRow[];
+    return rows.map((r) => this.mapCustomAgent(r));
+  }
+
+  getCustomAgent(agentId: string): CustomAgentRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM custom_agents WHERE agent_id = ?")
+      .get(agentId) as SqlRow | undefined;
+    return row ? this.mapCustomAgent(row) : null;
+  }
+
+  upsertCustomAgent(
+    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol"> & {
+      protocol?: CustomAgentProtocol;
+    },
+  ): CustomAgentRecord {
+    const existing = this.getCustomAgent(input.agentId);
+    const protocol: CustomAgentProtocol = input.protocol ?? existing?.protocol ?? "acp";
+    const now = nowIso();
+    const createdAt = existing?.createdAt ?? now;
+    this.db
+      .prepare(
+        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET
+           name = excluded.name,
+           protocol = excluded.protocol,
+           command = excluded.command,
+           args_json = excluded.args_json,
+           env_json = excluded.env_json,
+           gateway = excluded.gateway,
+           provider_id = excluded.provider_id,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.agentId,
+        input.name,
+        protocol,
+        input.command,
+        JSON.stringify(input.args),
+        JSON.stringify(input.env),
+        input.gateway,
+        input.providerId,
+        input.enabled ? 1 : 0,
+        createdAt,
+        now,
+      );
+    return { ...input, protocol, createdAt, updatedAt: now };
+  }
+
+  removeCustomAgent(agentId: string): boolean {
+    const res = this.db.prepare("DELETE FROM custom_agents WHERE agent_id = ?").run(agentId);
+    return Number(res.changes) > 0;
+  }
+
+  // --- Projects ---
+
+  private mapProject(row: SqlRow): ProjectRecord {
+    return {
+      id: String(row.id),
+      cwd: String(row.cwd),
+      name: String(row.name),
+      pinned: Number(row.pinned) === 1,
+      sort_key: String(row.sort_key),
+      archived: Number(row.archived) === 1,
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  getProject(id: string): ProjectRecord | null {
+    const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as
+      | SqlRow
+      | undefined;
+    return row ? this.mapProject(row) : null;
+  }
+
+  getProjectByCwd(cwd: string): ProjectRecord | null {
+    const normalized = normalizeProjectCwd(cwd);
+    const row = this.db.prepare("SELECT * FROM projects WHERE cwd = ?").get(normalized) as
+      | SqlRow
+      | undefined;
+    return row ? this.mapProject(row) : null;
+  }
+
+  private lastProjectSortKey(pinned: boolean): string | null {
+    const row = this.db
+      .prepare("SELECT sort_key FROM projects WHERE pinned = ? ORDER BY sort_key DESC LIMIT 1")
+      .get(pinned ? 1 : 0) as SqlRow | undefined;
+    return row ? String(row.sort_key) : null;
+  }
+
+  ensureProjectForCwd(cwd: string, customName?: string): ProjectRecord {
+    const normalized = normalizeProjectCwd(cwd);
+    const existing = this.getProjectByCwd(normalized);
+    if (existing) return existing;
+
+    const now = nowIso();
+    const id = randomUUID();
+    const name = customName?.trim() || path.basename(normalized) || normalized;
+    const sortKey = midpoint(this.lastProjectSortKey(false), null);
+    this.db
+      .prepare(
+        `INSERT INTO projects (id, cwd, name, pinned, sort_key, archived, created_at, updated_at)
+         VALUES (?, ?, ?, 0, ?, 0, ?, ?)`,
+      )
+      .run(id, normalized, name, sortKey, now, now);
+    return {
+      id,
+      cwd: normalized,
+      name,
+      pinned: false,
+      sort_key: sortKey,
+      archived: false,
+      created_at: now,
+      updated_at: now,
+    };
+  }
+
+  listProjects(opts?: { includeArchived?: boolean; sortMode?: SortMode }): ProjectRecord[] {
+    const includeArchived = opts?.includeArchived ?? false;
+    const sortMode = opts?.sortMode ?? this.getSettings().sortMode;
+    const where = includeArchived ? "" : "WHERE archived = 0";
+    // Both modes keep pinned items at the top ordered by sort_key ASC;
+    // unpinned items follow updated_at DESC in `recent` mode or sort_key ASC in `manual` mode.
+    const orderBy =
+      sortMode === "manual"
+        ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC"
+        : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC";
+    const rows = this.db.prepare(`SELECT * FROM projects ${where} ${orderBy}`).all() as SqlRow[];
+    return rows.map((r) => this.mapProject(r));
+  }
+
+  updateProject(
+    id: string,
+    patch: { name?: string; pinned?: boolean; archived?: boolean; updatedAt?: string },
+  ): ProjectRecord | null {
+    const existing = this.getProject(id);
+    if (!existing) return null;
+    const nextPinned = patch.pinned ?? existing.pinned;
+    let nextSortKey = existing.sort_key;
+    if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
+      nextSortKey = midpoint(this.lastProjectSortKey(nextPinned), null);
+    }
+    const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name;
+    const nextArchived = patch.archived ?? existing.archived;
+    const updatedAt = patch.updatedAt ?? nowIso();
+    this.db
+      .prepare(
+        `UPDATE projects SET name = ?, pinned = ?, sort_key = ?, archived = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(nextName, nextPinned ? 1 : 0, nextSortKey, nextArchived ? 1 : 0, updatedAt, id);
+    return {
+      ...existing,
+      name: nextName,
+      pinned: nextPinned,
+      sort_key: nextSortKey,
+      archived: nextArchived,
+      updated_at: updatedAt,
+    };
+  }
+
+  reorderProject(
+    id: string,
+    prevId: string | null,
+    nextId: string | null,
+  ): ProjectRecord | null {
+    const target = this.getProject(id);
+    if (!target) return null;
+    const prev = prevId ? this.getProject(prevId) : null;
+    const next = nextId ? this.getProject(nextId) : null;
+    if (prevId && !prev) throw new RangeError(`Unknown prev project: ${prevId}`);
+    if (nextId && !next) throw new RangeError(`Unknown next project: ${nextId}`);
+    if (prev && prev.pinned !== target.pinned) {
+      throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
+    }
+    if (next && next.pinned !== target.pinned) {
+      throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
+    }
+    const sortKey = midpoint(prev?.sort_key ?? null, next?.sort_key ?? null);
+    this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?").run(sortKey, id);
+    return { ...target, sort_key: sortKey };
+  }
+
+  deleteProject(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    return Number(res.changes) > 0;
+  }
+
+  // --- Sessions meta ---
+
+  private mapSessionMeta(row: SqlRow): WorkbenchSessionMeta {
+    return {
+      id: String(row.id),
+      native_session_id: String(row.native_session_id),
+      agent_id: String(row.agent_id),
+      cwd: String(row.cwd),
+      title: String(row.title),
+      pinned: Number(row.pinned) === 1,
+      sort_key: String(row.sort_key),
+      unread: Number(row.unread) === 1,
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+      selections: parseJson<Record<string, unknown>>(row.selections_json, {}),
+      ...(row.forked_from !== null ? { forked_from: String(row.forked_from) } : {}),
+    };
+  }
+
+  private lastSessionSortKey(pinned: boolean): string | null {
+    const row = this.db
+      .prepare("SELECT sort_key FROM sessions_meta WHERE pinned = ? ORDER BY sort_key DESC LIMIT 1")
+      .get(pinned ? 1 : 0) as SqlRow | undefined;
+    return row ? String(row.sort_key) : null;
+  }
+
+  getSessionMeta(id: string): WorkbenchSessionMeta | null {
+    const row = this.db.prepare("SELECT * FROM sessions_meta WHERE id = ?").get(id) as
+      | SqlRow
+      | undefined;
+    return row ? this.mapSessionMeta(row) : null;
+  }
+
+  getSessionMetaByNative(agentId: string, nativeSessionId: string): WorkbenchSessionMeta | null {
+    const row = this.db
+      .prepare("SELECT * FROM sessions_meta WHERE agent_id = ? AND native_session_id = ?")
+      .get(agentId, nativeSessionId) as SqlRow | undefined;
+    return row ? this.mapSessionMeta(row) : null;
+  }
+
+  upsertSessionMeta(input: {
+    id?: string;
+    nativeSessionId: string;
+    agentId: string;
+    cwd: string;
+    title: string;
+    pinned?: boolean;
+    unread?: boolean;
+    createdAt?: string;
+    updatedAt?: string;
+    selections?: Record<string, unknown>;
+    forkedFrom?: string | null;
+  }): WorkbenchSessionMeta {
+    const normalizedCwd = normalizeProjectCwd(input.cwd);
+    const existing =
+      (input.id ? this.getSessionMeta(input.id) : null) ??
+      this.getSessionMetaByNative(input.agentId, input.nativeSessionId);
+    const now = nowIso();
+    if (existing) {
+      const nextPinned = input.pinned ?? existing.pinned;
+      let sortKey = existing.sort_key;
+      if (input.pinned !== undefined && input.pinned !== existing.pinned) {
+        sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+      }
+      const updated: WorkbenchSessionMeta = {
+        ...existing,
+        cwd: normalizedCwd,
+        title: input.title,
+        pinned: nextPinned,
+        sort_key: sortKey,
+        unread: input.unread ?? existing.unread,
+        updated_at: input.updatedAt ?? now,
+        selections: input.selections ?? existing.selections,
+        ...(input.forkedFrom !== undefined
+          ? input.forkedFrom
+            ? { forked_from: input.forkedFrom }
+            : {}
+          : existing.forked_from
+            ? { forked_from: existing.forked_from }
+            : {}),
+      };
+      this.db
+        .prepare(
+          `UPDATE sessions_meta
+           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ?, forked_from = ?
+           WHERE id = ?`,
+        )
+        .run(
+          updated.cwd,
+          updated.title,
+          updated.pinned ? 1 : 0,
+          updated.sort_key,
+          updated.unread ? 1 : 0,
+          updated.updated_at,
+          JSON.stringify(updated.selections),
+          updated.forked_from ?? null,
+          updated.id,
+        );
+      return updated;
+    }
+
+    const id = input.id ?? `${input.agentId}:${input.nativeSessionId}`;
+    const pinned = input.pinned ?? false;
+    const sortKey = midpoint(this.lastSessionSortKey(pinned), null);
+    const createdAt = input.createdAt ?? now;
+    const updatedAt = input.updatedAt ?? createdAt;
+    const selections = input.selections ?? {};
+    const unread = input.unread ?? false;
+    this.db
+      .prepare(
+        `INSERT INTO sessions_meta (id, native_session_id, agent_id, cwd, title, pinned, sort_key, unread, created_at, updated_at, selections_json, forked_from)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.nativeSessionId,
+        input.agentId,
+        normalizedCwd,
+        input.title,
+        pinned ? 1 : 0,
+        sortKey,
+        unread ? 1 : 0,
+        createdAt,
+        updatedAt,
+        JSON.stringify(selections),
+        input.forkedFrom ?? null,
+      );
+    return {
+      id,
+      native_session_id: input.nativeSessionId,
+      agent_id: input.agentId,
+      cwd: normalizedCwd,
+      title: input.title,
+      pinned,
+      sort_key: sortKey,
+      unread,
+      created_at: createdAt,
+      updated_at: updatedAt,
+      selections,
+      ...(input.forkedFrom ? { forked_from: input.forkedFrom } : {}),
+    };
+  }
+
+  listSessionsMeta(opts?: {
+    cwd?: string;
+    agentId?: string;
+    sortMode?: SortMode;
+  }): WorkbenchSessionMeta[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (opts?.cwd) {
+      clauses.push("cwd = ?");
+      params.push(normalizeProjectCwd(opts.cwd));
+    }
+    if (opts?.agentId) {
+      clauses.push("agent_id = ?");
+      params.push(opts.agentId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const sortMode = opts?.sortMode ?? this.getSettings().sortMode;
+    const orderBy =
+      sortMode === "manual"
+        ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC"
+        : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC";
+    const rows = this.db
+      .prepare(`SELECT * FROM sessions_meta ${where} ${orderBy}`)
+      .all(...params) as SqlRow[];
+    return rows.map((r) => this.mapSessionMeta(r));
+  }
+
+  updateSessionMeta(
+    id: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      unread?: boolean;
+      updatedAt?: string;
+      selections?: Record<string, unknown>;
+    },
+  ): WorkbenchSessionMeta | null {
+    const existing = this.getSessionMeta(id);
+    if (!existing) return null;
+    const nextPinned = patch.pinned ?? existing.pinned;
+    let sortKey = existing.sort_key;
+    if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
+      sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+    }
+    const updated: WorkbenchSessionMeta = {
+      ...existing,
+      title: patch.title ?? existing.title,
+      pinned: nextPinned,
+      sort_key: sortKey,
+      unread: patch.unread ?? existing.unread,
+      updated_at: patch.updatedAt ?? existing.updated_at,
+      selections: patch.selections ?? existing.selections,
+    };
+    this.db
+      .prepare(
+        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ? WHERE id = ?`,
+      )
+      .run(
+        updated.title,
+        updated.pinned ? 1 : 0,
+        updated.sort_key,
+        updated.unread ? 1 : 0,
+        updated.updated_at,
+        JSON.stringify(updated.selections),
+        id,
+      );
+    return updated;
+  }
+
+  reorderSession(
+    id: string,
+    prevId: string | null,
+    nextId: string | null,
+  ): WorkbenchSessionMeta | null {
+    const target = this.getSessionMeta(id);
+    if (!target) return null;
+    const prev = prevId ? this.getSessionMeta(prevId) : null;
+    const next = nextId ? this.getSessionMeta(nextId) : null;
+    if (prevId && !prev) throw new RangeError(`Unknown prev session: ${prevId}`);
+    if (nextId && !next) throw new RangeError(`Unknown next session: ${nextId}`);
+    if (prev && prev.pinned !== target.pinned) {
+      throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
+    }
+    if (next && next.pinned !== target.pinned) {
+      throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
+    }
+    const sortKey = midpoint(prev?.sort_key ?? null, next?.sort_key ?? null);
+    this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run(sortKey, id);
+    return { ...target, sort_key: sortKey };
+  }
+
+  deleteSessionMeta(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM sessions_meta WHERE id = ?").run(id);
+    return Number(res.changes) > 0;
+  }
+
+  // --- Session sidecar items (auxiliary attribution ONLY — zero message bodies) ---
+
+  private mapSidecarItem(row: SqlRow): SessionSidecarItem {
+    return {
+      sessionId: String(row.session_id),
+      itemKey: String(row.item_key),
+      kind: String(row.kind),
+      turnIndex: row.turn_index === null ? null : Number(row.turn_index),
+      summaryHash: row.summary_hash === null ? null : String(row.summary_hash),
+      authorDeviceId: row.author_device_id === null ? null : String(row.author_device_id),
+      authorLabel: row.author_label === null ? null : String(row.author_label),
+      clientMsgId: row.client_msg_id === null ? null : String(row.client_msg_id),
+      createdAt: String(row.created_at),
+      extra: parseJson<Record<string, unknown>>(row.extra_json, {}),
+    };
+  }
+
+  upsertSidecarItem(input: {
+    sessionId: string;
+    itemKey: string;
+    kind: string;
+    turnIndex?: number | null;
+    summaryHash?: string | null;
+    authorDeviceId?: string | null;
+    authorLabel?: string | null;
+    clientMsgId?: string | null;
+    createdAt?: string;
+    extra?: Record<string, unknown>;
+  }): SessionSidecarItem {
+    const extra = input.extra ?? {};
+    assertNoForbiddenSidecarKeys(extra);
+    const createdAt = input.createdAt ?? nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO session_sidecar_items
+           (session_id, item_key, kind, turn_index, summary_hash, author_device_id, author_label, client_msg_id, created_at, extra_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, item_key) DO UPDATE SET
+           kind = excluded.kind,
+           turn_index = excluded.turn_index,
+           summary_hash = excluded.summary_hash,
+           author_device_id = excluded.author_device_id,
+           author_label = excluded.author_label,
+           client_msg_id = excluded.client_msg_id,
+           extra_json = excluded.extra_json`,
+      )
+      .run(
+        input.sessionId,
+        input.itemKey,
+        input.kind,
+        input.turnIndex ?? null,
+        input.summaryHash ?? null,
+        input.authorDeviceId ?? null,
+        input.authorLabel ?? null,
+        input.clientMsgId ?? null,
+        createdAt,
+        JSON.stringify(extra),
+      );
+    return {
+      sessionId: input.sessionId,
+      itemKey: input.itemKey,
+      kind: input.kind,
+      turnIndex: input.turnIndex ?? null,
+      summaryHash: input.summaryHash ?? null,
+      authorDeviceId: input.authorDeviceId ?? null,
+      authorLabel: input.authorLabel ?? null,
+      clientMsgId: input.clientMsgId ?? null,
+      createdAt,
+      extra,
+    };
+  }
+
+  listSidecarItems(sessionId: string): SessionSidecarItem[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM session_sidecar_items WHERE session_id = ? ORDER BY created_at ASC, item_key ASC",
+      )
+      .all(sessionId) as SqlRow[];
+    return rows.map((r) => this.mapSidecarItem(r));
+  }
+
+  findSidecarByClientMsgId(sessionId: string, clientMsgId: string): SessionSidecarItem | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM session_sidecar_items WHERE session_id = ? AND client_msg_id = ? LIMIT 1",
+      )
+      .get(sessionId, clientMsgId) as SqlRow | undefined;
+    return row ? this.mapSidecarItem(row) : null;
+  }
+
+  // --- Profiles & paired clients ---
+
+  private mapProfile(row: SqlRow): ProfileRecord {
+    return {
+      profileId: String(row.profile_id),
+      serverUrl: String(row.server_url),
+      userId: String(row.user_id),
+      auth: parseNullableJson<ProfileAuthData>(row.auth_json),
+      binding: parseNullableJson<ProfileBindingData>(row.binding_json),
+      pendingLogin: parseNullableJson<PendingLoginData>(row.pending_login_json),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  getProfile(profileId: string): ProfileRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM profiles WHERE profile_id = ?")
+      .get(profileId) as SqlRow | undefined;
+    return row ? this.mapProfile(row) : null;
+  }
+
+  listProfiles(): ProfileRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM profiles ORDER BY updated_at DESC")
+      .all() as SqlRow[];
+    return rows.map((r) => this.mapProfile(r));
+  }
+
+  upsertProfileAuth(
+    profileId: string,
+    serverUrl: string,
+    userId: string,
+    auth: ProfileAuthData,
+  ): ProfileRecord {
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO profiles (profile_id, server_url, user_id, auth_json, pending_login_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(profile_id) DO UPDATE SET
+           server_url = excluded.server_url,
+           user_id = excluded.user_id,
+           auth_json = excluded.auth_json,
+           pending_login_json = NULL,
+           updated_at = excluded.updated_at`,
+      )
+      .run(profileId, serverUrl, userId, JSON.stringify(auth), now, now);
+    return this.getProfile(profileId)!;
+  }
+
+  /** Normal logout: clears user auth while preserving binding, device keys, and paired client allowlist. */
+  clearProfileAuth(profileId: string): boolean {
+    const res = this.db
+      .prepare(
+        "UPDATE profiles SET auth_json = NULL, pending_login_json = NULL, updated_at = ? WHERE profile_id = ?",
+      )
+      .run(nowIso(), profileId);
+    return Number(res.changes) > 0;
+  }
+
+  upsertProfileBinding(
+    profileId: string,
+    serverUrl: string,
+    userId: string,
+    binding: ProfileBindingData,
+  ): ProfileRecord {
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO profiles (profile_id, server_url, user_id, binding_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id) DO UPDATE SET
+           binding_json = excluded.binding_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(profileId, serverUrl, userId, JSON.stringify(binding), now, now);
+    return this.getProfile(profileId)!;
+  }
+
+  setPendingLogin(
+    profileId: string,
+    serverUrl: string,
+    userId: string,
+    pending: PendingLoginData | null,
+  ): ProfileRecord {
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO profiles (profile_id, server_url, user_id, pending_login_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id) DO UPDATE SET
+           pending_login_json = excluded.pending_login_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(profileId, serverUrl, userId, pending ? JSON.stringify(pending) : null, now, now);
+    return this.getProfile(profileId)!;
+  }
+
+  /** Unbind: removes the profile and cascades deletion of its paired_clients. */
+  deleteProfile(profileId: string): boolean {
+    return this.transaction(() => {
+      if (this.getActiveProfileId() === profileId) {
+        this.setActiveProfileId(null);
+      }
+      const res = this.db.prepare("DELETE FROM profiles WHERE profile_id = ?").run(profileId);
+      return Number(res.changes) > 0;
+    });
+  }
+
+  private mapPairedClient(row: SqlRow): PairedClientRecord {
+    return {
+      profileId: String(row.profile_id),
+      clientPubKey: String(row.client_pub_key),
+      clientLabel: String(row.client_label),
+      platform: row.platform === null ? null : String(row.platform),
+      pairedAt: String(row.paired_at),
+      lastSeenAt: row.last_seen_at === null ? null : String(row.last_seen_at),
+    };
+  }
+
+  listPairedClients(profileId: string): PairedClientRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM paired_clients WHERE profile_id = ? ORDER BY paired_at DESC")
+      .all(profileId) as SqlRow[];
+    return rows.map((r) => this.mapPairedClient(r));
+  }
+
+  getPairedClient(profileId: string, clientPubKey: string): PairedClientRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM paired_clients WHERE profile_id = ? AND client_pub_key = ?")
+      .get(profileId, clientPubKey) as SqlRow | undefined;
+    return row ? this.mapPairedClient(row) : null;
+  }
+
+  upsertPairedClient(input: {
+    profileId: string;
+    clientPubKey: string;
+    clientLabel: string;
+    platform?: string | null;
+    pairedAt?: string;
+    lastSeenAt?: string | null;
+  }): PairedClientRecord {
+    const pairedAt = input.pairedAt ?? nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO paired_clients (profile_id, client_pub_key, client_label, platform, paired_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id, client_pub_key) DO UPDATE SET
+           client_label = excluded.client_label,
+           platform = excluded.platform,
+           last_seen_at = COALESCE(excluded.last_seen_at, paired_clients.last_seen_at)`,
+      )
+      .run(
+        input.profileId,
+        input.clientPubKey,
+        input.clientLabel,
+        input.platform ?? null,
+        pairedAt,
+        input.lastSeenAt ?? null,
+      );
+    return this.getPairedClient(input.profileId, input.clientPubKey)!;
+  }
+
+  touchPairedClient(profileId: string, clientPubKey: string, seenAt = nowIso()): void {
+    this.db
+      .prepare(
+        "UPDATE paired_clients SET last_seen_at = ? WHERE profile_id = ? AND client_pub_key = ?",
+      )
+      .run(seenAt, profileId, clientPubKey);
+  }
+
+  revokePairedClient(profileId: string, clientPubKey: string): boolean {
+    const res = this.db
+      .prepare("DELETE FROM paired_clients WHERE profile_id = ? AND client_pub_key = ?")
+      .run(profileId, clientPubKey);
+    return Number(res.changes) > 0;
+  }
+}

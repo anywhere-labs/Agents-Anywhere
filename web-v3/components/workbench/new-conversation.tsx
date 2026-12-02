@@ -9,7 +9,7 @@
 // are uploaded into it, the message is sent, and the page moves into the conversation.
 import { MeshCallError } from "meshcall/web"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useEffect, useMemo, useState } from "react"
+import { Suspense, useMemo, useState } from "react"
 import {
   BotIcon,
   ChevronDownIcon,
@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
@@ -43,6 +44,8 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { rememberStart, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
+import type { SignInMethod } from "@/lib/types/v3"
+import { signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceProjects, projectName, sessionHref, tildePath } from "@/lib/workbench/tree"
 import { titleFromMessage } from "@/lib/workbench/title"
 
@@ -116,8 +119,8 @@ function NewConversationInner() {
   const loadingAgents = online && !info.status && !info.error
   const ready = Boolean(online && agent && tunnelManager && tunnelDevice)
 
-  // The agent, started as soon as it and the directory are chosen; its options, with the picks made here (and,
-  // for options not touched here, the ones last used with this agent on this device).
+  // The agent, started as soon as it and the directory are chosen; its options, with the picks made here. The device
+  // reports them as its newest conversation with this agent was created, so nothing is remembered here.
   const { state: prep, retry: retryPrepare } = usePreparedAgent({
     tunnelManager,
     device: tunnelDevice,
@@ -125,26 +128,14 @@ function NewConversationInner() {
     cwd,
     enabled: ready && !info.error,
   })
+  const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
   const [picked, setPicked] = useState<{ key: string | null; values: Record<string, string> }>({ key: null, values: {} })
   const ownPicks = useMemo(() => (picked.key === agentKey ? picked.values : {}), [agentKey, picked])
-  const picks = useMemo(
-    () => ({ ...(agentKey ? prefs.configByAgent[agentKey] : undefined), ...ownPicks }),
-    [agentKey, ownPicks, prefs.configByAgent]
-  )
   const shownConfig = useMemo(
-    () => (prep.status === "ready" ? withPicks(prep.prepared.config, picks) : []),
-    [picks, prep]
+    () => (prep.status === "ready" ? withPicks(prep.prepared.config, ownPicks) : []),
+    [ownPicks, prep]
   )
-  // A first start downloads the agent: after a few seconds, say so.
-  const startingKey = prep.status === "starting" ? `${agentKey}|${cwd ?? ""}` : null
-  const [slowKey, setSlowKey] = useState<string | null>(null)
-  useEffect(() => {
-    if (!startingKey) return
-    const timer = window.setTimeout(() => setSlowKey(startingKey), 4000)
-    return () => window.clearTimeout(timer)
-  }, [startingKey])
-  const slowStart = startingKey !== null && slowKey === startingKey
 
   const drop = useDropZone((files) => drafts.add(files), Boolean(ready))
 
@@ -167,9 +158,9 @@ function NewConversationInner() {
       if (prep.status === "starting") {
         prepared = await tunnelManager.prepareSession(tunnelDevice, { agent, ...(cwd ? { cwd } : {}) }).catch(() => null)
       }
-      // With a started agent only what differs from its options is sent; otherwise (a Connector without prepare,
-      // or a start that failed) the options last used, as before.
-      const config = prepared ? changedPicks(prepared.config, withPicks(prepared.config, picks)) : picks
+      // With a started agent only what differs from its options is sent; otherwise (a start that failed) what was
+      // picked here. The device starts from the agent's newest settings either way.
+      const config = prepared ? changedPicks(prepared.config, withPicks(prepared.config, ownPicks)) : ownPicks
       const title = titleFromMessage(text)
       const session = await tunnelManager.createSession(tunnelDevice, {
         agent,
@@ -179,13 +170,7 @@ function NewConversationInner() {
         ...(Object.keys(config).length ? { config } : {}),
       })
       created = session.id
-      setPrefs((p) => ({
-        lastStart: rememberStart(p.lastStart, deviceId, agent, cwd),
-        // What was picked here is remembered for the next conversation with this agent on this device.
-        ...(Object.keys(ownPicks).length
-          ? { configByAgent: { ...p.configByAgent, [`${deviceId}:${agent}`]: { ...p.configByAgent[`${deviceId}:${agent}`], ...ownPicks } } }
-          : {}),
-      }))
+      setPrefs((p) => ({ lastStart: rememberStart(p.lastStart, deviceId, agent, cwd) }))
       const refs = drafts.items.length ? await drafts.upload(session.id) : []
       if (refs === null) {
         // Its attachments did not all go: open it with the text kept, to add the files again there.
@@ -209,9 +194,11 @@ function NewConversationInner() {
       const error =
         err instanceof MeshCallError && err.reason === "agent_disabled"
           ? t("newConv.agentDisabled", { agent: agentName })
-          : err instanceof Error
-            ? err.message
-            : String(err)
+          : err instanceof MeshCallError && err.reason === "agent_not_installed"
+            ? t("newConv.agentNotInstalled", { agent: agentName })
+            : err instanceof Error
+              ? err.message
+              : String(err)
       if (created) {
         toast.error(t("newConv.sendFailed", { error }))
         return handOver(created, text)
@@ -243,6 +230,7 @@ function NewConversationInner() {
 
   let notice: string | null = null
   let onRetry: (() => void) | null = null
+  let signInMethods: SignInMethod[] = []
   if (meshError && !meshConnected) notice = `MeshCall Router: ${meshError}`
   else if (device && !online) notice = t("newConv.offline")
   else if (info.error) {
@@ -252,14 +240,15 @@ function NewConversationInner() {
   else if (online && info.status && runtimes.length === 0) notice = `${t("newConv.noAgents")} — ${t("newConv.noAgentsHint")}`
   else if (prep.status === "failed") {
     if (prep.reason === "agent_auth_required") {
-      const methods = prep.authMethods.map((m) => m.name).join("、")
-      notice = t("newConv.agentAuthRequired", { agent: agentName }) + (methods ? ` ${t("newConv.agentAuthMethods", { methods })}` : "")
+      notice = signInText(t, agentName, prep.signIn)
+      signInMethods = prep.signIn?.methods ?? []
     } else if (prep.reason === "invalid_cwd") notice = t("newConv.invalidCwd")
     else if (prep.reason === "unknown_agent") notice = t("newConv.unknownAgent", { agent: agentName })
     else if (prep.reason === "agent_disabled") notice = t("newConv.agentDisabled", { agent: agentName })
+    else if (prep.reason === "agent_not_installed") notice = t("newConv.agentNotInstalled", { agent: agentName })
     else notice = t("newConv.agentStartFailed", { agent: agentName, error: prep.message })
     onRetry = retryPrepare
-  } else if (slowStart) notice = t("newConv.agentStarting", { agent: agentName })
+  }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" {...drop.handlers}>
@@ -366,6 +355,15 @@ function NewConversationInner() {
         {notice && (
           <p className="text-center text-sm leading-relaxed text-muted-foreground">
             {notice}
+            {signInMethods.length > 0 && agent && (
+              <button
+                type="button"
+                onClick={() => setSignIn({ id: agent, name: agentName, methods: signInMethods })}
+                className="ml-2 font-medium text-foreground underline-offset-4 hover:underline"
+              >
+                {t("agentSignIn.action")}
+              </button>
+            )}
             {onRetry && (
               <button type="button" onClick={onRetry} className="ml-2 font-medium text-foreground underline-offset-4 hover:underline">
                 {t("wb.retry")}
@@ -401,6 +399,13 @@ function NewConversationInner() {
         device={tunnelDevice}
         start={cwd ?? undefined}
         onPick={(path) => setPickedCwd({ device: deviceId, cwd: path })}
+      />
+      <AgentSignInDialog
+        target={signIn}
+        onClose={() => setSignIn(null)}
+        tunnelManager={tunnelManager}
+        device={tunnelDevice}
+        onSignedIn={retryPrepare}
       />
     </div>
   )

@@ -244,17 +244,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     runningRef.current = running
   }, [running])
 
-  // Global keyboard shortcut: Cmd/Ctrl + J toggles Quick Assistant Drawer
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
-        e.preventDefault()
-        setDrawerOpen((v) => !v)
-      }
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [])
+  // Cmd/Ctrl+J is handled by WorkbenchShell (navigating to /orches per spec §6.2).
 
   const makeSyncCtx = useCallback((): AssistantSyncContext | null => {
     if (!activeAccount) return null

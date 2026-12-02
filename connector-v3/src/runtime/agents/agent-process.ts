@@ -1,0 +1,347 @@
+/**
+ * One agent process: `disabled` → `starting` → `running`, or `error` when it exits on its own. A process is a thin
+ * shell around an AAP handler (an `AcpAgentAdapter` over the agent's stdio, or a native AAP child over NDJSON) that
+ * the `MultiAgentAapHub` drives; everything about sessions lives in the handler and in memory with the process.
+ *
+ * There are only three operations: `start`, `stop` (keeps nothing of the process) and `restart`. Starting is
+ * injectable (`AgentHandlerFactory`) so tests put an adapter over in-memory streams instead of a real child.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import readline from "node:readline";
+
+import { AapError, connectStdio, type AapClient, type AapHandler } from "@anywhere-labs/aap";
+import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
+
+import { inheritedEnv } from "../../common/child-env.js";
+import type { LogStore } from "../../storage/log-store.js";
+import type { AgentLaunchSpec } from "./agent-catalog.js";
+
+export type AgentProcessStatus = "disabled" | "starting" | "running" | "error";
+
+/** A started agent: the AAP handler to talk to and how to stop it / learn it is gone. */
+export interface AgentHandle {
+  handler: AapHandler;
+  /** ACP version negotiated (acp agents only). */
+  protocolVersion?: 1 | 2 | null;
+  close(): Promise<void>;
+  /** The process died or its connection closed. Returns an unsubscribe. */
+  onExit(cb: (reason: string) => void): () => void;
+}
+
+export interface AgentHandlerFactoryInput {
+  spec: AgentLaunchSpec;
+  title: string;
+  defaultCwd: string;
+  /** Lines of the child's stderr (the factory never logs env values). */
+  onStderr: (line: string) => void;
+}
+
+export type AgentHandlerFactory = (input: AgentHandlerFactoryInput) => Promise<AgentHandle>;
+
+/** Wraps an `AapClient` (native AAP child over stdio) as the `AapHandler` the hub expects. */
+export function aapClientToHandler(c: AapClient): AapHandler {
+  return {
+    getAgents: (_p, ctx) => c.getAgents(ctx),
+    watchAgents: (_p, ctx) => c.watchAgents(ctx),
+    authenticate: (p, ctx) => c.authenticate(p, ctx),
+    inspectContext: (p, ctx) => c.inspectContext(p, ctx),
+    getSessions: (p, ctx) => c.getSessions(p, ctx),
+    watchSessions: (p, ctx) => c.watchSessions(p, ctx),
+    getSession: (p, ctx) => c.getSession(p.session_id, ctx),
+    createSession: (p, ctx) => c.createSession(p, ctx),
+    renameSession: (p, ctx) => c.renameSession(p.session_id, p.title, ctx),
+    deleteSession: (p, ctx) => c.deleteSession(p.session_id, ctx),
+    forkSession: (p, ctx) => c.forkSession(p, ctx),
+    rewindSession: (p, ctx) => c.rewindSession(p, ctx),
+    runSessionAction: (p, ctx) => c.runSessionAction(p, ctx),
+    getSnapshot: (p, ctx) => c.getSnapshot(p, ctx),
+    getTimeline: (p, ctx) => c.getTimeline(p, ctx),
+    watchSession: (p, ctx) => c.watchSession(p, ctx),
+    send: (p, ctx) => c.send(p, ctx),
+    cancelQueued: (p, ctx) => c.cancelQueued(p.session_id, p.queue_id, ctx),
+    promoteQueued: (p, ctx) => c.promoteQueued(p, ctx),
+    interrupt: (p, ctx) => c.interrupt(p.session_id, p.slot_id, ctx),
+    setSelections: (p, ctx) => c.setSelections(p.session_id, p.values, ctx),
+    runCommand: (p, ctx) => c.runCommand(p, ctx),
+    interact: (p, ctx) => c.interact(p, ctx),
+    getSlot: (p, ctx) => c.getSlot(p, ctx),
+    watchSlot: (p, ctx) => c.watchSlot(p, ctx),
+  };
+}
+
+function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
+  return { ...inheritedEnv(), ...spec.env };
+}
+
+/** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
+export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
+  return async ({ spec, title, defaultCwd, onStderr }) => {
+    if (spec.protocol === "acp") {
+      const rpc = AcpJsonRpcConnection.spawn(spec.command, spec.args, {
+        cwd: defaultCwd,
+        env: childEnv(spec),
+        onStderr,
+      });
+      let adapter: AcpAgentAdapter;
+      try {
+        adapter = await AcpAgentAdapter.connect(rpc, {
+          agentId: spec.agentId,
+          agentTitle: title,
+          defaultCwd,
+          preferredVersion: "auto",
+          strictHardGate: true,
+        });
+      } catch (err) {
+        await rpc.close().catch(() => undefined);
+        throw err;
+      }
+      return {
+        handler: adapter,
+        protocolVersion: adapter.negotiatedProtocolVersion,
+        close: () => adapter.close(),
+        onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),
+      };
+    }
+
+    const child: ChildProcess = spawn(spec.command, spec.args, {
+      cwd: defaultCwd,
+      env: childEnv(spec),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    if (!child.stdin || !child.stdout || !child.stderr) {
+      child.kill();
+      throw new AapError("internal", `could not open stdio of ${spec.command}`);
+    }
+    readline.createInterface({ input: child.stderr }).on("line", onStderr);
+    const spawned = new Promise<void>((resolve, reject) => {
+      child.once("spawn", () => resolve());
+      child.once("error", (err) => reject(err));
+    });
+    await spawned;
+    const client = connectStdio({ input: child.stdout, output: child.stdin });
+    const exitCallbacks = new Set<(reason: string) => void>();
+    let exited = false;
+    child.once("exit", (code, signal) => {
+      exited = true;
+      for (const cb of exitCallbacks) cb(`the agent process exited (${signal ?? `code ${code ?? "?"}`})`);
+    });
+    return {
+      handler: aapClientToHandler(client),
+      protocolVersion: null,
+      close: async () => {
+        await client.close().catch(() => undefined);
+        if (!exited) {
+          child.kill();
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(() => {
+              child.kill("SIGKILL");
+              resolve();
+            }, 3000);
+            child.once("exit", () => {
+              clearTimeout(t);
+              resolve();
+            });
+          });
+        }
+      },
+      onExit: (cb) => {
+        if (exited) queueMicrotask(() => cb("the agent process exited"));
+        else exitCallbacks.add(cb);
+        return () => exitCallbacks.delete(cb);
+      },
+    };
+  };
+}
+
+export interface AgentProcessOptions {
+  agentId: string;
+  title: string;
+  factory: AgentHandlerFactory;
+  defaultCwd: string;
+  logStore?: LogStore | undefined;
+  /** `initialize` and friends must finish within this (default 60s). */
+  startupTimeoutMs?: number;
+}
+
+export type AgentProcessListener = (process: AgentProcess, previous: AgentProcessStatus) => void;
+
+function errorText(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  return text.slice(0, 500);
+}
+
+export class AgentProcess {
+  readonly agentId: string;
+  title: string;
+  status: AgentProcessStatus = "disabled";
+  lastError: string | null = null;
+  /** Launch settings changed since the process started; applied by `restart`. */
+  restartRequired = false;
+  startedAt: number | null = null;
+  protocolVersion: 1 | 2 | null = null;
+  /** The launch fingerprint the running process was started with. */
+  fingerprint: string | null = null;
+
+  private handle: AgentHandle | null = null;
+  private starting: Promise<void> | null = null;
+  private generation = 0;
+  private offExit: (() => void) | null = null;
+  private readonly listeners = new Set<AgentProcessListener>();
+  private readonly factory: AgentHandlerFactory;
+  private readonly defaultCwd: string;
+  private readonly logStore: LogStore | undefined;
+  private readonly startupTimeoutMs: number;
+
+  constructor(options: AgentProcessOptions) {
+    this.startupTimeoutMs = options.startupTimeoutMs ?? 60_000;
+    this.agentId = options.agentId;
+    this.title = options.title;
+    this.factory = options.factory;
+    this.defaultCwd = options.defaultCwd;
+    this.logStore = options.logStore;
+  }
+
+  get handler(): AapHandler | null {
+    return this.status === "running" && this.handle ? this.handle.handler : null;
+  }
+
+  onChange(listener: AgentProcessListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private setStatus(next: AgentProcessStatus): void {
+    if (this.status === next) return;
+    const previous = this.status;
+    this.status = next;
+    for (const l of [...this.listeners]) {
+      try {
+        l(this, previous);
+      } catch {
+        // a listener's trouble must not break the process
+      }
+    }
+  }
+
+  private log(level: "info" | "warn" | "error", message: string, fields?: Record<string, unknown>): void {
+    this.logStore?.log(level, `agent.${this.agentId}`, message, fields);
+  }
+
+  /** Start (no-op while starting or running). Resolves once running; rejects with why it could not. */
+  start(spec: AgentLaunchSpec): Promise<void> {
+    if (this.status === "running") return Promise.resolve();
+    if (this.starting) return this.starting;
+    const generation = ++this.generation;
+    this.lastError = null;
+    this.setStatus("starting");
+    this.log("info", "starting agent", {
+      command: spec.command,
+      args: spec.args,
+      protocol: spec.protocol,
+      // keys only: never the values
+      env_keys: Object.keys(spec.env).sort(),
+    });
+    const run = (async () => {
+      let handle: AgentHandle;
+      let timedOut = false;
+      try {
+        const started = this.factory({
+          spec,
+          title: this.title,
+          defaultCwd: this.defaultCwd,
+          onStderr: (line) => this.log("info", line, { stream: "stderr" }),
+        });
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error(`${this.title} did not finish starting in ${Math.round(this.startupTimeoutMs / 1000)}s`));
+          }, this.startupTimeoutMs);
+          timer.unref?.();
+        });
+        try {
+          handle = await Promise.race([started, timeout]);
+        } finally {
+          clearTimeout(timer);
+          if (timedOut) void started.then((late) => late.close()).catch(() => undefined);
+        }
+      } catch (err) {
+        if (generation === this.generation || timedOut) {
+          this.lastError = errorText(err);
+          this.log("error", "agent failed to start", { error: this.lastError });
+          this.setStatus("error");
+        }
+        throw err;
+      }
+      if (generation !== this.generation) {
+        // stopped (or restarted) while starting
+        await handle.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${this.agentId} was stopped while starting`);
+      }
+      this.handle = handle;
+      this.protocolVersion = handle.protocolVersion ?? null;
+      this.fingerprint = spec.fingerprint;
+      this.startedAt = Date.now();
+      this.restartRequired = false;
+      this.offExit = handle.onExit((reason) => {
+        if (generation !== this.generation || this.handle !== handle) return;
+        this.handle = null;
+        this.offExit?.();
+        this.offExit = null;
+        this.lastError = reason;
+        this.log("warn", "agent exited unexpectedly", { reason });
+        this.setStatus("error");
+      });
+      this.log("info", "agent running", { protocol_version: this.protocolVersion });
+      this.setStatus("running");
+    })();
+    this.starting = run.finally(() => {
+      if (this.starting === tracked) this.starting = null;
+    });
+    const tracked = this.starting;
+    return tracked;
+  }
+
+  /** Stop the process (user disable, restart, idle sleep, shutdown). It ends `disabled`. */
+  async stop(): Promise<void> {
+    this.generation++;
+    const handle = this.handle;
+    this.handle = null;
+    this.offExit?.();
+    this.offExit = null;
+    const pending = this.starting;
+    this.starting = null;
+    this.startedAt = null;
+    this.setStatus("disabled");
+    if (handle) {
+      try {
+        await handle.close();
+      } catch (err) {
+        this.log("warn", "agent did not close cleanly", { error: errorText(err) });
+      }
+      this.log("info", "agent stopped");
+    }
+    if (pending) await pending.catch(() => undefined);
+  }
+
+  async restart(spec: AgentLaunchSpec): Promise<void> {
+    await this.stop();
+    await this.start(spec);
+  }
+
+  /** The agent cannot be started at all (no command, a CC Switch provider that is gone): no process, and this says why. */
+  fail(message: string): void {
+    this.generation++;
+    this.lastError = message.slice(0, 500);
+    this.log("error", "agent cannot be started", { error: this.lastError });
+    this.setStatus("error");
+  }
+
+  markRestartRequired(): void {
+    if (this.restartRequired) return;
+    this.restartRequired = true;
+    for (const l of [...this.listeners]) l(this, this.status);
+  }
+}

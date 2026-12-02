@@ -1,13 +1,10 @@
 "use client"
 
 // 设置, from the account menu at the bottom left (or ⌘,): a large dialog with its own section list, like Effi's and
-// Claude's settings. Phones get it full screen: the section list first, a section opens as its own page with a back
-// button. Administration is not here: it has its own console at /admin (anywhere-ui console template).
+// Claude's settings (`split-dialog.tsx`). Administration is not here: it has its own console at /admin (anywhere-ui console template).
 import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
-  ArrowLeftIcon,
-  ChevronRightIcon,
   CloudIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
@@ -17,7 +14,6 @@ import {
   SlidersHorizontalIcon,
   SunIcon,
   UserIcon,
-  XIcon,
 } from "lucide-react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
@@ -25,13 +21,12 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { formatBytes } from "@/components/conversation/text"
+import { DriveUsage } from "@/components/drive/drive-usage"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { fetchAuthConfig, listDriveFiles, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
 import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
 import type { Locale, MessageKey } from "@/lib/i18n"
@@ -40,6 +35,7 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { SplitDialog } from "@/components/workbench/split-dialog"
 
 export type SettingsSection = "general" | "account" | "drive" | "apps" | "encryption"
 
@@ -50,6 +46,8 @@ const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon 
   { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon },
   { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon },
 ]
+
+const CLOUD_SECTIONS: ReadonlySet<SettingsSection> = new Set(["account", "drive", "apps"])
 
 /** Earlier anchors (`/settings#vault` …), still in old links. */
 const LEGACY_SECTIONS: Record<string, SettingsSection> = { appearance: "general", mcp: "apps", vault: "encryption" }
@@ -90,92 +88,32 @@ export function SettingsDialog({
   onSection: (section: SettingsSection | null) => void
 }) {
   const { t } = useI18n()
-  const phone = useIsMobile()
-  const shown = section ?? "general"
-  const showList = phone && section === null
-  const title = t(SECTIONS.find((s) => s.id === shown)!.label)
-
-  const nav = (
-    <nav aria-label={t("settings.title")} className={cn("flex flex-col gap-0.5", phone ? "px-4 pt-4 pb-8" : "px-3 pb-4")}>
-      {SECTIONS.map(({ id, label, Icon }) => {
-        const current = !phone && shown === id
-        return (
-          <button
-            key={id}
-            type="button"
-            aria-current={current ? "page" : undefined}
-            onClick={() => onSection(id)}
-            className={cn(
-              "flex w-full items-center gap-2.5 rounded-full text-left text-sm transition-colors",
-              phone ? "h-12 px-3" : "h-9 px-3",
-              current ? "bg-surface-hover font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-            )}
-          >
-            <Icon className="size-4 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{t(label)}</span>
-            {phone && <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />}
-          </button>
-        )
-      })}
-    </nav>
+  const { activeAccount } = useWorkbench()
+  // The account, the drive and app grants are kept by the cloud server: without an account (Desktop on its own) their
+  // pages would only be empty, so they are not listed.
+  const sections = useMemo(
+    () =>
+      SECTIONS.filter(({ id }) => activeAccount || !CLOUD_SECTIONS.has(id)).map(({ id, label, Icon }) => ({
+        id,
+        label: t(label),
+        Icon,
+      })),
+    [activeAccount, t]
   )
-
-  const body = <SettingsBody section={shown} active={open} onClose={() => onOpenChange(false)} />
-
+  // A link to a page of the account, opened with no account, lands on the first page that exists.
+  const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className={cn(
-          "flex gap-0 overflow-hidden p-0",
-          phone
-            ? "top-0 left-0 h-dvh w-screen max-w-none translate-x-0 translate-y-0 rounded-none sm:max-w-none"
-            : "h-[min(680px,calc(100dvh-4rem))] w-[calc(100%-3rem)] max-w-[56rem] sm:max-w-[56rem]"
-        )}
-      >
-        <DialogDescription className="sr-only">{t("settings.dialogDesc")}</DialogDescription>
-        {phone ? (
-          <div className="flex min-w-0 flex-1 flex-col" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-            <header className="flex h-14 shrink-0 items-center gap-1 px-2">
-              {showList ? (
-                <DialogTitle className="flex-1 px-2 text-base font-semibold">{t("settings.title")}</DialogTitle>
-              ) : (
-                <>
-                  <Button variant="ghost" size="icon-sm" aria-label={t("common.back")} onClick={() => onSection(null)}>
-                    <ArrowLeftIcon />
-                  </Button>
-                  <DialogTitle className="flex-1 truncate text-base font-semibold">{title}</DialogTitle>
-                </>
-              )}
-              <DialogClose render={<Button variant="ghost" size="icon-sm" aria-label={t("common.close")} />}>
-                <XIcon />
-              </DialogClose>
-            </header>
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,env(safe-area-inset-bottom))]">{body}</div>}
-            </div>
-          </div>
-        ) : (
-          <>
-            <aside className="flex w-56 shrink-0 flex-col overflow-y-auto bg-card">
-              <DialogTitle className="px-6 pt-6 pb-4 text-base font-semibold">{t("settings.title")}</DialogTitle>
-              {nav}
-            </aside>
-            <div className="flex min-w-0 flex-1 flex-col">
-              <header className="flex h-16 shrink-0 items-center gap-2 pr-4 pl-8">
-                <h2 className="flex-1 truncate text-base font-semibold">{title}</h2>
-                <DialogClose render={<Button variant="ghost" size="icon-sm" aria-label={t("common.close")} />}>
-                  <XIcon />
-                </DialogClose>
-              </header>
-              <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-                <div className="mx-auto w-full max-w-2xl px-8 pb-10">{body}</div>
-              </div>
-            </div>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+    <SplitDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("settings.title")}
+      description={t("settings.dialogDesc")}
+      sections={sections}
+      section={shown}
+      onSection={onSection}
+    >
+      <SettingsBody section={shown ?? "general"} active={open} onClose={() => onOpenChange(false)} />
+    </SplitDialog>
   )
 }
 
@@ -400,18 +338,15 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
             {!driveQuota?.enabled ? (
               <Note>{loading ? t("common.loading") : t("settings.driveDisabled")}</Note>
             ) : (
-              <Row
-                label={t("settings.driveUsedLabel")}
-                hint={t("settings.driveUsedHint", {
-                  used: formatBytes(driveQuota.used_bytes),
-                  total: sizeOrUnlimited(driveQuota.quota_bytes, t("common.unlimited")),
-                  count: driveQuota.file_count,
-                })}
-              >
-                <Button variant="outline" size="sm" render={<Link href="/drive" onClick={onClose} />} nativeButton={false}>
-                  {t("settings.openDrive")}
-                </Button>
-              </Row>
+              <div className="space-y-3 py-3.5">
+                <div className="flex items-center justify-between gap-4">
+                  <p className="text-sm text-foreground">{t("settings.driveUsedLabel")}</p>
+                  <Button variant="outline" size="sm" render={<Link href="/drive" onClick={onClose} />} nativeButton={false}>
+                    {t("settings.openDrive")}
+                  </Button>
+                </div>
+                <DriveUsage quota={driveQuota} />
+              </div>
             )}
           </Card>
         </Group>

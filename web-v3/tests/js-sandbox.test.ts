@@ -102,13 +102,16 @@ describe("QuickJS sandbox engine", () => {
   })
 
   it("enforces the memory limit", async () => {
+    // One 2 MiB buffer per turn reaches the 8 MiB cap in a few allocations. Strings or huge arrays
+    // make QuickJS thrash its collector (or burn CPU) long enough that a loaded runner hits the
+    // wall-clock timeout first, which would test the clock instead of the limit.
     const res = await run(
-      `const chunks = []; while (true) chunks.push(new Array(100000).fill("xxxxxxxx"))`,
-      { limits: { memoryLimitBytes: 8 * 1024 * 1024 } }
+      `const buffers = []; while (true) buffers.push(new ArrayBuffer(2 * 1024 * 1024))`,
+      { limits: { memoryLimitBytes: 8 * 1024 * 1024, timeoutMs: 20_000 } }
     )
     expect(res.ok).toBe(false)
     expect(res.error?.kind).toBe("memory")
-  })
+  }, 30_000)
 
   it("stops deep recursion with a stack limit instead of crashing", async () => {
     const res = await run(`const f = (n) => f(n + 1) + 1; return f(0)`)

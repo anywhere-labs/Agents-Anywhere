@@ -173,6 +173,52 @@ export class ControlPlaneClient {
     })
   }
 
+  // ── SAS Cross-Device Pairing Relay (untrusted relay -> aa.v3.DeviceAdmin) ──
+
+  async pairingStart(params: {
+    deviceId: string
+    pairingId: string
+    cPub: string
+    clientLabel: string
+    commit: string
+    platform?: string
+  }): Promise<{ device_id: string; d_pub: string; nonce_d: string; expires_at: string }> {
+    return this.callUnary("pairing_start", {
+      device_id: params.deviceId,
+      pairing_id: params.pairingId,
+      c_pub: params.cPub,
+      client_label: params.clientLabel,
+      commit: params.commit,
+      ...(params.platform ? { platform: params.platform } : {}),
+    })
+  }
+
+  async pairingReveal(params: {
+    deviceId: string
+    pairingId: string
+    nonceC: string
+  }): Promise<{ pairing_id: string; status: string; expires_at: string }> {
+    return this.callUnary("pairing_reveal", {
+      device_id: params.deviceId,
+      pairing_id: params.pairingId,
+      nonce_c: params.nonceC,
+    })
+  }
+
+  async pairingStatus(params: {
+    deviceId: string
+    pairingId: string
+  }): Promise<{
+    pairing_id: string
+    status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated"
+    expires_at: string
+  }> {
+    return this.callUnary("pairing_status", {
+      device_id: params.deviceId,
+      pairing_id: params.pairingId,
+    })
+  }
+
   async listSessionsOnce(params?: {
     deviceIds?: string[]
     limitPerDevice?: number

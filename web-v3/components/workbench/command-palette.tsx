@@ -71,7 +71,7 @@ export function CommandPalette({
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
-  const { devices, deviceTrusts, sessions, tunnelManager, preferences } = useWorkbench()
+  const { activeAccount, devices, deviceTrusts, sessions, tunnelManager, preferences } = useWorkbench()
   const { conversations, selectConversation, setDrawerOpen } = useAssistant()
   const { openSettings } = useWorkbenchUi()
   const [query, setQuery] = useState("")
@@ -114,14 +114,19 @@ export function CommandPalette({
         haystack: `${t("shell.quickAssistant")} orches assistant pi`,
         run: () => setDrawerOpen(true),
       },
-      {
-        key: "act:register",
-        group: gActions,
-        icon: <PlusIcon />,
-        label: t("devices.register"),
-        haystack: `${t("devices.register")} register device connector`,
-        run: onRegisterDevice,
-      },
+      // Registering a device is a call to the cloud server: only with an account.
+      ...(activeAccount
+        ? [
+            {
+              key: "act:register",
+              group: gActions,
+              icon: <PlusIcon />,
+              label: t("devices.register"),
+              haystack: `${t("devices.register")} register device connector`,
+              run: onRegisterDevice,
+            },
+          ]
+        : []),
       {
         key: "act:pair",
         group: gActions,
@@ -213,11 +218,16 @@ export function CommandPalette({
       }
     }
 
+    // Account, drive and app grants are kept by the cloud server: with no account there is nothing to open.
     const settings: [string, ReactNode, string, string][] = [
-      ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance assistant-first"],
-      ["account", <UserIcon key="i" />, t("settings.nav.account"), "account role limits quota"],
-      ["drive", <CloudIcon key="i" />, t("settings.driveTitle"), "drive storage quota files"],
-      ["apps", <ShieldIcon key="i" />, t("settings.mcpGrantsTitle"), "mcp grants oauth apps"],
+      ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance orches mode"],
+      ...(activeAccount
+        ? ([
+            ["account", <UserIcon key="i" />, t("settings.nav.account"), "account role limits quota"],
+            ["drive", <CloudIcon key="i" />, t("settings.driveTitle"), "drive storage quota files"],
+            ["apps", <ShieldIcon key="i" />, t("settings.mcpGrantsTitle"), "mcp grants oauth apps"],
+          ] as [string, ReactNode, string, string][])
+        : []),
       ["encryption", <LockIcon key="i" />, t("settings.vaultTitle"), "vault e2ee keys pairing encryption"],
     ]
     for (const [id, icon, label, words] of settings) {
@@ -233,6 +243,7 @@ export function CommandPalette({
     return out
   }, [
     open,
+    activeAccount,
     conversations,
     deviceTrusts,
     devices,

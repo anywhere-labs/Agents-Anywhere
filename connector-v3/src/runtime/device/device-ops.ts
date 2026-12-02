@@ -1,0 +1,1031 @@
+import { execFile } from "node:child_process";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
+import type { Dirent, Stats } from "node:fs";
+import * as fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { MeshCallError } from "meshcall";
+
+import { ensureSecureDirSync, writeAtomicFileSync } from "../../common/paths.js";
+
+export type DevicePlatform = "macos" | "linux" | "windows";
+
+export type DeviceOpsErrorCode =
+  | "invalid_argument"
+  | "invalid_path"
+  | "not_found"
+  | "permission_denied"
+  | "not_a_directory"
+  | "is_a_directory"
+  | "not_a_regular_file"
+  | "file_too_large"
+  | "attachment_too_large"
+  | "drive_failed"
+  | "integrity_failed"
+  | "invalid_encoding"
+  | "git_unavailable"
+  | "git_failed";
+
+export class DeviceOpsError extends Error {
+  readonly code: DeviceOpsErrorCode;
+
+  constructor(code: DeviceOpsErrorCode, message: string, options?: { cause?: unknown }) {
+    super(`${code}: ${message}`, options);
+    this.name = "DeviceOpsError";
+    this.code = code;
+  }
+}
+
+export function toDeviceMeshCallError(err: unknown): MeshCallError {
+  if (err instanceof MeshCallError) {
+    return err;
+  }
+  if (err instanceof DeviceOpsError) {
+    switch (err.code) {
+      case "not_found":
+        return new MeshCallError("not_found", err.message, {
+          retryable: false,
+          details: { reason: err.code },
+        });
+      case "permission_denied":
+        return new MeshCallError("permission_denied", err.message, {
+          retryable: false,
+          details: { reason: err.code },
+        });
+      case "file_too_large":
+      case "attachment_too_large":
+        return new MeshCallError("resource_exhausted", err.message, {
+          retryable: false,
+          details: { reason: err.code },
+        });
+      case "integrity_failed":
+      case "not_a_directory":
+      case "is_a_directory":
+      case "not_a_regular_file":
+        return new MeshCallError("failed_precondition", err.message, {
+          retryable: false,
+          details: { reason: err.code },
+        });
+      case "git_unavailable":
+      case "drive_failed":
+        return new MeshCallError("unavailable", err.message, {
+          retryable: err.code === "drive_failed",
+          details: { reason: err.code },
+        });
+      case "git_failed":
+        return new MeshCallError("failed_precondition", err.message, {
+          retryable: false,
+          details: { reason: err.code },
+        });
+      case "invalid_argument":
+      case "invalid_path":
+      case "invalid_encoding":
+      default:
+        return new MeshCallError("invalid_argument", err.message, {
+          retryable: false,
+          details: { reason: err.code },
+        });
+    }
+  }
+  if (err instanceof RangeError) {
+    return new MeshCallError("invalid_argument", err.message, {
+      retryable: false,
+      details: { reason: "invalid_argument" },
+    });
+  }
+  throw err;
+}
+
+export const MAX_FS_READ_BYTES = 5 * 1024 * 1024; // 5 MiB
+export const MAX_FS_WRITE_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const DEFAULT_MAX_DRIVE_FILE_BYTES = 512 * 1024 * 1024; // 512 MiB
+export const DEFAULT_FS_LIST_MAX_ENTRIES = 5000;
+export const DEFAULT_GIT_DIFF_MAX_BYTES = 512 * 1024; // 512 KiB
+
+const GIT_TIMEOUT_MS = 15_000;
+const GIT_STATUS_MAX_BYTES = 32 * 1024 * 1024;
+const GIT_SAFE_CONFIG = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.quotepath=false",
+  "-c",
+  "color.ui=false",
+];
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const SESSION_DIR_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const IS_POSIX = process.platform !== "win32";
+
+export function devicePlatform(platform: NodeJS.Platform = process.platform): DevicePlatform {
+  if (platform === "darwin") return "macos";
+  if (platform === "win32") return "windows";
+  return "linux";
+}
+
+export function resolveUserPath(input: string, baseDir: string = os.homedir()): string {
+  if (typeof input !== "string" || input.trim().length === 0) {
+    throw new DeviceOpsError("invalid_path", "path must be a non-empty string");
+  }
+  if (input.includes("\0")) {
+    throw new DeviceOpsError("invalid_path", "path must not contain NUL bytes");
+  }
+  let expanded = input;
+  if (expanded === "~") {
+    expanded = os.homedir();
+  } else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+    expanded = path.join(os.homedir(), expanded.slice(2));
+  }
+  return path.resolve(baseDir, expanded);
+}
+
+function mapFsError(err: unknown, target: string): DeviceOpsError {
+  if (err instanceof DeviceOpsError) return err;
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  switch (code) {
+    case "ENOENT":
+      return new DeviceOpsError("not_found", `no such file or directory: ${target}`, { cause: err });
+    case "EACCES":
+    case "EPERM":
+      return new DeviceOpsError("permission_denied", `permission denied: ${target}`, { cause: err });
+    case "ENOTDIR":
+      return new DeviceOpsError("not_a_directory", `not a directory: ${target}`, { cause: err });
+    case "EISDIR":
+      return new DeviceOpsError("is_a_directory", `is a directory: ${target}`, { cause: err });
+    default:
+      return new DeviceOpsError("invalid_path", `${code ?? "fs_error"}: ${target}`, { cause: err });
+  }
+}
+
+function requirePositiveInt(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new DeviceOpsError("invalid_argument", `${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function decodeBase64Bounded(
+  input: string,
+  maxBytes: number,
+  tooLargeCode: DeviceOpsErrorCode,
+): Buffer {
+  const compact = input.replace(/\s+/g, "");
+  if (compact.length % 4 === 1 || !BASE64_RE.test(compact)) {
+    throw new DeviceOpsError("invalid_encoding", "payload is not valid base64");
+  }
+  const padding = compact.endsWith("==") ? 2 : compact.endsWith("=") ? 1 : 0;
+  const estimated = Math.floor((compact.length * 3) / 4) - padding;
+  if (estimated > maxBytes) {
+    throw new DeviceOpsError(
+      tooLargeCode,
+      `decoded payload is ${estimated} bytes, exceeding the ${maxBytes}-byte cap`,
+    );
+  }
+  const decoded = Buffer.from(compact, "base64");
+  if (decoded.byteLength > maxBytes) {
+    throw new DeviceOpsError(
+      tooLargeCode,
+      `decoded payload is ${decoded.byteLength} bytes, exceeding the ${maxBytes}-byte cap`,
+    );
+  }
+  return decoded;
+}
+
+function decodeUtf8Text(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function sha256Hex(data: Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+// ---------------------------------------------------------------------------
+// Symmetrical FS operations
+// ---------------------------------------------------------------------------
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file" | "symlink" | "other";
+  is_dir: boolean;
+  is_symlink: boolean;
+  size_bytes: number;
+  mtime: string | null;
+}
+
+export interface FsListResult {
+  path: string;
+  parent: string | null;
+  entries: FsEntry[];
+  truncated: boolean;
+}
+
+export interface FsListOptions {
+  showHidden?: boolean;
+  maxEntries?: number;
+}
+
+async function describeDirEntry(dir: string, dirent: Dirent): Promise<FsEntry> {
+  const full = path.join(dir, dirent.name);
+  const isSymlink = dirent.isSymbolicLink();
+  let stat: Stats | undefined;
+  try {
+    stat = await fs.stat(full);
+  } catch {
+    stat = undefined;
+  }
+  const isDir = stat ? stat.isDirectory() : dirent.isDirectory();
+  const kind: FsEntry["kind"] = isSymlink
+    ? "symlink"
+    : isDir
+      ? "dir"
+      : stat?.isFile() || dirent.isFile()
+        ? "file"
+        : "other";
+  return {
+    name: dirent.name,
+    path: full,
+    kind,
+    is_dir: isDir,
+    is_symlink: isSymlink,
+    size_bytes: stat && stat.isFile() ? stat.size : 0,
+    mtime: stat ? stat.mtime.toISOString() : null,
+  };
+}
+
+export async function fsList(dirPath: string, opts: FsListOptions = {}): Promise<FsListResult> {
+  const target = resolveUserPath(dirPath);
+  const showHidden = opts.showHidden ?? false;
+  const maxEntries = requirePositiveInt(
+    opts.maxEntries ?? DEFAULT_FS_LIST_MAX_ENTRIES,
+    "maxEntries",
+  );
+
+  let dirents: Dirent[];
+  try {
+    dirents = await fs.readdir(target, { withFileTypes: true });
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+
+  const visible = showHidden ? dirents : dirents.filter((d) => !d.name.startsWith("."));
+  visible.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  const truncated = visible.length > maxEntries;
+  const selected = truncated ? visible.slice(0, maxEntries) : visible;
+
+  const entries: FsEntry[] = [];
+  const BATCH = 64;
+  for (let i = 0; i < selected.length; i += BATCH) {
+    const batch = selected.slice(i, i + BATCH);
+    entries.push(...(await Promise.all(batch.map((d) => describeDirEntry(target, d)))));
+  }
+
+  entries.sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  const parent = path.dirname(target);
+  return {
+    path: target,
+    parent: parent === target ? null : parent,
+    entries,
+    truncated,
+  };
+}
+
+export interface FsReadResult {
+  path: string;
+  encoding: "utf8" | "base64";
+  content: string;
+  size_bytes: number;
+  bytes_read: number;
+  truncated: boolean;
+  mtime: string;
+}
+
+export async function fsRead(filePath: string, maxBytes?: number): Promise<FsReadResult> {
+  const target = resolveUserPath(filePath);
+  const effectiveCap =
+    maxBytes === undefined
+      ? MAX_FS_READ_BYTES
+      : Math.min(requirePositiveInt(maxBytes, "max_bytes"), MAX_FS_READ_BYTES);
+
+  let stat: Stats;
+  try {
+    stat = await fs.stat(target);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+
+  if (stat.isDirectory()) {
+    throw new DeviceOpsError("is_a_directory", `is a directory: ${target}`);
+  }
+  if (!stat.isFile()) {
+    throw new DeviceOpsError("not_a_regular_file", `not a regular file: ${target}`);
+  }
+
+  const toRead = Math.min(effectiveCap, stat.size);
+  const buffer = Buffer.alloc(toRead);
+  let bytesRead = 0;
+
+  if (toRead > 0) {
+    let handle: fs.FileHandle;
+    try {
+      handle = await fs.open(target, "r");
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+    try {
+      while (bytesRead < toRead) {
+        const res = await handle.read(buffer, bytesRead, toRead - bytesRead, bytesRead);
+        if (res.bytesRead === 0) break;
+        bytesRead += res.bytesRead;
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+
+  const slice = buffer.subarray(0, bytesRead);
+  const utf8 = decodeUtf8Text(slice);
+  return {
+    path: target,
+    encoding: utf8 === null ? "base64" : "utf8",
+    content: utf8 ?? slice.toString("base64"),
+    size_bytes: stat.size,
+    bytes_read: bytesRead,
+    truncated: bytesRead < stat.size,
+    mtime: stat.mtime.toISOString(),
+  };
+}
+
+export interface FsWriteResult {
+  path: string;
+  size_bytes: number;
+  mtime: string;
+  sha256: string;
+}
+
+async function atomicWriteUserFile(
+  filePath: string,
+  data: Uint8Array,
+  mode?: number,
+): Promise<void> {
+  const dir = path.dirname(filePath);
+  await fs.mkdir(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.aa-tmp-${randomBytes(8).toString("hex")}`);
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(tmpPath, "wx", mode ?? 0o644);
+    await handle.writeFile(data);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    if (IS_POSIX && mode !== undefined) {
+      await fs.chmod(tmpPath, mode);
+    }
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => undefined);
+    }
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function fsWrite(
+  filePath: string,
+  content: string,
+  encoding: "utf8" | "base64" = "utf8",
+  maxBytes: number = MAX_FS_WRITE_BYTES,
+): Promise<FsWriteResult> {
+  const requested = resolveUserPath(filePath);
+  const cap = requirePositiveInt(maxBytes, "maxBytes");
+  if (typeof content !== "string") {
+    throw new DeviceOpsError("invalid_argument", "content must be a string");
+  }
+  if (encoding !== "utf8" && encoding !== "base64") {
+    throw new DeviceOpsError("invalid_encoding", 'encoding must be "utf8" or "base64"');
+  }
+
+  const data =
+    encoding === "utf8"
+      ? Buffer.from(content, "utf8")
+      : decodeBase64Bounded(content, cap, "file_too_large");
+
+  if (data.byteLength > cap) {
+    throw new DeviceOpsError(
+      "file_too_large",
+      `content is ${data.byteLength} bytes, exceeding the ${cap}-byte cap`,
+    );
+  }
+
+  let target = requested;
+  let existingMode: number | undefined;
+  try {
+    target = await fs.realpath(requested);
+    const stat = await fs.stat(target);
+    if (stat.isDirectory()) {
+      throw new DeviceOpsError("is_a_directory", `is a directory: ${requested}`);
+    }
+    if (!stat.isFile()) {
+      throw new DeviceOpsError("not_a_regular_file", `not a regular file: ${requested}`);
+    }
+    existingMode = stat.mode & 0o777;
+  } catch (err) {
+    if (err instanceof DeviceOpsError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw mapFsError(err, requested);
+    }
+    target = requested;
+  }
+
+  try {
+    await atomicWriteUserFile(target, data, existingMode);
+    const stat = await fs.stat(target);
+    return {
+      path: target,
+      size_bytes: stat.size,
+      mtime: stat.mtime.toISOString(),
+      sha256: sha256Hex(data),
+    };
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Git operations (execFile("git", ...), never through a shell)
+// ---------------------------------------------------------------------------
+
+export interface GitStatusEntry {
+  path: string;
+  orig_path?: string;
+  index: string;
+  worktree: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+}
+
+export interface GitStatusResult {
+  is_repo: boolean;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  detached: boolean;
+  clean: boolean;
+  entries: GitStatusEntry[];
+  staged: string[];
+  modified: string[];
+  untracked: string[];
+  conflicted: string[];
+}
+
+export interface GitDiffOptions {
+  filePath?: string;
+  staged?: boolean;
+  maxBytes?: number;
+}
+
+export interface GitDiffResult {
+  is_repo: boolean;
+  diff: string;
+  truncated: boolean;
+  bytes: number;
+}
+
+interface GitRun {
+  code: number;
+  stdout: Buffer;
+  stderr: string;
+  truncated: boolean;
+}
+
+function runGit(cwd: string, args: readonly string[], maxBytes: number): Promise<GitRun> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      [...GIT_SAFE_CONFIG, ...args],
+      {
+        cwd,
+        encoding: "buffer",
+        maxBuffer: maxBytes + 1,
+        timeout: GIT_TIMEOUT_MS,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: "0",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_PAGER: "cat",
+          LC_ALL: "C",
+        },
+      },
+      (error, stdout, stderr) => {
+        const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? "");
+        const errText = (Buffer.isBuffer(stderr) ? stderr : Buffer.from(stderr ?? "")).toString(
+          "utf8",
+        );
+        if (!error) {
+          resolve({ code: 0, stdout: out, stderr: errText, truncated: false });
+          return;
+        }
+        const err = error as NodeJS.ErrnoException & { code?: string | number; killed?: boolean };
+        if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+          resolve({ code: 0, stdout: out, stderr: errText, truncated: true });
+          return;
+        }
+        if (err.code === "ENOENT") {
+          reject(
+            new DeviceOpsError("git_unavailable", "git executable not found on PATH", {
+              cause: error,
+            }),
+          );
+          return;
+        }
+        if (err.killed) {
+          reject(
+            new DeviceOpsError("git_failed", `git ${args[0] ?? ""} timed out`, { cause: error }),
+          );
+          return;
+        }
+        resolve({
+          code: typeof err.code === "number" ? err.code : 1,
+          stdout: out,
+          stderr: errText,
+          truncated: false,
+        });
+      },
+    );
+  });
+}
+
+async function requireDirectory(cwd: string): Promise<string> {
+  const target = resolveUserPath(cwd);
+  let stat: Stats;
+  try {
+    stat = await fs.stat(target);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+  if (!stat.isDirectory()) {
+    throw new DeviceOpsError("not_a_directory", `not a directory: ${target}`);
+  }
+  return target;
+}
+
+function isNotGitRepo(run: GitRun): boolean {
+  return run.code !== 0 && /not a git repository/i.test(run.stderr);
+}
+
+function gitFailure(run: GitRun, command: string): DeviceOpsError {
+  const detail = run.stderr.trim().split("\n").slice(0, 3).join(" ").slice(0, 500);
+  return new DeviceOpsError(
+    "git_failed",
+    `${command} exited with ${run.code}${detail ? `: ${detail}` : ""}`,
+  );
+}
+
+const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+
+function parseBranchLine(line: string): {
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  detached: boolean;
+} {
+  let rest = line;
+  let ahead = 0;
+  let behind = 0;
+  const tracking = / \[([^\]]*)\]$/.exec(rest);
+  if (tracking) {
+    rest = rest.slice(0, tracking.index);
+    const info = tracking[1] ?? "";
+    ahead = Number(/ahead (\d+)/.exec(info)?.[1] ?? 0);
+    behind = Number(/behind (\d+)/.exec(info)?.[1] ?? 0);
+  }
+  if (rest.startsWith("HEAD (no branch)")) {
+    return { branch: null, upstream: null, ahead, behind, detached: true };
+  }
+  const unborn = /^(?:No commits yet on|Initial commit on) (.+)$/.exec(rest);
+  if (unborn) {
+    return { branch: unborn[1] ?? null, upstream: null, ahead, behind, detached: false };
+  }
+  const sep = rest.indexOf("...");
+  if (sep >= 0) {
+    return {
+      branch: rest.slice(0, sep),
+      upstream: rest.slice(sep + 3),
+      ahead,
+      behind,
+      detached: false,
+    };
+  }
+  return { branch: rest.length > 0 ? rest : null, upstream: null, ahead, behind, detached: false };
+}
+
+export function parseGitPorcelainV1(output: string): GitStatusResult {
+  const records = output.split("\0");
+  let branch: string | null = null;
+  let upstream: string | null = null;
+  let ahead = 0;
+  let behind = 0;
+  let detached = false;
+  const entries: GitStatusEntry[] = [];
+
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i];
+    if (record === undefined || record.length === 0) continue;
+    if (record.startsWith("## ")) {
+      ({ branch, upstream, ahead, behind, detached } = parseBranchLine(record.slice(3)));
+      continue;
+    }
+    if (record.length < 4) continue;
+    const index = record.charAt(0);
+    const worktree = record.charAt(1);
+    const entryPath = record.slice(3);
+    const entry: GitStatusEntry = {
+      path: entryPath,
+      index,
+      worktree,
+      staged: false,
+      unstaged: false,
+      untracked: false,
+      conflicted: false,
+    };
+    if (index === "R" || index === "C") {
+      const orig = records[i + 1];
+      if (orig !== undefined) {
+        entry.orig_path = orig;
+        i += 1;
+      }
+    }
+    const xy = index + worktree;
+    if (xy === "??") {
+      entry.untracked = true;
+    } else if (CONFLICT_CODES.has(xy)) {
+      entry.conflicted = true;
+    } else {
+      entry.staged = index !== " " && index !== "!";
+      entry.unstaged = worktree !== " " && worktree !== "!";
+    }
+    if (xy !== "!!") {
+      entries.push(entry);
+    }
+  }
+
+  const pick = (pred: (e: GitStatusEntry) => boolean) => entries.filter(pred).map((e) => e.path);
+  return {
+    is_repo: true,
+    branch,
+    upstream,
+    ahead,
+    behind,
+    detached,
+    clean: entries.length === 0,
+    entries,
+    staged: pick((e) => e.staged),
+    modified: pick((e) => e.unstaged),
+    untracked: pick((e) => e.untracked),
+    conflicted: pick((e) => e.conflicted),
+  };
+}
+
+export async function gitStatus(cwd: string): Promise<GitStatusResult> {
+  const dir = await requireDirectory(cwd);
+  const run = await runGit(
+    dir,
+    ["status", "--porcelain=v1", "-b", "-z", "--untracked-files=normal"],
+    GIT_STATUS_MAX_BYTES,
+  );
+  if (isNotGitRepo(run)) {
+    return {
+      is_repo: false,
+      branch: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      detached: false,
+      clean: true,
+      entries: [],
+      staged: [],
+      modified: [],
+      untracked: [],
+      conflicted: [],
+    };
+  }
+  if (run.code !== 0) throw gitFailure(run, "git status");
+  if (run.truncated) {
+    throw new DeviceOpsError("git_failed", "git status output exceeded size cap");
+  }
+  return parseGitPorcelainV1(run.stdout.toString("utf8"));
+}
+
+export async function gitDiff(cwd: string, opts: GitDiffOptions = {}): Promise<GitDiffResult> {
+  const dir = await requireDirectory(cwd);
+  const maxBytes = requirePositiveInt(opts.maxBytes ?? DEFAULT_GIT_DIFF_MAX_BYTES, "maxBytes");
+  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+  if (opts.staged) {
+    args.push("--cached");
+  }
+  if (opts.filePath !== undefined) {
+    if (
+      typeof opts.filePath !== "string" ||
+      opts.filePath.length === 0 ||
+      opts.filePath.includes("\0")
+    ) {
+      throw new DeviceOpsError(
+        "invalid_path",
+        "file_path must be a non-empty string without NUL bytes",
+      );
+    }
+    args.push("--", opts.filePath);
+  }
+
+  const run = await runGit(dir, args, maxBytes);
+  if (isNotGitRepo(run)) {
+    return { is_repo: false, diff: "", truncated: false, bytes: 0 };
+  }
+  if (run.code !== 0 && !run.truncated) {
+    throw gitFailure(run, "git diff");
+  }
+
+  let out = run.stdout;
+  let truncated = run.truncated || out.byteLength > maxBytes;
+  if (truncated) {
+    out = out.subarray(0, maxBytes);
+    const lastNewline = out.lastIndexOf(0x0a);
+    if (lastNewline >= 0) {
+      out = out.subarray(0, lastNewline + 1);
+    }
+    truncated = true;
+  }
+
+  return {
+    is_repo: true,
+    diff: out.toString("utf8"),
+    truncated,
+    bytes: out.byteLength,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Attachments & Drive file transfer
+// ---------------------------------------------------------------------------
+
+export interface SavedFileResult {
+  path: string;
+  uri: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export function sanitizeFileName(name: string): string {
+  const base = (typeof name === "string" ? name : "").split(/[\\/]/).pop() ?? "";
+  let safe = base
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}._ -]/gu, "_")
+    .replace(/^[.\s]+/, "")
+    .replace(/[.\s]+$/, "")
+    .replace(/_{2,}/g, "_");
+  while (Buffer.byteLength(safe, "utf8") > 120) {
+    safe = safe.slice(0, -1);
+  }
+  return safe.length > 0 ? safe : "attachment";
+}
+
+function sanitizeSessionSegment(sessionId?: string): string | null {
+  if (!sessionId) return null;
+  if (SESSION_DIR_RE.test(sessionId) && !/^\.+$/.test(sessionId)) {
+    return sessionId;
+  }
+  return null;
+}
+
+export interface SaveAttachmentOptions {
+  filename: string;
+  dataBase64: string;
+  sessionId?: string;
+  maxBytes?: number;
+}
+
+export async function saveAttachment(
+  dataDir: string,
+  opts: SaveAttachmentOptions,
+): Promise<SavedFileResult> {
+  if (typeof opts.dataBase64 !== "string") {
+    throw new DeviceOpsError("invalid_argument", "data_base64 must be a string");
+  }
+  const maxBytes = requirePositiveInt(opts.maxBytes ?? MAX_ATTACHMENT_BYTES, "maxBytes");
+  const data = decodeBase64Bounded(opts.dataBase64, maxBytes, "attachment_too_large");
+
+  const safeName = sanitizeFileName(opts.filename);
+  const safeSession = sanitizeSessionSegment(opts.sessionId);
+  const baseDir = safeSession
+    ? path.join(path.resolve(dataDir), "attachments", safeSession)
+    : path.join(path.resolve(dataDir), "attachments");
+  const uniquePrefix = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
+  const target = path.join(baseDir, `${uniquePrefix}-${safeName}`);
+
+  try {
+    ensureSecureDirSync(baseDir);
+    writeAtomicFileSync(target, data, 0o600);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+
+  return {
+    path: target,
+    uri: pathToFileURL(target).href,
+    size_bytes: data.byteLength,
+    sha256: sha256Hex(data),
+  };
+}
+
+export interface FetchDriveFileOptions {
+  downloadUrl: string;
+  filename: string;
+  sha256Hex?: string;
+  aesGcmKeyBase64Url?: string;
+  ivBase64Url?: string;
+  aad?: string;
+  maxBytes?: number;
+  fetchImpl?: typeof fetch;
+}
+
+function decryptAes256Gcm(
+  raw: Buffer,
+  keyBase64Url: string,
+  ivBase64Url?: string,
+  aad?: string,
+): Buffer {
+  const key = Buffer.from(keyBase64Url, "base64url");
+  if (key.byteLength !== 32) {
+    throw new DeviceOpsError(
+      "invalid_argument",
+      "aes_gcm_key_base64url must decode to exactly 32 bytes",
+    );
+  }
+
+  let iv: Buffer;
+  let ciphertext: Buffer;
+  let authTag: Buffer;
+
+  if (ivBase64Url !== undefined && ivBase64Url.length > 0) {
+    iv = Buffer.from(ivBase64Url, "base64url");
+    if (iv.byteLength !== 12) {
+      throw new DeviceOpsError("invalid_argument", "iv_base64url must decode to exactly 12 bytes");
+    }
+    if (raw.byteLength < 16) {
+      throw new DeviceOpsError(
+        "integrity_failed",
+        "encrypted payload is too short to contain a 16-byte GCM authentication tag",
+      );
+    }
+    ciphertext = raw.subarray(0, raw.byteLength - 16);
+    authTag = raw.subarray(raw.byteLength - 16);
+  } else {
+    if (raw.byteLength < 28) {
+      throw new DeviceOpsError(
+        "integrity_failed",
+        "encrypted payload is too short to contain a 12-byte IV prefix and 16-byte GCM authentication tag",
+      );
+    }
+    iv = raw.subarray(0, 12);
+    ciphertext = raw.subarray(12, raw.byteLength - 16);
+    authTag = raw.subarray(raw.byteLength - 16);
+  }
+
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    if (aad !== undefined) {
+      decipher.setAAD(Buffer.from(aad, "utf8"));
+    }
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch (err) {
+    throw new DeviceOpsError(
+      "integrity_failed",
+      "AES-256-GCM decryption failed (wrong key, IV, AAD, or corrupted ciphertext)",
+      { cause: err },
+    );
+  }
+}
+
+export async function fetchDriveFile(
+  dataDir: string,
+  opts: FetchDriveFileOptions,
+): Promise<SavedFileResult> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(opts.downloadUrl);
+  } catch {
+    throw new DeviceOpsError("invalid_argument", "download_url must be a valid URL");
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new DeviceOpsError("invalid_argument", "download_url must use http or https");
+  }
+
+  if (opts.sha256Hex !== undefined && !SHA256_HEX_RE.test(opts.sha256Hex.trim())) {
+    throw new DeviceOpsError("invalid_argument", "sha256_hex must be a 64-character hex string");
+  }
+
+  const maxBytes = requirePositiveInt(opts.maxBytes ?? DEFAULT_MAX_DRIVE_FILE_BYTES, "maxBytes");
+  const fetchFn = opts.fetchImpl ?? fetch;
+
+  let res: Response;
+  try {
+    res = await fetchFn(parsedUrl.toString());
+  } catch (err) {
+    throw new DeviceOpsError("drive_failed", `download failed: ${(err as Error).message}`, {
+      cause: err,
+    });
+  }
+
+  if (!res.ok) {
+    throw new DeviceOpsError("drive_failed", `download failed with HTTP ${res.status}`);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (res.body) {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        throw new DeviceOpsError(
+          "attachment_too_large",
+          `downloaded file exceeds the ${maxBytes}-byte cap`,
+        );
+      }
+      chunks.push(chunk);
+    }
+  } else {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new DeviceOpsError(
+        "attachment_too_large",
+        `downloaded file exceeds the ${maxBytes}-byte cap`,
+      );
+    }
+    total = buf.byteLength;
+    chunks.push(buf);
+  }
+
+  const rawBuffer = Buffer.concat(chunks, total);
+  const rawDigest = sha256Hex(rawBuffer);
+
+  let finalBuffer: Buffer = rawBuffer;
+  const encrypted =
+    opts.aesGcmKeyBase64Url !== undefined && opts.aesGcmKeyBase64Url.length > 0;
+  if (encrypted) {
+    finalBuffer = decryptAes256Gcm(
+      rawBuffer,
+      opts.aesGcmKeyBase64Url!,
+      opts.ivBase64Url,
+      opts.aad,
+    );
+  }
+
+  const finalDigest = sha256Hex(finalBuffer);
+
+  if (opts.sha256Hex !== undefined) {
+    const expected = opts.sha256Hex.trim().toLowerCase();
+    const matches = expected === finalDigest || (encrypted && expected === rawDigest);
+    if (!matches) {
+      throw new DeviceOpsError("integrity_failed", "SHA-256 verification failed");
+    }
+  }
+
+  const safeName = sanitizeFileName(opts.filename);
+  const transfersDir = path.join(path.resolve(dataDir), "transfers");
+  const uniquePrefix = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
+  const target = path.join(transfersDir, `${uniquePrefix}-${safeName}`);
+
+  try {
+    ensureSecureDirSync(transfersDir);
+    writeAtomicFileSync(target, finalBuffer, 0o600);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+
+  return {
+    path: target,
+    uri: pathToFileURL(target).href,
+    size_bytes: finalBuffer.byteLength,
+    sha256: finalDigest,
+  };
+}

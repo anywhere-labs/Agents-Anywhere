@@ -1,35 +1,41 @@
 {
   "name": "@anywhere-labs/aa-connector-v3",
   "version": "3.0.0-alpha.1",
-  "description": "Agents Anywhere v3 Connector (TypeScript, MeshCall v0.4.0, generic ACP host, dual-mode E2EE device gate)",
+  "description": "Agents Anywhere v3 Connector (local-first MeshCall host, thin ACP v2/v1 runtime, SQLite dual-DB, SAS + Noise_IK gate)",
   "private": true,
   "packageManager": "yarn@4.6.0",
   "type": "module",
-  "main": "dist/src/index.js",
-  "types": "dist/src/index.d.ts",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
   "bin": {
-    "aa-connector": "dist/src/cli.js"
+    "aa-connector": "./dist/src/cli.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.5.0"
   },
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "yarn build && node --test dist/tests/*.test.js"
+    "test": "yarn build && node --no-warnings=ExperimentalWarning --test dist/tests/*.test.js",
+    "contracts:generate": "MESHCALL_STRICT=1 yarn build && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs generate && yarn build",
+    "contracts:check": "MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs check",
+    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check"
   },
   "dependencies": {
+    "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-acp": "file:../vendor/aap/anywhere-labs-aap-adapter-acp-0.1.0.tgz",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
-    "meshcall": "^0.4.0"
+    "meshcall": "^0.5.0"
+  },
+  "resolutions": {
+    "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz"
   },
   "optionalDependencies": {
     "@lydell/node-pty": "^1.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "ajv": "^8.17.1",
-    "ajv-formats": "^3.0.1",
     "typescript": "^5.8.3"
   }
 }

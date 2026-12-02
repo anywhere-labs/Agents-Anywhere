@@ -1013,6 +1013,23 @@
           "required": [
             "compact"
           ]
+        },
+        "load": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "$ref": "#/definitions/TimelineLoadState"
+            },
+            "error": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state"
+          ]
         }
       },
       "required": [
@@ -1203,6 +1220,14 @@
       },
       "required": [
         "updated_at"
+      ]
+    },
+    "TimelineLoadState": {
+      "type": "string",
+      "enum": [
+        "loading",
+        "ready",
+        "failed"
       ]
     },
     "ConversationOlderMessage": {

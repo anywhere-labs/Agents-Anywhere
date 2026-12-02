@@ -4,10 +4,14 @@
 export const enDrive = {
   // Page
   "drive.title": "Cloud Drive",
+  "drive.needsAccountTitle": "The drive needs an account.",
+  "drive.needsAccountHint": "There is no cloud drive in offline mode; sign in and your files appear here.",
   "drive.description": "Your files and folders. Each file is kept until it expires.",
   "drive.usage": "{used} of {quota} used",
   "drive.usageUnlimited": "{used} used",
   "drive.retention": "Files kept for {duration}",
+  "drive.maxFile": "Files up to {size}",
+  "drive.fileCount": "{count} files",
   "drive.newFolder": "New folder",
   "drive.upload": "Upload",
 
@@ -20,11 +24,6 @@ export const enDrive = {
     "This is Orches' workspace, kept in sync by Orches. You can open, reference and delete files here, but not upload, rename or move them.",
 
   // List
-  "drive.colName": "Name",
-  "drive.colSize": "Size",
-  "drive.colModified": "Modified",
-  "drive.colExpires": "Expires",
-  "drive.colActions": "Actions",
   "drive.moreActions": "More actions for {name}",
   "drive.open": "Open",
   "drive.download": "Download",
@@ -39,6 +38,21 @@ export const enDrive = {
   "drive.expired": "Expired",
   "drive.moreFiles": "Showing {shown} of {total} files.",
   "drive.showMore": "Show more",
+  "drive.expiresIn": "expires {when}",
+  "drive.previewEncrypted": "This file is end-to-end encrypted: the server holds only ciphertext, so it can't be previewed here. Download it and open it on a device.",
+  "drive.previewTooLarge": "Too large to preview (limit {limit}).",
+  "drive.previewNone": "This kind of file can't be previewed.",
+  "drive.previewFailed": "Preview failed: {error}",
+  "drive.preview": "Preview",
+  "drive.fileSize": "Size",
+  "drive.fileType": "Type",
+  "drive.fileModified": "Modified",
+  "drive.fileExpires": "Expires",
+  "drive.fileRef": "Reference",
+  "drive.fileRefHint": "Mention this reference in a conversation and the agent can find the file.",
+  "drive.fileEncryptedValue": "Server holds ciphertext only",
+  "drive.fileNotFoundTitle": "File not found",
+  "drive.backToFolder": "Back to the folder",
   "drive.refNotFound": "Couldn't find {ref} in the drive",
   "drive.refFailed": "Couldn't open {ref}: {error}",
 

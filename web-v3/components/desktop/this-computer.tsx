@@ -1,241 +1,613 @@
 "use client"
 
-// "This computer" card, shown only inside the desktop app (`desktop-v3`): status of the managed connector and
-// its local Router, first-run registration of this machine with the signed-in control plane (normal or
-// encrypted), and — for encrypted mode — pairing this app with its own device plus a QR code for other clients.
+// Desktop "This Computer" control card (`docs/v3/next-architecture-proposal.md` §2 & §4.3).
+//
+// Local-First:
+//   - Works completely offline with zero account and zero server configuration.
+//   - Shows Connector ownership (`managed` | `attached` | `conflict`), version, and data directory.
+//   - Device Flow SSO login (`loginStart` -> browser approval -> `loginPoll`), followed by explicit
+//     no-default enrollment choice (`encrypted` vs `normal`), mode/MCP controls, and paired clients.
 
+import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
-import { KeyRoundIcon, LaptopIcon, PlayIcon, QrCodeIcon, ScrollTextIcon, SquareIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  CloudIcon,
+  CloudOffIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  LaptopIcon,
+  LoaderCircleIcon,
+  LockIcon,
+  LockOpenIcon,
+  LogInIcon,
+  LogOutIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  SquareIcon,
+  Trash2Icon,
+  UnlinkIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
-import { CopyableValue } from "@/components/console/copyable-value"
-import { DropdownSelect } from "@/components/dropdown-select"
-import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import {
   getDesktopBridge,
-  type DesktopConnectorMode,
-  type DesktopConnectorStatus,
-  type DesktopPairResult,
+  type LocalAdminLoginStart,
+  type PairedClientsListResponse,
 } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import { cn } from "@/lib/utils"
-
-const SELF_PAIR_LABEL = "Agents Anywhere Desktop"
+import type { DeviceMode } from "@/lib/types/v3"
+import { deviceHref } from "@/lib/workbench/tree"
 
 export function DesktopThisComputer() {
-  const bridge = getDesktopBridge()
-  if (!bridge) return null
-  return <ThisComputerCard />
-}
-
-function ThisComputerCard() {
-  const bridge = getDesktopBridge()!
   const { t } = useI18n()
-  const { activeAccount, deviceTrusts, devices, getFreshAccessToken, pairEncryptedDevice, refreshDevices } =
-    useWorkbench()
-  const [status, setStatus] = useState<DesktopConnectorStatus | null>(null)
-  const [name, setName] = useState("")
-  const [mode, setMode] = useState<DesktopConnectorMode>("normal")
+  const { desktopState, preferences, refreshDesktopState, refreshDevices } = useWorkbench()
+
   const [busy, setBusy] = useState<string | null>(null)
-  const [pairing, setPairing] = useState<DesktopPairResult | null>(null)
-  const [logs, setLogs] = useState<string | null>(null)
+  const [serverUrl, setServerUrl] = useState(preferences.defaultServerUrl || "")
+  const [loginPrompt, setLoginPrompt] = useState<LocalAdminLoginStart | null>(null)
+  const [enrollChoice, setEnrollChoice] = useState<DeviceMode | null>(null)
+  const [pairedClients, setPairedClients] = useState<PairedClientsListResponse["clients"]>([])
+  const [showClients, setShowClients] = useState(false)
+
+  const bridge = getDesktopBridge()
+  const status = desktopState?.status ?? null
+  const ownership = desktopState?.ownership ?? "stopped"
+  const conflict = desktopState?.conflict ?? null
+  const localConn = desktopState?.localConnection ?? null
 
   useEffect(() => {
+    if (!bridge) return
+    void bridge.settings
+      .get()
+      .then((s) => {
+        if (s.controlUrl) setServerUrl((prev) => prev || s.controlUrl)
+      })
+      .catch(() => undefined)
+  }, [bridge])
+
+  // Poll pending Device Flow login while `loginPrompt` is open.
+  useEffect(() => {
+    if (!loginPrompt || !bridge) return
     let alive = true
-    void bridge.connector.status().then((s) => {
-      if (!alive) return
-      setStatus(s)
-      setName((current) => current || s.deviceName || "")
-    })
-    const off = bridge.connector.onStatus((s) => setStatus(s))
-    const timer = setInterval(() => {
-      void bridge.connector.status().then((s) => alive && setStatus(s))
-    }, 5_000)
+    const timer = window.setInterval(() => {
+      void bridge.auth
+        .loginPoll()
+        .then(async (res) => {
+          if (!alive) return
+          if (res.status === "approved") {
+            setLoginPrompt(null)
+            toast.success(t("desktop.loginComplete"))
+            await refreshDesktopState()
+            await refreshDevices()
+          } else if (res.status === "denied" || res.status === "expired") {
+            setLoginPrompt(null)
+            toast.error(t("desktop.loginFailed"))
+          }
+        })
+        .catch(() => undefined)
+    }, Math.max(2000, (loginPrompt.interval_seconds || 3) * 1000))
     return () => {
       alive = false
-      off()
-      clearInterval(timer)
+      window.clearInterval(timer)
+    }
+  }, [bridge, loginPrompt, refreshDesktopState, refreshDevices, t])
+
+  const loadClients = useCallback(async () => {
+    if (!bridge) return
+    try {
+      const res = await bridge.pairings.listClients()
+      setPairedClients(res.clients)
+    } catch {
+      setPairedClients([])
     }
   }, [bridge])
 
-  const run = useCallback(async (key: string, fn: () => Promise<void>) => {
+  useEffect(() => {
+    if (!showClients || status?.mode !== "encrypted") return
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void loadClients()
+    })
+    return () => {
+      alive = false
+    }
+  }, [loadClients, showClients, status?.mode])
+
+  if (!bridge) return null
+
+  const runAction = async (key: string, task: () => Promise<unknown>, okMsg?: string) => {
     setBusy(key)
     try {
-      await fn()
+      await task()
+      await refreshDesktopState()
+      await refreshDevices()
+      if (okMsg) toast.success(okMsg)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(null)
     }
-  }, [])
+  }
 
-  if (!status) return null
-
-  const state = status.connector.state
-  const running = state === "running"
-  const device = status.deviceId ? devices.find((d) => d.id === status.deviceId) : undefined
-  const selfPaired = status.deviceId ? Boolean(deviceTrusts[status.deviceId]) : false
-
-  const register = () =>
-    run("register", async () => {
-      if (!activeAccount) return
-      const accessToken = await getFreshAccessToken()
-      const next = await bridge.connector.register({
-        controlUrl: activeAccount.serverUrl,
-        accessToken,
-        name: name.trim(),
-        mode,
+  const startLogin = async () => {
+    const trimmed = serverUrl.trim()
+    if (!trimmed) {
+      toast.error(t("desktop.serverUrlRequired"))
+      return
+    }
+    setBusy("login")
+    try {
+      await bridge.settings.setControlUrl(trimmed).catch(() => undefined)
+      const started = await bridge.auth.loginStart({
+        serverUrl: trimmed,
+        openBrowser: true,
+        watch: true,
       })
-      setStatus(next)
-      toast.success(t("desktop.registered"))
-      await refreshDevices().catch(() => undefined)
-    })
+      setLoginPrompt(started)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(null)
+    }
+  }
 
-  const pairSelf = () =>
-    run("pairSelf", async () => {
-      const result = await bridge.connector.pair({ label: SELF_PAIR_LABEL })
-      await pairEncryptedDevice(result.uri, status.deviceName ?? undefined)
-      toast.success(t("desktop.selfPaired"))
-    })
+  const ownershipBadge = () => {
+    switch (ownership) {
+      case "managed":
+        return (
+          <Badge variant="secondary" className="gap-1.5">
+            <span className="size-1.5 rounded-full bg-success" />
+            {t("desktop.ownershipManaged")}
+          </Badge>
+        )
+      case "attached":
+        return (
+          <Badge variant="secondary" className="gap-1.5">
+            <span className="size-1.5 rounded-full bg-success" />
+            {t("desktop.ownershipAttached")}
+          </Badge>
+        )
+      case "starting":
+        return (
+          <Badge variant="secondary" className="gap-1.5">
+            <LoaderCircleIcon className="size-3 animate-spin" />
+            {t("desktop.ownershipStarting")}
+          </Badge>
+        )
+      case "conflict":
+        return (
+          <Badge variant="destructive" className="gap-1.5">
+            <AlertTriangleIcon className="size-3" />
+            {t("desktop.ownershipConflict")}
+          </Badge>
+        )
+      default:
+        return (
+          <Badge variant="outline" className="gap-1.5 text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-muted-foreground/50" />
+            {t("desktop.ownershipStopped")}
+          </Badge>
+        )
+    }
+  }
 
-  const pairOther = () =>
-    run("pairOther", async () => {
-      setPairing(await bridge.connector.pair({ ttlSeconds: 600 }))
-    })
-
-  const toggleConnector = () =>
-    run("toggle", async () => {
-      setStatus(running ? await bridge.connector.stop() : await bridge.connector.start())
-    })
-
-  const toggleLogs = () =>
-    run("logs", async () => {
-      setLogs(logs === null ? await bridge.connector.logs(200) : null)
-    })
+  const loggedIn = Boolean(status?.logged_in)
+  const enrolled = Boolean(status?.mode)
+  const online = Boolean(status?.online)
+  const mode = status?.mode ?? null
 
   return (
     <section className="space-y-4 rounded-card bg-card p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <LaptopIcon className="size-5 shrink-0 stroke-[1.5] text-muted-foreground" />
-          <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-foreground">
-              {t("desktop.thisComputer")}
-              {status.registered && status.deviceName ? ` · ${status.deviceName}` : ""}
-            </div>
-            <div className="truncate text-xs text-muted-foreground">
-              {status.localRouter
-                ? t("desktop.localRouter", { url: status.localRouter.url })
-                : t("desktop.localRouterOff")}
-              {status.runtimes.length > 0 &&
-                ` · ${status.runtimes.map((r) => r.name).join(", ")}`}
-            </div>
-          </div>
+      {/* Header: Local-First machine status & ownership */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-background text-foreground">
+          <LaptopIcon className="size-4" />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={running ? "secondary" : "outline"}>
-            <span
-              className={cn(
-                "mr-1.5 inline-block size-1.5 rounded-full",
-                running ? "bg-success" : state === "failed" ? "bg-destructive" : "bg-muted-foreground/40"
-              )}
-            />
-            {t(`desktop.state.${state}`)}
-          </Badge>
-          {status.registered && device && (
-            <Badge variant="outline">
-              {device.presence === "online" ? t("devices.online") : t("devices.offline")}
-            </Badge>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="truncate text-sm font-semibold text-foreground">
+              {status?.device_name || t("desktop.thisComputer")}
+            </h2>
+            {ownershipBadge()}
+            {online ? (
+              <Badge variant="secondary" className="gap-1">
+                {mode === "encrypted" ? (
+                  <LockIcon className="size-3 text-success" />
+                ) : (
+                  <CloudIcon className="size-3 text-foreground" />
+                )}
+                {mode === "encrypted" ? t("devices.modeEncrypted") : t("devices.modeNormal")}
+              </Badge>
+            ) : (
+              <Badge variant="outline" className="gap-1 text-muted-foreground">
+                <CloudOffIcon className="size-3" />
+                {t("desktop.offlineReady")}
+              </Badge>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+            {status
+              ? `Connector v${status.connector_version} · PID ${status.pid} · ${desktopState?.dataDir ?? ""}`
+              : desktopState?.lastError || t("desktop.localReadyHint")}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {localConn && (
+            <Button variant="outline" size="sm" render={<Link href={deviceHref(localConn.deviceId)} />} nativeButton={false}>
+              {t("desktop.openWorkbench")}
+            </Button>
           )}
-          <Button variant="outline" size="sm" disabled={busy !== null} onClick={toggleConnector}>
-            {running ? <SquareIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
-            <span>{running ? t("desktop.stop") : t("desktop.start")}</span>
-          </Button>
-          <Button variant="ghost" size="sm" disabled={busy === "logs"} onClick={toggleLogs}>
-            <ScrollTextIcon className="size-3.5" />
-            <span>{logs === null ? t("desktop.showLogs") : t("desktop.hideLogs")}</span>
+          {ownership === "stopped" || ownership === "error" ? (
+            <Button
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void runAction("start", () => bridge.connector.start())}
+            >
+              <PlayIcon className="size-3.5" />
+              {t("desktop.startConnector")}
+            </Button>
+          ) : ownership === "managed" ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={busy !== null}
+              aria-label={t("desktop.stopConnector")}
+              title={t("desktop.stopConnector")}
+              onClick={() => void runAction("stop", () => bridge.connector.stop())}
+            >
+              <SquareIcon className="size-3.5" />
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            disabled={busy !== null}
+            aria-label={t("common.refresh")}
+            onClick={() => void runAction("refresh", () => refreshDesktopState())}
+          >
+            <RefreshCwIcon className="size-3.5" />
           </Button>
         </div>
       </div>
 
-      {status.connector.lastError && state !== "running" && (
-        <p className="text-xs text-destructive">{status.connector.lastError}</p>
-      )}
-
-      {!status.registered && activeAccount && (
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">{t("desktop.registerDesc")}</p>
-          <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-            <Field label={t("devices.deviceName")}>
-              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="MacBook Pro" />
-            </Field>
-            <Field label={t("devices.mode")}>
-              <DropdownSelect
-                value={mode}
-                label={t("devices.mode")}
-                onChange={setMode}
-                options={[
-                  { value: "normal", label: t("devices.modeNormal") },
-                  { value: "encrypted", label: t("devices.modeEncrypted") },
-                ]}
-              />
-            </Field>
+      {/* Conflict Resolution Banner (incompatible version or unresponsive lock) */}
+      {ownership === "conflict" && conflict && (
+        <div className="space-y-3 rounded-2xl bg-background p-4">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
+            <div className="space-y-1 text-xs">
+              <p className="font-medium text-foreground">{t("desktop.conflictTitle")}</p>
+              <p className="text-muted-foreground">{conflict.message}</p>
+            </div>
           </div>
-          {mode === "encrypted" && (
-            <p className="text-xs text-muted-foreground">{t("desktop.encryptedHint")}</p>
-          )}
-          <Button disabled={!name.trim() || busy !== null} onClick={register}>
-            {busy === "register" ? t("common.loading") : t("desktop.register")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busy !== null}
+              onClick={() =>
+                void runAction("conflict", () => bridge.connector.resolveConflict("replace"))
+              }
+            >
+              {t("desktop.conflictReplace")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              onClick={() =>
+                void runAction("conflict", () => bridge.connector.resolveConflict("retry"))
+              }
+            >
+              {t("desktop.conflictRetry")}
+            </Button>
+          </div>
         </div>
       )}
 
-      {status.registered && status.mode === "encrypted" && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap gap-2">
-            {!selfPaired && (
-              <Button size="sm" disabled={busy !== null || !running} onClick={pairSelf}>
-                <KeyRoundIcon className="size-3.5" />
-                <span>{t("desktop.pairSelf")}</span>
-              </Button>
-            )}
-            <Button variant="outline" size="sm" disabled={busy !== null || !running} onClick={pairOther}>
-              <QrCodeIcon className="size-3.5" />
-              <span>{t("desktop.pairOther")}</span>
-            </Button>
+      {/* Stage 1: Offline Ready + Optional Cloud SSO Sign-In */}
+      {(ownership === "managed" || ownership === "attached") && !loggedIn && (
+        <div className="space-y-3 rounded-2xl bg-background p-4">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-foreground">{t("desktop.offlineReadyTitle")}</p>
+              <p className="text-xs text-muted-foreground">{t("desktop.offlineReadyDesc")}</p>
+            </div>
           </div>
-          {pairing && (
-            <div className="flex flex-wrap items-start gap-4">
-              <div
-                className="size-44 shrink-0 rounded-2xl bg-white p-2"
-                aria-label={t("desktop.pairQr")}
-                // SVG rendered locally by the desktop main process from the pairing link.
-                dangerouslySetInnerHTML={{ __html: pairing.qr_svg }}
+
+          {!loginPrompt ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Input
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                placeholder="https://aa.example.com"
+                aria-label={t("desktop.signInCloud")}
+                className="h-8 min-w-48 flex-1 text-xs"
               />
-              <div className="min-w-0 flex-1 space-y-2">
-                <p className="text-xs text-muted-foreground">
-                  {t("desktop.pairOtherDesc", { time: new Date(pairing.expires_at).toLocaleTimeString() })}
-                </p>
-                <CopyableValue
-                  label={t("desktop.pairLink")}
-                  value={pairing.uri}
-                  copyLabel={t("common.copy")}
-                  copyFailedLabel={t("common.copyFailed")}
-                />
+              <Button size="sm" disabled={busy !== null} onClick={() => void startLogin()}>
+                {busy === "login" ? (
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                ) : (
+                  <LogInIcon className="size-3.5" />
+                )}
+                {t("desktop.signInCloud")}
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-xl bg-card p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">{t("desktop.loginWaiting")}</span>
+                <Button variant="ghost" size="xs" onClick={() => setLoginPrompt(null)}>
+                  {t("common.cancel")}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-background px-4 py-3">
+                <span className="font-mono text-xl font-semibold tracking-widest text-foreground tabular-nums">
+                  {loginPrompt.user_code}
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("common.copy")}
+                    onClick={() =>
+                      void navigator.clipboard
+                        ?.writeText(loginPrompt.user_code)
+                        .then(() => toast.success(t("common.copied")))
+                        .catch(() => toast.error(t("common.copyFailed")))
+                    }
+                  >
+                    <CopyIcon className="size-3.5" />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() =>
+                      void bridge.openExternal(
+                        loginPrompt.verification_uri_complete || loginPrompt.verification_uri
+                      )
+                    }
+                  >
+                    <ExternalLinkIcon className="size-3" />
+                    {t("desktop.openClaimPage")}
+                  </Button>
+                </div>
               </div>
             </div>
           )}
         </div>
       )}
 
-      {logs !== null && (
-        <pre className="max-h-72 overflow-auto rounded-2xl bg-muted p-3 font-mono text-xs leading-relaxed text-muted-foreground">
-          {logs || t("desktop.noLogs")}
-        </pre>
+      {/* Stage 2: Explicit No-Default Two-Choice Enrollment (encrypted vs normal) */}
+      {(ownership === "managed" || ownership === "attached") && loggedIn && !enrolled && (
+        <div className="space-y-3 rounded-2xl bg-background p-4">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">{t("desktop.enrollTitle")}</p>
+            <p className="text-xs text-muted-foreground">{t("desktop.enrollDesc")}</p>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setEnrollChoice("encrypted")}
+              className={`rounded-xl border p-3.5 text-left transition-colors ${
+                enrollChoice === "encrypted"
+                  ? "border-foreground bg-card"
+                  : "border-border bg-card/50 hover:bg-surface-hover"
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <LockIcon className="size-3.5 text-success" />
+                {t("devices.modeEncrypted")}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {t("desktop.enrollEncryptedDesc")}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEnrollChoice("normal")}
+              className={`rounded-xl border p-3.5 text-left transition-colors ${
+                enrollChoice === "normal"
+                  ? "border-foreground bg-card"
+                  : "border-border bg-card/50 hover:bg-surface-hover"
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <LockOpenIcon className="size-3.5 text-muted-foreground" />
+                {t("devices.modeNormal")}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {t("desktop.enrollNormalDesc")}
+              </p>
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={busy !== null}
+              onClick={() =>
+                void runAction("logout", () => bridge.auth.logout({ unbind: false }), t("shell.signOut"))
+              }
+            >
+              <LogOutIcon className="size-3.5" />
+              {t("shell.signOut")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={!enrollChoice || busy !== null}
+              onClick={() => {
+                if (!enrollChoice) return
+                void runAction(
+                  "enroll",
+                  () => bridge.auth.enrollOnline(enrollChoice),
+                  t("desktop.enrollDone")
+                )
+              }}
+            >
+              {busy === "enroll" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+              {t("desktop.enrollConfirm")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Stage 3: Enrolled Cloud Sync Controls (Online/Offline, Mode, MCP, Paired Clients, Logout/Unbind) */}
+      {(ownership === "managed" || ownership === "attached") && loggedIn && enrolled && (
+        <div className="space-y-3 rounded-2xl bg-background p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">{t("desktop.cloudOnlineToggle")}</p>
+              <p className="truncate text-muted-foreground">{status?.server_url}</p>
+            </div>
+            <Switch
+              checked={online}
+              disabled={busy !== null}
+              aria-label={t("desktop.cloudOnlineToggle")}
+              onCheckedChange={(checked) =>
+                void runAction(
+                  "online",
+                  () => (checked ? bridge.auth.goOnline() : bridge.auth.goOffline()),
+                  t("common.saved")
+                )
+              }
+            />
+          </div>
+
+          {mode === "normal" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <div>
+                <p className="font-medium text-foreground">{t("devices.allowMcp")}</p>
+                <p className="text-muted-foreground">{t("devices.allowMcpDesc")}</p>
+              </div>
+              <Switch
+                checked={Boolean(status?.allow_mcp)}
+                disabled={busy !== null}
+                aria-label={t("devices.allowMcp")}
+                onCheckedChange={(checked) =>
+                  void runAction("mcp", () => bridge.auth.setMcp(Boolean(checked)), t("common.saved"))
+                }
+              />
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy !== null}
+              onClick={() => {
+                const targetMode: DeviceMode = mode === "encrypted" ? "normal" : "encrypted"
+                void runAction(
+                  "mode",
+                  () => bridge.auth.switchMode(targetMode),
+                  t("common.saved")
+                )
+              }}
+            >
+              {mode === "encrypted" ? (
+                <>
+                  <LockOpenIcon className="size-3" />
+                  {t("desktop.switchToNormal")}
+                </>
+              ) : (
+                <>
+                  <LockIcon className="size-3" />
+                  {t("desktop.switchToEncrypted")}
+                </>
+              )}
+            </Button>
+
+            {mode === "encrypted" && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => setShowClients((v) => !v)}
+              >
+                <ShieldCheckIcon className="size-3" />
+                {t("devices.pairedClients")}
+              </Button>
+            )}
+
+            <div className="ml-auto flex items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction("logout", () => bridge.auth.logout({ unbind: false }), t("shell.signOut"))
+                }
+              >
+                <LogOutIcon className="size-3" />
+                {t("shell.signOut")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-destructive hover:text-destructive"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction("unbind", () => bridge.auth.logout({ unbind: true }), t("desktop.unbound"))
+                }
+              >
+                <UnlinkIcon className="size-3" />
+                {t("desktop.unbindDevice")}
+              </Button>
+            </div>
+          </div>
+
+          {showClients && mode === "encrypted" && (
+            <div className="space-y-2 border-t border-border pt-3">
+              {pairedClients.length === 0 ? (
+                <p className="text-muted-foreground">{t("devices.noPairedClients")}</p>
+              ) : (
+                pairedClients.map((client) => (
+                  <div
+                    key={client.client_pub_key}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-foreground">
+                        {client.client_label || client.platform}
+                      </p>
+                      <p className="truncate font-mono text-muted-foreground">
+                        {client.client_pub_key.slice(0, 20)}…
+                      </p>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className="text-destructive hover:text-destructive"
+                      aria-label={t("e2ee.revoke")}
+                      onClick={() =>
+                        void runAction(
+                          `revoke:${client.client_pub_key}`,
+                          async () => {
+                            await bridge.pairings.revokeClient(client.client_pub_key)
+                            await loadClients()
+                          },
+                          t("common.saved")
+                        )
+                      }
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
       )}
     </section>
   )

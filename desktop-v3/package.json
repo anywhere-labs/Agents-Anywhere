@@ -1,33 +1,36 @@
 {
-  "name": "agents-anywhere-desktop-v3",
+  "name": "@anywhere-labs/aa-desktop-v3",
   "productName": "Agents Anywhere",
   "private": true,
   "version": "3.0.0-alpha.1",
-  "description": "Agents Anywhere v3 Desktop: the v3 workbench shipped locally, plus a managed connector-v3 and local MeshCall Router",
+  "description": "Agents Anywhere v3 Desktop: Electron host shell, managed/attached connector-v3 supervisor, app://aa/ workbench protocol and OS keychain bridge",
   "packageManager": "yarn@4.6.0",
+  "type": "module",
   "main": "dist/src/main/main.js",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.5.0"
   },
   "scripts": {
+    "contracts:generate": "node scripts/sync-contracts.mjs generate",
+    "contracts:check": "node scripts/sync-contracts.mjs check",
     "build:main": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
-    "build:web": "node scripts/build-web.mjs",
     "build:connector": "node scripts/bundle-connector.mjs",
+    "build:web": "node scripts/build-web.mjs",
     "build": "yarn build:main && yarn build:web && yarn build:connector",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "yarn build:main && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning --test dist/tests/*.test.js",
+    "check": "yarn contracts:check && yarn typecheck && yarn test",
     "dev": "node scripts/dev.mjs",
     "start": "yarn build:main && electron .",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "yarn build:main && node --test dist/tests/*.test.js",
     "package": "yarn build && electron-builder --publish never",
     "package:dir": "yarn build && electron-builder --dir --publish never"
   },
   "dependencies": {
-    "qrcode": "^1.5.4"
+    "meshcall": "^0.5.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "@types/qrcode": "^1.5.5",
-    "electron": "^45.4.1",
+    "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "typescript": "^5.8.3"
   },
@@ -41,7 +44,8 @@
     },
     "files": [
       "dist/src/**",
-      "!dist/src/**/*.map",
+      "dist/generated/**",
+      "!dist/**/*.map",
       "build/web/**",
       "resources/icon.png",
       "config.json",

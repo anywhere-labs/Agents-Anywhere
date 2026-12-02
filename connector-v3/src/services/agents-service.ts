@@ -1,0 +1,946 @@
+import { spawn } from "node:child_process";
+
+import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
+import { AapError } from "@anywhere-labs/aap";
+
+import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import type { CacheDb } from "../storage/cache-db.js";
+import type { StateDb } from "../storage/state-db.js";
+import {
+  AGENT_ID_PATTERN,
+  findCatalogAgent,
+  installMethods,
+  type AgentInstallMethod,
+  type AgentPlatform,
+  type AgentScanEntry,
+  type CatalogAgent,
+} from "../runtime/agents/agent-catalog.js";
+import { CcSwitchError, ccSwitchAppOf, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
+import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
+import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage } from "../runtime/agents/subscription-usage.js";
+
+// ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const AgentProtocolSchema = z.enum(["acp", "aap"]);
+const AgentStatusSchema = z.enum(["disabled", "starting", "running", "error"]);
+
+export const AgentSettingsSchema = z
+  .object({
+    agent_id: z.string(),
+    kind: z.enum(["builtin", "custom"]),
+    name: z.string(),
+    protocol: AgentProtocolSchema,
+    enabled: z.boolean(),
+    /** Builtin agents: the override (`null`: the catalog's own command). Custom agents: the command. */
+    command: z.string().nullable(),
+    args: z.array(z.string()).nullable(),
+    /** Names only: the values never leave the device. */
+    env_keys: z.array(z.string()),
+    gateway: z.string().nullable(),
+    provider_id: z.string().nullable(),
+    updated_at: z.string().nullable(),
+  })
+  .meta({ id: "AgentSettings" });
+
+export const AgentInstallMethodSchema = z
+  .object({
+    id: z.enum(["script", "npm", "brew", "winget", "uv"]),
+    command: z.string(),
+    needs: z.string().nullable(),
+  })
+  .meta({ id: "AgentInstallMethod" });
+
+export const AgentInfoSchema = z
+  .object({
+    agent_id: z.string(),
+    name: z.string(),
+    kind: z.enum(["builtin", "custom"]),
+    protocol: AgentProtocolSchema,
+    enabled: z.boolean(),
+    status: AgentStatusSchema,
+    sleeping: z.boolean(),
+    restart_required: z.boolean(),
+    last_error: z.string().nullable(),
+    protocol_version: z.number().int().nullable(),
+    started_at: z.string().nullable(),
+    provider_id: z.string().nullable(),
+    session_count: z.number().int().nonnegative(),
+    installed: z.boolean(),
+    program: z.string().nullable(),
+    version: z.string().nullable(),
+    website: z.string().nullable(),
+    login: z.array(z.string()).nullable(),
+    install_methods: z.array(AgentInstallMethodSchema),
+  })
+  .meta({ id: "AgentInfo" });
+
+export const AgentsListResponseSchema = z
+  .object({ agents: z.array(AgentInfoSchema) })
+  .meta({ id: "AgentsListResponse" });
+
+export const AgentsEventSchema = z
+  .object({
+    type: z.enum(["snapshot", "upsert"]),
+    /** `snapshot`: every agent. */
+    agents: z.array(AgentInfoSchema).optional(),
+    /** `upsert`: the agent that changed. */
+    agent: AgentInfoSchema.optional(),
+  })
+  .meta({ id: "AgentsEvent" });
+
+export const AgentSettingsResultSchema = z
+  .object({
+    settings: AgentSettingsSchema,
+    restart_required: z.boolean(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "AgentSettingsResult" });
+
+export const RefreshSessionsResponseSchema = z
+  .object({
+    refreshed: z.array(z.string()),
+    skipped: z.record(z.string(), z.string()),
+  })
+  .meta({ id: "RefreshSessionsResponse" });
+
+export const RemoveCustomAgentResponseSchema = z
+  .object({ agent_id: z.string(), removed: z.boolean() })
+  .meta({ id: "RemoveCustomAgentResponse" });
+
+export const InstallAgentResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    method: z.string(),
+    state: z.enum(["succeeded", "failed"]),
+    exit_code: z.number().int().nullable(),
+    error: z.string().nullable(),
+    /** The end of what the installer printed. */
+    output: z.string(),
+    installed: z.boolean(),
+  })
+  .meta({ id: "InstallAgentResponse" });
+
+export const SignInResultSchema = z
+  .object({
+    status: z.enum(["authenticated", "pending_external", "terminal"]),
+    account_label: z.string().optional(),
+    url: z.string().optional(),
+    user_code: z.string().optional(),
+    instructions: z.string().optional(),
+    /** `terminal`: run this in a terminal on the device (`aa.v3.Terminals/create`). */
+    terminal: z.object({ command: z.string(), args: z.array(z.string()) }).optional(),
+  })
+  .meta({ id: "SignInResult" });
+
+export const CcSwitchProviderInfoSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    base_url: z.string().nullable(),
+    model: z.string().nullable(),
+    /** The key itself never leaves the device. */
+    has_key: z.boolean(),
+    official: z.boolean(),
+    current: z.boolean(),
+    website: z.string().nullable(),
+  })
+  .meta({ id: "CcSwitchProviderInfo" });
+
+export const ListProvidersResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    /** The agent can use CC Switch providers (Claude Code, Codex). */
+    supported: z.boolean(),
+    /** CC Switch keeps providers on this device. */
+    available: z.boolean(),
+    selected_provider_id: z.string().nullable(),
+    providers: z.array(CcSwitchProviderInfoSchema),
+  })
+  .meta({ id: "ListProvidersResponse" });
+
+export const RemoveProviderResponseSchema = z
+  .object({ provider_id: z.string(), removed: z.boolean() })
+  .meta({ id: "RemoveProviderResponse" });
+
+export const SubscriptionUsageResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    supported: z.boolean(),
+    cached: z.boolean(),
+    usage: z
+      .object({
+        status: z.enum(["ok", "signed_out", "expired", "refresh_pending", "error"]),
+        plan: z.string().nullable(),
+        windows: z.array(
+          z.object({ name: z.string(), used_percent: z.number(), resets_at: z.string().nullable() }),
+        ),
+        credits: z.number().nullable(),
+        error: z.string().nullable(),
+        queried_at: z.number(),
+      })
+      .nullable(),
+  })
+  .meta({ id: "SubscriptionUsageResponse" });
+
+// ── Options & helpers ────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface InstallRunResult {
+  exitCode: number | null;
+  output: string;
+  error?: string;
+}
+
+/** Runs an install command of the catalog (never a client's) and keeps the end of its output. */
+export type InstallRunner = (command: string, options: { timeoutMs: number }) => Promise<InstallRunResult>;
+
+const INSTALL_TIMEOUT_MS = 30 * 60_000;
+const KEPT_OUTPUT = 8 * 1024;
+const USAGE_TTL_MS = 60_000;
+
+export const defaultInstallRunner: InstallRunner = (command, { timeoutMs }) =>
+  new Promise((resolve) => {
+    const windows = process.platform === "win32";
+    const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let output = "";
+    const append = (chunk: Buffer) => {
+      output = (output + chunk.toString("utf8")).slice(-KEPT_OUTPUT);
+    };
+    child.stdout?.on("data", append);
+    child.stderr?.on("data", append);
+    let settled = false;
+    const finish = (result: InstallRunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({ exitCode: null, output, error: `the install did not finish in ${Math.round(timeoutMs / 60_000)} minutes` });
+    }, timeoutMs);
+    child.on("error", (err) => finish({ exitCode: null, output, error: err.message }));
+    child.on("close", (code) => finish({ exitCode: code, output }));
+  });
+
+export interface AgentsServiceOptions {
+  hub: MultiAgentAapHub;
+  stateDb: StateDb;
+  cacheDb: CacheDb;
+  catalog: readonly CatalogAgent[];
+  ccSwitch: CcSwitchStore;
+  resolveCaller?: (ctx: RpcContext) => CallerIdentity;
+  installRunner?: InstallRunner;
+  /** Reads Claude / Codex subscription usage (default: the agent's own sign-in on this device). */
+  usageReader?: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
+  platform?: AgentPlatform;
+  now?: () => number;
+}
+
+function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
+  if (ctx.e2e?.peerKey) {
+    return {
+      surface: "remote",
+      kind: "remote_e2e_client",
+      clientId: `e2e:${ctx.e2e.peerKey}`,
+      e2ePeerKey: ctx.e2e.peerKey,
+      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
+    };
+  }
+  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
+  if (principal) {
+    return {
+      surface: ctx.tunnel ? "remote" : "local",
+      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
+      clientId: `principal:${principal}`,
+      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+      tokenPrincipal: principal,
+    };
+  }
+  return { surface: "local", kind: "local_client", clientId: "local:default" };
+}
+
+function platformOf(): AgentPlatform {
+  if (process.platform === "darwin") return "macos";
+  if (process.platform === "win32") return "windows";
+  return "linux";
+}
+
+function toMeshError(err: unknown): MeshCallError {
+  if (err instanceof MeshCallError) return err;
+  if (err instanceof CcSwitchError) {
+    const code =
+      err.reason === "provider_not_found"
+        ? "not_found"
+        : err.reason === "provider_invalid"
+          ? "invalid_argument"
+          : err.reason === "cc_switch_missing"
+            ? "failed_precondition"
+            : err.reason === "cc_switch_unreadable"
+              ? "unavailable"
+              : "failed_precondition";
+    return new MeshCallError(code, err.message, { retryable: false, details: { reason: err.reason } });
+  }
+  if (err instanceof AapError) {
+    const code =
+      err.code === "not_found"
+        ? "not_found"
+        : err.code === "invalid_argument"
+          ? "invalid_argument"
+          : err.code === "unauthenticated"
+            ? "unauthenticated"
+            : err.code === "unsupported_capability"
+              ? "failed_precondition"
+              : "internal";
+    return new MeshCallError(code, err.message, { retryable: err.retryable, details: { reason: err.code } });
+  }
+  return new MeshCallError("internal", err instanceof Error ? err.message : String(err), { retryable: false });
+}
+
+function invalid(message: string, reason: string): MeshCallError {
+  return new MeshCallError("invalid_argument", message, { retryable: false, details: { reason } });
+}
+
+// ── Service ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+@service("aa.v3.Agents", {
+  targeted: true,
+  description:
+    "Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.",
+})
+export class AgentsService {
+  private readonly hub: MultiAgentAapHub;
+  private readonly stateDb: StateDb;
+  private readonly cacheDb: CacheDb;
+  private readonly catalog: readonly CatalogAgent[];
+  private readonly ccSwitch: CcSwitchStore;
+  private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
+  private readonly installRunner: InstallRunner;
+  private readonly usageReader: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
+  private readonly platform: AgentPlatform;
+  private readonly now: () => number;
+  private readonly installing = new Set<string>();
+
+  constructor(options: AgentsServiceOptions) {
+    this.hub = options.hub;
+    this.stateDb = options.stateDb;
+    this.cacheDb = options.cacheDb;
+    this.catalog = options.catalog;
+    this.ccSwitch = options.ccSwitch;
+    this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
+    this.installRunner = options.installRunner ?? defaultInstallRunner;
+    this.usageReader = options.usageReader ?? ((agent) => readSubscriptionUsage(agent));
+    this.platform = options.platform ?? platformOf();
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Clients only: MCP and the control plane never reach agent operations. Client calls are device activity. */
+  private assertAllowed(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") throw mcpForbiddenError("aa.v3.Agents");
+    this.hub.noteActivity();
+    return caller;
+  }
+
+  private requireKnown(agentId: string): void {
+    if (!this.hub.isKnownAgent(agentId)) {
+      throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, { retryable: false, details: { reason: "agent_not_found", agent_id: agentId } });
+    }
+  }
+
+  private infoOf(agentId: string, scan: readonly AgentScanEntry[]) {
+    const runtime = this.hub.runtimeInfo(agentId);
+    const entry = scan.find((e) => e.agent_id === agentId);
+    return {
+      ...runtime,
+      installed: entry?.installed ?? false,
+      program: entry?.program ?? null,
+      version: entry?.version ?? null,
+      website: entry?.website ?? null,
+      login: entry?.login ?? null,
+      install_methods: entry?.install_methods ?? [],
+    };
+  }
+
+  private settingsOf(agentId: string) {
+    const custom = this.stateDb.getCustomAgent(agentId);
+    if (custom) {
+      return {
+        agent_id: agentId,
+        kind: "custom" as const,
+        name: custom.name,
+        protocol: custom.protocol,
+        enabled: custom.enabled,
+        command: custom.command,
+        args: custom.args,
+        env_keys: Object.keys(custom.env).sort(),
+        gateway: custom.gateway,
+        provider_id: custom.providerId,
+        updated_at: custom.updatedAt,
+      };
+    }
+    const catalogAgent = findCatalogAgent(this.catalog, agentId);
+    const config = this.stateDb.getAgentConfig(agentId);
+    return {
+      agent_id: agentId,
+      kind: "builtin" as const,
+      name: catalogAgent?.name ?? agentId,
+      protocol: catalogAgent?.protocol ?? ("acp" as const),
+      enabled: config?.enabled ?? false,
+      command: config?.command ?? null,
+      args: config?.args ?? null,
+      env_keys: Object.keys(config?.env ?? {}).sort(),
+      gateway: config?.gateway ?? null,
+      provider_id: config?.providerId ?? null,
+      updated_at: config?.updatedAt ?? null,
+    };
+  }
+
+  private async list_(force: boolean) {
+    const scan = await this.hub.scan(force);
+    return { agents: this.hub.knownAgentIds().map((id) => this.infoOf(id, scan)) };
+  }
+
+  // ── Listing ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "List every known agent (catalog and custom) with its installation state from the 30s scan cache, process status, sleeping flag, restart_required and last error. Never returns environment values.",
+    output: AgentsListResponseSchema,
+  })
+  async list(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    return this.list_(false);
+  }
+
+  @stream({
+    description:
+      "Stream agent state: a full snapshot first, then an upsert for each agent whose status, settings or enabled flag changes.",
+    output: AgentsEventSchema,
+  })
+  async *watch(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    if (ctx.signal.aborted) return;
+    const pending: string[] = [];
+    let notify: (() => void) | null = null;
+    const unsubscribe = this.hub.subscribeRuntime((agentId) => {
+      pending.push(agentId);
+      const fn = notify;
+      notify = null;
+      fn?.();
+    });
+    const onAbort = () => {
+      const fn = notify;
+      notify = null;
+      fn?.();
+    };
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const first = await this.list_(false);
+      yield { type: "snapshot" as const, agents: first.agents };
+      while (!ctx.signal.aborted) {
+        const next = pending.shift();
+        if (next === undefined) {
+          await new Promise<void>((resolve) => {
+            notify = resolve;
+          });
+          continue;
+        }
+        if (!this.hub.isKnownAgent(next)) continue;
+        yield { type: "upsert" as const, agent: this.infoOf(next, this.hub.lastScanEntries()) };
+      }
+    } finally {
+      unsubscribe();
+      ctx.signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  @mutates({
+    description:
+      "Scan the device again for installed agents, bypassing the 30s cache, and return the list. Looks for programs and asks them for --version; never launches an agent.",
+    idempotent: true,
+    output: AgentsListResponseSchema,
+  })
+  async refresh_scan(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    return this.list_(true);
+  }
+
+  @mutates({
+    description:
+      "Refresh the session list of running agents (all, or one agent_id) into the cache and push it to watchers. Wakes a sleeping device first; refreshes within 2s of the previous one are skipped.",
+    idempotent: true,
+    input: { agent_id: z.string().min(1).optional() },
+    output: RefreshSessionsResponseSchema,
+  })
+  async refresh_sessions(agent_id: string | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    try {
+      const targets = agent_id ? [agent_id] : this.hub.enabledAgentIds();
+      if (agent_id) this.requireKnown(agent_id);
+      await Promise.all(targets.filter((id) => this.hub.isEnabled(id)).map((id) => this.hub.ensureStarted(id).catch(() => undefined)));
+      return await this.hub.refreshSessions(agent_id ? { agentId: agent_id } : {});
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  // ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description: "Read an agent's local settings: command / args overrides, environment variable names (never values), gateway and selected CC Switch provider.",
+    input: { agent_id: z.string().min(1) },
+    output: AgentSettingsSchema,
+  })
+  async get_settings(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    return this.settingsOf(agent_id);
+  }
+
+  @mutates({
+    description:
+      "Change an agent's local settings. command / args / gateway / provider_id use null to clear; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      name: z.string().min(1).max(80).optional(),
+      command: z.string().min(1).nullable().optional(),
+      args: z.array(z.string()).nullable().optional(),
+      env_set: z.record(z.string(), z.string()).optional(),
+      env_remove: z.array(z.string()).optional(),
+      gateway: z.string().nullable().optional(),
+      provider_id: z.string().min(1).nullable().optional(),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: AgentSettingsResultSchema,
+  })
+  async update_settings(
+    agent_id: string,
+    name: string | undefined,
+    command: string | null | undefined,
+    args: string[] | null | undefined,
+    env_set: Record<string, string> | undefined,
+    env_remove: string[] | undefined,
+    gateway: string | null | undefined,
+    provider_id: string | null | undefined,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    if (provider_id && ccSwitchAppOf(agent_id) === undefined) {
+      throw invalid(`${agent_id} cannot use a CC Switch provider`, "provider_unsupported");
+    }
+    try {
+      const custom = this.stateDb.getCustomAgent(agent_id);
+      const touchesEnv = env_set !== undefined || env_remove !== undefined;
+      const mergeEnv = (current: Record<string, string> | null | undefined): Record<string, string> => {
+        const next = { ...(current ?? {}), ...(env_set ?? {}) };
+        for (const key of env_remove ?? []) delete next[key];
+        return next;
+      };
+      if (custom) {
+        if (command === null) throw invalid("a custom agent needs a command", "command_required");
+        this.stateDb.upsertCustomAgent({
+          agentId: custom.agentId,
+          name: name ?? custom.name,
+          protocol: custom.protocol,
+          command: command ?? custom.command,
+          args: args === undefined ? custom.args : (args ?? []),
+          env: touchesEnv ? mergeEnv(custom.env) : custom.env,
+          gateway: gateway === undefined ? custom.gateway : gateway,
+          providerId: provider_id === undefined ? custom.providerId : provider_id,
+          enabled: custom.enabled,
+        });
+      } else {
+        const existing = this.stateDb.getAgentConfig(agent_id);
+        this.stateDb.upsertAgentConfig(agent_id, {
+          ...(command !== undefined ? { command } : {}),
+          ...(args !== undefined ? { args } : {}),
+          ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
+          ...(gateway !== undefined ? { gateway } : {}),
+          ...(provider_id !== undefined ? { providerId: provider_id } : {}),
+        });
+      }
+      const launchChanged = command !== undefined || args !== undefined || touchesEnv || gateway !== undefined || provider_id !== undefined;
+      if (provider_id !== undefined) this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      const outcome = launchChanged
+        ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
+        : { restart_required: false, restarted: false };
+      return { settings: this.settingsOf(agent_id), ...outcome };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  // ── Custom agents ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true.",
+    input: {
+      agent_id: z.string().min(1).max(64),
+      name: z.string().min(1).max(80),
+      protocol: AgentProtocolSchema,
+      command: z.string().min(1),
+      args: z.array(z.string()).optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      gateway: z.string().optional(),
+      provider_id: z.string().min(1).optional(),
+      enabled: z.boolean().optional(),
+    },
+    output: AgentInfoSchema,
+  })
+  async add_custom(
+    agent_id: string,
+    name: string,
+    protocol: "acp" | "aap",
+    command: string,
+    args: string[] | undefined,
+    env: Record<string, string> | undefined,
+    gateway: string | undefined,
+    provider_id: string | undefined,
+    enabled: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    if (!AGENT_ID_PATTERN.test(agent_id)) throw invalid("agent_id must be letters, digits, '_', '.' or '-' (no ':')", "invalid_agent_id");
+    if (this.hub.isKnownAgent(agent_id)) {
+      throw new MeshCallError("failed_precondition", `An agent with id ${agent_id} already exists`, { retryable: false, details: { reason: "agent_exists", agent_id } });
+    }
+    if (provider_id && ccSwitchAppOf(agent_id) === undefined) throw invalid("a custom agent cannot use a CC Switch provider", "provider_unsupported");
+    this.stateDb.upsertCustomAgent({
+      agentId: agent_id,
+      name,
+      protocol,
+      command,
+      args: args ?? [],
+      env: env ?? {},
+      gateway: gateway ?? null,
+      providerId: provider_id ?? null,
+      enabled: false,
+    });
+    this.cacheDb.invalidateAgentsScan();
+    if (enabled) await this.hub.enableAgent(agent_id);
+    const scan = await this.hub.scan(true);
+    return this.infoOf(agent_id, scan);
+  }
+
+  @mutates({
+    description: "Remove a custom agent for good: stop its process, delete its settings and forget its sessions on this device. Built-in agents cannot be removed.",
+    destructive: true,
+    input: { agent_id: z.string().min(1) },
+    output: RemoveCustomAgentResponseSchema,
+  })
+  async remove_custom(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    if (!this.stateDb.getCustomAgent(agent_id)) {
+      if (findCatalogAgent(this.catalog, agent_id)) throw invalid("built-in agents cannot be removed", "builtin_agent");
+      return { agent_id, removed: false };
+    }
+    await this.hub.dropRuntime(agent_id);
+    this.hub.purgeAgentSessions(agent_id);
+    const removed = this.stateDb.removeCustomAgent(agent_id);
+    await this.hub.onAgentSettingsChanged(agent_id);
+    return { agent_id, removed };
+  }
+
+  // ── Process lifecycle ──────────────────────────────────────────────────────────────────────────────────────────
+
+  private async infoNow(agentId: string) {
+    return this.infoOf(agentId, this.hub.lastScanEntries().length > 0 ? this.hub.lastScanEntries() : await this.hub.scan(false));
+  }
+
+  @mutates({
+    description:
+      "Enable an agent: persist the flag and start its process in the background. Answers at once with status `starting`; follow `watch` (or list again) for `running` or `error` with `last_error`.",
+    idempotent: true,
+    input: { agent_id: z.string().min(1) },
+    output: AgentInfoSchema,
+  })
+  async enable(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    await this.hub.enableAgentSoon(agent_id);
+    return this.infoNow(agent_id);
+  }
+
+  @mutates({
+    description: "Disable an agent: persist the flag, stop its process and clear its cached session list (sessions come back when it is enabled again).",
+    idempotent: true,
+    input: { agent_id: z.string().min(1) },
+    output: AgentInfoSchema,
+  })
+  async disable(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    await this.hub.disableAgent(agent_id);
+    return this.infoNow(agent_id);
+  }
+
+  @mutates({
+    description: "Restart an enabled agent: stop the process (freeing its in-memory timelines) and start it with the current settings.",
+    input: { agent_id: z.string().min(1) },
+    output: AgentInfoSchema,
+  })
+  async restart(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    try {
+      await this.hub.restartAgent(agent_id);
+    } catch (err) {
+      throw toMeshError(err);
+    }
+    return this.infoNow(agent_id);
+  }
+
+  // ── Install & sign-in ──────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.",
+    input: { agent_id: z.string().min(1), method: z.enum(["script", "npm", "brew", "winget", "uv"]).optional() },
+    output: InstallAgentResponseSchema,
+  })
+  async install(agent_id: string, method: AgentInstallMethod["id"] | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const catalogAgent = findCatalogAgent(this.catalog, agent_id);
+    if (!catalogAgent) throw invalid(`${agent_id} is not an agent with an installer`, "no_installer");
+    const methods = installMethods(catalogAgent, this.platform);
+    const chosen = method ? methods.find((m) => m.id === method) : methods[0];
+    if (!chosen) throw invalid(`${catalogAgent.name} has no ${method ?? "install"} method for ${this.platform}`, "no_install_method");
+    if (this.installing.has(agent_id)) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} is already being installed`, { retryable: false, details: { reason: "install_in_progress" } });
+    }
+    this.installing.add(agent_id);
+    try {
+      const result = await this.installRunner(chosen.command, { timeoutMs: INSTALL_TIMEOUT_MS });
+      const scan = await this.hub.scan(true);
+      const installed = scan.find((e) => e.agent_id === agent_id)?.installed ?? false;
+      const succeeded = result.exitCode === 0 && result.error === undefined;
+      this.cacheDb.invalidateAgentCaps(agent_id);
+      return {
+        agent_id,
+        method: chosen.id,
+        state: succeeded ? ("succeeded" as const) : ("failed" as const),
+        exit_code: result.exitCode,
+        error: result.error ?? null,
+        output: result.output.slice(-KEPT_OUTPUT),
+        installed,
+      };
+    } finally {
+      this.installing.delete(agent_id);
+    }
+  }
+
+  @mutates({
+    description:
+      "Sign in to an agent. With a method id of the agent (from aap.v1.Agents/get_agents) it authenticates through the agent; with 'aa:program' (or when the agent offers none and the catalog knows its login command) it returns the terminal command to run on the device.",
+    input: {
+      agent_id: z.string().min(1),
+      method_id: z.string().min(1).optional(),
+      input: z.record(z.string(), z.string()).optional(),
+    },
+    output: SignInResultSchema,
+  })
+  async sign_in(agent_id: string, method_id: string | undefined, input: Record<string, string> | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const catalogAgent = findCatalogAgent(this.catalog, agent_id);
+    const wantsProgram = method_id === "aa:program" || (method_id === undefined && catalogAgent?.login !== undefined);
+    try {
+      if (wantsProgram) {
+        if (!catalogAgent?.login) throw invalid(`${agent_id} has no sign-in command`, "no_login_command");
+        const scan = await this.hub.scan(false);
+        const program = scan.find((e) => e.agent_id === agent_id)?.program ?? catalogAgent.programs[0] ?? agent_id;
+        return { status: "terminal" as const, terminal: { command: program, args: [...catalogAgent.login] } };
+      }
+      if (!method_id) throw invalid("method_id is required", "method_required");
+      await this.hub.ensureStarted(agent_id);
+      const result = await this.hub.authenticate({ agent: agent_id, method_id, ...(input ? { input } : {}) }, {});
+      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      return result.status === "authenticated"
+        ? { status: "authenticated" as const, ...(result.account_label ? { account_label: result.account_label } : {}) }
+        : {
+            status: "pending_external" as const,
+            ...(result.url ? { url: result.url } : {}),
+            ...(result.user_code ? { user_code: result.user_code } : {}),
+            ...(result.instructions ? { instructions: result.instructions } : {}),
+          };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  // ── CC Switch providers ────────────────────────────────────────────────────────────────────────────────────────
+
+  private providerInfo(p: {
+    id: string;
+    name: string;
+    baseUrl?: string | undefined;
+    model?: string | undefined;
+    hasKey: boolean;
+    official: boolean;
+    current: boolean;
+    website?: string | undefined;
+  }) {
+    return {
+      id: p.id,
+      name: p.name,
+      base_url: p.baseUrl ?? null,
+      model: p.model ?? null,
+      has_key: p.hasKey,
+      official: p.official,
+      current: p.current,
+      website: p.website ?? null,
+    };
+  }
+
+  private requireProviderApp(agentId: string) {
+    this.requireKnown(agentId);
+    const app = ccSwitchAppOf(agentId);
+    if (!app) throw invalid(`${agentId} cannot use CC Switch providers`, "provider_unsupported");
+    return app;
+  }
+
+  /** Agents that selected a provider: their launch settings changed under them. */
+  private async providerChanged(app: string, providerId: string): Promise<void> {
+    for (const id of this.hub.knownAgentIds()) {
+      if (ccSwitchAppOf(id) !== app) continue;
+      const selected = this.stateDb.getCustomAgent(id)?.providerId ?? this.stateDb.getAgentConfig(id)?.providerId;
+      if (selected !== providerId) continue;
+      this.cacheDb.invalidateSubscriptionUsage(id);
+      await this.hub.onAgentSettingsChanged(id);
+    }
+  }
+
+  @query({
+    description:
+      "List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+    input: { agent_id: z.string().min(1) },
+    output: ListProvidersResponseSchema,
+  })
+  async list_providers(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const app = ccSwitchAppOf(agent_id);
+    const selected = this.stateDb.getAgentConfig(agent_id)?.providerId ?? null;
+    if (!app) return { agent_id, supported: false, available: false, selected_provider_id: selected, providers: [] };
+    try {
+      const listed = this.ccSwitch.list(app);
+      return {
+        agent_id,
+        supported: true,
+        available: listed.available,
+        selected_provider_id: selected,
+        providers: listed.providers.map((p) => this.providerInfo(p)),
+      };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.",
+    input: {
+      agent_id: z.string().min(1),
+      provider_id: z.string().min(1).optional(),
+      name: z.string().min(1).max(120),
+      base_url: z.string().min(1),
+      api_key: z.string().min(1).optional(),
+      model: z.string().optional(),
+    },
+    output: CcSwitchProviderInfoSchema,
+  })
+  async save_provider(
+    agent_id: string,
+    provider_id: string | undefined,
+    name: string,
+    base_url: string,
+    api_key: string | undefined,
+    model: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const app = this.requireProviderApp(agent_id);
+    try {
+      const saved = this.ccSwitch.save(
+        app,
+        { name, baseUrl: base_url, ...(api_key !== undefined ? { apiKey: api_key } : {}), ...(model !== undefined ? { model } : {}) },
+        provider_id,
+      );
+      if (provider_id) await this.providerChanged(app, provider_id);
+      return this.providerInfo(saved);
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses; agents that had selected it fall back to their own sign-in (restart_required).",
+    destructive: true,
+    input: { agent_id: z.string().min(1), provider_id: z.string().min(1) },
+    output: RemoveProviderResponseSchema,
+  })
+  async remove_provider(agent_id: string, provider_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const app = this.requireProviderApp(agent_id);
+    try {
+      const { removed } = this.ccSwitch.remove(app, provider_id);
+      if (removed) {
+        for (const id of this.hub.knownAgentIds()) {
+          if (ccSwitchAppOf(id) !== app) continue;
+          const custom = this.stateDb.getCustomAgent(id);
+          const selected = custom?.providerId ?? this.stateDb.getAgentConfig(id)?.providerId;
+          if (selected !== provider_id) continue;
+          if (custom) this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
+          else this.stateDb.upsertAgentConfig(id, { providerId: null });
+          this.cacheDb.invalidateSubscriptionUsage(id);
+          await this.hub.onAgentSettingsChanged(id);
+        }
+      }
+      return { provider_id, removed };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  // ── Subscription usage ─────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+    idempotent: true,
+    input: { agent_id: z.string().min(1), refresh: z.boolean().optional() },
+    output: SubscriptionUsageResponseSchema,
+  })
+  async subscription_usage(agent_id: string, refresh: boolean | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const agent = usageAgentOf(agent_id);
+    if (!agent) return { agent_id, supported: false, cached: false, usage: null };
+    const shape = (u: SubscriptionUsage) => ({
+      status: u.status,
+      plan: u.plan ?? null,
+      windows: u.windows.map((w) => ({ name: w.name, used_percent: w.usedPercent, resets_at: w.resetsAt ?? null })),
+      credits: u.credits ?? null,
+      error: u.error ?? null,
+      queried_at: u.queriedAt,
+    });
+    if (!refresh) {
+      const cached = this.cacheDb.getSubscriptionUsage<SubscriptionUsage>(agent_id);
+      if (cached && this.now() - Date.parse(cached.updatedAt) < USAGE_TTL_MS) {
+        return { agent_id, supported: true, cached: true, usage: shape(cached.data) };
+      }
+    }
+    const usage = await this.usageReader(agent);
+    if (usage.status !== "error") this.cacheDb.setSubscriptionUsage(agent_id, usage);
+    return { agent_id, supported: true, cached: false, usage: shape(usage) };
+  }
+}

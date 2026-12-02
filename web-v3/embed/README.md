@@ -1,6 +1,6 @@
 # 移动端渲染包（`web-v3/embed`，`aa.render/2`）
 
-iOS（`ios-v3/`）和 Android（`android-v3/`）用 WebView 加载的单文件 HTML：用 web-v3 自己的对话组件（`components/conversation/*`、`lib/timeline/store.ts`、Streamdown + Shiki）画消息流，用 web-v3 的 xterm.js 终端（`components/terminal/terminal-view.tsx` + `lib/terminal/bridge-transport.ts`）画终端。WebView 不联网：所有数据经 bridge 从原生层来，协议见 [docs/v3/mobile-bridge.md](../../docs/v3/mobile-bridge.md)。
+iOS（`ios-v3/`）和 Android（`android-v3/`）用 WebView 加载的单文件 HTML：用 web-v3 自己的对话组件（`components/conversation/*`、`lib/timeline/store.ts`、Streamdown + Shiki）画消息流，用 web-v3 的 xterm.js 终端（`components/terminal/terminal-view.tsx` + `lib/terminal/bridge-transport.ts`）画终端。WebView 不联网：所有数据经 bridge 从原生层来，协议见 [docs/v3/mobile-bridge.md](../../../docs/v3/mobile-bridge.md)。
 
 ## 构建
 

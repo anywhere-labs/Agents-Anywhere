@@ -1,8 +1,8 @@
 "use client"
 
-// A conversation (client-experience-proposal §2.4). Thread in the middle (Effi Cloud's turn rendering, approvals inline
-// under the tool call as in Claude Code Desktop / Codex / Cursor), queued messages above the input, the composer at the
-// bottom — centred under a greeting while the conversation is empty, as in ChatGPT / Claude.ai — and the side panel
+// A conversation (client-experience-proposal §2.4). Thread in the middle (Effi Cloud's turn rendering; a tool call that
+// waits for approval is only marked there), the waiting approvals stacked as cards and the queued messages above the
+// input, the composer at the bottom — centred under a greeting while the conversation is empty, as in ChatGPT / Claude.ai — and the side panel
 // (files, changes, terminal, plan): beside the thread when there is room for both, over it when there is not, in a
 // bottom sheet on phones; it slides in and out and its left edge is dragged to resize it. Files dropped anywhere on the
 // conversation are attached.
@@ -58,6 +58,7 @@ import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { cn } from "@/lib/utils"
+import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceHref, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
 
 const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
@@ -239,23 +240,31 @@ export default function SessionWorkspacePage() {
     quota,
   })
 
-  // A failed call as a toast. The session's agent turned off on the device (aa.v3.Device/update_agent) refuses new
-  // turns: say so, with the way to the device page where it is turned on again.
+  // A failed call as a toast. The session's agent turned off on the device (aa.v3.Device/update_agent), or no longer
+  // there, refuses new turns: say so, with the way to the device page where it is turned on or installed again.
   const showError = useCallback(
     (err: unknown) => {
-      if (err instanceof MeshCallError && err.reason === "agent_disabled") {
-        toast.error(t("conv.agentDisabled"), {
-          action: { label: t("conv.openDevice"), onClick: () => router.push(deviceHref(deviceId)) },
-        })
-      } else toast.error(errorText(err))
+      const reason = err instanceof MeshCallError ? err.reason : undefined
+      const text =
+        reason === "agent_disabled"
+          ? t("conv.agentDisabled")
+          : reason === "agent_not_installed"
+            ? t("conv.agentNotInstalled")
+            : reason === "unknown_agent"
+              ? t("conv.agentRemoved")
+              : reason === "agent_auth_required"
+                ? signInText(t, agentName, signInNeeded(err))
+                : null
+      if (text) toast.error(text, { action: { label: t("conv.openDevice"), onClick: () => router.push(deviceHref(deviceId)) } })
+      else toast.error(errorText(err))
     },
-    [deviceId, router, t]
+    [agentName, deviceId, router, t]
   )
 
   // ── Sending ──
   const handleSubmit = useCallback(
     async (text: string, delivery: Delivery): Promise<boolean> => {
-      if (!tunnelManager || !tunnelDevice || !activeAccount) return false
+      if (!tunnelManager || !tunnelDevice) return false
       const refs = drafts.items.map((d) => d.ref).filter((r): r is NonNullable<typeof r> => Boolean(r))
       if (refs.length !== drafts.items.length) {
         toast.error(drafts.busy ? t("attach.busy") : t("attach.blocked"))
@@ -275,8 +284,7 @@ export default function SessionWorkspacePage() {
         done: true,
         role: "user",
         client_msg_id: clientMsgId,
-        // As the Connector will record it, so the thread knows it is the reader's own.
-        author: `user:${activeAccount.user.id}`,
+        // The Connector records who sent it; until the echo arrives this is the reader's own, shown as outgoing.
         created_at: new Date().toISOString(),
         parts,
       })
@@ -296,7 +304,7 @@ export default function SessionWorkspacePage() {
         return false
       }
     },
-    [activeAccount, drafts, sessionId, showError, store, t, tunnelDevice, tunnelManager]
+    [drafts, sessionId, showError, store, t, tunnelDevice, tunnelManager]
   )
 
   const call = useCallback(
@@ -332,12 +340,9 @@ export default function SessionWorkspacePage() {
       void call(async () => {
         const updated = await tunnelManager.setSessionConfig(tunnelDevice, sessionId, configId, value)
         store.apply({ type: "session", session: updated })
-        // Remembered for the next conversation with this agent on this device (v2: per device + agent).
-        const key = `${deviceId}:${updated.agent}`
-        setPrefs((p) => ({ configByAgent: { ...p.configByAgent, [key]: { ...(p.configByAgent[key] ?? {}), [configId]: value } } }))
       })
     },
-    [call, deviceId, sessionId, setPrefs, store, tunnelDevice, tunnelManager]
+    [call, sessionId, store, tunnelDevice, tunnelManager]
   )
 
   const rename = useCallback(
@@ -419,6 +424,18 @@ export default function SessionWorkspacePage() {
     [t]
   )
 
+  // ── Composer ──
+  // It floats over the thread (Effi Cloud). Its height, which grows with the text, attachments, the queue and
+  // approvals, is kept on the column as --composer-h: the thread leaves that much room at its end and the jump-to-end
+  // button sits above it. Written by the observer itself, so nothing waits for a React render.
+  const composerRef = useCallback((node: HTMLDivElement | null) => {
+    const column = node?.parentElement
+    if (!node || !column) return
+    const observer = new ResizeObserver(() => column.style.setProperty("--composer-h", `${node.offsetHeight}px`))
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
   // ── Side panel ──
   const isMobile = useIsMobile()
   // The room the conversation has (the sidebar and Orches take theirs): the panel docks while the thread keeps
@@ -454,7 +471,8 @@ export default function SessionWorkspacePage() {
         if (author.startsWith("e2e:")) return myPub && author.includes(myPub) ? null : pairedClientLabel
         return author
       },
-      approvals: "inline",
+      // Approvals are answered in the dock above the composer; the thread marks the waiting tool call.
+      approvals: "host",
       reduceMotion: false,
       imageSrc: (path) => sentPreview(path) ?? "",
       loadImage:
@@ -546,11 +564,10 @@ export default function SessionWorkspacePage() {
     },
   }
 
+  // While the agent works, the composer says what Enter does instead.
   const placeholder = offline
     ? t("composer.placeholderOffline")
-    : running
-      ? t("composer.placeholderRunning")
-      : t("composer.placeholder", { agent: agentName || "Agent" })
+    : t("composer.placeholder", { agent: agentName || "Agent" })
 
   const panel = (
     <SidePanel
@@ -569,8 +586,12 @@ export default function SessionWorkspacePage() {
   )
 
   const noMessages = timeline.messages.length === 0 && timeline.outgoing.length === 0
+  // The device reports how far it has got reading history; neither `loading` nor `failed` is an empty conversation.
+  const loadState = control?.load?.state ?? "ready"
+  const loadError = control?.load?.error
   // Nothing said yet: the greeting and the composer sit in the middle; the first message moves the composer down.
-  const centered = !connecting && noMessages && !offline && !connectError && !timeline.has_more
+  const centered =
+    !connecting && noMessages && loadState === "ready" && !offline && !connectError && !timeline.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
   return (
@@ -612,6 +633,14 @@ export default function SessionWorkspacePage() {
             </div>
           )}
 
+          {control?.load?.state === "failed" && !noMessages && (
+            <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
+              <p className="rounded-full bg-card px-4 py-2 text-xs text-muted-foreground">
+                {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
+              </p>
+            </div>
+          )}
+
           {connectError?.code === "e2e_not_paired" ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
@@ -628,6 +657,19 @@ export default function SessionWorkspacePage() {
               <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
                 <p className="text-sm font-medium text-foreground">
                   {connectError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : connectError.message}
+                </p>
+                <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("common.refresh")}
+                </Button>
+              </div>
+            </div>
+          ) : control?.load?.state === "failed" && noMessages ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
+                <p className="text-sm font-medium text-foreground">{t("conv.loadFailedTitle")}</p>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
                 </p>
                 <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
                   <RefreshCwIcon className="size-3.5" />
@@ -652,14 +694,19 @@ export default function SessionWorkspacePage() {
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
                   <MessageScroller className="min-h-0 flex-1">
-                    <MessageScrollerViewport ref={viewportRef} className="px-4 pt-4 pb-6 sm:px-6">
-                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-6">
+                    <MessageScrollerViewport ref={viewportRef} className="px-4 pt-4 sm:px-6">
+                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
                         {timeline.loadingOlder && (
                           <div className="flex justify-center py-2">
                             <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
                           </div>
                         )}
                         {connecting && noMessages ? (
+                          <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
+                            <LoaderCircleIcon className="size-4 animate-spin" />
+                            <span>{t("common.loading")}</span>
+                          </div>
+                        ) : noMessages && loadState === "loading" ? (
                           <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
                             <LoaderCircleIcon className="size-4 animate-spin" />
                             <span>{t("common.loading")}</span>
@@ -673,13 +720,21 @@ export default function SessionWorkspacePage() {
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
-                    <MessageScrollerButton direction="end" />
+                    <MessageScrollerButton direction="end" className="bottom-[calc(var(--composer-h,0px)+1rem)]" />
                   </MessageScroller>
                 </ThreadEnvContext.Provider>
               </ScrollRootContext.Provider>
               )}
 
-              <div key="composer" className="shrink-0 px-3 pb-3 sm:px-6 sm:pb-4">
+              <div
+                key="composer"
+                ref={composerRef}
+                className={cn(
+                  "px-3 pb-3 sm:px-6 sm:pb-4",
+                  // Over the thread, which scrolls under it; the see-through room around the box lets clicks through.
+                  centered ? "shrink-0" : "pointer-events-none absolute inset-x-0 bottom-0 z-10 *:pointer-events-auto"
+                )}
+              >
                 <div className="mx-auto w-full max-w-3xl">
                   {connectError && (
                     <div className="mb-2 flex items-center gap-2 rounded-full bg-surface-raised py-1 pr-1 pl-3.5 text-xs">

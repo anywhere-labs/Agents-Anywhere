@@ -1,11 +1,20 @@
 "use client"
 
+// Cross-device Commit-Reveal + 8-character Crockford Base32 SAS Pairing Dialog
+// (`docs/v3/next-architecture-proposal.md` §1.9 & §4.2).
+//
+// Step 1: Pick an online encrypted device and start pairing (sends commitment + reveal).
+// Step 2: Displays the large `XXXX-XXXX` SAS code + fingerprint; polls advisory status while
+//         the device approves in Desktop (or CLI fallback). User confirms both codes match,
+//         then `Noise_IK_25519_AESGCM_SHA256` handshake pins trust and connects.
+
 import { useEffect, useMemo, useState } from "react"
-import { LockIcon } from "lucide-react"
+import { CheckCircle2Icon, ChevronDownIcon, LoaderCircleIcon, LockIcon, TerminalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -15,34 +24,23 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import type { MessageKey } from "@/lib/i18n"
-import {
-  formatKeyFingerprint,
-  formatPairingCode,
-  isPairingUriInput,
-  normalizePairingCode,
-  PairingError,
-  parsePairingUri,
-} from "@/lib/mesh/pairing"
+import { PairingError } from "@/lib/mesh/pairing"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import type { SasPairingChallenge, SasPairingStatus } from "@/lib/types/v3"
 
 const PAIRING_ERROR_KEYS: Partial<Record<string, MessageKey>> = {
   invalid_pairing_code: "devices.pairError.invalidCode",
-  invalid_pairing_uri: "devices.pairError.invalidLink",
   e2e_handshake_failed: "devices.pairError.handshake",
   pairing_expired: "devices.pairError.expired",
-  pairing_used: "devices.pairError.used",
+  pairing_rejected: "devices.pairError.rejected",
+  pairing_rate_limited: "devices.pairError.rateLimited",
   device_pub_mismatch: "devices.pairError.keyMismatch",
   device_offline: "devices.pairError.noKey",
 }
 
-/**
- * Pair this browser with an encrypted device: type the pairing code the device shows (`aa-connector pair`), or
- * paste its one-time `aa-pair://v1/` link. With a code the device key comes from the control plane and is pinned
- * only after the PSK handshake succeeds (docs/v3/e2ee-admission-proposal.md §4.1).
- */
 export function PairDeviceDialog({
   open,
   onOpenChange,
@@ -52,18 +50,29 @@ export function PairDeviceDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   deviceNameHint?: string
-  /** The device to pair, when the dialog is opened from that device; otherwise the user picks one. */
   deviceId?: string
 }) {
   const { t } = useI18n()
-  const { devices, deviceTrusts, pairEncryptedDevice, pairEncryptedDeviceWithCode } = useWorkbench()
+  const {
+    devices,
+    deviceTrusts,
+    isLocalDevice,
+    startSasPairing,
+    pollSasPairingStatus,
+    completeSasPairing,
+  } = useWorkbench()
 
-  const [input, setInput] = useState("")
   const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(null)
-  const [fingerprints, setFingerprints] = useState<Record<string, string>>({})
-  const [submitting, setSubmitting] = useState(false)
+  const [challenge, setChallenge] = useState<SasPairingChallenge | null>(null)
+  const [remoteStatus, setRemoteStatus] = useState<SasPairingStatus>("awaiting_approval")
+  const [busy, setBusy] = useState<"starting" | "completing" | null>(null)
+  const [showCliHelp, setShowCliHelp] = useState(false)
 
-  const encryptedDevices = useMemo(() => devices.filter((d) => d.mode_hint === "encrypted"), [devices])
+  // Local Desktop machine never needs pairing.
+  const encryptedDevices = useMemo(
+    () => devices.filter((d) => d.mode_hint === "encrypted" && !isLocalDevice(d.id)),
+    [devices, isLocalDevice]
+  )
   const fallbackDeviceId =
     encryptedDevices.find((d) => d.presence === "online" && !deviceTrusts[d.id])?.id ??
     encryptedDevices.find((d) => d.presence === "online")?.id ??
@@ -72,20 +81,7 @@ export function PairDeviceDialog({
   const targetId = deviceId ?? pickedDeviceId ?? fallbackDeviceId
   const target = devices.find((d) => d.id === targetId) ?? null
 
-  const isLink = isPairingUriInput(input)
-  const code = isLink ? null : normalizePairingCode(input)
-
-  const { link, linkError } = useMemo(() => {
-    if (!isLink) return { link: null, linkError: null }
-    try {
-      return { link: parsePairingUri(input), linkError: null }
-    } catch (err) {
-      return { link: null, linkError: describeError(err) }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input, isLink])
-
-  function describeError(err: unknown): string {
+  const describeError = (err: unknown): string => {
     if (err instanceof PairingError) {
       const key = PAIRING_ERROR_KEYS[err.code]
       if (key) return t(key)
@@ -93,49 +89,68 @@ export function PairDeviceDialog({
     return err instanceof Error ? err.message : String(err)
   }
 
-  // The key that will be used: the link's own, or the control plane's hint for a typed code.
-  const keyToShow = link?.device_pub ?? (code ? target?.e2e_public_key_hint ?? null : null)
+  // Advisory status polling while SAS challenge is displayed.
   useEffect(() => {
-    if (!keyToShow || fingerprints[keyToShow]) return
+    if (!open || !challenge) return
     let alive = true
-    void formatKeyFingerprint(keyToShow).then((fp) => {
-      if (alive) setFingerprints((prev) => ({ ...prev, [keyToShow]: fp }))
-    })
+    const timer = window.setInterval(() => {
+      void pollSasPairingStatus(challenge.deviceId, challenge.pairingId)
+        .then((res) => {
+          if (!alive) return
+          setRemoteStatus(res.status)
+        })
+        .catch(() => undefined)
+    }, 1500)
     return () => {
       alive = false
+      window.clearInterval(timer)
     }
-  }, [keyToShow, fingerprints])
-  const fingerprint = keyToShow ? fingerprints[keyToShow] ?? null : null
-
-  const typedSomething = input.trim().length > 0
-  const codeError = !isLink && typedSomething && !code && input.replace(/[\s-]/g, "").length >= 10
-    ? t("devices.pairError.invalidCode")
-    : null
-  const canSubmit = !submitting && (link !== null || (code !== null && target !== null && Boolean(target.e2e_public_key_hint)))
+  }, [challenge, open, pollSasPairingStatus])
 
   const reset = () => {
-    setInput("")
+    setChallenge(null)
+    setRemoteStatus("awaiting_approval")
     setPickedDeviceId(null)
+    setShowCliHelp(false)
+    setBusy(null)
   }
 
-  const handleSubmit = async () => {
-    if (!canSubmit) return
-    setSubmitting(true)
+  const handleStart = async () => {
+    if (!target || target.presence !== "online") return
+    setBusy("starting")
     try {
-      if (link) {
-        await pairEncryptedDevice(input, deviceNameHint)
-      } else if (code && target) {
-        await pairEncryptedDeviceWithCode(target.id, code)
-      }
-      toast.success(fingerprint ? t("devices.pairSuccessFingerprint", { fingerprint }) : t("devices.pairSuccess"))
+      const res = await startSasPairing(target.id)
+      setChallenge(res)
+      setRemoteStatus("awaiting_approval")
+    } catch (err) {
+      toast.error(describeError(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleConfirm = async () => {
+    if (!challenge) return
+    setBusy("completing")
+    try {
+      await completeSasPairing({
+        deviceId: challenge.deviceId,
+        devicePub: challenge.devicePub,
+        deviceNameHint: deviceNameHint ?? target?.name,
+      })
+      toast.success(t("devices.pairSuccessFingerprint", { fingerprint: challenge.fingerprint }))
       reset()
       onOpenChange(false)
     } catch (err) {
       toast.error(describeError(err))
     } finally {
-      setSubmitting(false)
+      setBusy(null)
     }
   }
+
+  const desktop = isDesktopApp()
+  const terminalFailure =
+    remoteStatus === "rejected" || remoteStatus === "expired" || remoteStatus === "invalidated"
 
   return (
     <Dialog
@@ -148,100 +163,146 @@ export function PairDeviceDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("devices.pair")}</DialogTitle>
-          <DialogDescription>{t("devices.pairDesc")}</DialogDescription>
+          <DialogDescription>{t("devices.sasPairDesc")}</DialogDescription>
         </DialogHeader>
 
-        <form
-          className="space-y-4"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void handleSubmit()
-          }}
-        >
-          <Field
-            label={t("devices.pairInputLabel")}
-            htmlFor="pair-code"
-            hint={isLink ? t("devices.pairLinkDetected") : t("devices.pairCodeHint")}
-            error={linkError ?? codeError ?? undefined}
-          >
-            <Input
-              id="pair-code"
-              autoFocus
-              autoComplete="off"
-              autoCapitalize="characters"
-              spellCheck={false}
-              className="font-mono tracking-wider"
-              placeholder={t("devices.pairInputPlaceholder")}
-              value={input}
-              onChange={(e) => setInput(isPairingUriInput(e.target.value) ? e.target.value : e.target.value.toUpperCase())}
-              onBlur={() => {
-                if (code) setInput(formatPairingCode(code))
-              }}
-            />
-          </Field>
+        {!challenge ? (
+          <div className="space-y-4">
+            {!deviceId && (
+              <Field label={t("devices.pairDeviceLabel")}>
+                {encryptedDevices.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">{t("devices.pairNoEncryptedDevices")}</p>
+                ) : (
+                  <RadioGroup
+                    value={targetId ?? undefined}
+                    onValueChange={(value) => setPickedDeviceId(String(value))}
+                    className="gap-2"
+                  >
+                    {encryptedDevices.map((d) => (
+                      <label
+                        key={d.id}
+                        className="flex cursor-pointer items-center gap-3 rounded-xl bg-surface-raised px-3.5 py-2.5 text-sm"
+                      >
+                        <RadioGroupItem value={d.id} />
+                        <span className="min-w-0 flex-1 truncate">{d.name}</span>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {deviceTrusts[d.id]
+                            ? t("devices.pairAlreadyPaired")
+                            : d.presence === "online"
+                              ? t("devices.pairOnline")
+                              : t("devices.pairOffline")}
+                        </span>
+                      </label>
+                    ))}
+                  </RadioGroup>
+                )}
+              </Field>
+            )}
 
-          {!isLink && !deviceId && (
-            <Field label={t("devices.pairDeviceLabel")}>
-              {encryptedDevices.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t("devices.pairNoEncryptedDevices")}</p>
-              ) : (
-                <RadioGroup
-                  value={targetId ?? undefined}
-                  onValueChange={(value) => setPickedDeviceId(String(value))}
-                  className="gap-2"
-                >
-                  {encryptedDevices.map((d) => (
-                    <label
-                      key={d.id}
-                      className="flex cursor-pointer items-center gap-3 rounded-xl bg-surface-raised px-3.5 py-2.5 text-sm"
-                    >
-                      <RadioGroupItem value={d.id} />
-                      <span className="min-w-0 flex-1 truncate">{d.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {deviceTrusts[d.id]
-                          ? t("devices.pairAlreadyPaired")
-                          : d.presence === "online"
-                            ? t("devices.pairOnline")
-                            : t("devices.pairOffline")}
-                      </span>
-                    </label>
-                  ))}
-                </RadioGroup>
-              )}
-            </Field>
-          )}
+            <div className="flex items-start gap-2 rounded-xl bg-background p-3.5 text-xs text-muted-foreground">
+              <LockIcon className={`mt-0.5 size-3.5 shrink-0 ${desktop ? "text-success" : ""}`} />
+              <span>{t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}</span>
+            </div>
 
-          {(link || (code && target)) && (
-            <div className="space-y-2 rounded-xl bg-background p-4 text-xs">
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="button"
+                disabled={!target || target.presence !== "online" || busy !== null}
+                onClick={() => void handleStart()}
+              >
+                {busy === "starting" && <LoaderCircleIcon className="size-4 animate-spin" />}
+                {t("devices.sasStartButton")}
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Large 8-char Crockford Base32 SAS Code */}
+            <div className="space-y-2 rounded-2xl bg-background px-5 py-6 text-center">
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                {t("devices.sasCodeLabel")}
+              </p>
+              <p className="font-mono text-3xl font-semibold tracking-widest text-foreground tabular-nums select-all">
+                {challenge.sasCode}
+              </p>
+              <div className="flex justify-center pt-1">
+                {remoteStatus === "approved" ? (
+                  <Badge variant="secondary" className="gap-1.5 text-success">
+                    <CheckCircle2Icon className="size-3.5" />
+                    {t("devices.sasDeviceApproved")}
+                  </Badge>
+                ) : terminalFailure ? (
+                  <Badge variant="destructive">
+                    {remoteStatus === "rejected"
+                      ? t("devices.pairError.rejected")
+                      : t("devices.pairError.expired")}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="gap-1.5 text-muted-foreground">
+                    <LoaderCircleIcon className="size-3 animate-spin" />
+                    {t("devices.sasWaitingDevice")}
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl bg-background p-4 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("devices.pairDevice")}</span>
                 <span className="truncate font-mono text-foreground">
-                  {link ? link.instance_id : target?.name ?? target?.id}
+                  {target?.name ?? challenge.deviceId}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("devices.pairFingerprint")}</span>
-                <span className="font-mono text-foreground">
-                  {keyToShow ? fingerprint ?? "…" : t("devices.pairError.noKey")}
-                </span>
-              </div>
-              {code && <p className="pt-1 text-muted-foreground">{t("devices.pairCodeKeyNote")}</p>}
-              <div className="flex items-start gap-2 pt-1 text-muted-foreground">
-                <LockIcon className="mt-0.5 size-3.5 shrink-0" />
-                <span>{t("devices.greyLockDesc")}</span>
+                <span className="font-mono text-foreground">{challenge.fingerprint}</span>
               </div>
             </div>
-          )}
 
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" disabled={!canSubmit}>
-              {submitting ? t("devices.pairing") : t("devices.pairConfirm")}
-            </Button>
-          </DialogFooter>
-        </form>
+            {/* Collapsible headless CLI fallback (secondary position per spec §4.2) */}
+            <div className="rounded-xl bg-background px-3.5 py-2.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowCliHelp((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-muted-foreground hover:text-foreground"
+              >
+                <span className="flex items-center gap-1.5">
+                  <TerminalIcon className="size-3.5" />
+                  {t("devices.sasCliFallbackTitle")}
+                </span>
+                <ChevronDownIcon className={`size-3.5 transition-transform ${showCliHelp ? "rotate-180" : ""}`} />
+              </button>
+              {showCliHelp && (
+                <div className="mt-2 space-y-1.5 border-t border-border pt-2 font-mono text-muted-foreground">
+                  <p>aa-connector pair list</p>
+                  <p>aa-connector pair approve {challenge.pairingId}</p>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() => reset()}
+              >
+                {t("devices.sasRestart")}
+              </Button>
+              <Button
+                type="button"
+                disabled={busy !== null || terminalFailure}
+                onClick={() => void handleConfirm()}
+              >
+                {busy === "completing" && <LoaderCircleIcon className="size-4 animate-spin" />}
+                {t("devices.sasConfirmMatch")}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

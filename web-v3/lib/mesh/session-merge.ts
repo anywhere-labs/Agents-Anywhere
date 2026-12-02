@@ -1,6 +1,7 @@
 // Cross-client multi-device session merger strictly implementing all 5 rules in
 // contracts/aa-v3/1.0/README.md and verified against contracts/aa-v3/1.0/fixtures/session-merge.json.
 
+import type { AapSession, SessionsWatchEvent } from "@/lib/aap/web-client"
 import type {
   DeviceResultStatus,
   DeviceSessionResult,
@@ -111,6 +112,42 @@ export function applySessionMergeEvent(
         ...(result.error?.message ? { error_message: result.error.message } : {}),
         projects: prev ? [...prev.projects] : [],
         sessions: prev ? [...prev.sessions] : [],
+      },
+    },
+  }
+}
+
+/**
+ * One device's live session list (`aap.v1.Sessions/watch_sessions`): a snapshot replaces its slice, an upsert adds or
+ * replaces one session, a delete drops one. Its projects stay as last read — sessions carry their own `cwd`.
+ */
+export function applyDeviceSessionsWatchEvent(
+  state: SessionMergeState,
+  deviceId: string,
+  event: SessionsWatchEvent,
+  toSummary: (session: AapSession) => SessionSummary
+): SessionMergeState {
+  const prev = state.byDevice[deviceId]
+  const base = prev?.sessions ?? []
+  let sessions: SessionSummary[]
+  if (event.type === "sessions_snapshot") {
+    sessions = event.sessions.map(toSummary)
+  } else if (event.type === "session_deleted") {
+    sessions = base.filter((s) => s.id !== event.session_id)
+  } else {
+    const next = toSummary(event.session)
+    sessions = base.some((s) => s.id === next.id)
+      ? base.map((s) => (s.id === next.id ? next : s))
+      : [...base, next]
+  }
+  return {
+    byDevice: {
+      ...state.byDevice,
+      [deviceId]: {
+        status: "ok",
+        stale: false,
+        projects: prev?.projects ?? [],
+        sessions,
       },
     },
   }

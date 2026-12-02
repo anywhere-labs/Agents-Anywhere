@@ -12,6 +12,9 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "contracts:sync": "node scripts/sync-contracts.mjs",
+    "contracts:check": "node scripts/sync-contracts.mjs --check",
+    "protocol:check": "node scripts/sync-contracts.mjs --check",
     "embed:build": "vite build --config embed/vite.config.ts",
     "embed:dev": "vite --config embed/vite.config.ts",
     "embed:schema": "node embed/scripts/gen-schema.mjs",
@@ -19,6 +22,7 @@
     "embed:smoke": "node embed/scripts/smoke.mjs"
   },
   "dependencies": {
+    "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
     "@base-ui/react": "^1.9.0",
     "@earendil-works/pi-agent-core": "1.5.0",
     "@earendil-works/pi-ai": "1.5.0",
@@ -36,7 +40,7 @@
     "clsx": "^2.1.1",
     "katex": "^0.19.1",
     "lucide-react": "^1.60.0",
-    "meshcall": "^0.4.0",
+    "meshcall": "^0.5.0",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
     "quickjs-emscripten-core": "0.32.0",

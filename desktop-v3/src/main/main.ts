@@ -1,64 +1,106 @@
-// Agents Anywhere v3 Desktop — main process.
-//
-// - Serves the bundled web-v3 workbench from `app://aa/` (never a remote URL: the app is a "verified app" in
-//   the E2EE model) and proxies control-plane HTTP for it.
-// - Supervises the local connector-v3 (Local-First, with its own local meshcall-router) as a background child.
-//   Closing the window keeps it running (tray); Quit stops it.
-// - Exposes a minimal bridge (`window.aaDesktop`, see `src/preload/preload.ts`): OS-keychain secrets, connector
-//   control, settings, openExternal.
+/**
+ * Agents Anywhere v3 Desktop — Electron main process (spec §2).
+ *
+ * - Serves bundled `web-v3` static export at `app://aa/` (verified_app green lock) and proxies
+ *   `/api/control/*` + `/api/remote` in the main process (no CORS needed).
+ * - Supervises or attaches to `connector-v3` via `ConnectorSupervisor` (`serve --rpc` /
+ *   `LocalAdminClient` over `127.0.0.1` `LocalRouter`).
+ * - Streams `watch_status` (tray + UI + local tunnel push) and `watch_pairings` (native OS
+ *   notification + window raise for cross-device SAS approval).
+ * - Exposes a strictly verified `window.aaDesktop` preload bridge (`app://aa/` senders only).
+ */
 
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, safeStorage, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  Notification,
+  protocol,
+  safeStorage,
+  session,
+  shell,
+  Tray,
+  type IpcMainInvokeEvent,
+  type MenuItemConstructorOptions,
+} from "electron";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { IPC, type ConnectorStatus, type RegisterInput } from "../shared/bridge";
-import { APP_HOST, APP_ORIGIN, APP_SCHEME, controlProxyTarget, proxyRequest, serveStatic } from "./app-protocol";
-import { ConnectorManager } from "./connector-manager";
-import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link";
-import { configPath, connectorDataDir, connectorEntry, iconPath, logDir, webRoot } from "./paths";
-import { SecureStore, type SecretCipher } from "./secure-store";
-import { SettingsStore } from "./settings-store";
-import { loginShellEnv } from "./shell-env";
+import {
+  IPC,
+  type ConflictAction,
+  type DesktopConflictInfo,
+  type DesktopLocalConnection,
+  type DesktopStateSnapshot,
+  type DeviceMode,
+  type LocalAdminPairing,
+  type LocalAdminPairingEvent,
+} from "../shared/bridge.js";
+import {
+  APP_HOST,
+  APP_ORIGIN,
+  APP_SCHEME,
+  controlProxyTarget,
+  proxyRequest,
+  serveStatic,
+} from "./app-protocol.js";
+import { ConnectorSupervisor } from "./connector-supervisor.js";
+import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
+import { fallbackPageHtml } from "./fallback-page.js";
+import {
+  resolveConfigPath,
+  resolveConnectorDataDir,
+  resolveConnectorEntry,
+  resolveConnectorLogsDir,
+  resolveIconPath,
+  resolveWebRoot,
+} from "./paths.js";
+import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
+import { SettingsStore } from "./settings-store.js";
+import { loginShellEnv } from "./shell-env.js";
 
 const APP_NAME = "Agents Anywhere";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+      codeCache: true,
+    },
   },
 ]);
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
-let connectorStopped = false;
+let supervisorStopped = false;
+let conflictDialogOpen = false;
 let shellEnv: NodeJS.ProcessEnv = { ...process.env };
 let pendingRoute: string | null = deepLinkFromArgv(process.argv);
-let connector: ConnectorManager;
+let supervisor: ConnectorSupervisor;
 let settings: SettingsStore;
 let secrets: SecureStore;
 
 function readConfig(): { defaultControlUrl: string } {
   try {
-    const parsed = JSON.parse(readFileSync(configPath(), "utf8")) as { defaultControlUrl?: string };
+    const parsed = JSON.parse(readFileSync(resolveConfigPath(app.getAppPath()), "utf8")) as {
+      defaultControlUrl?: string;
+    };
     return { defaultControlUrl: parsed.defaultControlUrl ?? "" };
   } catch {
     return { defaultControlUrl: "" };
   }
-}
-
-function keychainCipher(): SecretCipher {
-  return {
-    isAvailable: async () => {
-      if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
-      // Linux without a keyring falls back to a hard-coded key: that is not a keychain.
-      if (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") return false;
-      return true;
-    },
-    encrypt: (plain) => safeStorage.encryptStringAsync(plain),
-    decrypt: (encrypted) => safeStorage.decryptStringAsync(encrypted),
-  };
 }
 
 function appUrl(route = "/"): string {
@@ -74,26 +116,30 @@ function isAppUrl(raw: string): boolean {
   }
 }
 
-function resolveControlUrl(raw: string): string {
-  const value = raw.trim();
-  if (/^https?:\/\//u.test(value)) return value.replace(/\/+$/u, "");
-  return settings.get().controlUrl.replace(/\/+$/u, "");
+function effectiveControlUrl(): string {
+  return settings.get().controlUrl || supervisor?.getState().status?.server_url || "";
 }
 
-// ── Window ──────────────────────────────────────────────────────────────────────────────────────────────────────
+function broadcast(channel: string, payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload);
+  }
+}
+
+// ── Window ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function createWindow(): BrowserWindow {
-  const window = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 900,
     minHeight: 600,
     title: APP_NAME,
     show: false,
-    backgroundColor: "#000000",
-    ...(process.platform === "linux" ? { icon: iconPath() } : {}),
+    backgroundColor: "#0b0d12",
+    ...(process.platform === "linux" ? { icon: resolveIconPath(app.getAppPath()) } : {}),
     webPreferences: {
-      preload: path.join(__dirname, "..", "preload", "preload.js"),
+      preload: path.join(__dirname, "..", "preload", "preload.cjs"),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -101,30 +147,30 @@ function createWindow(): BrowserWindow {
       spellcheck: false,
     },
   });
-  window.once("ready-to-show", () => window.show());
-  window.on("close", (event) => {
+  win.once("ready-to-show", () => win.show());
+  win.on("close", (event) => {
     if (quitting) return;
-    // Keep the connector (and its running sessions) alive: closing only hides the window.
+    // Keep Connector running in the background (tray); closing only hides the window.
     event.preventDefault();
-    window.hide();
+    win.hide();
     if (process.platform === "darwin") app.dock?.hide();
   });
-  window.on("closed", () => {
-    if (mainWindow === window) mainWindow = null;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
   });
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//u.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  window.webContents.on("will-navigate", (event, url) => {
+  win.webContents.on("will-navigate", (event, url) => {
     if (isAppUrl(url)) return;
     event.preventDefault();
     if (/^https?:\/\//u.test(url)) void shell.openExternal(url);
   });
-  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  void window.loadURL(appUrl(pendingRoute ?? "/"));
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  void win.loadURL(appUrl(pendingRoute ?? "/"));
   pendingRoute = null;
-  return window;
+  return win;
 }
 
 function showWindow(route?: string): void {
@@ -134,35 +180,102 @@ function showWindow(route?: string): void {
     mainWindow = createWindow();
     return;
   }
-  if (route) void mainWindow.loadURL(appUrl(route));
+  if (route) {
+    // Deliver route to live SPA via IPC; also navigate if on a different document.
+    mainWindow.webContents.send(IPC.deepLinkEvent, route);
+    if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
+      void mainWindow.loadURL(appUrl(route));
+    }
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
 }
 
-// ── Tray & menu ─────────────────────────────────────────────────────────────────────────────────────────────────
+// ── Notifications & Conflict Dialog ──────────────────────────────────────────────────────────────────────────────
 
-function connectorLabel(status: ConnectorStatus): string {
-  const state = status.connector.state;
-  const text: Record<string, string> = { running: "运行中", starting: "启动中", backoff: "等待重启", failed: "已停止（出错）", stopped: "已停止" };
-  return `本机 Connector：${text[state] ?? state}${status.registered ? "" : "（未注册）"}`;
+function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
+  const needsNotification =
+    !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+  if (needsNotification && Notification.isSupported()) {
+    const note = new Notification({
+      title: `${APP_NAME} — 跨设备配对请求`,
+      body: `${pairing.client_label} 请求配对，核对码：${pairing.sas_code ?? ""}`,
+    });
+    note.on("click", () => showWindow());
+    note.show();
+  }
+  showWindow();
 }
 
-async function refreshTray(status?: ConnectorStatus): Promise<void> {
+async function handleConflictPrompt(conflict: DesktopConflictInfo): Promise<void> {
+  if (conflictDialogOpen) return;
+  conflictDialogOpen = true;
+  try {
+    const detail =
+      conflict.kind === "incompatible_version"
+        ? `检测到本机已有不兼容版本的外部 Connector 正在运行（当前 ${conflict.foundVersion}，需要 ${conflict.expectedVersion}，PID ${conflict.pid ?? "未知"}）。`
+        : `检测到旧 Connector 进程${conflict.pid ? `（PID ${conflict.pid}）` : ""}持有锁文件但无响应。`;
+    const result = await dialog.showMessageBox({
+      type: "warning",
+      title: `${APP_NAME} — 本机 Connector 冲突`,
+      message: conflict.message,
+      detail: `${detail}\n\n数据目录：${conflict.dataDir}`,
+      buttons: ["停止旧进程并接管", "退出"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (result.response === 0) {
+      await supervisor.resolveConflict("replace");
+    } else {
+      app.quit();
+    }
+  } finally {
+    conflictDialogOpen = false;
+  }
+}
+
+// ── Tray & Menu ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+function ownershipLabel(state: DesktopStateSnapshot): string {
+  switch (state.ownership) {
+    case "managed":
+      return `本机 Connector：托管运行中${state.status?.online ? `（在线 · ${state.status.mode}）` : "（离线）"}`;
+    case "attached":
+      return `已连接外部本机 Connector${state.status?.online ? `（在线 · ${state.status.mode}）` : "（离线）"}`;
+    case "starting":
+      return "本机 Connector：启动中…";
+    case "conflict":
+      return "本机 Connector：存在冲突（等待处理）";
+    case "error":
+      return "本机 Connector：已停止（出错）";
+    case "stopped":
+    default:
+      return "本机 Connector：已停止";
+  }
+}
+
+function refreshTray(state?: DesktopStateSnapshot): void {
   if (!tray) return;
-  const s = status ?? (await connector.status());
-  const running = s.connector.state === "running" || s.connector.state === "starting" || s.connector.state === "backoff";
-  tray.setToolTip(`${APP_NAME} — ${connectorLabel(s)}`);
+  const s = state ?? supervisor.getState();
+  const active = s.ownership === "managed" || s.ownership === "attached" || s.ownership === "starting";
+  tray.setToolTip(`${APP_NAME} — ${ownershipLabel(s)}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: `打开 ${APP_NAME}`, click: () => showWindow() },
       { type: "separator" },
-      { label: connectorLabel(s), enabled: false },
-      ...(s.localRouter ? [{ label: `本地 Router：${s.localRouter.url}`, enabled: false }] : []),
-      running
-        ? { label: "停止 Connector", click: () => void connector.stop() }
-        : { label: "启动 Connector", click: () => connector.start() },
-      { label: "打开日志目录", click: () => void shell.openPath(logDir()) },
+      { label: ownershipLabel(s), enabled: false },
+      ...(s.localConnection ? [{ label: `本机 Router：${s.localConnection.routerUrl}`, enabled: false }] : []),
+      ...(s.pendingPairings.length > 0
+        ? [{ label: `待审批配对：${s.pendingPairings.length} 个`, click: () => showWindow() }]
+        : []),
+      active
+        ? {
+            label: s.ownership === "attached" ? "断开外部 Connector" : "停止 Connector",
+            click: () => void supervisor.stop(),
+          }
+        : { label: "启动 / 连接 Connector", click: () => void supervisor.start() },
+      { label: "打开日志目录", click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
       { type: "separator" },
       { label: `退出 ${APP_NAME}`, click: () => app.quit() },
     ]),
@@ -170,16 +283,17 @@ async function refreshTray(status?: ConnectorStatus): Promise<void> {
 }
 
 function createTray(): void {
-  const image = nativeImage.createFromPath(iconPath()).resize({ width: 18, height: 18 });
+  const image = nativeImage.createFromPath(resolveIconPath(app.getAppPath())).resize({ width: 18, height: 18 });
   tray = new Tray(image);
   tray.on("click", () => {
     if (process.platform !== "darwin") showWindow();
   });
-  void refreshTray();
+  refreshTray();
 }
 
 function createMenu(): void {
   const isMac = process.platform === "darwin";
+  const dataDir = resolveConnectorDataDir();
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
@@ -225,96 +339,146 @@ function createMenu(): void {
     {
       label: "帮助",
       submenu: [
-        { label: "打开日志目录", click: () => void shell.openPath(logDir()) },
-        { label: "打开 Connector 数据目录", click: () => void shell.openPath(connectorDataDir()) },
+        { label: "打开日志目录", click: () => void shell.openPath(resolveConnectorLogsDir(dataDir)) },
+        { label: "打开 Connector 数据目录", click: () => void shell.openPath(dataDir) },
       ],
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// ── Protocol, network, IPC ──────────────────────────────────────────────────────────────────────────────────────
+// ── Protocol, Network & IPC ──────────────────────────────────────────────────────────────────────────────────────
 
 function installProtocol(): void {
-  const root = webRoot();
+  const webRoot = resolveWebRoot(app.getAppPath());
+  const fallbackHtml = fallbackPageHtml();
+
   protocol.handle(APP_SCHEME, async (request) => {
     const url = new URL(request.url);
     if (url.host !== APP_HOST) return new Response("Not found", { status: 404 });
+
     let target: string | null;
     try {
-      target = controlProxyTarget(url, settings.get().controlUrl);
+      target = controlProxyTarget(url, effectiveControlUrl());
     } catch (error) {
-      return new Response(JSON.stringify({ code: "bad_proxy", detail: (error as Error).message }), {
-        status: 400,
-        headers: { "content-type": "application/json" },
-      });
+      return new Response(
+        JSON.stringify({ code: "bad_proxy", detail: (error as Error).message }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
     }
-    if (target) return proxyRequest(request, target, (input, init) => net.fetch(input, init as RequestInit));
-    if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
-    return serveStatic(root, url.pathname);
+    if (target) {
+      return proxyRequest(request, target, (input, init) => net.fetch(input, init as RequestInit));
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method not allowed", { status: 405 });
+    }
+    return serveStatic(webRoot, url.pathname, fallbackHtml);
   });
 
-  // MeshCall Routers refuse cross-origin WebSocket upgrades from origins they don't list; a native client sends
-  // no Origin, and neither does this app (its renderer only ever runs the bundled workbench).
+  // Strip Origin on WebSocket upgrades so local & edge MeshCall Routers treat Electron like a native client.
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["ws://*/*", "wss://*/*"] }, (details, callback) => {
     const headers = { ...details.requestHeaders };
-    for (const key of Object.keys(headers)) if (key.toLowerCase() === "origin") delete headers[key];
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "origin") delete headers[key];
+    }
     callback({ requestHeaders: headers });
   });
 
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === "clipboard-sanitized-write" || permission === "notifications" || permission === "fullscreen");
+    callback(
+      permission === "clipboard-sanitized-write" ||
+        permission === "notifications" ||
+        permission === "fullscreen",
+    );
   });
 }
 
-function trusted(event: IpcMainInvokeEvent): boolean {
-  const frameUrl = event.senderFrame?.url ?? "";
-  return isAppUrl(frameUrl);
+function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+  return isAppUrl(event.senderFrame?.url ?? "");
 }
 
-function handle<T>(channel: string, fn: (...args: unknown[]) => T | Promise<T>): void {
+function handleIpc<T>(channel: string, fn: (...args: unknown[]) => T | Promise<T>): void {
   ipcMain.handle(channel, async (event, ...args) => {
-    if (!trusted(event)) throw new Error("untrusted sender");
+    if (!isTrustedSender(event)) throw new Error("untrusted sender");
     return fn(...args);
   });
 }
 
 function installIpc(): void {
-  handle(IPC.secureAvailable, () => secrets.available());
-  handle(IPC.secureGet, (key) => secrets.get(key as string));
-  handle(IPC.secureSet, (key, value) => secrets.set(key as string, value as string));
-  handle(IPC.secureDelete, (key) => secrets.delete(key as string));
+  // OS keychain secrets
+  handleIpc(IPC.secureAvailable, () => secrets.available());
+  handleIpc(IPC.secureGet, (key) => secrets.get(key as string));
+  handleIpc(IPC.secureSet, (key, value) => secrets.set(key as string, value as string));
+  handleIpc(IPC.secureDelete, (key) => secrets.delete(key as string));
 
-  handle(IPC.connectorStatus, () => connector.status());
-  handle(IPC.connectorStart, async () => {
-    connector.start();
-    return connector.status();
-  });
-  handle(IPC.connectorStop, async () => {
-    await connector.stop();
-    return connector.status();
-  });
-  handle(IPC.connectorRegister, (input) => connector.register(input as RegisterInput));
-  handle(IPC.connectorPair, (input) => connector.pair((input ?? {}) as { label?: string; ttlSeconds?: number }));
-  handle(IPC.connectorLogs, (lines) => connector.logs(typeof lines === "number" ? lines : 200));
+  // Connector lifecycle & local tunnel
+  handleIpc(IPC.connectorGetState, () => supervisor.getState());
+  handleIpc(IPC.connectorStart, () => supervisor.start());
+  handleIpc(IPC.connectorStop, () => supervisor.stop());
+  handleIpc(IPC.connectorResolveConflict, (action) =>
+    supervisor.resolveConflict(action as ConflictAction),
+  );
+  handleIpc(IPC.connectorRefreshLocalConnection, () => supervisor.refreshLocalConnection());
 
-  handle(IPC.settingsGet, () => settings.get());
-  handle(IPC.settingsSetControlUrl, (url) => settings.update({ controlUrl: String(url ?? "") }));
-  handle(IPC.openExternal, async (url) => {
+  // SSO account custody & enrollment
+  handleIpc(IPC.authStatus, () => supervisor.authStatus());
+  handleIpc(IPC.authLoginStart, (input) =>
+    supervisor.loginStart(
+      (input ?? {}) as { serverUrl?: string; openBrowser?: boolean; watch?: boolean },
+    ),
+  );
+  handleIpc(IPC.authLoginPoll, () => supervisor.loginPoll());
+  handleIpc(IPC.authGetAccessToken, (minValiditySeconds) =>
+    supervisor.getAccessToken(
+      typeof minValiditySeconds === "number" ? minValiditySeconds : undefined,
+    ),
+  );
+  handleIpc(IPC.authLogout, (options) =>
+    supervisor.logout((options ?? {}) as { unbind?: boolean }),
+  );
+  handleIpc(IPC.authEnrollOnline, (mode) => supervisor.enrollOnline(mode as DeviceMode));
+  handleIpc(IPC.authGoOnline, () => supervisor.goOnline());
+  handleIpc(IPC.authGoOffline, () => supervisor.goOffline());
+  handleIpc(IPC.authSwitchMode, (mode) => supervisor.switchMode(mode as DeviceMode));
+  handleIpc(IPC.authSetMcp, (allow) => supervisor.setMcp(Boolean(allow)));
+
+  // Cross-device SAS pairings & paired clients
+  handleIpc(IPC.pairingsList, (includeTerminal) =>
+    supervisor.listPairings(Boolean(includeTerminal)),
+  );
+  handleIpc(IPC.pairingsResolve, (input) =>
+    supervisor.resolvePairing(
+      input as { pairingId: string; decision: "approve" | "reject"; sasCode?: string },
+    ),
+  );
+  handleIpc(IPC.pairingsClientsList, () => supervisor.listClients());
+  handleIpc(IPC.pairingsClientRevoke, (clientPubKey) =>
+    supervisor.revokeClient(String(clientPubKey ?? "")),
+  );
+
+  // Settings & external links
+  handleIpc(IPC.settingsGet, () => settings.get());
+  handleIpc(IPC.settingsSetControlUrl, (url) => settings.update({ controlUrl: String(url ?? "") }));
+  handleIpc(IPC.openExternal, async (url) => {
     const value = String(url ?? "");
     if (!/^https?:\/\//u.test(value)) throw new Error("only http(s) links can be opened");
     await shell.openExternal(value);
   });
 
-  connector.on("status", (status: ConnectorStatus) => {
-    void refreshTray(status);
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send(IPC.connectorStatusEvent, status);
-    }
+  // Push events from ConnectorSupervisor to tray & renderer windows
+  supervisor.on("state", (state: DesktopStateSnapshot) => {
+    refreshTray(state);
+    broadcast(IPC.connectorStateEvent, state);
+  });
+  supervisor.on("localConnection", (conn: DesktopLocalConnection | null) => {
+    broadcast(IPC.connectorLocalConnectionEvent, conn);
+  });
+  supervisor.on("pairingEvent", (event: LocalAdminPairingEvent) => {
+    broadcast(IPC.pairingsEvent, event);
   });
 }
 
-// ── Lifecycle ───────────────────────────────────────────────────────────────────────────────────────────────────
+// ── App Lifecycle ────────────────────────────────────────────────────────────────────────────────────────────────
 
 function openDeepLink(raw: string): void {
   const route = deepLinkRoute(raw);
@@ -346,16 +510,26 @@ if (!app.requestSingleInstanceLock()) {
     settings = new SettingsStore(path.join(app.getPath("userData"), "desktop-settings.json"), {
       controlUrl: process.env.AA_DESKTOP_CONTROL_URL || config.defaultControlUrl,
     });
-    secrets = new SecureStore(path.join(app.getPath("userData"), "secure-store.json"), keychainCipher());
-    connector = new ConnectorManager({
-      entry: connectorEntry(),
+    secrets = new SecureStore(
+      path.join(app.getPath("userData"), "secure-store.json"),
+      createElectronKeychainCipher(safeStorage),
+    );
+    shellEnv = await loginShellEnv().catch(() => ({ ...process.env }));
+
+    supervisor = new ConnectorSupervisor({
+      entry: resolveConnectorEntry({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appRoot: app.getAppPath(),
+      }),
       execPath: process.execPath,
-      dataDir: connectorDataDir(),
-      logDir: logDir(),
+      dataDir: resolveConnectorDataDir(),
       env: () => shellEnv,
-      resolveControlUrl,
-      ...(process.env.AA_DESKTOP_LOCAL_ROUTER_PORT ? { localRouterPort: Number(process.env.AA_DESKTOP_LOCAL_ROUTER_PORT) } : {}),
-      ...(process.env.AA_CONNECTOR_PRESETS ? { presetsFile: process.env.AA_CONNECTOR_PRESETS } : {}),
+      openExternal: (url) => shell.openExternal(url),
+      getDefaultServerUrl: () => effectiveControlUrl(),
+      onConflict: (conflict) => void handleConflictPrompt(conflict),
+      onPairingApprovalNeeded: (pairing) => handlePairingApprovalNeeded(pairing),
+      onQuitRequested: () => app.quit(),
     });
 
     installProtocol();
@@ -363,25 +537,21 @@ if (!app.requestSingleInstanceLock()) {
     createMenu();
     createTray();
     mainWindow = createWindow();
-
-    shellEnv = await loginShellEnv();
-    if (process.env.AA_DESKTOP_NO_CONNECTOR !== "1") connector.start();
+    void supervisor.start();
   });
 
   app.on("activate", () => showWindow());
-  // Closing every window keeps the app (and the connector) running in the tray.
-  app.on("window-all-closed", () => undefined);
-
+  app.on("window-all-closed", () => {
+    // Stay resident in tray while Connector stays running.
+  });
   app.on("before-quit", (event) => {
     quitting = true;
-    if (connectorStopped || !connector) return;
+    if (supervisorStopped || !supervisor) return;
     event.preventDefault();
-    void connector
-      .stop()
+    supervisorStopped = true;
+    void supervisor
+      .stopForQuit()
       .catch(() => undefined)
-      .finally(() => {
-        connectorStopped = true;
-        app.quit();
-      });
+      .finally(() => app.quit());
   });
 }

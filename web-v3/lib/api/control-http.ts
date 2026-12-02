@@ -12,6 +12,8 @@ import type {
   AuthConfigResponse,
   AuthTokenResponse,
   ClientRouterTokenResponse,
+  DeviceAuthClaimResponse,
+  DeviceAuthPreview,
   DeviceMode,
   DevicePlatform,
   DeviceRouterTokenResponse,
@@ -149,6 +151,104 @@ export function logoutLocalSession(serverUrl: string, refreshToken: string): Pro
 
 export function fetchMe(serverUrl: string, token: string): Promise<UserView> {
   return requestJson<UserView>(serverUrl, "/auth/me", { token })
+}
+
+// ── RFC 8628 Device Flow Claiming (`/auth/device/preview` & `/auth/device/claim`) ──
+
+export function previewDeviceAuthorization(
+  serverUrl: string,
+  token: string,
+  userCode: string
+): Promise<DeviceAuthPreview> {
+  return requestJson<DeviceAuthPreview>(
+    serverUrl,
+    `/auth/device/preview?user_code=${encodeURIComponent(userCode)}`,
+    { token }
+  )
+}
+
+export function claimDeviceAuthorization(
+  serverUrl: string,
+  token: string,
+  userCode: string
+): Promise<DeviceAuthClaimResponse> {
+  return requestJson<DeviceAuthClaimResponse>(serverUrl, "/auth/device/claim", {
+    method: "POST",
+    token,
+    body: JSON.stringify({ user_code: userCode }),
+  })
+}
+
+// ── Admin Port Previews (`/admin/previews*`, spec §5) ──
+
+export interface AdminPreviewRecord {
+  preview_id: string
+  user_id: string
+  user_email?: string | null
+  device_id: string
+  url: string
+  subdomain: string
+  visibility: "private" | "public"
+  title: string | null
+  created_at: string
+  expires_at: string
+}
+
+export interface AdminPreviewPolicyRecord {
+  user_id: string
+  email?: string | null
+  display_name?: string | null
+  allow_private: boolean | null
+  allow_public: boolean | null
+  max_active: number | null
+  max_ttl_minutes: number | null
+}
+
+export function listAdminPreviews(
+  serverUrl: string,
+  token: string
+): Promise<{ previews: AdminPreviewRecord[] }> {
+  return requestJson<{ previews: AdminPreviewRecord[] }>(serverUrl, "/admin/previews", { token })
+}
+
+export function revokeAdminPreview(
+  serverUrl: string,
+  token: string,
+  previewId: string
+): Promise<{ ok: true }> {
+  return requestJson<{ ok: true }>(
+    serverUrl,
+    `/admin/previews/${encodeURIComponent(previewId)}`,
+    { method: "DELETE", token }
+  )
+}
+
+export function listAdminPreviewPolicies(
+  serverUrl: string,
+  token: string
+): Promise<{ policies: AdminPreviewPolicyRecord[] }> {
+  return requestJson<{ policies: AdminPreviewPolicyRecord[] }>(
+    serverUrl,
+    "/admin/previews/policies",
+    { token }
+  )
+}
+
+export function setAdminPreviewPolicy(
+  serverUrl: string,
+  token: string,
+  userId: string,
+  patch: Partial<Omit<AdminPreviewPolicyRecord, "user_id" | "email" | "display_name">>
+): Promise<AdminPreviewPolicyRecord> {
+  return requestJson<AdminPreviewPolicyRecord>(
+    serverUrl,
+    `/admin/previews/policies/${encodeURIComponent(userId)}`,
+    {
+      method: "PUT",
+      token,
+      body: JSON.stringify(patch),
+    }
+  )
 }
 
 export function issueClientRouterToken(

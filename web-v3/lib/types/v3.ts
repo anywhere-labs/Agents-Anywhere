@@ -125,6 +125,8 @@ export interface DeviceRecord {
   last_seen_at: string
   summary?: NormalDeviceSummary | null
   e2e_public_key_hint?: string | null
+  /** True when this device is the local machine running Desktop's Connector (always local tunnel, zero pairing). */
+  is_local?: boolean
 }
 
 export type WatchDevicesEvent =
@@ -176,12 +178,46 @@ export type PairingErrorCode =
   | "invalid_pairing_code"
   | "pairing_expired"
   | "pairing_used"
+  | "pairing_rejected"
+  | "pairing_rate_limited"
+  | "pairing_invalidated"
   | "e2e_handshake_failed"
   | "device_pub_mismatch"
   | "e2e_required_locally"
   | "e2e_not_paired"
   | "tunnel_revoked"
   | "device_offline"
+
+export type SasPairingStatus =
+  | "pending_reveal"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "invalidated"
+
+export interface SasPairingChallenge {
+  pairingId: string
+  deviceId: string
+  devicePub: string
+  sasCode: string
+  fingerprint: string
+  expiresAt: Instant
+}
+
+export interface DeviceAuthPreview {
+  user_code: string
+  access_level: "device" | "full"
+  client_label?: string | null
+  platform?: string | null
+  expires_at: Instant
+  status: "pending" | "claimed" | "expired"
+}
+
+export interface DeviceAuthClaimResponse {
+  ok: true
+  access_level: "device" | "full"
+}
 
 export interface PairingPayload {
   v: 1
@@ -237,6 +273,14 @@ export interface ConfigOption {
   options: { value: string; name: string; description?: string; group?: string }[]
 }
 
+/** A way to sign in the device offers. `agent`: the agent does it when asked to; `terminal`: in a terminal. */
+export interface SignInMethod {
+  id: string
+  name: string
+  description?: string
+  kind: "agent" | "terminal"
+}
+
 /**
  * aa.v3.Device/agents: an agent on the device with its settings (connector-v3 README › Agent 管理). A disabled agent
  * is not offered for new conversations; settings apply to agent processes started afterwards. Environment values never
@@ -251,21 +295,155 @@ export interface AgentEntry {
   args: string[]
   env_keys: string[]
   customized: boolean
-  /** Live processes of this agent (conversations whose agent is up, and the one started for a new conversation). */
+  /** Known ways to sign in to it (the agent names its own once it was started). */
+  sign_in?: SignInMethod[]
+  /** Its processes: one shared by all of its conversations, or two while its settings change. */
   running: number
   /** Conversations of this agent with a turn running now. */
   busy: number
+  /**
+   * Agents Anywhere's approvals turned on: only for agents that ask no one before they act and to which AA can add
+   * that (Pi). Absent for every other agent.
+   */
+  approvals?: boolean
+  /** Minutes a conversation's agent may sit idle before it is closed (its next message restores it); 0: never. */
+  idle_close_minutes?: number
+  /** Conversations (and the one started for a new conversation) open in its processes. */
+  sessions?: number
+  /** Added by the user: it can be renamed and removed. */
+  custom?: true
+  /** It can be started on the device (absent: a Connector that lists installed agents only). */
+  installed?: boolean
+  /** Its own program, where it was found, or where the user said it is (`program_set`). */
+  program?: string
+  program_set?: boolean
+  /** Its own program is there, but not this one, which starts it (`npx`). */
+  missing?: string
+  website?: string
+  install?: AgentInstall
+  /** Only for agents that can be pointed at a model gateway; `base_url`: the one they use (its key stays on the device). */
+  gateway?: AgentGateway
+  /**
+   * Agents CC Switch keeps model providers for (Claude Code, Codex): whether it does on the device, and the provider
+   * the agent answers through there (its name absent when it is gone).
+   */
+  cc_switch?: { available: boolean; provider?: { id: string; name?: string } }
+  /** Its subscription's usage can be read (`subscription_usage`). */
+  usage?: boolean
+  /** v3 lifecycle state from `aa.v3.Agents/list`. */
+  status?: "disabled" | "starting" | "running" | "error"
+  sleeping?: boolean
+  restart_required?: boolean
+  last_error?: string | null
+  protocol?: "acp" | "aap"
+  version?: string | null
+  provider_id?: string | null
+}
+
+/** A model provider kept by CC Switch on a device. Its key never leaves the device. */
+export interface ModelProvider {
+  id: string
+  name: string
+  /** Absent for the agent's own sign-in (CC Switch's official providers), which cannot be chosen. */
+  base_url?: string
+  model?: string
+  has_key: boolean
+  official: boolean
+  /** CC Switch has it in use: the agent's own configuration (and the agent in a terminal) answers through it. */
+  current: boolean
+  website?: string
+}
+
+export interface ProviderList {
+  app: string
+  /** CC Switch keeps providers on the device. */
+  available: boolean
+  providers: ModelProvider[]
+  /** The provider the agent answers through on the device; absent: its own configuration. */
+  selected?: string
+}
+
+export interface ProviderInput {
+  id: string
+  /** The provider to change; absent: add one. */
+  provider_id?: string
+  name: string
+  base_url: string
+  /** Required for a new one; absent: the saved key stays. */
+  api_key?: string
+  /** Empty: removed. */
+  model?: string
+}
+
+export interface SubscriptionUsage {
+  status: "ok" | "signed_out" | "expired" | "refresh_pending" | "error"
+  plan?: string
+  /** `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`, `seven_day_fable`, `30_day`, …; `used_percent` 0–100. */
+  windows: { name: string; used_percent: number; resets_at?: string }[]
+  extra?: { enabled: boolean; monthly_limit?: number; used?: number; currency?: string }
+  credits?: number
+  error?: string
+  queried_at: number
+}
+
+export interface AgentGateway {
+  /** What the gateway must speak. */
+  api: "anthropic" | "openai-chat" | "openai-responses"
+  model_required: boolean
+  base_url?: string
+  model?: string
+}
+
+/** An agent of the user's own: a command that speaks ACP. */
+export interface NewAgent {
+  agent_id?: string
+  name: string
+  protocol?: "acp" | "aap"
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  enabled?: boolean
+}
+
+/** How an agent can be installed on its device; the preferred method first. */
+export interface AgentInstall {
+  methods: { id: string; command: string; available: boolean; needs?: string }[]
+  job?: AgentInstallJob
+}
+
+/** The newest install of an agent since its Connector started. */
+export interface AgentInstallJob {
+  method: string
+  command: string
+  state: "waiting" | "running" | "succeeded" | "failed" | "cancelled"
+  started_at: Instant
+  ended_at?: Instant
+  exit_code?: number
+  /** Why it failed, when it was not its exit code. */
+  error?: string
+  /** The end of what it printed. */
+  output: string
 }
 
 /** aa.v3.Device/update_agent: `reset` first drops every override; `env` values of null remove a variable. */
 export interface AgentUpdate {
   id: string
   enabled?: boolean
+  /** Only for an agent the user added. */
   name?: string
   command?: string
   args?: string[]
   env?: Record<string, string | null>
   reset?: boolean
+  approvals?: boolean
+  /** 0: never close idle processes. */
+  idle_close_minutes?: number
+  /** Where its program is, when it is not found by itself; empty: look for it again. */
+  program?: string
+  /** Absent fields stay (the key only on the same host); an empty `base_url` removes the gateway. */
+  gateway?: { base_url?: string; api_key?: string; model?: string }
+  /** Answer through this CC Switch provider (its id); empty: the agent's own configuration. */
+  provider?: string
 }
 
 /**
@@ -460,6 +638,10 @@ export interface ContextUsage {
   updated_at: Instant
 }
 
+// How far the device has got reading the conversation's history. `loading` is not an empty
+// conversation: the reader should wait for the snapshot, and `failed` says why it never came.
+export type TimelineLoadState = "loading" | "ready" | "failed"
+
 export interface Control {
   state: "idle" | "running" | "error" | "disconnected"
   error?: string
@@ -470,6 +652,7 @@ export interface Control {
   background?: BackgroundTask[]
   usage?: ContextUsage
   capabilities?: { compact: boolean; compact_instructions?: boolean }
+  load?: { state: TimelineLoadState; error?: string; retryable?: boolean }
 }
 
 export type WatchEvent =
@@ -500,6 +683,9 @@ export interface DeviceSettings {
   require_pairing_confirm: boolean
   max_rpc_file_bytes: number
   device_name: string
+  idle_sleep_seconds?: number | null
+  sort_mode?: "recent" | "manual"
+  default_cwd?: string | null
 }
 
 export interface DirEntry {

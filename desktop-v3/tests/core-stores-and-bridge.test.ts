@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { isCompatibleConnectorVersion } from "../src/main/connector-supervisor.js";
+import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
+import {
+  createElectronKeychainCipher,
+  SecureStore,
+  SecureStoreError,
+  type SecretCipher,
+} from "../src/main/secure-store.js";
+import { normalizeControlUrl, SettingsStore } from "../src/main/settings-store.js";
+import { parseEnvOutput } from "../src/main/shell-env.js";
+import { IPC } from "../src/shared/bridge.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
+
+function makeMemoryCipher(opts: { available?: boolean; reEncrypt?: boolean } = {}): {
+  cipher: SecretCipher;
+  encryptCalls: () => number;
+} {
+  let calls = 0;
+  let reEncryptOnce = opts.reEncrypt ?? false;
+  return {
+    encryptCalls: () => calls,
+    cipher: {
+      isAvailable: async () => opts.available ?? true,
+      encrypt: async (plain: string) => {
+        calls += 1;
+        return Buffer.from(`sealed:${plain}`, "utf8");
+      },
+      decrypt: async (buf: Buffer) => {
+        const text = buf.toString("utf8");
+        if (!text.startsWith("sealed:")) throw new Error("bad cipher");
+        const shouldReEncrypt = reEncryptOnce;
+        reEncryptOnce = false;
+        return { result: text.slice("sealed:".length), shouldReEncrypt };
+      },
+    },
+  };
+}
+
+test("SecureStore encrypts atomically with 0600 mode, re-encrypts on rotation, and refuses Linux basic_text", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-sec-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "secure-store.json");
+
+  const { cipher, encryptCalls } = makeMemoryCipher({ reEncrypt: true });
+  const store = new SecureStore(file, cipher);
+  assert.equal(await store.available(), true);
+
+  await Promise.all([
+    store.set("e2e.private_key", "priv-val-1"),
+    store.set("tokens.managed", "tok-val-2"),
+  ]);
+
+  if (process.platform !== "win32") {
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  }
+  const onDisk = readFileSync(file, "utf8");
+  assert.equal(onDisk.includes("priv-val-1"), false, "plaintext must never appear on disk");
+
+  // Reload from disk and verify shouldReEncrypt triggers re-encryption.
+  const reloaded = new SecureStore(file, cipher);
+  const callsBefore = encryptCalls();
+  assert.equal(await reloaded.get("e2e.private_key"), "priv-val-1");
+  assert.equal(encryptCalls(), callsBefore + 1);
+  assert.equal(await reloaded.get("tokens.managed"), "tok-val-2");
+
+  await reloaded.delete("tokens.managed");
+  assert.equal(await reloaded.get("tokens.managed"), null);
+  await assert.rejects(() => reloaded.set("", "x"), SecureStoreError);
+
+  // Linux basic_text backend must be refused (spec §2).
+  const linuxBasicCipher = createElectronKeychainCipher(
+    {
+      isEncryptionAvailable: () => true,
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => "basic_text",
+      encryptString: (s) => Buffer.from(s),
+      decryptString: (b) => b.toString(),
+    },
+    "linux",
+  );
+  const linuxStore = new SecureStore(path.join(dir, "linux.json"), linuxBasicCipher);
+  assert.equal(await linuxStore.available(), false);
+  await assert.rejects(() => linuxStore.set("k", "v"), SecureStoreError);
+});
+
+test("SettingsStore normalizes URLs and allows clearing to empty string", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-set-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new SettingsStore(path.join(dir, "settings.json"), { controlUrl: "" });
+  assert.deepEqual(store.get(), { controlUrl: "" });
+  assert.equal(normalizeControlUrl("https://aa.example.test///"), "https://aa.example.test");
+  assert.equal(normalizeControlUrl("  "), "");
+  assert.throws(() => normalizeControlUrl("ftp://bad.test"), /http\(s\)/);
+
+  store.update({ controlUrl: "https://aa.example.test/" });
+  const reloaded = new SettingsStore(path.join(dir, "settings.json"), { controlUrl: "" });
+  assert.equal(reloaded.get().controlUrl, "https://aa.example.test");
+});
+
+test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
+  assert.equal(
+    deepLinkRoute("agents-anywhere://oauth/tokens/callback?code=abc&state=1"),
+    "/oauth/tokens/callback?code=abc&state=1",
+  );
+  assert.equal(deepLinkRoute("agents-anywhere://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
+  assert.equal(deepLinkRoute("agents-anywhere://orches"), "/orches");
+  assert.equal(deepLinkRoute("agents-anywhere://orches/conv-1"), "/orches/conv-1");
+  assert.equal(deepLinkRoute("agents-anywhere://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
+  assert.equal(deepLinkRoute("agents-anywhere://devices/dev-1"), "/devices/dev-1");
+  assert.equal(deepLinkRoute("https://evil.test/settings"), null);
+  assert.equal(deepLinkRoute("agents-anywhere://unknown/route"), null);
+  assert.equal(deepLinkRoute("agents-anywhere://devices/.."), null);
+  assert.equal(
+    deepLinkFromArgv(["electron", ".", "agents-anywhere://settings"]),
+    "/settings",
+  );
+
+  const env = parseEnvOutput("motd banner\n__AA_DESKTOP_ENV__PATH=/opt/bin:/usr/bin\0FOO=bar=baz\0");
+  assert.equal(env.PATH, "/opt/bin:/usr/bin");
+  assert.equal(env.FOO, "bar=baz");
+
+  assert.equal(isCompatibleConnectorVersion("3.0.0-alpha.1", "3.0.0-alpha.1"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.4", "3.0.0-alpha.1"), true);
+  assert.equal(isCompatibleConnectorVersion("3.1.0", "3.0.0-alpha.1"), false);
+  assert.equal(isCompatibleConnectorVersion("2.2.0", "3.0.0-alpha.1"), false);
+});
+
+test("preload.cts IPC channel map matches src/shared/bridge.ts verbatim", () => {
+  const preloadSrc = readFileSync(path.join(DESKTOP_ROOT, "src", "preload", "preload.cts"), "utf8");
+  const match = /const IPC = \{([\s\S]*?)\} as const;/u.exec(preloadSrc);
+  assert.ok(match, "preload.cts must declare `const IPC = { ... } as const;`");
+  const pairs = [...match[1]!.matchAll(/(\w+):\s*"([^"]+)"/gu)].map((m) => [m[1]!, m[2]!]);
+  const preloadIpc = Object.fromEntries(pairs);
+  assert.deepEqual(preloadIpc, IPC);
+});

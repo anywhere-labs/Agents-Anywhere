@@ -1,18 +1,57 @@
-// Secrets for the renderer (client E2E private key, refresh tokens), encrypted with the OS keychain through
-// Electron `safeStorage` (async API) and kept in one 0600 JSON file in the app data directory. Values never
-// touch disk in plain text; when the keychain is unavailable the store says so and refuses to write.
+/**
+ * OS-keychain-backed secret store (`0600` atomic JSON file) for Desktop renderer secrets
+ * (client E2EE private keys, Tokens Anywhere / BYOK keys).
+ *
+ * Values never touch disk in plaintext; on Linux, Electron's `basic_text` fallback is refused
+ * because it uses a hard-coded key rather than a real keyring (spec §2).
+ */
 
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
-/** The subset of Electron `safeStorage` this store needs (injectable for tests). */
 export interface SecretCipher {
   isAvailable(): Promise<boolean>;
   encrypt(plain: string): Promise<Buffer>;
   decrypt(encrypted: Buffer): Promise<{ result: string; shouldReEncrypt?: boolean }>;
 }
 
-// Keys are only JSON property names (the renderer uses e.g. `account.<server>::<user>.refresh_token`).
+/** Subset of Electron's `safeStorage` API (works with both async Electron 45+ and sync Electron 35+). */
+export interface ElectronSafeStorageLike {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+  getSelectedStorageBackend?(): string;
+  isAsyncEncryptionAvailable?(): Promise<boolean>;
+  encryptStringAsync?(plainText: string): Promise<Buffer>;
+  decryptStringAsync?(encrypted: Buffer): Promise<{ result: string; shouldReEncrypt?: boolean }>;
+}
+
+export function createElectronKeychainCipher(
+  storage: ElectronSafeStorageLike,
+  platform: NodeJS.Platform = process.platform,
+): SecretCipher {
+  return {
+    async isAvailable(): Promise<boolean> {
+      const ok = storage.isAsyncEncryptionAvailable
+        ? await storage.isAsyncEncryptionAvailable()
+        : storage.isEncryptionAvailable();
+      if (!ok) return false;
+      if (platform === "linux" && storage.getSelectedStorageBackend?.() === "basic_text") {
+        return false;
+      }
+      return true;
+    },
+    async encrypt(plain: string): Promise<Buffer> {
+      if (storage.encryptStringAsync) return storage.encryptStringAsync(plain);
+      return storage.encryptString(plain);
+    },
+    async decrypt(encrypted: Buffer): Promise<{ result: string; shouldReEncrypt?: boolean }> {
+      if (storage.decryptStringAsync) return storage.decryptStringAsync(encrypted);
+      return { result: storage.decryptString(encrypted), shouldReEncrypt: false };
+    },
+  };
+}
+
 const KEY_PATTERN = /^[\x20-\x7e]{1,256}$/u;
 const MAX_VALUE_BYTES = 64 * 1024;
 
@@ -21,14 +60,15 @@ export class SecureStoreError extends Error {
 }
 
 export function assertSecretKey(key: unknown): asserts key is string {
-  if (typeof key !== "string" || !KEY_PATTERN.test(key)) throw new SecureStoreError("invalid secret key");
+  if (typeof key !== "string" || !KEY_PATTERN.test(key)) {
+    throw new SecureStoreError("invalid secret key");
+  }
 }
 
 export class SecureStore {
   readonly file: string;
   readonly #cipher: SecretCipher;
   #cache: Record<string, string> | undefined;
-  /** Serializes read-modify-write cycles (encryption is async). */
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(file: string, cipher: SecretCipher) {
@@ -53,17 +93,18 @@ export class SecureStore {
     try {
       opened = await this.#cipher.decrypt(Buffer.from(sealed, "base64"));
     } catch {
-      // Sealed with a key this login can no longer open (keychain reset, copied profile): treat as missing.
       return null;
     }
     if (opened.shouldReEncrypt) await this.set(key, opened.result).catch(() => undefined);
     return opened.result;
   }
 
-  set(key: string, value: string): Promise<void> {
+  async set(key: string, value: string): Promise<void> {
     assertSecretKey(key);
     if (typeof value !== "string") throw new SecureStoreError("secret value must be a string");
-    if (Buffer.byteLength(value) > MAX_VALUE_BYTES) throw new SecureStoreError("secret value too large");
+    if (Buffer.byteLength(value) > MAX_VALUE_BYTES) {
+      throw new SecureStoreError("secret value too large");
+    }
     return this.#serial(async () => {
       if (!(await this.available())) throw new SecureStoreError("the OS keychain is not available");
       const sealed = (await this.#cipher.encrypt(value)).toString("base64");
@@ -71,7 +112,7 @@ export class SecureStore {
     });
   }
 
-  delete(key: string): Promise<void> {
+  async delete(key: string): Promise<void> {
     assertSecretKey(key);
     return this.#serial(async () => {
       const data = { ...this.#load() };
@@ -95,8 +136,13 @@ export class SecureStore {
     if (this.#cache) return this.#cache;
     try {
       const parsed = JSON.parse(readFileSync(this.file, "utf8")) as unknown;
-      const entries = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? Object.entries(parsed) : [];
-      this.#cache = Object.fromEntries(entries.filter((e): e is [string, string] => typeof e[1] === "string"));
+      const entries =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? Object.entries(parsed)
+          : [];
+      this.#cache = Object.fromEntries(
+        entries.filter((e): e is [string, string] => typeof e[1] === "string"),
+      );
     } catch {
       this.#cache = {};
     }

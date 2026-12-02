@@ -1,0 +1,734 @@
+import os from "node:os";
+
+import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
+
+import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  DeviceModeSchema,
+  ProjectRecordSchema,
+  SortModeSchema,
+  WorkbenchSessionMetaSchema,
+  type SortMode,
+} from "../contracts/timeline-types.js";
+import {
+  devicePlatform,
+  fetchDriveFile,
+  fsList,
+  fsRead,
+  fsWrite,
+  gitDiff,
+  gitStatus,
+  resolveUserPath,
+  saveAttachment,
+  toDeviceMeshCallError,
+} from "../runtime/device/device-ops.js";
+import type { StateDb } from "../storage/state-db.js";
+
+export const DeviceSettingsSchema = z
+  .object({
+    idle_sleep_seconds: z.number().int().nonnegative().nullable(),
+    sort_mode: SortModeSchema,
+    default_cwd: z.string().nullable(),
+  })
+  .meta({ id: "DeviceSettings" });
+
+export const DeviceInfoSchema = z
+  .object({
+    device_id: z.string(),
+    device_name: z.string(),
+    platform: z.enum(["macos", "linux", "windows"]),
+    arch: z.string(),
+    hostname: z.string(),
+    os_release: z.string(),
+    connector_version: z.string(),
+    mode: DeviceModeSchema.nullable(),
+    allow_mcp: z.boolean(),
+    settings: DeviceSettingsSchema,
+  })
+  .meta({ id: "DeviceInfo" });
+
+export const ProjectsListResponseSchema = z
+  .object({
+    projects: z.array(ProjectRecordSchema),
+  })
+  .meta({ id: "ProjectsListResponse" });
+
+export const DeleteProjectResponseSchema = z
+  .object({
+    id: z.string(),
+    deleted: z.boolean(),
+  })
+  .meta({ id: "DeleteProjectResponse" });
+
+export const FsEntrySchema = z
+  .object({
+    name: z.string(),
+    path: z.string(),
+    kind: z.enum(["dir", "file", "symlink", "other"]),
+    is_dir: z.boolean(),
+    is_symlink: z.boolean(),
+    size_bytes: z.number().int().nonnegative(),
+    mtime: z.string().nullable(),
+  })
+  .meta({ id: "FsEntry" });
+
+export const FsListResponseSchema = z
+  .object({
+    path: z.string(),
+    parent: z.string().nullable(),
+    entries: z.array(FsEntrySchema),
+    truncated: z.boolean(),
+  })
+  .meta({ id: "FsListResponse" });
+
+export const FsReadResponseSchema = z
+  .object({
+    path: z.string(),
+    encoding: z.enum(["utf8", "base64"]),
+    content: z.string(),
+    size_bytes: z.number().int().nonnegative(),
+    bytes_read: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    mtime: z.string(),
+  })
+  .meta({ id: "FsReadResponse" });
+
+export const FsWriteResponseSchema = z
+  .object({
+    path: z.string(),
+    size_bytes: z.number().int().nonnegative(),
+    mtime: z.string(),
+    sha256: z.string(),
+  })
+  .meta({ id: "FsWriteResponse" });
+
+export const GitStatusEntrySchema = z
+  .object({
+    path: z.string(),
+    orig_path: z.string().optional(),
+    index: z.string(),
+    worktree: z.string(),
+    staged: z.boolean(),
+    unstaged: z.boolean(),
+    untracked: z.boolean(),
+    conflicted: z.boolean(),
+  })
+  .meta({ id: "GitStatusEntry" });
+
+export const GitStatusResponseSchema = z
+  .object({
+    is_repo: z.boolean(),
+    branch: z.string().nullable(),
+    upstream: z.string().nullable(),
+    ahead: z.number().int().nonnegative(),
+    behind: z.number().int().nonnegative(),
+    detached: z.boolean(),
+    clean: z.boolean(),
+    entries: z.array(GitStatusEntrySchema),
+    staged: z.array(z.string()),
+    modified: z.array(z.string()),
+    untracked: z.array(z.string()),
+    conflicted: z.array(z.string()),
+  })
+  .meta({ id: "GitStatusResponse" });
+
+export const GitDiffResponseSchema = z
+  .object({
+    is_repo: z.boolean(),
+    diff: z.string(),
+    truncated: z.boolean(),
+    bytes: z.number().int().nonnegative(),
+  })
+  .meta({ id: "GitDiffResponse" });
+
+export const SavedFileResponseSchema = z
+  .object({
+    path: z.string(),
+    uri: z.string(),
+    size_bytes: z.number().int().nonnegative(),
+    sha256: z.string(),
+  })
+  .meta({ id: "SavedFileResponse" });
+
+export const PairedClientInfoSchema = z
+  .object({
+    client_pub_key: z.string(),
+    client_label: z.string(),
+    platform: z.string().nullable(),
+    paired_at: z.string(),
+    last_seen_at: z.string().nullable(),
+  })
+  .meta({ id: "PairedClientInfo" });
+
+export const PairedClientsListResponseSchema = z
+  .object({
+    profile_id: z.string().nullable(),
+    clients: z.array(PairedClientInfoSchema),
+  })
+  .meta({ id: "PairedClientsListResponse" });
+
+export const RevokePairedClientResponseSchema = z
+  .object({
+    client_pub_key: z.string(),
+    revoked: z.boolean(),
+  })
+  .meta({ id: "RevokePairedClientResponse" });
+
+export interface DeviceServiceOptions {
+  stateDb: StateDb;
+  dataDir: string;
+  connectorVersion?: string;
+  deviceName?: string;
+  resolveCaller?: (ctx: RpcContext) => CallerIdentity;
+  onRevokeClient?: (clientPubKey: string, profileId: string) => void | Promise<void>;
+  onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  fetchImpl?: typeof fetch;
+}
+
+function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
+  if (ctx.e2e?.peerKey) {
+    return {
+      surface: "remote",
+      kind: "remote_e2e_client",
+      clientId: `e2e:${ctx.e2e.peerKey}`,
+      e2ePeerKey: ctx.e2e.peerKey,
+      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
+    };
+  }
+  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
+  if (principal) {
+    return {
+      surface: ctx.tunnel ? "remote" : "local",
+      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
+      clientId: `principal:${principal}`,
+      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+      tokenPrincipal: principal,
+    };
+  }
+  return {
+    surface: "local",
+    kind: "local_client",
+    clientId: "local:default",
+  };
+}
+
+@service("aa.v3.Device", {
+  targeted: true,
+  description:
+    "Device info, global settings, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.",
+})
+export class DeviceService {
+  private readonly stateDb: StateDb;
+  private readonly dataDir: string;
+  private readonly connectorVersion: string;
+  private readonly deviceName?: string;
+  private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
+  private readonly onRevokeClient?: (
+    clientPubKey: string,
+    profileId: string,
+  ) => void | Promise<void>;
+  private readonly onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  private readonly fetchImpl?: typeof fetch;
+
+  constructor(options: DeviceServiceOptions) {
+    this.stateDb = options.stateDb;
+    this.dataDir = options.dataDir;
+    this.connectorVersion = options.connectorVersion ?? "3.0.0-alpha.1";
+    this.deviceName = options.deviceName;
+    this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
+    this.onRevokeClient = options.onRevokeClient;
+    this.onSessionMetaChanged = options.onSessionMetaChanged;
+    this.fetchImpl = options.fetchImpl;
+  }
+
+  private assertWriteAllowed(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    return caller;
+  }
+
+  @query({
+    description:
+      "Return device identity, platform metadata, active mode, MCP policy, and global settings.",
+    output: DeviceInfoSchema,
+  })
+  async info(_ctx: RpcContext) {
+    const activeProfileId = this.stateDb.getActiveProfileId();
+    const activeProfile = activeProfileId ? this.stateDb.getProfile(activeProfileId) : null;
+    const binding = activeProfile?.binding ?? null;
+    const settings = this.stateDb.getSettings();
+
+    return {
+      device_id: binding?.deviceId ?? this.stateDb.getMachineId(),
+      device_name: binding?.deviceName ?? this.deviceName ?? os.hostname(),
+      platform: devicePlatform(),
+      arch: process.arch,
+      hostname: os.hostname(),
+      os_release: os.release(),
+      connector_version: this.connectorVersion,
+      mode: binding?.mode ?? null,
+      allow_mcp: binding?.allowMcp ?? false,
+      settings: {
+        idle_sleep_seconds: settings.idleSleepSeconds,
+        sort_mode: settings.sortMode,
+        default_cwd: settings.defaultCwd,
+      },
+    };
+  }
+
+  @mutates({
+    description:
+      "Update device global settings such as idle sleep duration, list sort mode, and default working directory.",
+    idempotent: true,
+    input: {
+      idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
+      sort_mode: SortModeSchema.optional(),
+      default_cwd: z.string().nullable().optional(),
+    },
+    output: DeviceSettingsSchema,
+  })
+  async update_settings(
+    idle_sleep_seconds: number | null | undefined,
+    sort_mode: SortMode | undefined,
+    default_cwd: string | null | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      const normalizedCwd =
+        default_cwd === undefined
+          ? undefined
+          : default_cwd === null || default_cwd.trim() === ""
+            ? null
+            : resolveUserPath(default_cwd);
+      const updated = this.stateDb.updateSettings({
+        ...(idle_sleep_seconds !== undefined ? { idleSleepSeconds: idle_sleep_seconds } : {}),
+        ...(sort_mode !== undefined ? { sortMode: sort_mode } : {}),
+        ...(normalizedCwd !== undefined ? { defaultCwd: normalizedCwd } : {}),
+      });
+      return {
+        idle_sleep_seconds: updated.idleSleepSeconds,
+        sort_mode: updated.sortMode,
+        default_cwd: updated.defaultCwd,
+      };
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
+      "List device projects ordered by pinned status and either recent activity or manual fractional sort keys.",
+    input: {
+      include_archived: z.boolean().optional(),
+      sort_mode: SortModeSchema.optional(),
+    },
+    output: ProjectsListResponseSchema,
+  })
+  async list_projects(
+    include_archived: boolean | undefined,
+    sort_mode: SortMode | undefined,
+    _ctx: RpcContext,
+  ) {
+    const projects = this.stateDb.listProjects({
+      ...(include_archived !== undefined ? { includeArchived: include_archived } : {}),
+      ...(sort_mode !== undefined ? { sortMode: sort_mode } : {}),
+    });
+    return { projects };
+  }
+
+  @mutates({
+    description:
+      "Register or retrieve the persistent project entity corresponding to a normalized absolute directory path.",
+    idempotent: true,
+    input: {
+      cwd: z.string().min(1),
+      name: z.string().optional(),
+    },
+    output: ProjectRecordSchema,
+  })
+  async ensure_project(cwd: string, name: string | undefined, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    try {
+      const resolved = resolveUserPath(cwd);
+      return this.stateDb.ensureProjectForCwd(resolved, name);
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description: "Update a project's display name, pinned status, or archived state.",
+    idempotent: true,
+    input: {
+      id: z.string().min(1),
+      name: z.string().optional(),
+      pinned: z.boolean().optional(),
+      archived: z.boolean().optional(),
+    },
+    output: ProjectRecordSchema,
+  })
+  async update_project(
+    id: string,
+    name: string | undefined,
+    pinned: boolean | undefined,
+    archived: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    const updated = this.stateDb.updateProject(id, {
+      ...(name !== undefined ? { name } : {}),
+      ...(pinned !== undefined ? { pinned } : {}),
+      ...(archived !== undefined ? { archived } : {}),
+    });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Project not found: ${id}`, {
+        retryable: false,
+        details: { reason: "project_not_found", id },
+      });
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Reorder a project within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+    idempotent: true,
+    input: {
+      id: z.string().min(1),
+      prev_id: z.string().min(1).nullable().optional(),
+      next_id: z.string().min(1).nullable().optional(),
+    },
+    output: ProjectRecordSchema,
+  })
+  async reorder_project(
+    id: string,
+    prev_id: string | null | undefined,
+    next_id: string | null | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      const updated = this.stateDb.reorderProject(id, prev_id ?? null, next_id ?? null);
+      if (!updated) {
+        throw new MeshCallError("not_found", `Project not found: ${id}`, {
+          retryable: false,
+          details: { reason: "project_not_found", id },
+        });
+      }
+      return updated;
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description: "Permanently delete a project record from device state.",
+    destructive: true,
+    input: {
+      id: z.string().min(1),
+    },
+    output: DeleteProjectResponseSchema,
+  })
+  async delete_project(id: string, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const deleted = this.stateDb.deleteProject(id);
+    return { id, deleted };
+  }
+
+  @mutates({
+    description: "Pin or unpin a workbench session in local device state.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      pinned: z.boolean(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async set_session_pinned(session_id: string, pinned: boolean, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const updated = this.stateDb.updateSessionMeta(session_id, { pinned });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      prev_id: z.string().min(1).nullable().optional(),
+      next_id: z.string().min(1).nullable().optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async reorder_session(
+    session_id: string,
+    prev_id: string | null | undefined,
+    next_id: string | null | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      const updated = this.stateDb.reorderSession(session_id, prev_id ?? null, next_id ?? null);
+      if (!updated) {
+        throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+          retryable: false,
+          details: { reason: "session_not_found", session_id },
+        });
+      }
+      if (this.onSessionMetaChanged) {
+        await this.onSessionMetaChanged(session_id);
+      }
+      return updated;
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Mark a workbench session as read (or explicitly toggle its unread badge) in local device state.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      unread: z.boolean().optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async mark_session_read(session_id: string, unread: boolean | undefined, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const updated = this.stateDb.updateSessionMeta(session_id, { unread: unread ?? false });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @query({
+    description: "List files and subdirectories in a directory on this device.",
+    input: {
+      dir_path: z.string().min(1),
+      show_hidden: z.boolean().optional(),
+    },
+    output: FsListResponseSchema,
+  })
+  async fs_list(dir_path: string, show_hidden: boolean | undefined, _ctx: RpcContext) {
+    try {
+      return await fsList(dir_path, { showHidden: show_hidden ?? false });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.",
+    input: {
+      file_path: z.string().min(1),
+      max_bytes: z.number().int().positive().optional(),
+    },
+    output: FsReadResponseSchema,
+  })
+  async fs_read(file_path: string, max_bytes: number | undefined, _ctx: RpcContext) {
+    try {
+      return await fsRead(file_path, max_bytes);
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description: "Atomically write UTF-8 or base64 content to a file path on this device.",
+    input: {
+      file_path: z.string().min(1),
+      content: z.string(),
+      encoding: z.enum(["utf8", "base64"]).optional(),
+    },
+    output: FsWriteResponseSchema,
+  })
+  async fs_write(
+    file_path: string,
+    content: string,
+    encoding: "utf8" | "base64" | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      return await fsWrite(file_path, content, encoding ?? "utf8");
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description: "Inspect Git branch, tracking status, and working tree changes for a directory.",
+    input: {
+      cwd: z.string().min(1),
+    },
+    output: GitStatusResponseSchema,
+  })
+  async git_status(cwd: string, _ctx: RpcContext) {
+    try {
+      return await gitStatus(cwd);
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Return a bounded unified Git diff for a repository, optionally scoped to a single file path or staged changes.",
+    input: {
+      cwd: z.string().min(1),
+      file_path: z.string().min(1).optional(),
+      staged: z.boolean().optional(),
+    },
+    output: GitDiffResponseSchema,
+  })
+  async git_diff(
+    cwd: string,
+    file_path: string | undefined,
+    staged: boolean | undefined,
+    _ctx: RpcContext,
+  ) {
+    try {
+      return await gitDiff(cwd, {
+        ...(file_path !== undefined ? { filePath: file_path } : {}),
+        ...(staged !== undefined ? { staged } : {}),
+      });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.",
+    input: {
+      filename: z.string().min(1),
+      data_base64: z.string(),
+      session_id: z.string().min(1).optional(),
+    },
+    output: SavedFileResponseSchema,
+  })
+  async save_attachment(
+    filename: string,
+    data_base64: string,
+    session_id: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      return await saveAttachment(this.dataDir, {
+        filename,
+        dataBase64: data_base64,
+        ...(session_id !== undefined ? { sessionId: session_id } : {}),
+      });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Download a file from a cloud drive URL, optionally decrypt AES-256-GCM and verify SHA-256, and save with 0600 permissions under transfers.",
+    destructive: false,
+    input: {
+      download_url: z.string().min(1),
+      filename: z.string().min(1),
+      sha256_hex: z.string().optional(),
+      aes_gcm_key_base64url: z.string().optional(),
+      iv_base64url: z.string().optional(),
+      aad: z.string().optional(),
+    },
+    output: SavedFileResponseSchema,
+  })
+  async fetch_drive_file(
+    download_url: string,
+    filename: string,
+    sha256_hex: string | undefined,
+    aes_gcm_key_base64url: string | undefined,
+    iv_base64url: string | undefined,
+    aad: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    try {
+      return await fetchDriveFile(this.dataDir, {
+        downloadUrl: download_url,
+        filename,
+        ...(sha256_hex !== undefined ? { sha256Hex: sha256_hex } : {}),
+        ...(aes_gcm_key_base64url !== undefined
+          ? { aesGcmKeyBase64Url: aes_gcm_key_base64url }
+          : {}),
+        ...(iv_base64url !== undefined ? { ivBase64Url: iv_base64url } : {}),
+        ...(aad !== undefined ? { aad } : {}),
+        ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
+      });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description: "List paired E2E client public keys authorized for the active device profile.",
+    output: PairedClientsListResponseSchema,
+  })
+  async list_paired_clients(_ctx: RpcContext) {
+    const profileId = this.stateDb.getActiveProfileId();
+    if (!profileId) {
+      return { profile_id: null, clients: [] };
+    }
+    const records = this.stateDb.listPairedClients(profileId);
+    return {
+      profile_id: profileId,
+      clients: records.map((r) => ({
+        client_pub_key: r.clientPubKey,
+        client_label: r.clientLabel,
+        platform: r.platform,
+        paired_at: r.pairedAt,
+        last_seen_at: r.lastSeenAt,
+      })),
+    };
+  }
+
+  @mutates({
+    description:
+      "Revoke a paired E2E client public key from the active profile and notify runtime hooks to sever its live sessions.",
+    destructive: true,
+    input: {
+      client_pub_key: z.string().min(1),
+    },
+    output: RevokePairedClientResponseSchema,
+  })
+  async revoke_paired_client(client_pub_key: string, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const profileId = this.stateDb.getActiveProfileId();
+    const revoked = profileId
+      ? this.stateDb.revokePairedClient(profileId, client_pub_key)
+      : false;
+    if (this.onRevokeClient) {
+      await this.onRevokeClient(client_pub_key, profileId ?? "");
+    }
+    return { client_pub_key, revoked };
+  }
+}

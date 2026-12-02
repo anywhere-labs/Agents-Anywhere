@@ -13,7 +13,7 @@ import {
   type DesktopBridge,
 } from "@/lib/platform/desktop"
 import { matchRouteParams } from "@/lib/platform/route-params"
-import { buildWebTrustRecord } from "@/lib/mesh/pairing"
+import { buildTrustRecord } from "@/lib/mesh/pairing"
 import { vault } from "@/lib/storage/idb"
 
 /** Install a fake `window.aaDesktop` whose keychain is an in-memory map. */
@@ -107,13 +107,9 @@ describe("desktop platform bridge", () => {
 
   it("records paired devices with the desktop trust tier", async () => {
     installDesktopBridge()
-    const record = buildWebTrustRecord({
-      v: 1,
-      instance_id: "dev_1",
-      device_pub: "A".repeat(43),
-      pairing_id: "pair_1",
-      psk: "B".repeat(43),
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    const record = buildTrustRecord({
+      deviceId: "dev_1",
+      devicePub: "A".repeat(43),
     })
     expect(record.trust_tier).toBe("verified_app")
   })

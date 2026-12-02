@@ -9,7 +9,7 @@ import { isDesktopApp } from "@/lib/platform/desktop"
 import { cn } from "@/lib/utils"
 
 /**
- * Web E2EE Trust Badge (`docs/v3/e2ee-admission-proposal.md` §9.1):
+ * Web E2EE Trust Badge (`docs/_deprecated/v3/e2ee-admission-proposal.md` §9.1):
  * Web browser always renders a calm **grey lock** (`text-muted-foreground`) explaining
  * that Noise_IK protects against passive interception/storage leaks while independent
  * native apps (iOS / Android / Desktop) provide green-lock verified distribution.

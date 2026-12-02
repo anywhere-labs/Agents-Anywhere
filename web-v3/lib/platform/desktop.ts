@@ -1,72 +1,138 @@
 // Desktop (Electron, `desktop-v3/`) integration.
 //
-// The desktop app loads this workbench from its own bundle (`app://` protocol, static export built with
+// The desktop app loads this workbench from its own bundle (`app://aa/`, static export built with
 // `AA_DESKTOP_EXPORT=1`), so it is a "verified app" in the E2EE model: encrypted devices render the green lock.
-// Its preload script exposes a small typed bridge as `window.aaDesktop`; secrets that a browser keeps in
-// IndexedDB (client E2E private key, refresh tokens) go to the OS keychain through `secureStore` instead.
+// Its preload script exposes a typed bridge as `window.aaDesktop`; secrets that a browser keeps in
+// IndexedDB (client E2E private key, refresh tokens, BYOK keys) go to the OS keychain through `secureStore`.
 //
-// Everything here is a no-op in the browser: `getDesktopBridge()` returns `null`.
+// Everything here is a safe no-op in the browser: `getDesktopBridge()` returns `null`.
 
-import type { TrustTier } from "@/lib/types/v3"
+import type {
+  LocalAdminAccessToken,
+  LocalAdminAuthStatus,
+  LocalAdminLoginStart,
+  LocalAdminLoginState,
+  LocalAdminLogoutResponse,
+  LocalAdminMcpResponse,
+  LocalAdminPairing,
+  LocalAdminPairingEvent,
+  LocalAdminResolvePairingResponse,
+  LocalAdminStatus,
+  PairedClientsListResponse,
+  RevokePairedClientResponse,
+} from "@/lib/generated/local-admin"
+import type { DeviceMode, TrustTier } from "@/lib/types/v3"
 
-export type DesktopConnectorMode = "normal" | "encrypted"
-
-export interface DesktopProcessStatus {
-  state: "stopped" | "starting" | "running" | "backoff" | "failed"
-  pid: number | null
-  restarts: number
-  lastExitCode: number | null
-  lastError: string | null
+export type {
+  LocalAdminAccessToken,
+  LocalAdminAuthStatus,
+  LocalAdminLoginStart,
+  LocalAdminLoginState,
+  LocalAdminLogoutResponse,
+  LocalAdminMcpResponse,
+  LocalAdminPairing,
+  LocalAdminPairingEvent,
+  LocalAdminResolvePairingResponse,
+  LocalAdminStatus,
+  PairedClientsListResponse,
+  RevokePairedClientResponse,
 }
 
-export interface DesktopConnectorStatus {
-  registered: boolean
-  deviceId: string | null
-  deviceName: string | null
-  mode: DesktopConnectorMode | null
-  controlUrl: string | null
-  connector: DesktopProcessStatus
-  localRouter: { url: string; httpUrl: string } | null
-  runtimes: { id: string; name: string }[]
+export type DesktopConnectorMode = DeviceMode
+
+export type DesktopOwnershipMode =
+  | "stopped"
+  | "starting"
+  | "managed"
+  | "attached"
+  | "conflict"
+  | "error"
+
+export type ConflictAction = "replace" | "retry" | "quit"
+
+export interface DesktopConflictInfo {
+  kind: "incompatible_version" | "unresponsive_lock"
+  pid?: number
+  foundVersion?: string
+  expectedVersion: string
   dataDir: string
-  logFile: string
+  message: string
 }
 
-export interface DesktopPairResult {
-  uri: string
-  expires_at: string
-  /** QR code of `uri` as SVG markup, rendered locally by the desktop main process. */
-  qr_svg: string
+/** Plain local tunnel (`mtun_...`) to the 7 local business services on `LocalRouter` (no pairing). */
+export interface DesktopLocalConnection {
+  routerUrl: string
+  httpUrl: string | null
+  credential: string
+  deviceId: string
+  expiresAt: string
+}
+
+export interface DesktopStateSnapshot {
+  ownership: DesktopOwnershipMode
+  conflict: DesktopConflictInfo | null
+  status: LocalAdminStatus | null
+  localConnection: DesktopLocalConnection | null
+  pendingPairings: LocalAdminPairing[]
+  lastError: string | null
+  dataDir: string
+}
+
+export interface DesktopSettings {
+  controlUrl: string
 }
 
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
-  secureStore: {
+  readonly secureStore: {
     available(): Promise<boolean>
     get(key: string): Promise<string | null>
     set(key: string, value: string): Promise<void>
     delete(key: string): Promise<void>
   }
-  connector: {
-    status(): Promise<DesktopConnectorStatus>
-    start(): Promise<DesktopConnectorStatus>
-    stop(): Promise<DesktopConnectorStatus>
-    register(input: {
-      controlUrl: string
-      accessToken: string
-      name: string
-      mode: DesktopConnectorMode
-    }): Promise<DesktopConnectorStatus>
-    pair(input?: { label?: string; ttlSeconds?: number }): Promise<DesktopPairResult>
-    logs(lines?: number): Promise<string>
-    onStatus(listener: (status: DesktopConnectorStatus) => void): () => void
+  readonly connector: {
+    getState(): Promise<DesktopStateSnapshot>
+    start(): Promise<DesktopStateSnapshot>
+    stop(): Promise<DesktopStateSnapshot>
+    resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>
+    refreshLocalConnection(): Promise<DesktopLocalConnection>
+    onState(listener: (state: DesktopStateSnapshot) => void): () => void
+    onLocalConnection(listener: (conn: DesktopLocalConnection | null) => void): () => void
   }
-  settings: {
-    get(): Promise<{ controlUrl: string }>
-    setControlUrl(url: string): Promise<{ controlUrl: string }>
+  readonly auth: {
+    status(): Promise<LocalAdminAuthStatus>
+    loginStart(input?: {
+      serverUrl?: string
+      openBrowser?: boolean
+      watch?: boolean
+    }): Promise<LocalAdminLoginStart>
+    loginPoll(): Promise<LocalAdminLoginState>
+    getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>
+    logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse>
+    enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus>
+    goOnline(): Promise<LocalAdminStatus>
+    goOffline(): Promise<LocalAdminStatus>
+    switchMode(mode: DeviceMode): Promise<LocalAdminStatus>
+    setMcp(allow: boolean): Promise<LocalAdminMcpResponse>
+  }
+  readonly pairings: {
+    list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>
+    resolve(input: {
+      pairingId: string
+      decision: "approve" | "reject"
+      sasCode?: string
+    }): Promise<LocalAdminResolvePairingResponse>
+    listClients(): Promise<PairedClientsListResponse>
+    revokeClient(clientPubKey: string): Promise<RevokePairedClientResponse>
+    onEvent(listener: (event: LocalAdminPairingEvent) => void): () => void
+  }
+  readonly settings: {
+    get(): Promise<DesktopSettings>
+    setControlUrl(url: string): Promise<DesktopSettings>
   }
   openExternal(url: string): Promise<void>
+  onDeepLink(listener: (route: string) => void): () => void
 }
 
 declare global {
@@ -81,6 +147,11 @@ export function getDesktopBridge(): DesktopBridge | null {
   return window.aaDesktop ?? null
 }
 
+/** Alias for `getDesktopBridge()`. */
+export function desktopBridge(): DesktopBridge | null {
+  return getDesktopBridge()
+}
+
 export function isDesktopApp(): boolean {
   return getDesktopBridge() !== null
 }
@@ -90,7 +161,7 @@ export function clientTrustTier(): TrustTier {
   return isDesktopApp() ? "verified_app" : "web_browser"
 }
 
-/** `client_platform` reported to the control plane at sign-in. */
+/** `client_platform` reported to the control plane at sign-in and SAS pairing. */
 export function clientPlatform(): "web" | "desktop" {
   return isDesktopApp() ? "desktop" : "web"
 }
