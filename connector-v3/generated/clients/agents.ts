@@ -1569,7 +1569,7 @@ export class AgentsClient {
   }
 
   /**
-   * Enable an agent: persist the flag and start its process. Resolves once it is running or failed (see status / last_error).
+   * Enable an agent: persist the flag and start its process in the background. Answers at once with status `starting`; follow `watch` (or list again) for `running` or `error` with `last_error`.
    */
   public enable(
     agent_id: string,

@@ -461,13 +461,15 @@ export class MultiAgentAapHub implements AapHandler {
     const enabled = this.isEnabled(agentId);
     const rt = this.runtimes.get(agentId);
     const processStatus = rt?.process.status ?? "disabled";
+    // Enabled and launched, but the process has not started yet (resolving how to launch it): report the start.
+    const starting = enabled && processStatus !== "running" && rt?.startPromise != null;
     return {
       agent_id: agentId,
       name: this.agentName(agentId),
       kind: custom ? "custom" : "builtin",
       protocol: this.agentProtocol(agentId),
       enabled,
-      status: enabled ? processStatus : "disabled",
+      status: enabled ? (starting ? "starting" : processStatus) : "disabled",
       sleeping: enabled && this.sleeping,
       restart_required: rt?.process.restartRequired ?? false,
       last_error: rt?.process.lastError ?? null,
@@ -863,6 +865,25 @@ export class MultiAgentAapHub implements AapHandler {
     const rt = this.runtimeFor(agentId);
     this.broadcastAgent(rt);
     await this.startAgent(rt).catch(noop);
+    return this.runtimeInfo(agentId);
+  }
+
+  /**
+   * Enable now and start in the background: resolves as soon as the flag is saved and the start is under way, so a
+   * client's switch answers at once (`starting` until the process runs or fails; `last_error` says why).
+   */
+  async enableAgentSoon(agentId: string): Promise<AgentRuntimeInfo> {
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
+    this.setEnabledFlag(agentId, true);
+    this.lastActivityAt = this.now();
+    this.sleeping = false;
+    const rt = this.runtimeFor(agentId);
+    void this.startAgent(rt).catch((err: unknown) => {
+      // The process records the failure itself (`last_error`); the log and a broadcast make it visible either way.
+      this.log("warn", "agent did not start", { agent_id: agentId, error: errMessage(err) });
+      this.broadcastAgent(rt);
+    });
+    this.broadcastAgent(rt);
     return this.runtimeInfo(agentId);
   }
 

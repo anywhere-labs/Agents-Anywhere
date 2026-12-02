@@ -82,6 +82,8 @@ class AgentStore {
   /** `session/list` returns nothing unless a cwd is given (agents that list per project). */
   listRequiresCwd = false;
   failStart = false;
+  /** Widen the window in which the hub has an enabled agent that is not running yet. */
+  startDelayMs = 0;
   nextId = 1;
   constructor(
     readonly version: 1 | 2,
@@ -306,6 +308,7 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
     const store = stores[spec.agentId];
     if (!store) throw new Error(`no mock agent for ${spec.agentId}`);
     if (store.failStart) throw new Error("mock agent refuses to start");
+    if (store.startDelayMs > 0) await sleep(store.startDelayMs);
     const clientToAgent = new PassThrough();
     const agentToClient = new PassThrough();
     const adapterConn = new AcpJsonRpcConnection(agentToClient, clientToAgent);
@@ -930,10 +933,15 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   }
   await unary(clientMesh, "update_settings", { agent_id: "claude", args: null });
 
-  // enable → running; launch changes need a restart, which can be requested right away
+  // enable answers at once (`starting`) and starts in the background; list / watch show when it runs
   const enabled = await unary<Record<string, unknown>>(clientMesh, "enable", { agent_id: "claude" });
-  assert.equal(enabled.status, "running");
+  assert.equal(enabled.status, "starting");
   assert.equal(enabled.enabled, true);
+  await waitFor(async () => {
+    const info = (await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!;
+    return info.status === "running" ? info : null;
+  }, "claude running after enable");
+  assert.equal(h.instances.claude!.length, 1, "one process, not one per call");
   const needs = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", args: ["--new-flag"] });
   assert.equal(needs.restart_required, true);
   assert.equal((await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.restart_required, true);
@@ -1121,6 +1129,24 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   }
   callerRef.current = PHONE;
   assert.ok((await unary<ListResponse>(clientMesh, "list")).agents.length > 0);
+});
+
+test("hub: enabling answers `starting` at once and a failed background start is visible as `error`", async (t) => {
+  const h = makeHarness(t);
+  h.stores.claude!.startDelayMs = 50;
+  const started = await h.hub.enableAgentSoon("claude");
+  assert.equal(started.enabled, true);
+  assert.equal(started.status, "starting", "the RPC does not wait for the process");
+  await waitFor(() => (h.hub.runtimeInfo("claude").status === "running" ? true : null), "claude running");
+
+  h.stores.codex!.failStart = true;
+  const failing = await h.hub.enableAgentSoon("codex");
+  assert.equal(failing.status, "starting");
+  const failed = await waitFor(() => {
+    const info = h.hub.runtimeInfo("codex");
+    return info.status === "error" ? info : null;
+  }, "codex error");
+  assert.match(String(failed.last_error), /refuses to start/);
 });
 
 // ── 5. CC Switch store on its own ─────────────────────────────────────────────────────────────────────────────────

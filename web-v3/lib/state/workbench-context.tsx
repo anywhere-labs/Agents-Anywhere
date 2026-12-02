@@ -22,10 +22,12 @@ import {
 } from "@/lib/api/control-http"
 import { refreshOidcSession } from "@/lib/auth/oidc"
 import { SESSION_EXPIRED_FLAG, SessionExpiredError } from "@/lib/auth/session"
+import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import { ControlPlaneClient } from "@/lib/mesh/control-client"
 import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import {
+  applyDeviceSessionsWatchEvent,
   applySessionMergeEvent,
   createSessionMergeState,
   getMergedProjects,
@@ -700,6 +702,40 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       setMeshConnected(true)
     }
   }, [localDeviceId, localDevice, tunnelManager, refreshSessionsInternal])
+
+  // Follow every reachable device's session list while it is reachable: a conversation another client starts, renames
+  // or deletes shows up here as it happens, and a just-enabled agent's conversations arrive without another read.
+  const watchedDevicesKey = devices
+    .filter((d) => d.presence !== "offline")
+    .map((d) => `${d.id}:${d.mode_hint}`)
+    .join("|")
+  useEffect(() => {
+    if (!tunnelManager || !watchedDevicesKey) return
+    const abort = new AbortController()
+    const watched = devicesRef.current.filter((d) => d.presence !== "offline")
+    for (const dev of watched) {
+      void (async () => {
+        let attempt = 0
+        while (!abort.signal.aborted) {
+          try {
+            for await (const ev of tunnelManager.watchDeviceSessions(dev, abort.signal)) {
+              if (abort.signal.aborted) return
+              attempt = 0
+              setMergeState((prev) =>
+                applyDeviceSessionsWatchEvent(prev, dev.id, ev, (s) => mapAapSessionSummary(s, dev.id))
+              )
+            }
+          } catch {
+            // A device that cannot be watched keeps the list it was read with; try again in a moment.
+          }
+          if (abort.signal.aborted) return
+          attempt++
+          await new Promise((r) => setTimeout(r, Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))))
+        }
+      })()
+    }
+    return () => abort.abort()
+  }, [tunnelManager, watchedDevicesKey])
 
   const refreshDevices = useCallback(async () => {
     await refreshDesktopState()

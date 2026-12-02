@@ -656,7 +656,8 @@ export class AgentsService {
   }
 
   @mutates({
-    description: "Enable an agent: persist the flag and start its process. Resolves once it is running or failed (see status / last_error).",
+    description:
+      "Enable an agent: persist the flag and start its process in the background. Answers at once with status `starting`; follow `watch` (or list again) for `running` or `error` with `last_error`.",
     idempotent: true,
     input: { agent_id: z.string().min(1) },
     output: AgentInfoSchema,
@@ -664,7 +665,7 @@ export class AgentsService {
   async enable(agent_id: string, ctx: RpcContext) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
-    await this.hub.enableAgent(agent_id);
+    await this.hub.enableAgentSoon(agent_id);
     return this.infoNow(agent_id);
   }
 

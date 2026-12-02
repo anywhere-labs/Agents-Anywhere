@@ -5,7 +5,7 @@
 // it is opened (or nothing is installed yet): each opens its install dialog, and one being installed stays in sight.
 // "+" adds an agent of one's own.
 import { useState } from "react"
-import { ChevronRightIcon, LoaderCircleIcon, PlayIcon, PlusIcon, RefreshCwIcon, SettingsIcon, SquareIcon } from "lucide-react"
+import { ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -14,7 +14,6 @@ import { Switch } from "@/components/ui/switch"
 import { AddAgentDialog } from "@/components/workbench/add-agent-dialog"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentInstallDialog } from "@/components/workbench/agent-install-dialog"
-import { useAgentProcesses } from "@/components/workbench/agent-processes"
 import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -55,7 +54,7 @@ export function DeviceAgents({
   const [settings, setSettings] = useState<{ id: string; name: string; check?: boolean } | null>(null)
   const [installId, setInstallId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const processes = useAgentProcesses({ tunnelManager, device, onChanged: () => void state.load() })
+  const [restarting, setRestarting] = useState<string | null>(null)
 
   const { usable, more } = splitAgents(agents)
   const open = unfolded ?? usable.length === 0
@@ -63,10 +62,36 @@ export function DeviceAgents({
 
   const toggle = async (id: string, enabled: boolean) => {
     if (!tunnelManager || !device) return
+    const before = state.entryOf(id)
+    // The switch answers at once; the Connector starts (or stops) in the background and reports the rest.
+    if (before) {
+      state.put({
+        ...before,
+        enabled,
+        status: enabled ? "starting" : "disabled",
+        sleeping: false,
+        restart_required: false,
+        last_error: null,
+        running: enabled ? before.running : 0,
+      })
+    }
     try {
       state.put(await tunnelManager.updateAgent(device, { id, enabled }))
     } catch (err) {
+      if (before) state.put(before)
       toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const restart = async (id: string) => {
+    if (!tunnelManager || !device) return
+    setRestarting(id)
+    try {
+      state.put(await tunnelManager.restartAgent(device, id))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRestarting(null)
     }
   }
 
@@ -117,11 +142,10 @@ export function DeviceAgents({
               key={a.id}
               agent={a}
               online={online}
-              pending={processes.pending(a.id)}
+              restarting={restarting === a.id}
               onOpen={() => (a.entry?.missing ? setInstallId(a.id) : setSettings({ id: a.id, name: a.name }))}
               onSettings={() => setSettings({ id: a.id, name: a.name })}
-              onStart={() => processes.start({ id: a.id, name: a.name })}
-              onStop={() => processes.stop({ id: a.id, name: a.name })}
+              onRestart={() => void restart(a.id)}
               onToggle={(enabled) => void toggle(a.id, enabled)}
             />
           ))}
@@ -179,8 +203,7 @@ export function DeviceAgents({
             setSettings(null)
           }}
         />
-      )}
-      <AgentInstallDialog
+      )}      <AgentInstallDialog
         open={installId !== null}
         onOpenChange={(next) => {
           if (!next) setInstallId(null)
@@ -206,47 +229,48 @@ export function DeviceAgents({
           setSettings({ id: entry.id, name: entry.name, check: true })
         }}
       />
-      {processes.dialogs}
     </section>
   )
 }
 
-/** An agent that is there: start or stop, settings, and its switch. */
+/** An agent that is there: its state, settings, a restart and its switch. */
 function UsableAgent({
   agent: a,
   online,
-  pending,
+  restarting,
   onOpen,
   onSettings,
-  onStart,
-  onStop,
+  onRestart,
   onToggle,
 }: {
   agent: ListedAgent
   online: boolean
-  pending: "starting" | "stopping" | null
+  restarting: boolean
   onOpen: () => void
   onSettings: () => void
-  onStart: () => void
-  onStop: () => void
+  onRestart: () => void
   onToggle: (enabled: boolean) => void
 }) {
   const { t } = useI18n()
   const { entry } = a
+  const status = entry?.status
   const meta = [
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
       : !a.installed
         ? [t("device.agentNotFound", { command: entry?.command ?? "" })]
         : []),
+    ...(status === "starting" ? [t("device.agentStarting")] : []),
+    ...(entry?.sleeping ? [t("device.agentSleeping")] : []),
+    ...(status === "error" ? [t("device.agentError", { error: entry?.last_error ?? "" })] : []),
+    ...(entry?.restart_required ? [t("device.agentRestart")] : []),
     ...(a.count > 0 ? [t("device.agentConversations", { count: a.count })] : []),
     ...(a.running ? [t("device.agentRunning")] : []),
-    ...(!a.enabled ? [t("device.agentOff")] : []),
+    ...(!a.enabled && status !== "starting" ? [t("device.agentOff")] : []),
     ...(entry?.custom ? [t("agent.custom")] : []),
     ...(entry?.gateway?.base_url ? [t("gateway.title")] : []),
     ...(entry?.customized ? [t("agent.customized")] : []),
   ].join(" · ")
-  const stopping = pending === "stopping"
 
   return (
     <li className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover">
@@ -262,23 +286,17 @@ function UsableAgent({
         </span>
       </button>
       <div className="flex shrink-0 items-center gap-0.5">
-        {entry && a.installed && (
+        {entry && a.installed && a.enabled && (
           <Button
             variant="ghost"
             size="icon-sm"
-            disabled={!online || pending !== null || (!a.running && !entry.enabled)}
-            onClick={a.running || stopping ? onStop : onStart}
-            aria-label={t(a.running || stopping ? "agent.stopTitle" : "agent.startTitle", { agent: a.name })}
-            title={t(a.running || stopping ? "agent.stopTitle" : "agent.startTitle", { agent: a.name })}
+            disabled={!online || restarting}
+            onClick={onRestart}
+            aria-label={t("device.agentRestartAction", { agent: a.name })}
+            title={t("device.agentRestartAction", { agent: a.name })}
             className="text-muted-foreground hover:text-foreground"
           >
-            {pending ? (
-              <LoaderCircleIcon className="size-4 animate-spin" />
-            ) : a.running ? (
-              <SquareIcon className="size-3.5" />
-            ) : (
-              <PlayIcon className="size-4" />
-            )}
+            {restarting ? <LoaderCircleIcon className="size-4 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
           </Button>
         )}
         <Button

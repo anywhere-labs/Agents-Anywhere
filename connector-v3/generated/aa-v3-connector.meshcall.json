@@ -4922,7 +4922,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Enable an agent: persist the flag and start its process. Resolves once it is running or failed (see status / last_error).",
+          "description": "Enable an agent: persist the flag and start its process in the background. Answers at once with status `starting`; follow `watch` (or list again) for `running` or `error` with `last_error`.",
           "annotations": {
             "idempotent": true,
             "read_only": false,

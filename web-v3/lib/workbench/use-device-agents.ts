@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { MeshCallError } from "meshcall/web"
 
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { isInstalled, isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
@@ -15,6 +16,22 @@ type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
 /** How often a running install is asked about: it reports nothing by itself. */
 const INSTALL_POLL_MS = 2_000
+
+/** What the Connector reports about an agent's process, on top of the entry's settings. */
+function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): AgentEntry {
+  return {
+    ...entry,
+    name: info.name,
+    enabled: info.enabled,
+    status: info.status,
+    sleeping: info.sleeping,
+    restart_required: info.restart_required,
+    last_error: info.last_error,
+    running: info.status === "running" && !info.sleeping ? 1 : 0,
+    sessions: info.session_count,
+    installed: info.installed,
+  }
+}
 
 export interface DeviceAgentsState {
   /** `null` until they were read. */
@@ -94,6 +111,32 @@ export function useDeviceAgents({
       alive = false
     }
   }, [load, shown])
+
+  // While the section is on screen, follow the Connector's own report of each agent: a switch answers `starting` and
+  // the start finishes (or fails) later, without another read.
+  useEffect(() => {
+    if (!shown || !tunnelManager || !device || device.presence !== "online") return
+    const abort = new AbortController()
+    void (async () => {
+      try {
+        for await (const ev of tunnelManager.watchAgents(device, abort.signal)) {
+          if (abort.signal.aborted) return
+          setList((cur) => {
+            if (!cur || cur.deviceId !== deviceId) return cur
+            if (ev.type === "snapshot") {
+              const byId = new Map((ev.agents ?? []).map((a) => [a.agent_id, a]))
+              return { ...cur, entries: cur.entries.map((e) => (byId.has(e.id) ? withLifecycle(e, byId.get(e.id)!) : e)) }
+            }
+            const info = ev.agent
+            return info ? { ...cur, entries: cur.entries.map((e) => (e.id === info.agent_id ? withLifecycle(e, info) : e)) } : cur
+          })
+        }
+      } catch {
+        // A Connector without `watch` keeps the list it was read with.
+      }
+    })()
+    return () => abort.abort()
+  }, [device, deviceId, shown, tunnelManager])
 
   const installing = current?.entries.some((e) => isInstalling(e.install?.job)) ?? false
   useEffect(() => {

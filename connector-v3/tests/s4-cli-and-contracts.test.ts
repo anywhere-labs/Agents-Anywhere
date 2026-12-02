@@ -630,8 +630,14 @@ test("Conditional live smoke: real agy ACP v1 probe and enable through Connector
   assert.ok(agyInfo.program, "real agy binary path should be populated");
 
   const enabled = await agents.enable("antigravity");
-  if (enabled.status !== "running") {
-    t.diagnostic(`agy did not reach running state in this environment: status=${enabled.status}, error=${enabled.last_error}`);
+  // enable answers at once (`starting`); wait for the real process to report whether it runs
+  let settled = enabled;
+  for (let i = 0; i < 40 && settled.status === "starting"; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    settled = (await agents.list()).agents.find((a) => a.agent_id === "antigravity")!;
+  }
+  if (settled.status !== "running") {
+    t.diagnostic(`agy did not reach running state in this environment: status=${settled.status}, error=${settled.last_error}`);
     return;
   }
 

@@ -264,7 +264,7 @@ export default function SessionWorkspacePage() {
   // ── Sending ──
   const handleSubmit = useCallback(
     async (text: string, delivery: Delivery): Promise<boolean> => {
-      if (!tunnelManager || !tunnelDevice || !activeAccount) return false
+      if (!tunnelManager || !tunnelDevice) return false
       const refs = drafts.items.map((d) => d.ref).filter((r): r is NonNullable<typeof r> => Boolean(r))
       if (refs.length !== drafts.items.length) {
         toast.error(drafts.busy ? t("attach.busy") : t("attach.blocked"))
@@ -284,8 +284,7 @@ export default function SessionWorkspacePage() {
         done: true,
         role: "user",
         client_msg_id: clientMsgId,
-        // As the Connector will record it, so the thread knows it is the reader's own.
-        author: `user:${activeAccount.user.id}`,
+        // The Connector records who sent it; until the echo arrives this is the reader's own, shown as outgoing.
         created_at: new Date().toISOString(),
         parts,
       })
@@ -305,7 +304,7 @@ export default function SessionWorkspacePage() {
         return false
       }
     },
-    [activeAccount, drafts, sessionId, showError, store, t, tunnelDevice, tunnelManager]
+    [drafts, sessionId, showError, store, t, tunnelDevice, tunnelManager]
   )
 
   const call = useCallback(

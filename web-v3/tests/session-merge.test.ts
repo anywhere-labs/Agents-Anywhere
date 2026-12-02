@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import {
+  applyDeviceSessionsWatchEvent,
   applySessionMergeEvent,
   createSessionMergeState,
   getMergedProjects,
@@ -18,6 +19,7 @@ import type {
   DeviceSessionResult,
   Session,
   SessionListPayload,
+  SessionSummary,
   UserMessage,
 } from "@/lib/types/v3"
 
@@ -89,6 +91,90 @@ describe("Cross-client session merge (contracts/aa-v3/session-merge-vectors.json
       new Set()
     )
     expect(getMergedProjects(state).map((p) => p.name)).toEqual(["alpha", "beta"])
+  })
+})
+
+describe("One device's session watch feeding the merged sidebar", () => {
+  const summary = (id: string, updatedAt: string): SessionSummary => ({
+    id,
+    title: id,
+    agent: "claude",
+    device_id: "dev-1",
+    cwd: "/work",
+    state: "idle",
+    unread: false,
+    pinned: false,
+    updated_at: updatedAt,
+  })
+  const aapSession = (id: string, updatedAt: string) =>
+    ({ id, title: id, status: "idle", updated_at: updatedAt }) as Parameters<
+      typeof applyDeviceSessionsWatchEvent
+    >[3] extends (session: infer S) => SessionSummary
+      ? S
+      : never
+
+  it("a snapshot replaces the device's sessions and keeps its projects", () => {
+    const initial = createSessionMergeState({ "dev-1": { sessions: [summary("old", "2026-12-01T00:00:00Z")], projects: ["/work"] } })
+    const state = applyDeviceSessionsWatchEvent(
+      initial,
+      "dev-1",
+      { type: "sessions_snapshot", sessions: [aapSession("a", "2026-12-02T00:00:00Z")] },
+      (s) => summary(s.id, s.updated_at)
+    )
+    expect(state.byDevice["dev-1"].sessions.map((s) => s.id)).toEqual(["a"])
+    expect(state.byDevice["dev-1"].projects).toEqual(["/work"])
+    expect(state.byDevice["dev-1"].status).toBe("ok")
+  })
+
+  it("an upsert adds a new session and replaces a known one", () => {
+    let state = createSessionMergeState()
+    state = applyDeviceSessionsWatchEvent(
+      state,
+      "dev-1",
+      { type: "sessions_snapshot", sessions: [aapSession("a", "2026-12-02T00:00:00Z")] },
+      (s) => summary(s.id, s.updated_at)
+    )
+    state = applyDeviceSessionsWatchEvent(
+      state,
+      "dev-1",
+      { type: "session_upsert", session: aapSession("b", "2026-12-02T00:00:01Z") },
+      (s) => summary(s.id, s.updated_at)
+    )
+    state = applyDeviceSessionsWatchEvent(
+      state,
+      "dev-1",
+      { type: "session_upsert", session: { ...aapSession("a", "2026-12-02T00:00:05Z"), title: "Renamed" } },
+      (s) => summary(s.id, s.updated_at)
+    )
+    expect(state.byDevice["dev-1"].sessions.map((s) => s.id).sort()).toEqual(["a", "b"])
+    expect(state.byDevice["dev-1"].sessions.find((s) => s.id === "a")!.updated_at).toBe("2026-12-02T00:00:05Z")
+    expect(getMergedSessions(state).map((s) => s.id)).toEqual(["a", "b"])
+  })
+
+  it("a delete drops only that session", () => {
+    let state = createSessionMergeState()
+    state = applyDeviceSessionsWatchEvent(
+      state,
+      "dev-1",
+      { type: "sessions_snapshot", sessions: [aapSession("a", "2026-12-02T00:00:00Z"), aapSession("b", "2026-12-02T00:00:01Z")] },
+      (s) => summary(s.id, s.updated_at)
+    )
+    state = applyDeviceSessionsWatchEvent(state, "dev-1", { type: "session_deleted", session_id: "a" }, (s) =>
+      summary(s.id, s.updated_at)
+    )
+    expect(state.byDevice["dev-1"].sessions.map((s) => s.id)).toEqual(["b"])
+  })
+
+  it("does not touch another device's slice", () => {
+    const initial = createSessionMergeState({ "dev-2": { sessions: [summary("other", "2026-12-01T00:00:00Z")], projects: [] } })
+    const state = applyDeviceSessionsWatchEvent(
+      initial,
+      "dev-1",
+      { type: "sessions_snapshot", sessions: [] },
+      (s) => summary(s.id, s.updated_at)
+    )
+    expect(state.byDevice["dev-2"].sessions.map((s) => s.id)).toEqual(["other"])
+    expect(state.byDevice["dev-1"].sessions).toEqual([])
   })
 })
 
