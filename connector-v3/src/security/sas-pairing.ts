@@ -364,6 +364,26 @@ export class SasPairingManager {
     }
   }
 
+  /**
+   * Arms the unref'd expiry timer for a pairing. The timer fires on the monotonic clock while
+   * `expiresAtMs` is wall-clock, so on a loaded or coarse-clock host it can fire a tick before the
+   * deadline: re-arm for the remainder instead of leaving the pairing to expire only when something
+   * else happens to call `expireDuePairings`.
+   */
+  private armExpiryTimer(record: InternalPairingRecord, delayMs: number): void {
+    const timer = setTimeout(() => {
+      if (this.disposed || !isActiveStatus(record.status)) return;
+      const currentMs = this.now();
+      if (currentMs >= record.expiresAtMs) {
+        this.expireRecord(record, currentMs);
+        return;
+      }
+      this.armExpiryTimer(record, Math.max(1, record.expiresAtMs - currentMs));
+    }, Math.max(1, delayMs));
+    timer.unref?.();
+    record.expiryTimer = timer;
+  }
+
   private expireRecord(record: InternalPairingRecord, atMs: number): void {
     if (!isActiveStatus(record.status)) return;
     this.clearTimer(record);
@@ -481,15 +501,7 @@ export class SasPairingManager {
     };
 
     if (this.enableExpiryTimers && !this.disposed) {
-      const timer = setTimeout(() => {
-        if (this.disposed) return;
-        const currentMs = this.now();
-        if (isActiveStatus(record.status) && currentMs >= record.expiresAtMs) {
-          this.expireRecord(record, currentMs);
-        }
-      }, this.ttlMs);
-      timer.unref?.();
-      record.expiryTimer = timer;
+      this.armExpiryTimer(record, this.ttlMs);
     }
 
     bucket.pairings.set(pairingId, record);
