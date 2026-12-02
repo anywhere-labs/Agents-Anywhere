@@ -1,0 +1,1045 @@
+"use client"
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
+
+import {
+  ControlApiError,
+  fetchMe,
+  loginWithPassword,
+  logoutLocalSession,
+  normalizeServerUrl,
+  refreshLocalSession,
+  registerWithPassword,
+} from "@/lib/api/control-http"
+import { refreshOidcSession } from "@/lib/auth/oidc"
+import { SESSION_EXPIRED_FLAG, SessionExpiredError } from "@/lib/auth/session"
+import { ControlPlaneClient } from "@/lib/mesh/control-client"
+import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { PairingError } from "@/lib/mesh/pairing"
+import {
+  applySessionMergeEvent,
+  createSessionMergeState,
+  getMergedProjects,
+  getMergedSessions,
+  type SessionMergeState,
+} from "@/lib/mesh/session-merge"
+import {
+  getDesktopBridge,
+  isDesktopApp,
+  type DesktopLocalConnection,
+  type DesktopStateSnapshot,
+} from "@/lib/platform/desktop"
+import {
+  DEFAULT_PREFERENCES,
+  vault,
+  type ClientIdentityRecord,
+  type StoredAccountSession,
+  type UserPreferences,
+} from "@/lib/storage/idb"
+import type {
+  ClientDeviceTrustRecord,
+  DevicePlatform,
+  DeviceRecord,
+  SasPairingChallenge,
+  SasPairingStatus,
+  SessionSummary,
+  UserView,
+} from "@/lib/types/v3"
+
+const OFFLINE_ACCOUNT_ID = "local::offline"
+
+function mapPlatformToDevicePlatform(platform: string | undefined): DevicePlatform {
+  if (platform === "win32" || platform === "windows") return "windows"
+  if (platform === "linux") return "linux"
+  return "macos"
+}
+
+export interface WorkbenchContextValue {
+  ready: boolean
+  accounts: StoredAccountSession[]
+  activeAccount: StoredAccountSession | null
+  clientIdentity: ClientIdentityRecord | null
+  preferences: UserPreferences
+  desktopState: DesktopStateSnapshot | null
+  isLocalDevice: (deviceId: string) => boolean
+  refreshDesktopState: () => Promise<void>
+  devices: DeviceRecord[]
+  deviceTrusts: Record<string, ClientDeviceTrustRecord>
+  mergeState: SessionMergeState
+  sessions: SessionSummary[]
+  projects: { device_id: string; cwd: string; name: string }[]
+  controlClient: ControlPlaneClient | null
+  tunnelManager: DeviceTunnelManager | null
+  meshConnected: boolean
+  meshError: string | null
+  getFreshAccessToken: () => Promise<string>
+  signInLocal: (params: { serverUrl: string; email: string; password: string }) => Promise<void>
+  registerLocal: (params: {
+    serverUrl: string
+    email: string
+    password: string
+    displayName: string
+    setupToken?: string
+  }) => Promise<void>
+  saveOidcAccount: (session: StoredAccountSession) => Promise<void>
+  switchAccount: (accountId: string) => Promise<void>
+  signOutAccount: (accountId?: string) => Promise<void>
+  signOutAllAccounts: () => Promise<void>
+  refreshDevices: () => Promise<void>
+  refreshSessions: () => Promise<void>
+  startSasPairing: (deviceId: string, clientLabel?: string) => Promise<SasPairingChallenge>
+  pollSasPairingStatus: (
+    deviceId: string,
+    pairingId: string
+  ) => Promise<{ pairing_id: string; status: SasPairingStatus; expires_at: string }>
+  completeSasPairing: (params: {
+    deviceId: string
+    devicePub: string
+    deviceNameHint?: string
+  }) => Promise<{ deviceId: string }>
+  removeLocalDeviceTrust: (deviceId: string) => Promise<void>
+  setAssistantPrimary: (enabled: boolean) => Promise<void>
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
+  resetBrowserVault: () => Promise<void>
+}
+
+function withCrossTabLock<T>(name: string, task: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined
+  if (!locks?.request) return task()
+  return locks.request(name, task) as Promise<T>
+}
+
+const WorkbenchContext = createContext<WorkbenchContextValue | null>(null)
+
+export function WorkbenchProvider({ children }: { children: ReactNode }) {
+  const [ready, setReady] = useState(false)
+  const [accounts, setAccounts] = useState<StoredAccountSession[]>([])
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(null)
+  const [desktopState, setDesktopState] = useState<DesktopStateSnapshot | null>(null)
+  const [desktopSsoUser, setDesktopSsoUser] = useState<{ accountId: string; user: UserView } | null>(null)
+  const [clientIdentity, setClientIdentity] = useState<ClientIdentityRecord | null>(null)
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES)
+  const [cloudDevices, setCloudDevices] = useState<DeviceRecord[]>([])
+  const [deviceTrusts, setDeviceTrusts] = useState<Record<string, ClientDeviceTrustRecord>>({})
+  const [mergeState, setMergeState] = useState<SessionMergeState>(() => createSessionMergeState())
+  const [meshConnected, setMeshConnected] = useState(false)
+  const [meshError, setMeshError] = useState<string | null>(null)
+
+  const controlRef = useRef<ControlPlaneClient | null>(null)
+  const tunnelsRef = useRef<DeviceTunnelManager | null>(null)
+  const localConnRef = useRef<DesktopLocalConnection | null>(null)
+  const [controlClient, setControlClient] = useState<ControlPlaneClient | null>(null)
+  const [tunnelManager, setTunnelManager] = useState<DeviceTunnelManager | null>(null)
+  const activeAccountRef = useRef<StoredAccountSession | null>(null)
+  const deviceTrustsRef = useRef<Record<string, ClientDeviceTrustRecord>>({})
+
+  // Subscribe to Desktop Electron bridge (`window.aaDesktop`) when present.
+  const refreshDesktopState = useCallback(async () => {
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+    try {
+      const next = await bridge.connector.getState()
+      localConnRef.current = next.localConnection
+      setDesktopState(next)
+    } catch {
+      // Keep last known snapshot
+    }
+  }, [])
+
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+    let alive = true
+    void bridge.connector
+      .getState()
+      .then((snap) => {
+        if (!alive) return
+        localConnRef.current = snap.localConnection
+        setDesktopState(snap)
+      })
+      .catch(() => undefined)
+    const unsubState = bridge.connector.onState((snap) => {
+      if (!alive) return
+      localConnRef.current = snap.localConnection
+      setDesktopState(snap)
+    })
+    const unsubLocal = bridge.connector.onLocalConnection((conn) => {
+      if (!alive) return
+      const prevId = localConnRef.current?.deviceId
+      localConnRef.current = conn
+      setDesktopState((prev) => (prev ? { ...prev, localConnection: conn } : prev))
+      if (prevId && prevId !== conn?.deviceId) {
+        void tunnelsRef.current?.closeDevice(prevId)
+      } else if (conn?.deviceId) {
+        void tunnelsRef.current?.closeDevice(conn.deviceId)
+      }
+    })
+    return () => {
+      alive = false
+      unsubState()
+      unsubLocal()
+    }
+  }, [])
+
+  // Synthesize Desktop SSO account when Connector is logged in (spec §2.3).
+  const desktopSsoAccount = useMemo<StoredAccountSession | null>(() => {
+    const status = desktopState?.status
+    if (!status?.logged_in || !status.server_url || !status.user?.id) return null
+    const serverUrl = normalizeServerUrl(status.server_url)
+    const accountId = `${serverUrl}::${status.user.id}`
+    const user: UserView =
+      desktopSsoUser?.accountId === accountId
+        ? desktopSsoUser.user
+        : {
+            id: status.user.id,
+            email: status.user.email ?? null,
+            display_name: status.user.name || status.device_name || status.user.id,
+            role: "user",
+            created_at: new Date(0).toISOString(),
+            plan: null,
+            entitlements: {},
+            active_context: null,
+          }
+    return {
+      accountId,
+      serverUrl,
+      authMode: "desktop_sso",
+      accessToken: "",
+      refreshToken: null,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      user,
+      lastUsedAt: 0,
+    }
+  }, [desktopState?.status, desktopSsoUser])
+
+  const allAccounts = useMemo(() => {
+    if (!desktopSsoAccount) return accounts
+    if (accounts.some((a) => a.accountId === desktopSsoAccount.accountId)) return accounts
+    return [desktopSsoAccount, ...accounts]
+  }, [accounts, desktopSsoAccount])
+
+  const activeAccount = useMemo(
+    () =>
+      allAccounts.find((a) => a.accountId === activeAccountId) ??
+      desktopSsoAccount ??
+      allAccounts[0] ??
+      null,
+    [allAccounts, activeAccountId, desktopSsoAccount]
+  )
+
+  useEffect(() => {
+    activeAccountRef.current = activeAccount
+  }, [activeAccount])
+
+  useEffect(() => {
+    deviceTrustsRef.current = deviceTrusts
+  }, [deviceTrusts])
+
+  // Synthesize Local Desktop device & merge with cloud devices (local ALWAYS wins on duplicate device_id).
+  const localDevice = useMemo<DeviceRecord | null>(() => {
+    const conn = desktopState?.localConnection
+    if (!conn) return null
+    const status = desktopState?.status
+    const bridge = getDesktopBridge()
+    const now = new Date().toISOString()
+    return {
+      id: conn.deviceId,
+      name: status?.device_name || "This Computer",
+      platform: mapPlatformToDevicePlatform(bridge?.platform),
+      connector_version: status?.connector_version ?? bridge?.version ?? "3.0.0",
+      mode_hint: status?.mode ?? "normal",
+      presence: "online",
+      created_at: now,
+      last_seen_at: now,
+      e2e_public_key_hint: status?.e2e_public_key ?? null,
+      is_local: true,
+    }
+  }, [desktopState?.localConnection, desktopState?.status])
+
+  const devices = useMemo<DeviceRecord[]>(() => {
+    if (!localDevice) return cloudDevices
+    const merged: DeviceRecord[] = []
+    const cloudMatch = cloudDevices.find((d) => d.id === localDevice.id)
+    merged.push(
+      cloudMatch
+        ? {
+            ...cloudMatch,
+            name: localDevice.name || cloudMatch.name,
+            presence: "online",
+            mode_hint: localDevice.mode_hint,
+            is_local: true,
+          }
+        : localDevice
+    )
+    for (const dev of cloudDevices) {
+      if (dev.id !== localDevice.id) merged.push(dev)
+    }
+    return merged
+  }, [cloudDevices, localDevice])
+
+  const devicesRef = useRef<DeviceRecord[]>([])
+  useEffect(() => {
+    devicesRef.current = devices
+  }, [devices])
+
+  const isLocalDevice = useCallback(
+    (deviceId: string) => Boolean(localDevice && localDevice.id === deviceId),
+    [localDevice]
+  )
+
+  // Initial IndexedDB vault hydration
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const [identity, savedAccounts, savedActiveId, prefs] = await Promise.all([
+          vault.getOrCreateClientIdentity(),
+          vault.listAccounts(),
+          vault.getActiveAccountId(),
+          vault.getPreferences(),
+        ])
+        if (!alive) return
+        setClientIdentity(identity)
+        setAccounts(savedAccounts)
+        setActiveAccountId(savedActiveId ?? savedAccounts[0]?.accountId ?? null)
+        setPreferences(prefs)
+      } finally {
+        if (alive) setReady(true)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const refreshInFlightRef = useRef(new Map<string, Promise<string>>())
+  const expiredAccountsRef = useRef(new Set<string>())
+
+  const expireSession = useCallback(async (session: StoredAccountSession) => {
+    if (session.authMode === "desktop_sso") return
+    expiredAccountsRef.current.add(session.accountId)
+    await vault.removeAccountSession(session.accountId)
+    try {
+      sessionStorage.setItem(SESSION_EXPIRED_FLAG, session.user?.email ?? "")
+    } catch {
+      // Ignore storage failures
+    }
+    const rest = await vault.listAccounts()
+    setAccounts(rest)
+    setActiveAccountId((prev) => (prev === session.accountId ? (rest[0]?.accountId ?? null) : prev))
+  }, [])
+
+  const getFreshAccessToken = useCallback(async (): Promise<string> => {
+    const current = activeAccountRef.current
+    if (!current) throw new Error("Not signed in")
+
+    // Desktop SSO custody: Connector refreshes and manages the token natively.
+    if (current.authMode === "desktop_sso") {
+      const bridge = getDesktopBridge()
+      if (!bridge) throw new Error("Desktop bridge unavailable")
+      const tok = await bridge.auth.getAccessToken(60)
+      return tok.access_token
+    }
+
+    if (expiredAccountsRef.current.has(current.accountId)) throw new SessionExpiredError()
+    if (current.expiresAt - Date.now() > 60_000) {
+      return current.accessToken
+    }
+    if (!current.refreshToken) {
+      return current.accessToken
+    }
+    const inflight = refreshInFlightRef.current.get(current.accountId)
+    if (inflight) return inflight
+
+    const task = withCrossTabLock(`aa-v3-token-refresh:${current.accountId}`, async () => {
+      const stored =
+        (await vault.listAccounts()).find((a) => a.accountId === current.accountId) ?? current
+      let next: StoredAccountSession
+      if (stored.expiresAt - Date.now() > 60_000) {
+        next = stored
+      } else if (!stored.refreshToken) {
+        return stored.accessToken
+      } else {
+        try {
+          if (stored.authMode === "oidc") {
+            next = await refreshOidcSession(stored)
+          } else {
+            const refreshed = await refreshLocalSession(stored.serverUrl, stored.refreshToken)
+            next = {
+              ...stored,
+              accessToken: refreshed.access_token,
+              refreshToken: refreshed.refresh_token,
+              expiresAt: Date.now() + refreshed.expires_in * 1000,
+              user: refreshed.user,
+              lastUsedAt: Date.now(),
+            }
+          }
+        } catch (err) {
+          if (err instanceof SessionExpiredError || (err instanceof ControlApiError && err.status === 401)) {
+            await expireSession(stored)
+            throw new SessionExpiredError()
+          }
+          throw err
+        }
+      }
+      if (next !== stored) await vault.saveAccountSession(next)
+      if (activeAccountRef.current?.accountId === next.accountId) activeAccountRef.current = next
+      setAccounts((prev) => prev.map((a) => (a.accountId === next.accountId ? next : a)))
+      return next.accessToken
+    })
+    refreshInFlightRef.current.set(current.accountId, task)
+    try {
+      return await task
+    } finally {
+      if (refreshInFlightRef.current.get(current.accountId) === task) {
+        refreshInFlightRef.current.delete(current.accountId)
+      }
+    }
+  }, [expireSession])
+
+  const refreshSessionsInternal = useCallback(
+    async (
+      accountId: string,
+      control: ControlPlaneClient | null,
+      tunnels: DeviceTunnelManager,
+      deviceList: DeviceRecord[],
+      trusts: Record<string, ClientDeviceTrustRecord>
+    ) => {
+      const localE2eeSet = new Set(Object.keys(trusts))
+      const directDevices = deviceList.filter(
+        (d) => d.is_local || d.mode_hint === "encrypted" || localE2eeSet.has(d.id)
+      )
+
+      const controlTask = control
+        ? (async () => {
+            try {
+              for await (const res of control.listSessionsStream()) {
+                if (tunnels.isLocalDevice(res.device_id)) continue
+                setMergeState((prev) =>
+                  applySessionMergeEvent(prev, { source: "control_plane", result: res }, localE2eeSet)
+                )
+                if (res.status === "ok" && res.value && !localE2eeSet.has(res.device_id)) {
+                  void vault.saveDeviceSessionCache(accountId, res.device_id, res.value)
+                }
+              }
+            } catch {
+              try {
+                const results = await control.listSessionsOnce()
+                for (const res of results) {
+                  if (tunnels.isLocalDevice(res.device_id)) continue
+                  setMergeState((prev) =>
+                    applySessionMergeEvent(
+                      prev,
+                      { source: "control_plane", result: res },
+                      localE2eeSet
+                    )
+                  )
+                  if (res.status === "ok" && res.value && !localE2eeSet.has(res.device_id)) {
+                    void vault.saveDeviceSessionCache(accountId, res.device_id, res.value)
+                  }
+                }
+              } catch {
+                // Control plane temporarily unreachable; local & cached sessions stay visible.
+              }
+            }
+          })()
+        : Promise.resolve()
+
+      const directTasks = directDevices.map(async (dev) => {
+        if (dev.presence === "offline") {
+          setMergeState((prev) =>
+            applySessionMergeEvent(
+              prev,
+              {
+                source: "client_tunnel",
+                result: { device_id: dev.id, status: "offline" },
+              },
+              localE2eeSet
+            )
+          )
+          return
+        }
+        try {
+          const payload = await tunnels.listSessions(dev)
+          setMergeState((prev) =>
+            applySessionMergeEvent(
+              prev,
+              {
+                source: "client_tunnel",
+                result: { device_id: dev.id, status: "ok", value: payload },
+              },
+              localE2eeSet
+            )
+          )
+          if (!dev.is_local) {
+            void vault.saveDeviceSessionCache(accountId, dev.id, payload)
+          }
+        } catch (err) {
+          const code = err instanceof PairingError ? err.code : "e2e_handshake_failed"
+          const message = err instanceof Error ? err.message : String(err)
+          setMergeState((prev) =>
+            applySessionMergeEvent(
+              prev,
+              {
+                source: "client_tunnel",
+                result: {
+                  device_id: dev.id,
+                  status: "error",
+                  error: { code, message },
+                },
+              },
+              localE2eeSet
+            )
+          )
+        }
+      })
+
+      await Promise.all([controlTask, ...directTasks])
+    },
+    []
+  )
+
+  const currentAccountId = activeAccount?.accountId ?? null
+  const desktopMode = isDesktopApp()
+
+  useEffect(() => {
+    const abort = new AbortController()
+    if (!ready || !clientIdentity || (!activeAccount && !desktopMode)) {
+      queueMicrotask(() => {
+        if (abort.signal.aborted) return
+        setCloudDevices([])
+        setDeviceTrusts({})
+        setMergeState(createSessionMergeState())
+        setMeshConnected(false)
+        setMeshError(null)
+        void controlRef.current?.close()
+        void tunnelsRef.current?.closeAll()
+        controlRef.current = null
+        tunnelsRef.current = null
+        setControlClient(null)
+        setTunnelManager(null)
+      })
+      return () => {
+        abort.abort()
+      }
+    }
+
+    const acct = activeAccount
+    const effectiveAccountId = acct?.accountId ?? OFFLINE_ACCOUNT_ID
+    const control = acct
+      ? new ControlPlaneClient({
+          serverUrl: acct.serverUrl,
+          getAccessToken: getFreshAccessToken,
+          clientId: clientIdentity.clientId,
+        })
+      : null
+
+    const localProvider = desktopMode
+      ? {
+          getConnection: () => localConnRef.current,
+          refreshConnection: async () => {
+            const bridge = getDesktopBridge()
+            if (!bridge) return null
+            const fresh = await bridge.connector.refreshLocalConnection()
+            localConnRef.current = fresh
+            setDesktopState((prev) => (prev ? { ...prev, localConnection: fresh } : prev))
+            return fresh
+          },
+        }
+      : undefined
+
+    const tunnels = new DeviceTunnelManager(effectiveAccountId, control, localProvider)
+    controlRef.current = control
+    tunnelsRef.current = tunnels
+    queueMicrotask(() => {
+      if (abort.signal.aborted) return
+      setControlClient(control)
+      setTunnelManager(tunnels)
+    })
+
+    ;(async () => {
+      const [trustList, cachedSessions] = await Promise.all([
+        vault.listDeviceTrusts(effectiveAccountId),
+        vault.getDeviceSessionCache(effectiveAccountId),
+      ])
+      if (abort.signal.aborted) return
+      const trustMap: Record<string, ClientDeviceTrustRecord> = {}
+      for (const item of trustList) trustMap[item.device_id] = item
+      setDeviceTrusts(trustMap)
+      deviceTrustsRef.current = trustMap
+      setMergeState(createSessionMergeState(cachedSessions))
+
+      // If offline Desktop (no cloud account), hydrate local device sessions immediately.
+      if (!acct || !control) {
+        setCloudDevices([])
+        setMeshConnected(Boolean(localConnRef.current))
+        setMeshError(null)
+        if (devicesRef.current.length > 0) {
+          void refreshSessionsInternal(
+            effectiveAccountId,
+            null,
+            tunnels,
+            devicesRef.current,
+            trustMap
+          )
+        }
+        return
+      }
+
+      // Refresh user profile & entitlements in background
+      try {
+        const tok = await getFreshAccessToken()
+        const freshUser = await fetchMe(acct.serverUrl, tok)
+        if (!abort.signal.aborted) {
+          if (acct.authMode === "desktop_sso") {
+            setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
+          } else {
+            await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
+              const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
+              if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
+            })
+            const live = activeAccountRef.current
+            if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
+            setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
+          }
+        }
+      } catch {
+        // Keep cached user snapshot if control plane temporarily unreachable
+      }
+
+      const pause = (ms: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, ms)
+          abort.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer)
+              resolve()
+            },
+            { once: true }
+          )
+        })
+
+      let attempt = 0
+      while (!abort.signal.aborted) {
+        try {
+          setMeshError(null)
+          for await (const ev of control.watchDevices(abort.signal)) {
+            if (abort.signal.aborted) break
+            attempt = 0
+            setMeshConnected(true)
+            setMeshError(null)
+            if (ev.type === "snapshot") {
+              setCloudDevices(ev.devices)
+              const combined = localConnRef.current
+                ? [
+                    ...devicesRef.current.filter((d) => d.is_local),
+                    ...ev.devices.filter((d) => d.id !== localConnRef.current?.deviceId),
+                  ]
+                : ev.devices
+              void refreshSessionsInternal(
+                acct.accountId,
+                control,
+                tunnels,
+                combined,
+                deviceTrustsRef.current
+              )
+            } else if (ev.type === "upsert") {
+              setCloudDevices((prev) => {
+                const idx = prev.findIndex((d) => d.id === ev.device.id)
+                if (idx < 0) return [...prev, ev.device]
+                const next = prev.slice()
+                next[idx] = ev.device
+                return next
+              })
+            } else if (ev.type === "remove") {
+              setCloudDevices((prev) => prev.filter((d) => d.id !== ev.device_id))
+            }
+          }
+        } catch (err) {
+          if (abort.signal.aborted) break
+          setMeshError(err instanceof Error ? err.message : String(err))
+        }
+        if (abort.signal.aborted) break
+        setMeshConnected(false)
+        attempt++
+        await pause(Math.min(30_000, 1000 * 2 ** Math.min(attempt - 1, 5)) * (0.5 + Math.random() * 0.5))
+      }
+    })()
+
+    return () => {
+      abort.abort()
+      void control?.close()
+      void tunnels.closeAll()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, currentAccountId, desktopMode, clientIdentity, getFreshAccessToken, refreshSessionsInternal])
+
+  // Whenever the local Desktop connection becomes ready or changes deviceId, refresh local device sessions immediately.
+  const localDeviceId = localDevice?.id ?? null
+  useEffect(() => {
+    if (!localDevice || !tunnelManager) return
+    const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+    void refreshSessionsInternal(
+      effectiveAccountId,
+      null,
+      tunnelManager,
+      [localDevice],
+      deviceTrustsRef.current
+    )
+    if (!activeAccountRef.current) {
+      setMeshConnected(true)
+    }
+  }, [localDeviceId, localDevice, tunnelManager, refreshSessionsInternal])
+
+  const refreshDevices = useCallback(async () => {
+    await refreshDesktopState()
+    const control = controlRef.current
+    const tunnels = tunnelsRef.current
+    const acct = activeAccountRef.current
+    if (!tunnels) return
+    if (!control || !acct) {
+      await refreshSessionsInternal(
+        OFFLINE_ACCOUNT_ID,
+        null,
+        tunnels,
+        devicesRef.current,
+        deviceTrustsRef.current
+      )
+      return
+    }
+    try {
+      const list = await control.listDevices()
+      setCloudDevices(list)
+      setMeshConnected(true)
+      setMeshError(null)
+      const combined = localConnRef.current
+        ? [
+            ...devicesRef.current.filter((d) => d.is_local),
+            ...list.filter((d) => d.id !== localConnRef.current?.deviceId),
+          ]
+        : list
+      await refreshSessionsInternal(acct.accountId, control, tunnels, combined, deviceTrustsRef.current)
+    } catch (err) {
+      setMeshConnected(false)
+      setMeshError(err instanceof Error ? err.message : String(err))
+    }
+  }, [refreshDesktopState, refreshSessionsInternal])
+
+  const refreshSessions = useCallback(async () => {
+    const control = controlRef.current
+    const tunnels = tunnelsRef.current
+    if (!tunnels) return
+    const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+    await refreshSessionsInternal(
+      effectiveAccountId,
+      control,
+      tunnels,
+      devicesRef.current,
+      deviceTrustsRef.current
+    )
+  }, [refreshSessionsInternal])
+
+  const signInLocal = useCallback(
+    async (params: { serverUrl: string; email: string; password: string }) => {
+      const serverUrl = normalizeServerUrl(params.serverUrl)
+      const identity = clientIdentity ?? (await vault.getOrCreateClientIdentity())
+      const res = await loginWithPassword(serverUrl, {
+        email: params.email,
+        password: params.password,
+        client_id: identity.clientId,
+      })
+      const session: StoredAccountSession = {
+        accountId: `${serverUrl}::${res.user.id}`,
+        serverUrl,
+        authMode: "local",
+        accessToken: res.access_token,
+        refreshToken: res.refresh_token,
+        expiresAt: Date.now() + res.expires_in * 1000,
+        user: res.user,
+        lastUsedAt: Date.now(),
+      }
+      expiredAccountsRef.current.delete(session.accountId)
+      await vault.saveAccountSession(session)
+      await vault.updatePreferences({ defaultServerUrl: serverUrl })
+      const all = await vault.listAccounts()
+      setAccounts(all)
+      setActiveAccountId(session.accountId)
+    },
+    [clientIdentity]
+  )
+
+  const registerLocal = useCallback(
+    async (params: {
+      serverUrl: string
+      email: string
+      password: string
+      displayName: string
+      setupToken?: string
+    }) => {
+      const serverUrl = normalizeServerUrl(params.serverUrl)
+      const identity = clientIdentity ?? (await vault.getOrCreateClientIdentity())
+      const res = await registerWithPassword(serverUrl, {
+        email: params.email,
+        password: params.password,
+        display_name: params.displayName,
+        setup_token: params.setupToken,
+        client_id: identity.clientId,
+      })
+      const session: StoredAccountSession = {
+        accountId: `${serverUrl}::${res.user.id}`,
+        serverUrl,
+        authMode: "local",
+        accessToken: res.access_token,
+        refreshToken: res.refresh_token,
+        expiresAt: Date.now() + res.expires_in * 1000,
+        user: res.user,
+        lastUsedAt: Date.now(),
+      }
+      expiredAccountsRef.current.delete(session.accountId)
+      await vault.saveAccountSession(session)
+      await vault.updatePreferences({ defaultServerUrl: serverUrl })
+      const all = await vault.listAccounts()
+      setAccounts(all)
+      setActiveAccountId(session.accountId)
+    },
+    [clientIdentity]
+  )
+
+  const saveOidcAccount = useCallback(async (session: StoredAccountSession) => {
+    expiredAccountsRef.current.delete(session.accountId)
+    await vault.saveAccountSession(session)
+    await vault.updatePreferences({ defaultServerUrl: session.serverUrl })
+    const all = await vault.listAccounts()
+    setAccounts(all)
+    setActiveAccountId(session.accountId)
+  }, [])
+
+  const switchAccount = useCallback(
+    async (accountId: string) => {
+      const target = allAccounts.find((a) => a.accountId === accountId)
+      if (!target) return
+      if (target.authMode !== "desktop_sso") {
+        await vault.saveAccountSession({ ...target, lastUsedAt: Date.now() })
+      }
+      setActiveAccountId(accountId)
+    },
+    [allAccounts]
+  )
+
+  const signOutAccount = useCallback(
+    async (accountId?: string) => {
+      const id = accountId ?? activeAccountRef.current?.accountId
+      if (!id) return
+      const target = allAccounts.find((a) => a.accountId === id)
+      if (target?.authMode === "desktop_sso") {
+        const bridge = getDesktopBridge()
+        if (bridge) {
+          await bridge.auth.logout({ unbind: false }).catch(() => undefined)
+          await refreshDesktopState()
+        }
+        setDesktopSsoUser(null)
+        return
+      }
+      if (target?.authMode === "local" && target.refreshToken) {
+        await logoutLocalSession(target.serverUrl, target.refreshToken).catch(() => undefined)
+      }
+      await vault.removeAccountSession(id)
+      const rest = await vault.listAccounts()
+      setAccounts(rest)
+      setActiveAccountId(rest[0]?.accountId ?? null)
+    },
+    [allAccounts, refreshDesktopState]
+  )
+
+  const signOutAllAccounts = useCallback(async () => {
+    const bridge = getDesktopBridge()
+    if (bridge && desktopState?.status?.logged_in) {
+      await bridge.auth.logout({ unbind: false }).catch(() => undefined)
+      await refreshDesktopState()
+      setDesktopSsoUser(null)
+    }
+    for (const acct of accounts) {
+      if (acct.authMode === "local" && acct.refreshToken) {
+        await logoutLocalSession(acct.serverUrl, acct.refreshToken).catch(() => undefined)
+      }
+    }
+    await vault.clearAllAccountSessions()
+    setAccounts([])
+    setActiveAccountId(null)
+  }, [accounts, desktopState?.status?.logged_in, refreshDesktopState])
+
+  const startSasPairing = useCallback(
+    async (deviceId: string, clientLabel?: string): Promise<SasPairingChallenge> => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not signed in")
+      const device = devicesRef.current.find((d) => d.id === deviceId)
+      if (!device) throw new PairingError("device_offline", "Unknown device")
+      const label =
+        clientLabel?.trim() ||
+        (isDesktopApp()
+          ? desktopState?.status?.device_name || "Agents Anywhere Desktop"
+          : typeof navigator !== "undefined"
+            ? navigator.userAgent.split(" ").slice(-1)[0] || "Web Browser"
+            : "Web Browser")
+      return tunnels.startSasPairing(device, label)
+    },
+    [desktopState?.status?.device_name]
+  )
+
+  const pollSasPairingStatus = useCallback(
+    async (deviceId: string, pairingId: string) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not signed in")
+      return tunnels.pollSasPairingStatus(deviceId, pairingId)
+    },
+    []
+  )
+
+  const completeSasPairing = useCallback(
+    async (params: {
+      deviceId: string
+      devicePub: string
+      deviceNameHint?: string
+    }): Promise<{ deviceId: string }> => {
+      const tunnels = tunnelsRef.current
+      const acct = activeAccountRef.current
+      if (!tunnels || !acct) throw new Error("Not signed in")
+      const res = await tunnels.completeSasPairing(params)
+      const updatedTrusts = await vault.listDeviceTrusts(acct.accountId)
+      const map: Record<string, ClientDeviceTrustRecord> = {}
+      for (const t of updatedTrusts) map[t.device_id] = t
+      setDeviceTrusts(map)
+      deviceTrustsRef.current = map
+      void refreshSessions()
+      return { deviceId: res.deviceId }
+    },
+    [refreshSessions]
+  )
+
+  const removeLocalDeviceTrust = useCallback(async (deviceId: string) => {
+    const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+    await tunnelsRef.current?.closeDevice(deviceId)
+    await vault.removeDeviceTrust(effectiveAccountId, deviceId)
+    setDeviceTrusts((prev) => {
+      const next = { ...prev }
+      delete next[deviceId]
+      deviceTrustsRef.current = next
+      return next
+    })
+  }, [])
+
+  const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
+    const next = await vault.updatePreferences(patch)
+    setPreferences(next)
+    return next
+  }, [])
+
+  const setAssistantPrimary = useCallback(
+    async (enabled: boolean) => {
+      await updatePreferences({ assistantPrimary: enabled })
+    },
+    [updatePreferences]
+  )
+
+  const resetBrowserVault = useCallback(async () => {
+    await tunnelsRef.current?.closeAll()
+    const fresh = await vault.regenerateClientIdentity()
+    setClientIdentity(fresh)
+    setDeviceTrusts({})
+    deviceTrustsRef.current = {}
+  }, [])
+
+  const sessions = useMemo(() => getMergedSessions(mergeState), [mergeState])
+  const projects = useMemo(() => getMergedProjects(mergeState), [mergeState])
+
+  const value = useMemo<WorkbenchContextValue>(
+    () => ({
+      ready,
+      accounts: allAccounts,
+      activeAccount,
+      clientIdentity,
+      preferences,
+      desktopState,
+      isLocalDevice,
+      refreshDesktopState,
+      devices,
+      deviceTrusts,
+      mergeState,
+      sessions,
+      projects,
+      controlClient,
+      tunnelManager,
+      meshConnected,
+      meshError,
+      getFreshAccessToken,
+      signInLocal,
+      registerLocal,
+      saveOidcAccount,
+      switchAccount,
+      signOutAccount,
+      signOutAllAccounts,
+      refreshDevices,
+      refreshSessions,
+      startSasPairing,
+      pollSasPairingStatus,
+      completeSasPairing,
+      removeLocalDeviceTrust,
+      setAssistantPrimary,
+      updatePreferences,
+      resetBrowserVault,
+    }),
+    [
+      ready,
+      allAccounts,
+      activeAccount,
+      clientIdentity,
+      preferences,
+      desktopState,
+      isLocalDevice,
+      refreshDesktopState,
+      devices,
+      deviceTrusts,
+      mergeState,
+      sessions,
+      projects,
+      controlClient,
+      tunnelManager,
+      meshConnected,
+      meshError,
+      getFreshAccessToken,
+      signInLocal,
+      registerLocal,
+      saveOidcAccount,
+      switchAccount,
+      signOutAccount,
+      signOutAllAccounts,
+      refreshDevices,
+      refreshSessions,
+      startSasPairing,
+      pollSasPairingStatus,
+      completeSasPairing,
+      removeLocalDeviceTrust,
+      setAssistantPrimary,
+      updatePreferences,
+      resetBrowserVault,
+    ]
+  )
+
+  return <WorkbenchContext.Provider value={value}>{children}</WorkbenchContext.Provider>
+}
+
+export function useWorkbench(): WorkbenchContextValue {
+  const ctx = useContext(WorkbenchContext)
+  if (!ctx) throw new Error("useWorkbench must be used inside WorkbenchProvider")
+  return ctx
+}

@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest"
+
+import type { AapSnapshot, AapWatchEvent } from "@/lib/aap/web-client"
+import {
+  createAapSessionBridgeState,
+  globalItemSeq,
+  mapAapSessionSummary,
+  reduceAapWatchEventToUiEvents,
+} from "@/lib/aap/timeline-adapter"
+import { TimelineStore } from "@/lib/timeline/store"
+
+function makeCap(available = true) {
+  return { supported: true, available }
+}
+
+function makeSnapshot(): AapSnapshot {
+  return {
+    session: {
+      id: "codex:ses_123",
+      native_session_id: "ses_123",
+      agent: { id: "codex", title: "Codex" },
+      title: "Fix build",
+      status: "running",
+      cwd: "/repo/app",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:05:00Z",
+      capabilities: {
+        send: makeCap(),
+        steer: makeCap(),
+        queue: makeCap(),
+        interrupt: makeCap(),
+        rename: makeCap(),
+        delete: makeCap(),
+        fork: makeCap(),
+        rewind: makeCap(),
+        set_selections: makeCap(),
+        run_command: makeCap(),
+        input_image: makeCap(),
+        input_audio: makeCap(false),
+        input_file: makeCap(),
+      },
+      selections: [
+        {
+          id: "model",
+          kind: "single",
+          role: "model",
+          label: "Model",
+          value: "gpt-5",
+          options: [{ value: "gpt-5", label: "GPT-5" }],
+        },
+      ],
+      commands: [{ id: "compact", name: "compact", execution: "action" }],
+      actions: [],
+      ext: { "aa/pinned": true, "aa/unread": true },
+    },
+    load: { state: "ready" },
+    epoch: "ep_1",
+    turns: [
+      {
+        id: "turn_0",
+        seq: 0,
+        status: "running",
+        started_at: "2026-12-01T00:01:00Z",
+        items: [
+          {
+            id: "item_u0",
+            seq: 0,
+            type: "user",
+            client_msg_id: "cmsg_1",
+            parts: [{ type: "text", text: "Run tests" }],
+            ext: { "aa/author_label": "Desktop" },
+          },
+          {
+            id: "item_t0",
+            seq: 1,
+            type: "tool",
+            title: "Run vitest",
+            kind: "execute",
+            status: "in_progress",
+            input: { cmd: "yarn test" },
+          },
+        ],
+      },
+    ],
+    has_more: false,
+    queued: [
+      {
+        id: "q_1",
+        client_msg_id: "cmsg_q1",
+        parts: [{ type: "text", text: "Then lint" }],
+        created_at: "2026-12-01T00:02:00Z",
+      },
+    ],
+    interactions: [
+      {
+        id: "int_1",
+        role: "permission",
+        blocking: true,
+        title: "Allow shell command?",
+        turn_id: "turn_0",
+        item_id: "item_t0",
+        actions: [
+          { id: "allow_once", kind: "button", label: "Allow once" },
+          { id: "reject_once", kind: "button", label: "Deny", tone: "danger" },
+        ],
+        created_at: "2026-12-01T00:01:30Z",
+      },
+    ],
+    slots: [],
+  }
+}
+
+describe("AAP v0.1 to TimelineStore adapter", () => {
+  it("projects snapshot, incremental item_upsert, queued map, and approval interactions", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const snap = makeSnapshot()
+    const summary = mapAapSessionSummary(snap.session, dev.id)
+    expect(summary.id).toBe("codex:ses_123")
+    expect(summary.agent).toBe("codex")
+    expect(summary.pinned).toBe(true)
+    expect(summary.unread).toBe(true)
+
+    const initialEvs = reduceAapWatchEventToUiEvents(
+      bridge,
+      { type: "snapshot", snapshot: snap },
+      dev
+    )
+    for (const ev of initialEvs) store.apply(ev)
+
+    const s1 = store.snapshot()
+    expect(s1.session?.id).toBe("codex:ses_123")
+    expect(s1.messages).toHaveLength(2)
+    expect(s1.messages[0].role).toBe("user")
+    expect(s1.messages[0].seq).toBe(globalItemSeq(0, 0))
+    expect(s1.messages[1].role).toBe("assistant")
+    expect(s1.control?.pending).toHaveLength(1)
+    expect(s1.control?.pending[0].request_id).toBe("int_1")
+    expect(s1.control?.queued).toHaveLength(1)
+    expect(bridge.queueIdByClientMsgId.get("cmsg_q1")).toBe("q_1")
+    expect(bridge.turnIdByMessageId.get("item_u0")).toBe("turn_0")
+
+    // Apply live item_upsert replacing the tool item with completed status
+    const itemUpsert: AapWatchEvent = {
+      type: "item_upsert",
+      epoch: "ep_1",
+      turn_id: "turn_0",
+      item: {
+        id: "item_t0",
+        seq: 1,
+        type: "tool",
+        title: "Run vitest",
+        kind: "execute",
+        status: "completed",
+        output: "All green",
+      },
+    }
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, itemUpsert, dev)) {
+      store.apply(ev)
+    }
+
+    const s2 = store.snapshot()
+    expect(s2.messages[1].done).toBe(true)
+    expect(s2.messages[1].role === "assistant" && s2.messages[1].parts[0].type === "tool" && s2.messages[1].parts[0].status).toBe("completed")
+  })
+})
