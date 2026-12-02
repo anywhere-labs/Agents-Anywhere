@@ -17,6 +17,10 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 | `android/` | Android 客户端，见 `android/ARCHITECTURE.md` | Kotlin、Gradle、JDK 17 |
 | `ios/` | iOS / iPadOS 客户端，见 `ios/ARCHITECTURE.md` | Swift、Xcode |
 | `dsh-bridge-next/` | **当前** DSH 插件（npm 包，也随 DSH Desktop 分发） | TypeScript、Yarn |
+| `connector-v3/` | **v3 重写**的 Connector：MeshCall 服务、本机配对（SAS）、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md) | TypeScript、Yarn、Node ≥ 22.5 |
+| `web-v3/` | v3 Web 客户端，同时是 Desktop v3 的界面（静态导出） | Next.js、TypeScript、Yarn |
+| `desktop-v3/` | v3 桌面客户端，托管或接入本机 `connector-v3` | Electron、TypeScript、Yarn |
+| `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 `anywhere-labs/anywhere-agent-protocol`），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |
 | `contracts/` | 跨端契约与 fixtures，按 `<name>/<version>/` 组织 | JSON Schema / 文档 |
 | `docker/` | 自托管部署与本地数据库 compose | Docker Compose |
 | `docs/` | 使用、开发、API、Runtime 协议、发布说明 | — |
@@ -25,7 +29,7 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 
 - `desktop-next/`、`dsh-bridge/`：已分别被 `desktop-workbench/`、`dsh-bridge-next/` 取代，除非任务明确要求，否则不要修改。
 - `_deprecated/`、`_reference/`，以及各子项目内同名目录：历史代码或参考实现，不参与构建，不要从中导入。
-- 旧 v3 实现（`_deprecated/` 下的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`contracts/aa-v3/1.0/`、`docker/v3/` 与 `scripts/v3-*`）：2026-11-26 起停用，v3 按 [docs/v3/next-architecture-proposal.md](docs/v3/next-architecture-proposal.md) 干净重写。要复用其中某个模块时，把它移回新项目并按新架构改写，不要从 `_deprecated/` 导入或在原处修改。
+- 旧 v3 实现（`_deprecated/` 下的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`contracts/aa-v3/1.0/`、`docker/v3/` 与 `scripts/v3-*`）：2026-11-26 起停用，v3 按 [docs/v3/next-architecture-proposal.md](docs/v3/next-architecture-proposal.md) 干净重写。新实现已回到根目录的 `connector-v3/`、`web-v3/`、`desktop-v3/`（`server-v3/` 尚未开始）。要复用 `_deprecated/` 里的某个模块时，把它移回新项目并按新架构改写，不要从 `_deprecated/` 导入或在原处修改。
 - `docs/` 中名字带 proposal、plan、target、gap 的文档，以及 `docs/migrations/`：描述设计或某个时间点的状态，使用前要和源码、契约核对。
 
 ## 开发与验证
@@ -39,10 +43,14 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
   - Connector：`cd connector && uv run ruff check connector tests && uv run pytest -q`
   - Web：`cd web-next && yarn test && yarn typecheck && yarn protocol:check`
   - Desktop：`cd desktop-workbench && yarn test:main && yarn renderer:typecheck`
+  - Connector v3：`cd connector-v3 && corepack yarn check`（类型检查、测试，并核对生成的契约；`yarn contracts:generate` 重新生成）
+  - Web v3：`cd web-v3 && corepack yarn test && corepack yarn typecheck && corepack yarn contracts:check`（`yarn contracts:sync` 从 Connector 的契约同步客户端）
+  - Desktop v3：`cd desktop-v3 && corepack yarn check`（测试会启动真实的 Connector，先在 `connector-v3` 里 `yarn install && yarn build`）
   - DSH 插件：`cd dsh-bridge-next && corepack yarn check`（集成测试会在进程内拉起 Connector 探针和 Server，同样需要 `AGENT_SERVER_TEST_DB_URL`）
 - 本地联调用 `./local-up.sh`（Server + Web，可加 `--with-connector`）或 `./desktop-local-up.sh`。**不要**使用 `--reset-data`，除非用户明确要求，因为它会删除本地数据库。
 - Server 测试需要 PostgreSQL：通过 `AGENT_SERVER_TEST_DB_URL` 指向一个名字含 `test` 的一次性数据库（本地用 `docker/docker-compose.local.yml` 的 postgres，建库和环境变量见[开发指南](docs/development.md)）；测试会清空该库的所有表，绝不能指向开发库或生产库，也不要把生产 URL 带进测试进程。
 - Headless 检查通过，不等于真实安装、OAuth 回调或远程 Runtime 会话已经验证。汇报时要说明哪些验证没有做。
+- v3 的 CI 是三个独立任务：`connector-v3/` 或 `vendor/aap/` 的改动会触发三者，`web-v3/`、`desktop-v3/` 只触发各自；改了 `vendor/aap/` 要先跑 `scripts/verify-vendor-aap.sh <anywhere-agent-protocol 检出路径>`。生成的契约和客户端（`connector-v3/generated/`、`web-v3/lib/generated/`）一起提交，改了服务签名就要重新生成。
 - CI（`.github/workflows/ci.yml`）按改动路径运行 Connector、Server、Web、Desktop 的 headless 检查和 DSH 插件检查：`connector/` 的改动会连带触发 Server 与插件，`server/` 的改动会连带触发插件，`contracts/`、主 CI 与未知工作流触发全部；`setup-yarn` 仅触发 Web、Desktop 和插件，独立工作流按各自范围验证。ACP/Pi 验证脚本仅触发对应验证，Connector 通用代码仍触发三平台 ACP。CI 不跑 ruff（仓库里还有历史 lint 问题），也不覆盖 Android / iOS，这些要靠本地检查。
 
 ## 跨端修改的规则
