@@ -508,7 +508,15 @@ test("SasPairingManager enforces 120s TTL expiry on pending_reveal and awaiting_
     clientLabel: "Timer Client",
     commitBase64Url: makeCommitBase64Url(deviceId, "exp-real-timer", clientKeys.publicKey, nonce1),
   });
-  const expiredEvent = await expiredPromise;
+  // The manager's expiry timers are unref'd on purpose (a pending pairing must not keep the Connector alive), so
+  // this test holds the event loop open itself; without it Node 22 exits while the promise is still pending.
+  const keepAlive = setTimeout(() => undefined, 10_000);
+  let expiredEvent: SasPairingEvent;
+  try {
+    expiredEvent = await expiredPromise;
+  } finally {
+    clearTimeout(keepAlive);
+  }
   assert.equal(expiredEvent.type, "pairing_updated");
   assert.equal(expiredEvent.pairing_id, "exp-real-timer");
 });
