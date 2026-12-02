@@ -47,6 +47,8 @@ const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon 
   { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon },
 ]
 
+const CLOUD_SECTIONS: ReadonlySet<SettingsSection> = new Set(["account", "drive", "apps"])
+
 /** Earlier anchors (`/settings#vault` …), still in old links. */
 const LEGACY_SECTIONS: Record<string, SettingsSection> = { appearance: "general", mcp: "apps", vault: "encryption" }
 
@@ -86,7 +88,20 @@ export function SettingsDialog({
   onSection: (section: SettingsSection | null) => void
 }) {
   const { t } = useI18n()
-  const sections = useMemo(() => SECTIONS.map(({ id, label, Icon }) => ({ id, label: t(label), Icon })), [t])
+  const { activeAccount } = useWorkbench()
+  // The account, the drive and app grants are kept by the cloud server: without an account (Desktop on its own) their
+  // pages would only be empty, so they are not listed.
+  const sections = useMemo(
+    () =>
+      SECTIONS.filter(({ id }) => activeAccount || !CLOUD_SECTIONS.has(id)).map(({ id, label, Icon }) => ({
+        id,
+        label: t(label),
+        Icon,
+      })),
+    [activeAccount, t]
+  )
+  // A link to a page of the account, opened with no account, lands on the first page that exists.
+  const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
   return (
     <SplitDialog
       open={open}
@@ -94,10 +109,10 @@ export function SettingsDialog({
       title={t("settings.title")}
       description={t("settings.dialogDesc")}
       sections={sections}
-      section={section}
+      section={shown}
       onSection={onSection}
     >
-      <SettingsBody section={section ?? "general"} active={open} onClose={() => onOpenChange(false)} />
+      <SettingsBody section={shown ?? "general"} active={open} onClose={() => onOpenChange(false)} />
     </SplitDialog>
   )
 }

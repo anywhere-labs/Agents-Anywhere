@@ -13,6 +13,7 @@ import readline from "node:readline";
 import { AapError, connectStdio, type AapClient, type AapHandler } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 
+import { inheritedEnv } from "../../common/child-env.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
 
@@ -70,7 +71,7 @@ export function aapClientToHandler(c: AapClient): AapHandler {
 }
 
 function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
-  return { ...process.env, ...spec.env };
+  return { ...inheritedEnv(), ...spec.env };
 }
 
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */

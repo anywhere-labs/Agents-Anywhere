@@ -4,6 +4,8 @@
 export const enDrive = {
   // Page
   "drive.title": "Cloud Drive",
+  "drive.needsAccountTitle": "The drive needs an account.",
+  "drive.needsAccountHint": "There is no cloud drive in offline mode; sign in and your files appear here.",
   "drive.description": "Your files and folders. Each file is kept until it expires.",
   "drive.usage": "{used} of {quota} used",
   "drive.usageUnlimited": "{used} used",

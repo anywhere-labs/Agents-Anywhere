@@ -8,6 +8,8 @@ import { StringDecoder } from "node:string_decoder";
 import serializeModule from "@xterm/addon-serialize";
 import headlessModule from "@xterm/headless";
 
+import { inheritedEnv } from "../../common/child-env.js";
+
 const HeadlessTerminalCtor =
   (headlessModule as unknown as { Terminal?: typeof headlessModule.Terminal }).Terminal ??
   headlessModule.Terminal;
@@ -642,10 +644,7 @@ export class TerminalManager {
     const owner: TerminalOwner = opts.owner ?? "user";
     const requestedMode: TerminalMode = opts.mode ?? "pty";
 
-    const baseEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined) baseEnv[k] = v;
-    }
+    const baseEnv: Record<string, string> = inheritedEnv();
     if (opts.env) {
       for (const [k, v] of Object.entries(opts.env)) {
         if (typeof v !== "string") {

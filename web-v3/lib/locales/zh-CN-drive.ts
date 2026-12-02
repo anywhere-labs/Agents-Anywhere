@@ -5,6 +5,8 @@ import type { enDrive } from "./en-drive"
 export const zhCNDrive: Record<keyof typeof enDrive, string> = {
   // 页面
   "drive.title": "云盘",
+  "drive.needsAccountTitle": "云盘在云端服务器上，需要先登录账号。",
+  "drive.needsAccountHint": "离线模式下没有云盘；登录账号后，这里会显示你的文件。",
   "drive.description": "账号里的文件和文件夹，每个文件到期后自动删除。",
   "drive.usage": "已用 {used}，共 {quota}",
   "drive.usageUnlimited": "已用 {used}",

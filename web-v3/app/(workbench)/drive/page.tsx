@@ -17,10 +17,23 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 // a file's page; `?ref=drive:/…` (a reference linked from a reply) is resolved first and replaced by
 // the folder, or by the file's folder and the file.
 function DrivePageInner() {
+  const { t } = useI18n()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const { activeAccount } = useWorkbench()
   const reference = searchParams.get("ref")
   const path = normalizeDrivePath(searchParams.get("path"))
+  // The drive is on the cloud server; Desktop on its own (no account) has nothing to show.
+  if (!activeAccount) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <div className="max-w-md space-y-1.5 text-center">
+          <p className="text-sm font-medium text-foreground">{t("drive.needsAccountTitle")}</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">{t("drive.needsAccountHint")}</p>
+        </div>
+      </div>
+    )
+  }
   if (reference !== null) return <OpenDriveRef reference={reference} />
   return (
     <div className="flex-1 overflow-y-auto">

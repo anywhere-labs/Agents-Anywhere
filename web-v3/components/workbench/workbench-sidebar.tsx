@@ -650,7 +650,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <SidebarMenu>
               {newConversationRow()}
               {orchesRow}
-              {driveRow}
+              {/* The drive lives on the cloud server: without an account there is nothing behind it. */}
+              {activeAccount && driveRow}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
