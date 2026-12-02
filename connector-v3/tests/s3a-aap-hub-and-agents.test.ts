@@ -7,7 +7,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
 import { connectStdio, serveStdio, type AapHandler, type CallOptions, type Snapshot, type WatchEvent } from "@anywhere-labs/aap";
-import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
+import { AcpAgentAdapter, AcpJsonRpcConnection, JsonRpcRemoteError } from "@anywhere-labs/aap-adapter-acp";
 import { LocalRouter, Mesh, MeshCallError, contractWarnings, renderContract } from "meshcall";
 
 import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
@@ -82,6 +82,8 @@ class AgentStore {
   /** `session/list` returns nothing unless a cwd is given (agents that list per project). */
   listRequiresCwd = false;
   failStart = false;
+  /** `session/new` answers "authentication required" (JSON-RPC -32000) until someone signs in. */
+  authRequired = false;
   /** Widen the window in which the hub has an enabled agent that is not running yet. */
   startDelayMs = 0;
   nextId = 1;
@@ -211,6 +213,7 @@ class MockAcpAgent {
         return { sessions };
       }
       case "session/new": {
+        if (store.authRequired) throw new JsonRpcRemoteError({ code: -32000, message: "Authentication required" });
         const id = `${store.prefix}_new_${store.nextId++}`;
         store.sessions.set(id, { id, cwd: String(params.cwd), title: "New session" });
         return { sessionId: id, configOptions: this.configOptions() };
@@ -1147,6 +1150,31 @@ test("hub: enabling answers `starting` at once and a failed background start is 
     return info.status === "error" ? info : null;
   }, "codex error");
   assert.match(String(failed.last_error), /refuses to start/);
+});
+
+test("hub: refusals say why in `reason`, and an agent that wants signing in lists the ways to do it", async (t) => {
+  const h = makeHarness(t);
+  const call = (fn: () => Promise<unknown>) => fn().then(() => null, (err: { details?: Record<string, unknown> }) => err);
+
+  const unknown = await call(() => h.hub.inspectContext({ agent: "nope" }, {}));
+  assert.equal((unknown as { details?: { reason?: string } }).details?.reason, "unknown_agent");
+
+  await h.hub.disableAgent("codex");
+  const disabled = await call(() => h.hub.inspectContext({ agent: "codex" }, {}));
+  assert.equal((disabled as { details?: { reason?: string } }).details?.reason, "agent_disabled");
+
+  await h.hub.enableAgent("claude");
+  h.stores.claude!.authRequired = true;
+  const needed = (await call(() => h.hub.createSession({ agent: "claude", cwd: "/work/alpha" }, {}))) as {
+    code: string;
+    details: { reason: string; agent_message: string; auth_methods: Array<{ id: string; kind: string }> };
+  };
+  assert.equal(needed.code, "unauthenticated");
+  assert.equal(needed.details.reason, "agent_auth_required");
+  assert.match(needed.details.agent_message, /Authentication required/);
+  const ids = needed.details.auth_methods.map((m) => `${m.kind}:${m.id}`);
+  assert.ok(ids.includes("agent:mock-login"), `the agent's own way is offered: ${ids.join(",")}`);
+  assert.deepEqual(ids, ["agent:mock-login"], "Claude has no login program of its own, so no terminal way is made up");
 });
 
 // ── 5. CC Switch store on its own ─────────────────────────────────────────────────────────────────────────────────

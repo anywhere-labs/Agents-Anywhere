@@ -1428,17 +1428,21 @@ export class DeviceTunnelManager {
   ): Promise<TerminalInfo> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new AgentsClient(mesh, device.id).sign_in(id, method || "aa:program")
-      const title = res.terminal
-        ? `Sign in: ${[res.terminal.command, ...res.terminal.args].join(" ")}`
-        : `Sign in: ${id}`
+      // The device answers with the program that signs in; running anything else (a bare shell) would leave the
+      // reader at a prompt that never signs in, and its exit code is what says the sign-in worked.
+      if (res.status !== "terminal" || !res.terminal) {
+        throw new Error(`${id} has no terminal sign-in`)
+      }
+      const { command, args } = res.terminal
       const term = await new TerminalsClient(mesh, device.id).create(
         undefined,
         100,
         30,
+        command,
         undefined,
-        undefined,
-        title,
-        "user"
+        `Sign in: ${[command, ...args].join(" ")}`,
+        "user",
+        args
       )
       return mapGeneratedTerminalInfo(term)
     })

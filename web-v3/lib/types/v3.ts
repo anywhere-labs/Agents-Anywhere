@@ -638,6 +638,10 @@ export interface ContextUsage {
   updated_at: Instant
 }
 
+// How far the device has got reading the conversation's history. `loading` is not an empty
+// conversation: the reader should wait for the snapshot, and `failed` says why it never came.
+export type TimelineLoadState = "loading" | "ready" | "failed"
+
 export interface Control {
   state: "idle" | "running" | "error" | "disconnected"
   error?: string
@@ -648,6 +652,7 @@ export interface Control {
   background?: BackgroundTask[]
   usage?: ContextUsage
   capabilities?: { compact: boolean; compact_instructions?: boolean }
+  load?: { state: TimelineLoadState; error?: string; retryable?: boolean }
 }
 
 export type WatchEvent =

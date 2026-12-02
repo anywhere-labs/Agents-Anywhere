@@ -586,8 +586,12 @@ export default function SessionWorkspacePage() {
   )
 
   const noMessages = timeline.messages.length === 0 && timeline.outgoing.length === 0
+  // The device reports how far it has got reading history; neither `loading` nor `failed` is an empty conversation.
+  const loadState = control?.load?.state ?? "ready"
+  const loadError = control?.load?.error
   // Nothing said yet: the greeting and the composer sit in the middle; the first message moves the composer down.
-  const centered = !connecting && noMessages && !offline && !connectError && !timeline.has_more
+  const centered =
+    !connecting && noMessages && loadState === "ready" && !offline && !connectError && !timeline.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
   return (
@@ -629,6 +633,14 @@ export default function SessionWorkspacePage() {
             </div>
           )}
 
+          {control?.load?.state === "failed" && !noMessages && (
+            <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
+              <p className="rounded-full bg-card px-4 py-2 text-xs text-muted-foreground">
+                {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
+              </p>
+            </div>
+          )}
+
           {connectError?.code === "e2e_not_paired" ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
@@ -645,6 +657,19 @@ export default function SessionWorkspacePage() {
               <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
                 <p className="text-sm font-medium text-foreground">
                   {connectError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : connectError.message}
+                </p>
+                <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("common.refresh")}
+                </Button>
+              </div>
+            </div>
+          ) : control?.load?.state === "failed" && noMessages ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
+                <p className="text-sm font-medium text-foreground">{t("conv.loadFailedTitle")}</p>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
                 </p>
                 <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
                   <RefreshCwIcon className="size-3.5" />
@@ -677,6 +702,11 @@ export default function SessionWorkspacePage() {
                           </div>
                         )}
                         {connecting && noMessages ? (
+                          <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
+                            <LoaderCircleIcon className="size-4 animate-spin" />
+                            <span>{t("common.loading")}</span>
+                          </div>
+                        ) : noMessages && loadState === "loading" ? (
                           <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
                             <LoaderCircleIcon className="size-4 animate-spin" />
                             <span>{t("common.loading")}</span>

@@ -179,6 +179,7 @@ export interface TerminalsServiceCreateRequest {
   env?: Record<string, string>;
   title?: string;
   owner?: "user" | "agent";
+  args?: Array<string>;
 }
 
 export interface TerminalInfo {
@@ -697,7 +698,7 @@ export class TerminalsClient {
   }
 
   /**
-   * Create and launch a new terminal shell session on this device using PTY when available or pipe fallback.
+   * Create and launch a new terminal session on this device using PTY when available or pipe fallback. `shell` is the program to run (default: the login shell); `args` replaces its arguments.
    */
   public create(
     cwd?: string,
@@ -707,6 +708,7 @@ export class TerminalsClient {
     env?: Record<string, string>,
     title?: string,
     owner?: "user" | "agent",
+    args?: Array<string>,
     options?: Omit<CallOptions, "instance">,
   ): Promise<TerminalInfo> {
     return this.rpc.unary<TerminalsServiceCreateRequest, TerminalInfo>(
@@ -720,6 +722,7 @@ export class TerminalsClient {
         env: env,
         title: title,
         owner: owner,
+        args: args,
       },
       { ...options, instance: this.#instance, responseSchema: TerminalInfoSchema },
     );

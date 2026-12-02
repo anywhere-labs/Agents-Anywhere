@@ -516,6 +516,10 @@ export class MultiAgentAapHub implements AapHandler {
       const resolved = await this.resolveSpec(rt.id);
       if (!resolved.ok) {
         rt.process.fail(resolved.error);
+        // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
+        if (/has no command to start/.test(resolved.error)) {
+          throw new AapError("not_found", resolved.error, { retryable: false, details: { reason: "agent_not_installed" } });
+        }
         throw new AapError("internal", resolved.error, { retryable: false });
       }
       rt.process.title = this.agentName(rt.id);
@@ -529,8 +533,10 @@ export class MultiAgentAapHub implements AapHandler {
 
   /** The agent's runtime with a running process: wakes a sleeping device and (re)starts the agent when needed. */
   private async ensureRunning(agentId: string): Promise<AgentRuntime> {
-    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
-    if (!this.isEnabled(agentId)) throw new AapError("not_found", `Agent ${agentId} is not enabled on this device`);
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`, { details: { reason: "unknown_agent" } });
+    if (!this.isEnabled(agentId)) {
+      throw new AapError("not_found", `Agent ${agentId} is not enabled on this device`, { details: { reason: "agent_disabled" } });
+    }
     const rt = this.runtimeFor(agentId);
     if (this.sleeping && this.isWakeCaller()) this.wake();
     if (rt.process.status !== "running") {
@@ -542,6 +548,35 @@ export class MultiAgentAapHub implements AapHandler {
       }
     }
     return rt;
+  }
+
+  /**
+   * Run a call that opens a conversation. An agent that wants signing in says `unauthenticated`; clients need to know
+   * how to sign in (`agent_auth_required` with the ways on offer), not just that it failed.
+   */
+  private async needingAuth<T>(rt: AgentRuntime, call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (err) {
+      if (!(err instanceof AapError) || err.code !== "unauthenticated") throw err;
+      throw new AapError("unauthenticated", err.message, {
+        retryable: false,
+        details: { ...(err.details ?? {}), reason: "agent_auth_required", agent_message: err.message, auth_methods: this.signInMethods(rt) },
+      });
+    }
+  }
+
+  /** The ways to sign in to an agent: what it offers itself, plus its own login program in a terminal. */
+  private signInMethods(rt: AgentRuntime): { id: string; name: string; description?: string; kind: "agent" | "terminal" }[] {
+    const own = (rt.lastDescriptor?.auth.methods ?? []).map((m) => ({
+      id: m.id,
+      name: m.label,
+      ...("description" in m && m.description ? { description: m.description } : {}),
+      kind: "agent" as const,
+    }));
+    const login = findCatalogAgent(this.catalog, rt.id)?.login;
+    if (!login) return own;
+    return [...own, { id: "aa:program", name: [this.agentName(rt.id), ...login].join(" "), kind: "terminal" as const }];
   }
 
   private handlerOf(rt: AgentRuntime): AapHandler {
@@ -1399,8 +1434,10 @@ export class MultiAgentAapHub implements AapHandler {
   async inspectContext(params: InspectContextRequest, ctx: CallOptions): Promise<InspectContextResponse> {
     this.touch();
     const agentId = this.pickAgent(params.agent);
-    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
-    if (!this.isEnabled(agentId)) throw new AapError("not_found", `Agent ${agentId} is not enabled on this device`);
+    if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`, { details: { reason: "unknown_agent" } });
+    if (!this.isEnabled(agentId)) {
+      throw new AapError("not_found", `Agent ${agentId} is not enabled on this device`, { details: { reason: "agent_disabled" } });
+    }
     const rt = this.runtimeFor(agentId);
     const cached = this.cacheDb.getAgentCaps<AgentCapsCache>(agentId);
     const cachedData =
@@ -1409,7 +1446,7 @@ export class MultiAgentAapHub implements AapHandler {
         : null;
     let base: InspectContextResponse;
     if (rt.process.status === "running") {
-      base = await this.handlerOf(rt).inspectContext({ ...params, agent: agentId }, ctx);
+      base = await this.needingAuth(rt, () => this.handlerOf(rt).inspectContext({ ...params, agent: agentId }, ctx));
     } else if (cachedData) {
       // fast path: serve the cache; the agent is being started in the background (this call is activity)
       void this.startAgent(rt).catch(noop);
@@ -1422,7 +1459,7 @@ export class MultiAgentAapHub implements AapHandler {
       };
     } else {
       const started = await this.ensureRunning(agentId);
-      base = await this.handlerOf(started).inspectContext({ ...params, agent: agentId }, ctx);
+      base = await this.needingAuth(started, () => this.handlerOf(started).inspectContext({ ...params, agent: agentId }, ctx));
     }
     const selections = base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []);
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
@@ -1504,7 +1541,7 @@ export class MultiAgentAapHub implements AapHandler {
     const { initial_send: initialSend, agent: _agent, ...rest } = params;
     void _agent;
     const cwd = params.cwd ?? this.defaultCwd();
-    const created = await handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx);
+    const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
     const childId = created.session.id;
     rt.aligned.add(childId);
     rt.childSessions.set(childId, created.session);

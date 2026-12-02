@@ -272,7 +272,7 @@ export class TerminalsService {
 
   @mutates({
     description:
-      "Create and launch a new terminal shell session on this device using PTY when available or pipe fallback.",
+      "Create and launch a new terminal session on this device using PTY when available or pipe fallback. `shell` is the program to run (default: the login shell); `args` replaces its arguments.",
     input: {
       cwd: z.string().optional(),
       cols: DimensionSchema.optional(),
@@ -281,6 +281,7 @@ export class TerminalsService {
       env: z.record(z.string(), z.string()).optional(),
       title: z.string().max(120).optional(),
       owner: TerminalOwnerSchema.optional(),
+      args: z.array(z.string()).max(64).optional(),
     },
     output: TerminalInfoSchema,
   })
@@ -292,11 +293,13 @@ export class TerminalsService {
     env: Record<string, string> | undefined,
     title: string | undefined,
     owner: TerminalOwner | undefined,
+    args: string[] | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     try {
       return await this.terminals.create({
+        ...(args !== undefined ? { args } : {}),
         ...(cwd !== undefined ? { cwd } : {}),
         ...(cols !== undefined ? { cols } : {}),
         ...(rows !== undefined ? { rows } : {}),

@@ -139,6 +139,7 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     expect(s1.control?.pending).toHaveLength(1)
     expect(s1.control?.pending[0].request_id).toBe("int_1")
     expect(s1.control?.queued).toHaveLength(1)
+    expect(s1.control?.load?.state).toBe("ready")
     expect(bridge.queueIdByClientMsgId.get("cmsg_q1")).toBe("q_1")
     expect(bridge.turnIdByMessageId.get("item_u0")).toBe("turn_0")
 
@@ -164,5 +165,39 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     const s2 = store.snapshot()
     expect(s2.messages[1].done).toBe(true)
     expect(s2.messages[1].role === "assistant" && s2.messages[1].parts[0].type === "tool" && s2.messages[1].parts[0].status).toBe("completed")
+  })
+
+  it("carries the device's history load state, so a loading or failed read is not an empty conversation", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const loading = makeSnapshot()
+    loading.load = { state: "loading" }
+    loading.turns = []
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: loading }, dev)) {
+      store.apply(ev)
+    }
+    expect(store.snapshot().control?.load).toEqual({ state: "loading" })
+    expect(store.snapshot().control?.state).not.toBe("error")
+
+    const failed: AapWatchEvent = {
+      type: "load_upsert",
+      load: {
+        state: "failed",
+        error: { code: "history_unreadable", message: "Permission denied", retryable: true },
+      },
+    }
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, failed, dev)) {
+      store.apply(ev)
+    }
+    const control = store.snapshot().control
+    expect(control?.load).toEqual({
+      state: "failed",
+      error: "Permission denied",
+      retryable: true,
+    })
+    expect(control?.state).toBe("error")
+    expect(control?.error).toBe("Permission denied")
   })
 })

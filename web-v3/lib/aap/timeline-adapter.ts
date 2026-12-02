@@ -395,10 +395,14 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
 
   const lastTurn = snapshot.turns[snapshot.turns.length - 1]
   let state: Control["state"] = "idle"
-  if (snapshot.session.status === "running" || snapshot.session.status === "waiting_interaction") {
-    state = "running"
-  } else if (snapshot.session.status === "error" || snapshot.load.state === "failed") {
+  // A history that could not be read wins over the session's own status: what is on screen is incomplete.
+  if (snapshot.load.state === "failed" || snapshot.session.status === "error") {
     state = "error"
+  } else if (
+    snapshot.session.status === "running" ||
+    snapshot.session.status === "waiting_interaction"
+  ) {
+    state = "running"
   }
   const errorMessage =
     snapshot.load.state === "failed"
@@ -455,6 +459,15 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
   const control: Control = {
     state,
     ...(errorMessage ? { error: errorMessage } : {}),
+    load: {
+      state: snapshot.load.state,
+      ...(snapshot.load.error
+        ? {
+            error: snapshot.load.error.message,
+            retryable: snapshot.load.error.retryable,
+          }
+        : {}),
+    },
     steer,
     pending,
     queued,

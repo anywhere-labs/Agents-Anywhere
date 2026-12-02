@@ -6222,6 +6222,13 @@
                     "user",
                     "agent"
                   ]
+                },
+                "args": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -6233,7 +6240,8 @@
             "shell",
             "env",
             "title",
-            "owner"
+            "owner",
+            "args"
           ],
           "response": {
             "module": "typescript",
@@ -6368,7 +6376,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Create and launch a new terminal shell session on this device using PTY when available or pipe fallback.",
+          "description": "Create and launch a new terminal session on this device using PTY when available or pipe fallback. `shell` is the program to run (default: the login shell); `args` replaces its arguments.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
