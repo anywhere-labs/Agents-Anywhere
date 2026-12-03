@@ -9,15 +9,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `0eb81550323bc1d5ee78bf818c50909091e9c851` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0eb81550323bc1d5ee78bf818c50909091e9c851` | `adapters/acp` |
+| `anywhere-labs-aap-0.1.0.tgz` | `5970c71cfe8cef0187a2252d9687a474a684b2f0` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `5970c71cfe8cef0187a2252d9687a474a684b2f0` | `adapters/acp` |
 
-`0eb8155` is "fix(acp): align v2/v1 adapter with live Codex ACP v2 and AGY ACP v1 wire schemas" — the change the
-2026-12-01 re-vendor (`c6870c0c`) carried. SHA-256 of the files:
+`5970c71` is "fix(acp): disambiguate shared messageId across item types and isolate notification errors". SHA-256 of the files:
 
 ```
-71ae01ac3868b1ef3bc8255bef73df02b6cba7c4cf276f07844e7bced8ef0645  anywhere-labs-aap-0.1.0.tgz
-e1c8d39088135cde8d911877bb4d5b34c6d48e20cc029c03ee13cdfbb8204685  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+9eb1776a7f9d5a5e0eb76287b78c63881ce9e2efffb2062318f20348c8972f99  anywhere-labs-aap-0.1.0.tgz
+47272b14379fa4323e94f9bce4b46649abbfdb9b4af2c5d30f768a92aa484bba  anywhere-labs-aap-adapter-acp-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

@@ -27,7 +27,6 @@ import {
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { RegisterDeviceDialog } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
 import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
@@ -76,7 +75,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   } = useAssistant()
 
   const [registerOpen, setRegisterOpen] = useState(false)
-  const [pairOpen, setPairOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -184,7 +182,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     () => ({
       openPalette: () => setPaletteOpen(true),
       openRegisterDevice: () => setRegisterOpen(true),
-      openPairDevice: () => setPairOpen(true),
       openSettings: (section?: SettingsSection) => {
         setSettingsSection(section ?? null)
         setSettingsOpen(true)
@@ -256,7 +253,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
           onRegisterDevice={() => setRegisterOpen(true)}
-          onPairDevice={() => setPairOpen(true)}
           onShortcuts={() => setShortcutsOpen(true)}
         />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -356,7 +352,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         </Dialog>
 
         <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
-        <PairDeviceDialog open={pairOpen} onOpenChange={setPairOpen} />
       </SidebarProvider>
     </WorkbenchUiContext.Provider>
   )

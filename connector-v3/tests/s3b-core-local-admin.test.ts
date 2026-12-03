@@ -232,7 +232,7 @@ class FakeController implements LocalAdminController {
   watchPairings(listener: Parameters<SasPairingManager["watchPairings"]>[0]) {
     return this.pairing.watchPairings(listener);
   }
-  resolvePairing(input: { pairingId: string; decision: "approve" | "reject"; expectedSasCode?: string }): SasPairingResolveResult {
+  resolvePairing(input: { pairingId: string; decision: "allow" | "approve" | "reject"; expectedSasCode?: string }): SasPairingResolveResult {
     return this.pairing.resolvePairing({
       profileId: this.profileId,
       pairingId: input.pairingId,
@@ -510,11 +510,21 @@ test("LocalAdmin: strict contract, lifecycle, account, mode rules, local access,
       }),
     ).toString("base64url"),
   });
-  assert.ok(started1.nonce_d);
+  assert.equal(started1.status, "awaiting_allow");
   const evStart = await pairingStream.next();
   assert.equal(evStart.value.type, "pairing_updated");
-  assert.equal(evStart.value.pairing?.status, "pending_reveal");
+  assert.equal(evStart.value.pairing?.status, "awaiting_allow");
   assert.equal(evStart.value.pairing?.sas_code, null);
+
+  const allowed = await call<{ status: string; paired_client: null }>("resolve_pairing", {
+    pairing_id: pairingId,
+    decision: "allow",
+  });
+  assert.equal(allowed.status, "pending_reveal");
+  assert.equal(allowed.paired_client, null);
+  const evAllow = await pairingStream.next();
+  assert.equal(evAllow.value.pairing?.status, "pending_reveal");
+  assert.equal(evAllow.value.pairing?.sas_code, null);
 
   pairing.pairingReveal({ profileId, pairingId, nonceCBase64Url: Buffer.from(nonceC).toString("base64url") });
   const evReveal = await pairingStream.next();

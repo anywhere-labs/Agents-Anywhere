@@ -27,6 +27,7 @@ import {
   buildSidebarSections,
   capSidebarSessions,
   deviceProjects,
+  isRemoteEncryptedDevice,
   matchesQuery,
   projectName,
   tildePath,
@@ -175,6 +176,67 @@ describe("AA v2-aligned cross-device sidebar sections", () => {
     const expanded = capSidebarSessions(list, { expanded: true, activeKey: "d1:s10", limit: 8 })
     expect(expanded.visible).toHaveLength(12)
     expect(expanded.hiddenCount).toBe(0)
+  })
+
+  it("identifies remote encrypted devices (paired or unpaired) while keeping local Desktop devices on Page 1", () => {
+    expect(isRemoteEncryptedDevice({ id: "enc-unpaired", mode_hint: "encrypted" })).toBe(true)
+    expect(isRemoteEncryptedDevice({ id: "enc-paired", mode_hint: "encrypted" }, { hasTrust: true })).toBe(true)
+    expect(isRemoteEncryptedDevice({ id: "pinned-downgrade", mode_hint: "normal" }, { hasTrust: true })).toBe(true)
+    expect(isRemoteEncryptedDevice({ id: "normal-remote", mode_hint: "normal" })).toBe(false)
+    expect(isRemoteEncryptedDevice({ id: "local-enc", mode_hint: "encrypted", is_local: true })).toBe(false)
+    expect(
+      isRemoteEncryptedDevice({ id: "local-enc-fn", mode_hint: "encrypted" }, { isLocalDevice: (id) => id === "local-enc-fn" })
+    ).toBe(false)
+  })
+
+  it("excludes paired remote encrypted devices from Page 1 while rendering full sections on Page 2", () => {
+    const encDev = { id: "d-enc", name: "Studio Linux", presence: "online" as const, mode_hint: "encrypted" as const }
+    const normDev = { id: "d-norm", name: "MacBook", presence: "online" as const, mode_hint: "normal" as const }
+    const allDevs = [normDev, encDev]
+    const allSessions = [
+      session("n1", "codex", "/code/web", "2026-12-03T10:00:00Z", "d-norm"),
+      { ...session("e1", "codex", "/srv/sec", "2026-12-03T11:00:00Z", "d-enc"), pinned: true },
+      session("e2", "claude", "/srv/sec", "2026-12-03T10:30:00Z", "d-enc"),
+      session("e3", "pi", "", "2026-12-03T09:00:00Z", "d-enc"),
+    ]
+    const projectsMap = {
+      "d-enc": [
+        {
+          id: "p-enc",
+          cwd: "/srv/sec",
+          name: "Secret Repo",
+          pinned: true,
+          sort_key: "a0",
+          archived: false,
+          created_at: "2026-12-03T08:00:00Z",
+          updated_at: "2026-12-03T08:00:00Z",
+        },
+      ],
+    }
+
+    const page1Excluded = new Set(
+      allDevs.filter((d) => isRemoteEncryptedDevice(d, { hasTrust: d.id === "d-enc" })).map((d) => d.id)
+    )
+    const page1 = buildSidebarSections({
+      devices: allDevs,
+      sessions: allSessions,
+      deviceProjectsMap: projectsMap,
+      excludedDeviceIds: page1Excluded,
+    })
+    expect(page1.pinnedProjects).toEqual([])
+    expect(page1.pinnedSessions).toEqual([])
+    expect(page1.regularProjects.map((p) => p.deviceId)).toEqual(["d-norm"])
+    expect(page1.unassignedSessions).toEqual([])
+
+    const page2 = buildSidebarSections({
+      devices: [encDev],
+      sessions: allSessions.filter((s) => s.device_id === encDev.id),
+      deviceProjectsMap: projectsMap,
+    })
+    expect(page2.pinnedProjects.map((p) => p.name)).toEqual(["Secret Repo"])
+    expect(page2.pinnedProjects[0]!.sessions.map((s) => s.id)).toEqual(["e2"])
+    expect(page2.pinnedSessions.map((s) => s.id)).toEqual(["e1"])
+    expect(page2.unassignedSessions.map((s) => s.id)).toEqual(["e3"])
   })
 })
 

@@ -291,10 +291,10 @@ test("DeviceAdmin: full SAS pairing relay never leaks the SAS code and only loca
       }),
     ).toString("base64url");
 
-  // ── happy path ──────────────────────────────────────────────────────────────
+  // ── happy path (4-stage SAS pairing) ────────────────────────────────────────
   const pairingId = "pair-relay-1";
   const nonceC = new Uint8Array(randomBytes(32));
-  const started = await call<{ device_id: string; d_pub: string; nonce_d: string; expires_at: string }>("pairing_start", {
+  const started = await call<{ device_id: string; status: string; expires_at: string }>("pairing_start", {
     pairing_id: pairingId,
     c_pub: clientKeys.publicKey,
     client_label: "iPhone 16 Pro",
@@ -302,12 +302,32 @@ test("DeviceAdmin: full SAS pairing relay never leaks the SAS code and only loca
     commit: commitFor(pairingId, nonceC),
   });
   assert.equal(started.device_id, profile.deviceId);
-  assert.equal(started.d_pub, deviceKeys.publicKey);
-  assert.equal(Buffer.from(started.nonce_d, "base64url").byteLength, 32);
+  assert.equal(started.status, "awaiting_allow");
   assert.ok(!("sas_code" in started));
+  assert.ok(!("d_pub" in started));
+  assert.ok(!("nonce_d" in started));
 
-  const pending = await call<Record<string, unknown>>("pairing_status", { pairing_id: pairingId });
-  assert.equal(pending["status"], "pending_reveal");
+  const awaitingAllow = await call<Record<string, unknown>>("pairing_status", { pairing_id: pairingId });
+  assert.equal(awaitingAllow["status"], "awaiting_allow");
+  assert.equal(awaitingAllow["d_pub"], null);
+  assert.equal(awaitingAllow["nonce_d"], null);
+  assert.equal("sas_code" in awaitingAllow, false);
+
+  // Reveal before host Allow is rejected
+  await assert.rejects(
+    () => call("pairing_reveal", { pairing_id: pairingId, nonce_c: Buffer.from(nonceC).toString("base64url") }),
+    (err: unknown) => err instanceof MeshCallError && err.code === "failed_precondition",
+  );
+
+  // Host clicks Allow -> key exchange unlocked (pending_reveal)
+  pairing.resolvePairing({ profileId: profile.profileId, pairingId, decision: "allow" });
+  const pending = await call<{ status: string; d_pub: string | null; nonce_d: string | null }>("pairing_status", {
+    pairing_id: pairingId,
+  });
+  assert.equal(pending.status, "pending_reveal");
+  assert.equal(pending.d_pub, deviceKeys.publicKey);
+  assert.ok(pending.nonce_d);
+  assert.equal(Buffer.from(pending.nonce_d, "base64url").byteLength, 32);
   assert.equal("sas_code" in pending, false);
 
   const revealed = await call<Record<string, unknown>>("pairing_reveal", {
@@ -325,7 +345,7 @@ test("DeviceAdmin: full SAS pairing relay never leaks the SAS code and only loca
     clientPub: new Uint8Array(Buffer.from(clientKeys.publicKey, "base64url")),
     devicePub: new Uint8Array(Buffer.from(deviceKeys.publicKey, "base64url")),
     nonceC,
-    nonceD: new Uint8Array(Buffer.from(started.nonce_d, "base64url")),
+    nonceD: new Uint8Array(Buffer.from(pending.nonce_d, "base64url")),
   });
   assert.equal(view.sas_code, expectedSas, "device-side view (LocalAdmin) holds the code the client computes");
 
@@ -354,6 +374,7 @@ test("DeviceAdmin: full SAS pairing relay never leaks the SAS code and only loca
     client_label: "Attacker",
     commit: commitFor(badId, realNonce),
   });
+  pairing.resolvePairing({ profileId: profile.profileId, pairingId: badId, decision: "allow" });
   await assert.rejects(
     () => call("pairing_reveal", { pairing_id: badId, nonce_c: Buffer.from(randomBytes(32)).toString("base64url") }),
     (err: unknown) => err instanceof MeshCallError,

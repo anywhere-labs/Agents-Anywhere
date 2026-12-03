@@ -558,3 +558,17 @@ export function capSidebarSessions<T extends Pick<SessionSummary, "id" | "device
   if (active) visible.push(active)
   return { visible, hiddenCount: hidden.length - (active ? 1 : 0) }
 }
+
+/**
+ * Whether a device is a remote encrypted device whose projects & conversations live behind its own
+ * dedicated E2EE mesh tunnel (not in the global Page 1 sidebar).
+ * Desktop's own local Connector (`is_local` / `isLocalDevice`) speaks loopback `127.0.0.1` and stays on Page 1.
+ */
+export function isRemoteEncryptedDevice(
+  dev: Pick<DeviceRecord, "id" | "mode_hint" | "is_local">,
+  opts: { isLocalDevice?: (id: string) => boolean; hasTrust?: boolean } = {}
+): boolean {
+  const local = Boolean(dev.is_local || opts.isLocalDevice?.(dev.id))
+  if (local) return false
+  return dev.mode_hint === "encrypted" || Boolean(opts.hasTrust)
+}

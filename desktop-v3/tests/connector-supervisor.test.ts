@@ -295,7 +295,7 @@ test("ConnectorSupervisor managed mode: serve --rpc, local tunnel, SSO login, en
   assert.equal(refreshedConn.deviceId, deviceId);
   assert.match(refreshedConn.credential, /^mtun_/);
 
-  // 4. Remote SAS pairing via DeviceAdmin on cloudRouter -> watch_pairings triggers onPairingApprovalNeeded!
+  // 4. Remote 4-stage SAS pairing via DeviceAdmin on cloudRouter -> watch_pairings triggers onPairingApprovalNeeded!
   const clientKeys = await generateE2EKey();
   const pairingId = `pair-dsk-${randomBytes(4).toString("hex")}`;
   const nonceC = new Uint8Array(randomBytes(32));
@@ -314,21 +314,48 @@ test("ConnectorSupervisor managed mode: serve --rpc, local tunnel, SSO login, en
     },
     { instance: deviceId },
   );
+
+  const alerted = await waitFor(
+    () => notifiedPairings.find((p) => p.pairing_id === pairingId) ?? null,
+    "onPairingApprovalNeeded callback on awaiting_allow",
+  );
+  assert.equal(alerted.status, "awaiting_allow");
+  assert.equal(alerted.sas_code, null);
+  assert.equal(alerted.client_label, "My iPhone");
+
+  // Host clicks Allow -> unlocks key exchange
+  await supervisor.resolvePairing({ pairingId, decision: "allow" });
+  const statusAfterAllow = await controlMesh.unary<
+    { pairing_id: string },
+    { status: string; d_pub: string | null; nonce_d: string | null }
+  >(
+    "aa.v3.DeviceAdmin",
+    "pairing_status",
+    { pairing_id: pairingId },
+    { instance: deviceId },
+  );
+  assert.equal(statusAfterAllow.status, "pending_reveal");
+  assert.ok(statusAfterAllow.d_pub);
+  assert.ok(statusAfterAllow.nonce_d);
+
+  // Client reveals nonce_c -> SAS code now visible on Host
   await controlMesh.unary(
     "aa.v3.DeviceAdmin",
     "pairing_reveal",
     { pairing_id: pairingId, nonce_c: Buffer.from(nonceC).toString("base64url") },
     { instance: deviceId },
   );
-
-  const alerted = await waitFor(
-    () => notifiedPairings.find((p) => p.pairing_id === pairingId) ?? null,
-    "onPairingApprovalNeeded callback",
+  const ready = await waitFor(
+    () =>
+      supervisor
+        .getState()
+        .pendingPairings.find((p) => p.pairing_id === pairingId && p.status === "awaiting_approval") ?? null,
+    "pairing awaiting_approval with sas_code",
   );
-  assert.match(alerted.sas_code ?? "", /^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-  assert.equal(alerted.client_label, "My iPhone");
+  assert.match(ready.sas_code ?? "", /^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
 
-  await supervisor.resolvePairing({ pairingId, decision: "approve", sasCode: alerted.sas_code ?? undefined });
+  // Host clicks Confirm match -> writes client to allowlist
+  await supervisor.resolvePairing({ pairingId, decision: "approve", sasCode: ready.sas_code ?? undefined });
   const clients = await supervisor.listClients();
   assert.deepEqual(clients.clients.map((c) => c.client_pub_key), [clientKeys.publicKey]);
 

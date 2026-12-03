@@ -1,12 +1,12 @@
 "use client"
 
-// Global SAS Pairing Approval Dialog for Desktop (docs/v3/next-architecture-proposal.md §1.9 & §4.2).
-// Pops up anywhere in the Desktop workbench whenever a remote client requests pairing with this encrypted machine.
-// Includes a live countdown timer and a persistent reopen pill if dismissed without deciding, so a remote client
-// is never left silently hanging without a way to bring the approval dialog back.
+// Global 4-Stage SAS Pairing Approval Dialog for Desktop (`docs/v3/next-architecture-proposal.md` §1.9 & §4.2):
+//   Stage 1 (`awaiting_allow`): Shows requester name/platform -> "Reject" or "Allow pairing" (`decision="allow"`).
+//   Transitional (`pending_reveal`): Exchanging keys & waiting for client reveal.
+//   Stage 2 (`awaiting_approval`): Displays generated 8-char `XXXX-XXXX` code -> "Reject" or "Code matches, confirm" (`decision="approve"`).
 
 import { useEffect, useState } from "react"
-import { ShieldAlertIcon, ShieldCheckIcon, ShieldXIcon } from "lucide-react"
+import { LoaderCircleIcon, ShieldAlertIcon, ShieldCheckIcon, ShieldXIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -43,6 +43,10 @@ function formatPlatformName(platform: string | null | undefined): string {
   }
 }
 
+function isActionableStatus(status: LocalAdminPairing["status"]): boolean {
+  return status === "awaiting_allow" || status === "pending_reveal" || status === "awaiting_approval"
+}
+
 export function SasApprovalDialog() {
   const { t } = useI18n()
   const { desktopState, refreshDesktopState } = useWorkbench()
@@ -51,7 +55,7 @@ export function SasApprovalDialog() {
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const allPending: LocalAdminPairing[] =
-    desktopState?.pendingPairings.filter((p) => p.status === "awaiting_approval") ?? []
+    desktopState?.pendingPairings.filter((p) => isActionableStatus(p.status)) ?? []
   const awaiting: LocalAdminPairing | null =
     allPending.find((p) => !dismissedIds.has(p.pairing_id)) ?? null
 
@@ -70,10 +74,7 @@ export function SasApprovalDialog() {
         <span className="text-xs font-medium text-foreground">
           {t("desktop.sasPendingBanner", { count: allPending.length })}
         </span>
-        <Button
-          size="xs"
-          onClick={() => setDismissedIds(new Set())}
-        >
+        <Button size="xs" onClick={() => setDismissedIds(new Set())}>
           {t("desktop.sasReviewPending")}
         </Button>
       </div>
@@ -82,7 +83,7 @@ export function SasApprovalDialog() {
 
   const remainingSeconds = Math.max(0, Math.ceil((Date.parse(awaiting.expires_at) - nowMs) / 1000))
 
-  const resolve = async (decision: "approve" | "reject") => {
+  const resolve = async (decision: "allow" | "approve" | "reject") => {
     const bridge = getDesktopBridge()
     if (!bridge) return
     setResolvingId(awaiting.pairing_id)
@@ -90,9 +91,11 @@ export function SasApprovalDialog() {
       await bridge.pairings.resolve({
         pairingId: awaiting.pairing_id,
         decision,
-        sasCode: awaiting.sas_code ?? undefined,
+        sasCode: decision === "approve" ? (awaiting.sas_code ?? undefined) : undefined,
       })
-      toast.success(decision === "approve" ? t("desktop.sasApproved") : t("desktop.sasRejected"))
+      if (decision === "allow") toast.message(t("desktop.sasAllowed"))
+      else if (decision === "approve") toast.success(t("desktop.sasApproved"))
+      else toast.success(t("desktop.sasRejected"))
       await refreshDesktopState()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -100,6 +103,8 @@ export function SasApprovalDialog() {
       setResolvingId(null)
     }
   }
+
+  const stage = awaiting.status
 
   return (
     <Dialog
@@ -114,65 +119,120 @@ export function SasApprovalDialog() {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldCheckIcon className="size-5 text-success" />
-            {t("desktop.sasApprovalTitle")}
+            {stage === "awaiting_approval"
+              ? t("desktop.sasApprovalTitle")
+              : t("desktop.sasRequestTitle")}
           </DialogTitle>
-          <DialogDescription>{t("desktop.sasApprovalDesc")}</DialogDescription>
+          <DialogDescription>
+            {stage === "awaiting_approval"
+              ? t("desktop.sasApprovalDesc", { client: awaiting.client_label })
+              : t("desktop.sasRequestDesc", { client: awaiting.client_label })}
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
-          <div className="rounded-2xl bg-background px-5 py-6 text-center">
-            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-              {t("devices.sasCodeLabel")}
-            </p>
-            <p className="mt-2 font-mono text-3xl font-semibold tracking-widest text-foreground tabular-nums select-all">
-              {awaiting.sas_code ?? "----"}
-            </p>
-            <p className="mt-2 text-xs text-muted-foreground tabular-nums">
+        {stage === "awaiting_allow" ? (
+          <div className="min-w-0 space-y-4">
+            <div className="space-y-2 rounded-2xl bg-background p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t("desktop.sasClientLabel")}</span>
+                <span className="truncate font-medium text-foreground">{awaiting.client_label}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t("devices.platform")}</span>
+                <span className="text-foreground">{formatPlatformName(awaiting.platform)}</span>
+              </div>
+            </div>
+            <p className="text-center text-xs text-muted-foreground tabular-nums">
               {t("desktop.sasExpiresIn", { seconds: remainingSeconds })}
             </p>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={resolvingId !== null}
+                onClick={() => void resolve("reject")}
+              >
+                <ShieldXIcon className="size-4" />
+                {t("desktop.sasReject")}
+              </Button>
+              <Button
+                type="button"
+                disabled={resolvingId !== null}
+                onClick={() => void resolve("allow")}
+              >
+                {resolvingId === awaiting.pairing_id ? (
+                  <LoaderCircleIcon className="size-4 animate-spin" />
+                ) : (
+                  <ShieldCheckIcon className="size-4" />
+                )}
+                {t("desktop.sasAllow")}
+              </Button>
+            </DialogFooter>
           </div>
-
-          <div className="space-y-1.5 rounded-xl bg-background p-4 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">{t("desktop.sasClientLabel")}</span>
-              <span className="truncate font-medium text-foreground">{awaiting.client_label}</span>
+        ) : stage === "pending_reveal" ? (
+          <div className="min-w-0 space-y-4">
+            <div className="space-y-2 rounded-2xl bg-background px-5 py-7 text-center">
+              <LoaderCircleIcon className="mx-auto size-6 animate-spin text-muted-foreground" />
+              <p className="text-sm text-foreground">{t("desktop.sasExchanging")}</p>
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {t("desktop.sasExpiresIn", { seconds: remainingSeconds })}
+              </p>
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">{t("devices.platform")}</span>
-              <span className="text-foreground">{formatPlatformName(awaiting.platform)}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">{t("devices.pairFingerprint")}</span>
-              <span className="truncate font-mono text-muted-foreground">
-                {awaiting.client_pub.slice(0, 16)}…
-              </span>
-            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={resolvingId !== null}
+                onClick={() => void resolve("reject")}
+              >
+                {t("desktop.sasReject")}
+              </Button>
+            </DialogFooter>
           </div>
+        ) : (
+          <div className="min-w-0 space-y-4">
+            <div className="rounded-2xl bg-background px-5 py-6 text-center">
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                {t("devices.sasCodeLabel")}
+              </p>
+              <p className="mt-2 font-mono text-3xl font-semibold tracking-widest text-foreground tabular-nums select-all">
+                {awaiting.sas_code ?? "----"}
+              </p>
+              <p className="mt-2 text-xs text-muted-foreground tabular-nums">
+                {t("desktop.sasExpiresIn", { seconds: remainingSeconds })}
+              </p>
+            </div>
 
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {t("desktop.sasApprovalWarning")}
-          </p>
-        </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {t("desktop.sasApprovalWarning")}
+            </p>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={resolvingId !== null}
-            onClick={() => void resolve("reject")}
-          >
-            <ShieldXIcon className="size-4" />
-            {t("desktop.sasReject")}
-          </Button>
-          <Button
-            type="button"
-            disabled={resolvingId !== null}
-            onClick={() => void resolve("approve")}
-          >
-            <ShieldCheckIcon className="size-4" />
-            {t("desktop.sasApprove")}
-          </Button>
-        </DialogFooter>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={resolvingId !== null}
+                onClick={() => void resolve("reject")}
+              >
+                <ShieldXIcon className="size-4" />
+                {t("desktop.sasReject")}
+              </Button>
+              <Button
+                type="button"
+                disabled={resolvingId !== null}
+                onClick={() => void resolve("approve")}
+              >
+                {resolvingId === awaiting.pairing_id ? (
+                  <LoaderCircleIcon className="size-4 animate-spin" />
+                ) : (
+                  <ShieldCheckIcon className="size-4" />
+                )}
+                {t("desktop.sasApprove")}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

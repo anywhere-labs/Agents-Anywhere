@@ -175,6 +175,7 @@ export const LocalAdminLocalTokenSchema = z
   .meta({ id: "LocalAdminLocalToken" });
 
 export const SasPairingStatusSchema = z.enum([
+  "awaiting_allow",
   "pending_reveal",
   "awaiting_approval",
   "approved",
@@ -815,10 +816,10 @@ export class LocalAdminService {
 
   @mutates({
     description:
-      "Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.",
+      "Allow, approve, or reject a SAS pairing as the local user. Allow unlocks key exchange (pending_reveal); approve while awaiting_approval adds the client to the allow-list (optional sas_code must match).",
     input: {
       pairing_id: z.string().min(1).max(256),
-      decision: z.enum(["approve", "reject"]),
+      decision: z.enum(["allow", "approve", "reject"]),
       sas_code: z.string().min(1).max(32).optional(),
     },
     output: LocalAdminResolvePairingResponseSchema,

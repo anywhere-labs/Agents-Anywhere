@@ -8,7 +8,6 @@ import type { SettingsSection } from "@/components/workbench/settings-dialog"
 export interface WorkbenchUi {
   openPalette: () => void
   openRegisterDevice: () => void
-  openPairDevice: () => void
   openSettings: (section?: SettingsSection) => void
 }
 
@@ -17,7 +16,6 @@ const noop = () => {}
 export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openPalette: noop,
   openRegisterDevice: noop,
-  openPairDevice: noop,
   openSettings: noop,
 })
 

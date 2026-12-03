@@ -280,12 +280,20 @@ export type PairingErrorCode =
   | "device_offline"
 
 export type SasPairingStatus =
+  | "awaiting_allow"
   | "pending_reveal"
   | "awaiting_approval"
   | "approved"
   | "rejected"
   | "expired"
   | "invalidated"
+
+export interface SasPairingRequest {
+  pairingId: string
+  deviceId: string
+  status: SasPairingStatus
+  expiresAt: Instant
+}
 
 export interface SasPairingChallenge {
   pairingId: string
@@ -294,6 +302,14 @@ export interface SasPairingChallenge {
   sasCode: string
   fingerprint: string
   expiresAt: Instant
+}
+
+export interface SasPairingPollResult {
+  pairing_id: string
+  status: SasPairingStatus
+  expires_at: Instant
+  /** Populated once host allows key exchange and client completes Commit-Reveal. */
+  challenge?: SasPairingChallenge
 }
 
 export interface DeviceAuthPreview {

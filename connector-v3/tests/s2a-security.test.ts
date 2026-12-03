@@ -172,7 +172,7 @@ test("SasPairingManager completes full Commit-Reveal + SAS approval flow and wri
   const nonceC = new Uint8Array(randomBytes(32));
   const commitBase64Url = makeCommitBase64Url(deviceId, pairingId, clientKeys.publicKey, nonceC);
 
-  // Step 1: pairingStart
+  // Step 1: pairingStart enters awaiting_allow and withholds d_pub & nonce_d until host allows
   const started = manager.pairingStart({
     profileId,
     deviceId,
@@ -184,20 +184,34 @@ test("SasPairingManager completes full Commit-Reveal + SAS approval flow and wri
     commitBase64Url,
   });
   assert.equal(started.device_id, deviceId);
-  assert.equal(started.device_pub, deviceKeys.publicKey);
-  assert.equal(Buffer.from(started.nonce_d, "base64url").byteLength, 32);
+  assert.equal(started.status, "awaiting_allow");
   assert.equal(started.expires_at, new Date(fakeNow + 120_000).toISOString());
 
-  // Advisory status before reveal does not expose sas_code
-  const statusPending = manager.pairingStatus({ profileId, pairingId });
-  assert.deepEqual(statusPending, {
+  // Advisory status before allow exposes neither d_pub/nonce_d nor sas_code
+  const statusAwaitingAllow = manager.pairingStatus({ profileId, pairingId });
+  assert.deepEqual(statusAwaitingAllow, {
     pairing_id: pairingId,
-    status: "pending_reveal",
+    device_id: deviceId,
+    status: "awaiting_allow",
     expires_at: started.expires_at,
+    d_pub: null,
+    nonce_d: null,
   });
-  assert.equal("sas_code" in statusPending, false);
+  assert.equal("sas_code" in statusAwaitingAllow, false);
 
-  // Cannot approve before reveal
+  // Cannot reveal or approve before host clicks Allow
+  assert.throws(
+    () =>
+      manager.pairingReveal({
+        profileId,
+        pairingId,
+        nonceCBase64Url: Buffer.from(nonceC).toString("base64url"),
+      }),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "failed_precondition" &&
+      err.reason === "pairing_not_allowed",
+  );
   assert.throws(
     () => manager.resolvePairing({ profileId, pairingId, decision: "approve" }),
     (err: unknown) =>
@@ -207,8 +221,22 @@ test("SasPairingManager completes full Commit-Reveal + SAS approval flow and wri
   );
   assert.equal(stateDb.getPairedClient(profileId, clientKeys.publicKey), null);
 
+  // Step 2: Host clicks Allow -> unlocks d_pub + nonce_d (pending_reveal), still NOT in allowlist
+  fakeNow += 2_000;
+  const allowed = manager.resolvePairing({ profileId, pairingId, decision: "allow" });
+  assert.equal(allowed.status, "pending_reveal");
+  assert.equal(allowed.paired_client, null);
+  assert.equal(stateDb.getPairedClient(profileId, clientKeys.publicKey), null);
+
+  const statusPending = manager.pairingStatus({ profileId, pairingId });
+  assert.equal(statusPending.status, "pending_reveal");
+  assert.equal(statusPending.d_pub, deviceKeys.publicKey);
+  assert.ok(statusPending.nonce_d);
+  assert.equal(Buffer.from(statusPending.nonce_d, "base64url").byteLength, 32);
+  assert.equal("sas_code" in statusPending, false);
+
   // Step 3: pairingReveal
-  fakeNow += 5_000;
+  fakeNow += 3_000;
   const revealed = manager.pairingReveal({
     profileId,
     pairingId,
@@ -222,9 +250,9 @@ test("SasPairingManager completes full Commit-Reveal + SAS approval flow and wri
     deviceId,
     pairingId,
     clientPub: new Uint8Array(Buffer.from(clientKeys.publicKey, "base64url")),
-    devicePub: new Uint8Array(Buffer.from(started.device_pub, "base64url")),
+    devicePub: new Uint8Array(Buffer.from(statusPending.d_pub, "base64url")),
     nonceC,
-    nonceD: new Uint8Array(Buffer.from(started.nonce_d, "base64url")),
+    nonceD: new Uint8Array(Buffer.from(statusPending.nonce_d, "base64url")),
   });
 
   const revealEvent = events.find(
@@ -234,7 +262,7 @@ test("SasPairingManager completes full Commit-Reveal + SAS approval flow and wri
   assert.equal(revealEvent.sas_code, clientExpectedSas);
   assert.equal(revealEvent.client_label, "iPhone 16 Pro");
   assert.equal(revealEvent.platform, "ios");
-  assert.equal(revealEvent.expires_at, started.expires_at);
+  assert.equal(revealEvent.expires_at, allowed.expires_at);
 
   // Single-use reveal: second reveal must be rejected
   assert.throws(
@@ -380,6 +408,7 @@ test("SasPairingManager immediately invalidates pairing on commit mismatch and v
     clientLabel: "Tampered Client",
     commitBase64Url,
   });
+  manager.resolvePairing({ profileId, pairingId, decision: "allow" });
 
   assert.throws(
     () =>
@@ -436,7 +465,7 @@ test("SasPairingManager enforces 120s TTL expiry on pending_reveal and awaiting_
   const events: SasPairingEvent[] = [];
   manager.watchPairings((ev) => events.push(ev));
 
-  // Pairing 1: expires while awaiting_approval at exactly 120s
+  // Pairing 1: expires while awaiting_approval at 120s after allow
   const nonce1 = new Uint8Array(32).fill(0x11);
   manager.pairingStart({
     profileId,
@@ -447,6 +476,7 @@ test("SasPairingManager enforces 120s TTL expiry on pending_reveal and awaiting_
     clientLabel: "Web Browser",
     commitBase64Url: makeCommitBase64Url(deviceId, "exp-1", clientKeys.publicKey, nonce1),
   });
+  manager.resolvePairing({ profileId, pairingId: "exp-1", decision: "allow" });
   fakeNow += 60_000;
   manager.pairingReveal({
     profileId,
@@ -557,7 +587,8 @@ test("SasPairingManager caps concurrent active pairings at 3 per profile", async
       commitBase64Url: makeCommitBase64Url(deviceId, pid, clientKeys.publicKey, nonce),
     });
   }
-  // Reveal one so we have both pending_reveal and awaiting_approval in the 3 active slots
+  // Allow & reveal one so we have awaiting_allow and awaiting_approval in the 3 active slots
+  manager.resolvePairing({ profileId, pairingId: "concurrent-1", decision: "allow" });
   manager.pairingReveal({
     profileId,
     pairingId: "concurrent-1",
@@ -648,6 +679,7 @@ test("SasPairingManager triggers 10-minute lockout + alert after 5 failures with
       clientLabel: "Attacker",
       commitBase64Url: makeCommitBase64Url(deviceId, pid, clientKeys.publicKey, nonce),
     });
+    manager.resolvePairing({ profileId, pairingId: pid, decision: "allow" });
     assert.throws(() =>
       manager.pairingReveal({
         profileId,
@@ -670,6 +702,7 @@ test("SasPairingManager triggers 10-minute lockout + alert after 5 failures with
       clientLabel: "Rejected Client",
       commitBase64Url: makeCommitBase64Url(deviceId, pid, clientKeys.publicKey, nonce),
     });
+    manager.resolvePairing({ profileId, pairingId: pid, decision: "allow" });
     manager.pairingReveal({
       profileId,
       pairingId: pid,
@@ -905,6 +938,7 @@ test("contracts/aa-v3/sas-vectors.json deterministic test vectors match framing 
     clientLabel: "UTF-8 Vector Client",
     commitBase64Url: utf8Vec.commit_base64url,
   });
+  manager.resolvePairing({ profileId, pairingId: utf8Vec.pairing_id, decision: "allow" });
   manager.pairingReveal({
     profileId,
     pairingId: utf8Vec.pairing_id,
@@ -1454,6 +1488,7 @@ test(
       platform: "macos",
       commitBase64Url: makeCommitBase64Url(deviceId, "live-pair-1", pairedKeys.publicKey, nonceC),
     });
+    sas.resolvePairing({ profileId, pairingId: "live-pair-1", decision: "allow" });
     sas.pairingReveal({
       profileId,
       pairingId: "live-pair-1",

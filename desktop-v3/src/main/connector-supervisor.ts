@@ -176,7 +176,7 @@ function readLock(dataDir: string): ConnectorLockFile | null {
 }
 
 function isActivePairing(p: LocalAdminPairing): boolean {
-  return p.status === "pending_reveal" || p.status === "awaiting_approval";
+  return p.status === "awaiting_allow" || p.status === "pending_reveal" || p.status === "awaiting_approval";
 }
 
 function parseStderrStructuredError(stderr: string): Record<string, unknown> | null {
@@ -675,7 +675,7 @@ export class ConnectorSupervisor extends EventEmitter {
   }
 
   #maybeNotifyPairing(pairing: LocalAdminPairing): void {
-    if (pairing.status !== "awaiting_approval" || !pairing.sas_code) return;
+    if (pairing.status !== "awaiting_allow" && pairing.status !== "awaiting_approval") return;
     if (this.#notifiedPairingIds.has(pairing.pairing_id)) return;
     this.#notifiedPairingIds.add(pairing.pairing_id);
     this.options.onPairingApprovalNeeded?.(pairing);
@@ -1072,7 +1072,7 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async resolvePairing(input: {
     pairingId: string;
-    decision: "approve" | "reject";
+    decision: "allow" | "approve" | "reject";
     sasCode?: string;
   }): Promise<LocalAdminResolvePairingResponse> {
     return this.#requireAdmin().resolve_pairing(input.pairingId, input.decision, input.sasCode);

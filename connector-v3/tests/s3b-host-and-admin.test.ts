@@ -331,13 +331,23 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const commit = Buffer.from(
     computeSasCommit({ deviceId, pairingId, clientPub: new Uint8Array(Buffer.from(clientKeys.publicKey, "base64url")), nonceC }),
   ).toString("base64url");
-  const pstart = await control.unary<Record<string, unknown>, { device_id: string; d_pub: string; nonce_d: string }>(
+  const pstart = await control.unary<Record<string, unknown>, { device_id: string; status: string }>(
     DEVICE_ADMIN,
     "pairing_start",
     { pairing_id: pairingId, c_pub: clientKeys.publicKey, client_label: "Test Phone", commit, platform: "ios" },
     { instance: deviceId },
   );
-  assert.equal(pstart.d_pub, devicePub);
+  assert.equal(pstart.status, "awaiting_allow");
+  await la("resolve_pairing", { pairing_id: pairingId, decision: "allow" });
+  const pstatus = await control.unary<Record<string, unknown>, { status: string; d_pub: string | null; nonce_d: string | null }>(
+    DEVICE_ADMIN,
+    "pairing_status",
+    { pairing_id: pairingId },
+    { instance: deviceId },
+  );
+  assert.equal(pstatus.status, "pending_reveal");
+  assert.equal(pstatus.d_pub, devicePub);
+  assert.ok(pstatus.nonce_d);
   const preveal = await control.unary<Record<string, unknown>, Record<string, unknown>>(
     DEVICE_ADMIN,
     "pairing_reveal",

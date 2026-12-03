@@ -151,7 +151,7 @@ export const zhCN: Messages = {
   "devices.pairError.invalidCode": "配对码是 10 位字母和数字。",
   "devices.pairError.invalidLink": "配对链接不完整或已损坏，请重新复制。",
   "devices.pairError.handshake": "配对失败：配对码不对、已过期，或已经用完尝试次数。请在设备上重新生成配对码再试。",
-  "devices.pairError.expired": "配对链接已过期，请在设备上重新生成。",
+  "devices.pairError.expired": "配对请求已过期，请重新发起配对。",
   "devices.pairError.used": "这个配对码或链接已经用过了，请在设备上重新生成。",
   "devices.pairError.keyMismatch": "这台设备的公钥和本浏览器记住的不一样。如果设备确实重装过，请先在设置里移除它的本地信任记录，再重新配对。",
   "devices.pairError.noKey": "这台设备还没有上报加密公钥，请确认它的 Connector 正在运行。",

@@ -870,7 +870,7 @@ export interface LocalAdminPairing {
   profile_id: string;
   device_id: string;
   pairing_id: string;
-  status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
   client_pub: string;
   client_label: string;
   platform: string | null;
@@ -913,6 +913,7 @@ export const LocalAdminPairingListSchema: JsonSchema = {
         "status": {
           "type": "string",
           "enum": [
+            "awaiting_allow",
             "pending_reveal",
             "awaiting_approval",
             "approved",
@@ -1083,6 +1084,7 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
         "status": {
           "type": "string",
           "enum": [
+            "awaiting_allow",
             "pending_reveal",
             "awaiting_approval",
             "approved",
@@ -1138,7 +1140,7 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
 
 export interface LocalAdminServiceResolvePairingRequest {
   pairing_id: string;
-  decision: "approve" | "reject";
+  decision: "allow" | "approve" | "reject";
   sas_code?: string;
 }
 
@@ -1152,7 +1154,7 @@ export interface LocalAdminResolvePairingResponsePairedClientInfo {
 
 export interface LocalAdminResolvePairingResponse {
   pairing_id: string;
-  status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
   expires_at: string;
   pairing: LocalAdminPairing;
   paired_client: LocalAdminResolvePairingResponsePairedClientInfo | null;
@@ -1167,6 +1169,7 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
     "status": {
       "type": "string",
       "enum": [
+        "awaiting_allow",
         "pending_reveal",
         "awaiting_approval",
         "approved",
@@ -1215,6 +1218,7 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
         "status": {
           "type": "string",
           "enum": [
+            "awaiting_allow",
             "pending_reveal",
             "awaiting_approval",
             "approved",
@@ -1762,11 +1766,11 @@ export class LocalAdminClient {
   }
 
   /**
-   * Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.
+   * Allow, approve, or reject a SAS pairing as the local user. Allow unlocks key exchange (pending_reveal); approve while awaiting_approval adds the client to the allow-list (optional sas_code must match).
    */
   public resolve_pairing(
     pairing_id: string,
-    decision: "approve" | "reject",
+    decision: "allow" | "approve" | "reject",
     sas_code?: string,
     options?: CallOptions,
   ): Promise<LocalAdminResolvePairingResponse> {

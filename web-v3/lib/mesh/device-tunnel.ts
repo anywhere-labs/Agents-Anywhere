@@ -81,6 +81,7 @@ import {
 } from "@/lib/mesh/pairing"
 import { clientPlatform, ensureDesktopAllowedWs, type DesktopLocalConnection } from "@/lib/platform/desktop"
 import { vault } from "@/lib/storage/idb"
+import { base64ToBytes, textToBase64 } from "@/lib/terminal/base64"
 import type {
   AgentEntry,
   AgentUpdate,
@@ -98,8 +99,8 @@ import type {
   ProviderInput,
   ProviderList,
   ReadFileResult,
-  SasPairingChallenge,
-  SasPairingStatus,
+  SasPairingPollResult,
+  SasPairingRequest,
   Session,
   SessionListPayload,
   SignInMethod,
@@ -111,6 +112,8 @@ import type {
   TerminalOutputFrame,
   WatchEvent,
 } from "@/lib/types/v3"
+
+const terminalUtf8Decoder = new TextDecoder()
 
 export type {
   AgentDescriptor,
@@ -254,13 +257,13 @@ function mapGeneratedTerminalFrame(frame: GeneratedTerminalOutputFrame): Termina
     case "snapshot":
       return {
         type: "snapshot",
-        data: frame.data,
+        data: textToBase64(frame.data),
         seq: frame.seq,
         cols: frame.cols,
         rows: frame.rows,
       }
     case "output":
-      return { type: "output", data: frame.data, seq: frame.seq }
+      return { type: "output", data: textToBase64(frame.data), seq: frame.seq }
     case "control":
       return {
         type: "control",
@@ -306,6 +309,11 @@ export class DeviceTunnelManager {
   private readonly connecting = new Map<string, Promise<PooledTunnel>>()
   /** Per `(deviceId:sessionId)` AAP state for queue/turn ID resolution & pagination. */
   private readonly sessionBridges = new Map<string, AapSessionBridgeState>()
+  /** Single-use client nonces held between `pairing_start` and host Allow -> `pairing_reveal`. */
+  private readonly pendingPairings = new Map<
+    string,
+    { deviceId: string; nonceC: Uint8Array; clientPub: string }
+  >()
 
   constructor(
     accountId: string,
@@ -336,24 +344,22 @@ export class DeviceTunnelManager {
     await Promise.all(entries.map((entry) => entry.mesh.close().catch(() => undefined)))
   }
 
-  // ── Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
+  // ── 4-Stage Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
 
   /**
-   * Step 1–4 of SAS pairing: send commitment (`pairing_start`), receive `(d_pub, nonce_d)`,
-   * reveal `nonce_c` (`pairing_reveal`), and compute the 8-character Crockford Base32 SAS code
-   * (`XXXX-XXXX`). Does NOT pin trust until the user confirms the code matches on both devices.
+   * Stage 1: send pairing request + commitment (`pairing_start`) and hold `nonce_c` locally.
+   * Neither key/nonce exchange nor the SAS code is shown until the target device user clicks Allow.
    */
   async startSasPairing(
     device: Pick<DeviceRecord, "id" | "name">,
     clientLabel: string
-  ): Promise<SasPairingChallenge> {
+  ): Promise<SasPairingRequest> {
     if (!this.control) {
       throw new PairingError("device_offline", "Sign in to pair remote encrypted devices")
     }
     const identity = await vault.getOrCreateClientIdentity()
     const pairingId = generatePairingId()
     const nonceC = generateRandomNonce()
-    const nonceCB64 = encodeBase64Url(nonceC)
 
     const commit = await computeSasCommit({
       deviceId: device.id,
@@ -362,7 +368,7 @@ export class DeviceTunnelManager {
       nonceC,
     })
 
-    let startRes: { device_id: string; d_pub: string; nonce_d: string; expires_at: string }
+    let startRes: { device_id: string; status: SasPairingRequest["status"]; expires_at: string }
     try {
       startRes = await this.control.pairingStart({
         deviceId: device.id,
@@ -383,66 +389,117 @@ export class DeviceTunnelManager {
       throw new PairingError("e2e_handshake_failed", msg)
     }
 
-    if (startRes.device_id !== device.id || !BASE64URL_32_RE.test(startRes.d_pub)) {
+    if (startRes.device_id !== device.id) {
       throw new PairingError(
         "e2e_handshake_failed",
-        "Device returned invalid public key or mismatched device ID during SAS pairing"
+        "Device returned mismatched device ID during SAS pairing"
       )
     }
 
-    const previous = await vault.getDeviceTrust(this.accountId, device.id)
-    if (previous && previous.device_pub !== startRes.d_pub) {
-      throw new PairingError(
-        "device_pub_mismatch",
-        "This device advertised a different encryption key than the one pinned locally. " +
-          "If the device was reset, remove its local trust record in Settings first."
-      )
-    }
-
-    try {
-      await this.control.pairingReveal({
-        deviceId: device.id,
-        pairingId,
-        nonceC: nonceCB64,
-      })
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (/expired/i.test(msg)) throw new PairingError("pairing_expired", msg)
-      if (/invalidat|commit/i.test(msg)) throw new PairingError("pairing_invalidated", msg)
-      throw new PairingError("e2e_handshake_failed", msg)
-    }
-
-    const [sasCode, fingerprint] = await Promise.all([
-      computeSasCode({
-        deviceId: device.id,
-        pairingId,
-        clientPub: identity.publicKey,
-        devicePub: startRes.d_pub,
-        nonceC,
-        nonceD: startRes.nonce_d,
-      }),
-      formatKeyFingerprint(startRes.d_pub),
-    ])
+    this.pendingPairings.set(pairingId, {
+      deviceId: device.id,
+      nonceC,
+      clientPub: identity.publicKey,
+    })
 
     return {
       pairingId,
       deviceId: device.id,
-      devicePub: startRes.d_pub,
-      sasCode,
-      fingerprint,
+      status: startRes.status,
       expiresAt: startRes.expires_at,
     }
   }
 
-  /** Advisory UI poll for whether the device user has clicked Approve. Never a trust signal. */
+  /**
+   * Stages 2–4 poll & automatic Commit-Reveal advancement:
+   * - While `awaiting_allow`, waits for the target device user to click Allow.
+   * - Once `pending_reveal` with `(d_pub, nonce_d)` arrives, verifies `d_pub`, performs the
+   *   single-use `pairing_reveal(nonce_c)`, computes the 8-char SAS code locally, and returns
+   *   `challenge` so both screens display the matching code simultaneously.
+   * - While `awaiting_approval` / `approved`, reports advisory remote status (never a trust signal).
+   */
   async pollSasPairingStatus(
     deviceId: string,
     pairingId: string
-  ): Promise<{ pairing_id: string; status: SasPairingStatus; expires_at: string }> {
+  ): Promise<SasPairingPollResult> {
     if (!this.control) {
       throw new PairingError("device_offline", "Not signed in to control plane")
     }
-    return this.control.pairingStatus({ deviceId, pairingId })
+    const res = await this.control.pairingStatus({ deviceId, pairingId })
+
+    if (res.status === "pending_reveal" && res.d_pub && res.nonce_d) {
+      const pending = this.pendingPairings.get(pairingId)
+      if (pending && pending.deviceId === deviceId) {
+        this.pendingPairings.delete(pairingId)
+        if (res.device_id !== deviceId || !BASE64URL_32_RE.test(res.d_pub)) {
+          throw new PairingError(
+            "e2e_handshake_failed",
+            "Device returned invalid public key or mismatched device ID during SAS pairing"
+          )
+        }
+        const previous = await vault.getDeviceTrust(this.accountId, deviceId)
+        if (previous && previous.device_pub !== res.d_pub) {
+          throw new PairingError(
+            "device_pub_mismatch",
+            "This device advertised a different encryption key than the one pinned locally. " +
+              "If the device was reset, remove its local trust record in Settings first."
+          )
+        }
+        let revealed: { status: SasPairingPollResult["status"]; expires_at: string }
+        try {
+          revealed = await this.control.pairingReveal({
+            deviceId,
+            pairingId,
+            nonceC: encodeBase64Url(pending.nonceC),
+          })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (/expired/i.test(msg)) throw new PairingError("pairing_expired", msg)
+          if (/invalidat|commit/i.test(msg)) throw new PairingError("pairing_invalidated", msg)
+          throw new PairingError("e2e_handshake_failed", msg)
+        }
+        const [sasCode, fingerprint] = await Promise.all([
+          computeSasCode({
+            deviceId,
+            pairingId,
+            clientPub: pending.clientPub,
+            devicePub: res.d_pub,
+            nonceC: pending.nonceC,
+            nonceD: res.nonce_d,
+          }),
+          formatKeyFingerprint(res.d_pub),
+        ])
+        const expiresAt = revealed.expires_at || res.expires_at
+        return {
+          pairing_id: pairingId,
+          status: revealed.status,
+          expires_at: expiresAt,
+          challenge: {
+            pairingId,
+            deviceId,
+            devicePub: res.d_pub,
+            sasCode,
+            fingerprint,
+            expiresAt,
+          },
+        }
+      }
+    }
+
+    if (
+      res.status === "approved" ||
+      res.status === "rejected" ||
+      res.status === "expired" ||
+      res.status === "invalidated"
+    ) {
+      this.pendingPairings.delete(pairingId)
+    }
+
+    return {
+      pairing_id: res.pairing_id,
+      status: res.status,
+      expires_at: res.expires_at,
+    }
   }
 
   /**
@@ -1840,7 +1897,12 @@ export class DeviceTunnelManager {
       get trailers() {
         return duplex.trailers
       },
-      send: (item) => duplex.send(item),
+      send: (item) =>
+        duplex.send(
+          item.type === "input"
+            ? { ...item, data: terminalUtf8Decoder.decode(base64ToBytes(item.data)) }
+            : item
+        ),
       closeSend: () => duplex.closeSend(),
       cancel: (reason) => duplex.cancel(reason),
       next: async () => {

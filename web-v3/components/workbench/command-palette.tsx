@@ -10,7 +10,6 @@ import {
   CloudIcon,
   FolderIcon,
   KeyboardIcon,
-  KeyRoundIcon,
   LaptopIcon,
   LockIcon,
   MessageSquareIcon,
@@ -60,13 +59,11 @@ export function CommandPalette({
   open,
   onOpenChange,
   onRegisterDevice,
-  onPairDevice,
   onShortcuts,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onRegisterDevice: () => void
-  onPairDevice: () => void
   onShortcuts: () => void
 }) {
   const { t, locale } = useI18n()
@@ -114,24 +111,16 @@ export function CommandPalette({
         haystack: `${t("shell.quickAssistant")} orches assistant pi`,
         run: () => router.push("/orches"),
       },
-      // Registering or pairing a remote cloud device requires an active cloud account.
+      // Adding a remote cloud device requires an active cloud account.
       ...(activeAccount
         ? [
             {
               key: "act:register",
               group: gActions,
               icon: <PlusIcon />,
-              label: t("devices.register"),
-              haystack: `${t("devices.register")} register device connector`,
+              label: t("devices.addTitle"),
+              haystack: `${t("devices.addTitle")} ${t("devices.register")} add register device connector`,
               run: onRegisterDevice,
-            },
-            {
-              key: "act:pair",
-              group: gActions,
-              icon: <KeyRoundIcon />,
-              label: t("devices.pair"),
-              haystack: `${t("devices.pair")} pair encrypted sas`,
-              run: onPairDevice,
             },
           ]
         : []),
@@ -248,7 +237,6 @@ export function CommandPalette({
     deviceTrusts,
     devices,
     locale,
-    onPairDevice,
     openSettings,
     onRegisterDevice,
     onShortcuts,

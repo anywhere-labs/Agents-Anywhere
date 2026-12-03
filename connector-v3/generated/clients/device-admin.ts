@@ -168,8 +168,7 @@ export interface DeviceAdminServicePairingStartRequest {
 
 export interface DeviceAdminPairingStartResponse {
   device_id: string;
-  d_pub: string;
-  nonce_d: string;
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
   expires_at: string;
 }
 
@@ -179,44 +178,10 @@ export const DeviceAdminPairingStartResponseSchema: JsonSchema = {
     "device_id": {
       "type": "string"
     },
-    "d_pub": {
-      "type": "string"
-    },
-    "nonce_d": {
-      "type": "string"
-    },
-    "expires_at": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "device_id",
-    "d_pub",
-    "nonce_d",
-    "expires_at"
-  ]
-};
-
-export interface DeviceAdminServicePairingRevealRequest {
-  pairing_id: string;
-  nonce_c: string;
-}
-
-export interface DeviceAdminPairingStatusResponse {
-  pairing_id: string;
-  status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
-  expires_at: string;
-}
-
-export const DeviceAdminPairingStatusResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "pairing_id": {
-      "type": "string"
-    },
     "status": {
       "type": "string",
       "enum": [
+        "awaiting_allow",
         "pending_reveal",
         "awaiting_approval",
         "approved",
@@ -230,9 +195,70 @@ export const DeviceAdminPairingStatusResponseSchema: JsonSchema = {
     }
   },
   "required": [
-    "pairing_id",
+    "device_id",
     "status",
     "expires_at"
+  ]
+};
+
+export interface DeviceAdminServicePairingRevealRequest {
+  pairing_id: string;
+  nonce_c: string;
+}
+
+export interface DeviceAdminPairingStatusResponse {
+  pairing_id: string;
+  device_id: string;
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
+  expires_at: string;
+  d_pub: string | null;
+  nonce_d: string | null;
+}
+
+export const DeviceAdminPairingStatusResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "pairing_id": {
+      "type": "string"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "awaiting_allow",
+        "pending_reveal",
+        "awaiting_approval",
+        "approved",
+        "rejected",
+        "expired",
+        "invalidated"
+      ]
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "d_pub": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nonce_d": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "pairing_id",
+    "device_id",
+    "status",
+    "expires_at",
+    "d_pub",
+    "nonce_d"
   ]
 };
 
@@ -321,7 +347,7 @@ export class DeviceAdminClient {
   }
 
   /**
-   * SAS pairing step 1: register the client's commitment before the device reveals its nonce; returns device id, device public key and nonce_d.
+   * SAS pairing step 1: register the client's pairing request and commitment; awaits target device user Allow before releasing device public key and nonce_d.
    */
   public pairing_start(
     pairing_id: string,
@@ -346,7 +372,7 @@ export class DeviceAdminClient {
   }
 
   /**
-   * SAS pairing step 3: single-use reveal of nonce_c; the device verifies the commitment. The confirmation code is never returned here.
+   * SAS pairing step 3: single-use reveal of nonce_c after target device Allow; verifies the commitment. The confirmation code is never returned here.
    */
   public pairing_reveal(
     pairing_id: string,
@@ -365,7 +391,7 @@ export class DeviceAdminClient {
   }
 
   /**
-   * Advisory pairing status for UI polling (whether the device user has approved). Never a trust signal and never returns the confirmation code.
+   * Advisory pairing status for UI polling (whether the target device user allowed key exchange or confirmed the code). Never a trust signal and never returns the confirmation code.
    */
   public pairing_status(
     pairing_id: string,

@@ -909,14 +909,14 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
           }
           return EXIT_OK;
         }
-        if (sub === "approve" || sub === "reject") {
+        if (sub === "allow" || sub === "approve" || sub === "reject") {
           const pairingId = rest[1];
           if (!pairingId) throw new CliUsageError(`pair ${sub} requires <pairing_id>`);
           const sasCode = lastVal(parsed, "code");
           emitResult(await live.localAdmin.resolve_pairing(pairingId, sub, sasCode));
           return EXIT_OK;
         }
-        throw new CliUsageError(`Unknown pair subcommand: ${sub} (expected list|watch|approve|reject)`);
+        throw new CliUsageError(`Unknown pair subcommand: ${sub} (expected list|watch|allow|approve|reject)`);
       }
 
       case "clients": {

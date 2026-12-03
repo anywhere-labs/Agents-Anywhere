@@ -611,7 +611,7 @@ function DeviceWorkbenchPageInner() {
             <h2 className="mt-4 text-base font-semibold text-foreground">{t("devices.unpaired")}</h2>
             <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
             <Button size="sm" className="mt-5" disabled={!online} onClick={() => setPairOpen(true)}>
-              {t("devices.pair")}
+              {t("devices.sasStartButton")}
             </Button>
             {!online && <p className="mt-2.5 text-xs text-muted-foreground">{t("newConv.offline")}</p>}
           </div>

@@ -150,7 +150,7 @@ export const en = {
   "devices.pairError.invalidCode": "A pairing code is 10 letters and digits.",
   "devices.pairError.invalidLink": "The pairing link is incomplete or damaged; copy it again.",
   "devices.pairError.handshake": "Pairing failed: the code is wrong, expired, or out of tries. Generate a new code on the device and try again.",
-  "devices.pairError.expired": "The pairing link has expired; generate a new one on the device.",
+  "devices.pairError.expired": "The pairing request has expired; please request pairing again.",
   "devices.pairError.used": "This pairing code or link was already used; generate a new one on the device.",
   "devices.pairError.keyMismatch": "This device's key differs from the one this browser remembers. If the device really was reinstalled, remove its local trust record in Settings first, then pair again.",
   "devices.pairError.noKey": "This device has not reported its encryption key yet; make sure its Connector is running.",

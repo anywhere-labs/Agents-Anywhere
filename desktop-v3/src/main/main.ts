@@ -471,12 +471,18 @@ function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
   const needsNotification =
     !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
   if (needsNotification && Notification.isSupported()) {
+    const body = pairing.sas_code
+      ? tr(
+          `${pairing.client_label} 请求配对，核对码：${pairing.sas_code}`,
+          `${pairing.client_label} wants to pair. Security code: ${pairing.sas_code}`,
+        )
+      : tr(
+          `${pairing.client_label} 请求与这台电脑配对，请打开窗口确认。`,
+          `${pairing.client_label} wants to pair with this computer. Open to review.`,
+        );
     const note = new Notification({
       title: `${APP_NAME} — ${tr("跨设备配对请求", "Cross-device pairing request")}`,
-      body: tr(
-        `${pairing.client_label} 请求配对，核对码：${pairing.sas_code ?? ""}`,
-        `${pairing.client_label} wants to pair. Security code: ${pairing.sas_code ?? ""}`,
-      ),
+      body,
     });
     note.on("click", () => showWindow());
     note.show();
@@ -785,7 +791,7 @@ function installIpc(): void {
   );
   handleIpc(IPC.pairingsResolve, (input) =>
     supervisor.resolvePairing(
-      input as { pairingId: string; decision: "approve" | "reject"; sasCode?: string },
+      input as { pairingId: string; decision: "allow" | "approve" | "reject"; sasCode?: string },
     ),
   );
   handleIpc(IPC.pairingsClientsList, () => supervisor.listClients());

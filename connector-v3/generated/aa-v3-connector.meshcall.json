@@ -2152,6 +2152,7 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "awaiting_allow",
                         "pending_reveal",
                         "awaiting_approval",
                         "approved",
@@ -2330,6 +2331,7 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "awaiting_allow",
                         "pending_reveal",
                         "awaiting_approval",
                         "approved",
@@ -2413,6 +2415,7 @@
                 "decision": {
                   "type": "string",
                   "enum": [
+                    "allow",
                     "approve",
                     "reject"
                   ]
@@ -2446,6 +2449,7 @@
                 "status": {
                   "type": "string",
                   "enum": [
+                    "awaiting_allow",
                     "pending_reveal",
                     "awaiting_approval",
                     "approved",
@@ -2494,6 +2498,7 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "awaiting_allow",
                         "pending_reveal",
                         "awaiting_approval",
                         "approved",
@@ -2586,7 +2591,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.",
+          "description": "Allow, approve, or reject a SAS pairing as the local user. Allow unlocks key exchange (pending_reveal); approve while awaiting_approval adds the client to the allow-list (optional sas_code must match).",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -3205,11 +3210,17 @@
                 "device_id": {
                   "type": "string"
                 },
-                "d_pub": {
-                  "type": "string"
-                },
-                "nonce_d": {
-                  "type": "string"
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval",
+                    "approved",
+                    "rejected",
+                    "expired",
+                    "invalidated"
+                  ]
                 },
                 "expires_at": {
                   "type": "string"
@@ -3217,8 +3228,7 @@
               },
               "required": [
                 "device_id",
-                "d_pub",
-                "nonce_d",
+                "status",
                 "expires_at"
               ]
             }
@@ -3229,7 +3239,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "SAS pairing step 1: register the client's commitment before the device reveals its nonce; returns device id, device public key and nonce_d.",
+          "description": "SAS pairing step 1: register the client's pairing request and commitment; awaits target device user Allow before releasing device public key and nonce_d.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -3277,9 +3287,13 @@
                 "pairing_id": {
                   "type": "string"
                 },
+                "device_id": {
+                  "type": "string"
+                },
                 "status": {
                   "type": "string",
                   "enum": [
+                    "awaiting_allow",
                     "pending_reveal",
                     "awaiting_approval",
                     "approved",
@@ -3290,12 +3304,27 @@
                 },
                 "expires_at": {
                   "type": "string"
+                },
+                "d_pub": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nonce_d": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "pairing_id",
+                "device_id",
                 "status",
-                "expires_at"
+                "expires_at",
+                "d_pub",
+                "nonce_d"
               ]
             }
           },
@@ -3305,7 +3334,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "SAS pairing step 3: single-use reveal of nonce_c; the device verifies the commitment. The confirmation code is never returned here.",
+          "description": "SAS pairing step 3: single-use reveal of nonce_c after target device Allow; verifies the commitment. The confirmation code is never returned here.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -3346,9 +3375,13 @@
                 "pairing_id": {
                   "type": "string"
                 },
+                "device_id": {
+                  "type": "string"
+                },
                 "status": {
                   "type": "string",
                   "enum": [
+                    "awaiting_allow",
                     "pending_reveal",
                     "awaiting_approval",
                     "approved",
@@ -3359,12 +3392,27 @@
                 },
                 "expires_at": {
                   "type": "string"
+                },
+                "d_pub": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nonce_d": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "pairing_id",
+                "device_id",
                 "status",
-                "expires_at"
+                "expires_at",
+                "d_pub",
+                "nonce_d"
               ]
             }
           },
@@ -3374,7 +3422,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Advisory pairing status for UI polling (whether the device user has approved). Never a trust signal and never returns the confirmation code.",
+          "description": "Advisory pairing status for UI polling (whether the target device user allowed key exchange or confirmed the code). Never a trust signal and never returns the confirmation code.",
           "annotations": {
             "idempotent": true,
             "read_only": true,

@@ -47,13 +47,15 @@ import {
   type StoredAccountSession,
   type UserPreferences,
 } from "@/lib/storage/idb"
+import { clientLabel as formatClientLabel } from "@/lib/terminal/label"
+import { isRemoteEncryptedDevice } from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
   DevicePlatform,
   DeviceRecord,
   ProjectRecordView,
-  SasPairingChallenge,
-  SasPairingStatus,
+  SasPairingPollResult,
+  SasPairingRequest,
   SessionSummary,
   UserView,
 } from "@/lib/types/v3"
@@ -64,6 +66,11 @@ function mapPlatformToDevicePlatform(platform: string | undefined): DevicePlatfo
   if (platform === "win32" || platform === "windows") return "windows"
   if (platform === "linux") return "linux"
   return "macos"
+}
+
+export interface EncryptedMeshState {
+  status: "idle" | "connecting" | "ready" | "error"
+  error?: string
 }
 
 export interface WorkbenchContextValue {
@@ -77,6 +84,9 @@ export interface WorkbenchContextValue {
   refreshDesktopState: () => Promise<void>
   devices: DeviceRecord[]
   deviceTrusts: Record<string, ClientDeviceTrustRecord>
+  encryptedMeshStates: Record<string, EncryptedMeshState>
+  activateEncryptedDevice: (deviceId: string) => Promise<void>
+  retryEncryptedDevice: (deviceId: string) => Promise<void>
   mergeState: SessionMergeState
   sessions: SessionSummary[]
   projects: { device_id: string; cwd: string; name: string }[]
@@ -121,11 +131,8 @@ export interface WorkbenchContextValue {
     prevId?: string | null,
     nextId?: string | null
   ) => Promise<void>
-  startSasPairing: (deviceId: string, clientLabel?: string) => Promise<SasPairingChallenge>
-  pollSasPairingStatus: (
-    deviceId: string,
-    pairingId: string
-  ) => Promise<{ pairing_id: string; status: SasPairingStatus; expires_at: string }>
+  startSasPairing: (deviceId: string, clientLabel?: string) => Promise<SasPairingRequest>
+  pollSasPairingStatus: (deviceId: string, pairingId: string) => Promise<SasPairingPollResult>
   completeSasPairing: (params: {
     deviceId: string
     devicePub: string
@@ -157,6 +164,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [deviceTrusts, setDeviceTrusts] = useState<Record<string, ClientDeviceTrustRecord>>({})
   const [mergeState, setMergeState] = useState<SessionMergeState>(() => createSessionMergeState())
   const [deviceProjectsMap, setDeviceProjectsMap] = useState<Record<string, ProjectRecordView[]>>({})
+  const [activatedEncryptedIds, setActivatedEncryptedIds] = useState<Set<string>>(() => new Set())
+  const [encryptedMeshStates, setEncryptedMeshStates] = useState<Record<string, EncryptedMeshState>>({})
   const [meshConnected, setMeshConnected] = useState(false)
   const [meshError, setMeshError] = useState<string | null>(null)
 
@@ -167,6 +176,22 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [tunnelManager, setTunnelManager] = useState<DeviceTunnelManager | null>(null)
   const activeAccountRef = useRef<StoredAccountSession | null>(null)
   const deviceTrustsRef = useRef<Record<string, ClientDeviceTrustRecord>>({})
+  const activatedEncryptedRef = useRef<Set<string>>(new Set())
+  const encryptedMeshStatesRef = useRef<Record<string, EncryptedMeshState>>({})
+  const connectingEncryptedRef = useRef<Set<string>>(new Set())
+
+  const updateEncryptedMeshState = useCallback((deviceId: string, next: EncryptedMeshState | null) => {
+    if (next === null) {
+      const copy = { ...encryptedMeshStatesRef.current }
+      delete copy[deviceId]
+      encryptedMeshStatesRef.current = copy
+      setEncryptedMeshStates(copy)
+      return
+    }
+    const copy = { ...encryptedMeshStatesRef.current, [deviceId]: next }
+    encryptedMeshStatesRef.current = copy
+    setEncryptedMeshStates(copy)
+  }, [])
 
   // Subscribe to Desktop Electron bridge (`window.aaDesktop`) when present.
   const refreshDesktopState = useCallback(async () => {
@@ -441,9 +466,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       trusts: Record<string, ClientDeviceTrustRecord>
     ) => {
       const localE2eeSet = new Set(Object.keys(trusts))
-      const directDevices = deviceList.filter(
-        (d) => d.is_local || d.mode_hint === "encrypted" || localE2eeSet.has(d.id)
-      )
+      const directDevices = deviceList.filter((d) => {
+        if (d.is_local || tunnels.isLocalDevice(d.id)) return true
+        const isEnc = d.mode_hint === "encrypted" || localE2eeSet.has(d.id)
+        return isEnc && activatedEncryptedRef.current.has(d.id) && localE2eeSet.has(d.id)
+      })
 
       const controlTask = control
         ? (async () => {
@@ -546,6 +573,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setDeviceTrusts({})
         setMergeState(createSessionMergeState())
         setDeviceProjectsMap({})
+        activatedEncryptedRef.current = new Set()
+        setActivatedEncryptedIds(new Set())
+        encryptedMeshStatesRef.current = {}
+        setEncryptedMeshStates({})
+        connectingEncryptedRef.current.clear()
         setMeshConnected(false)
         setMeshError(null)
         void controlRef.current?.close()
@@ -589,6 +621,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     tunnelsRef.current = tunnels
     queueMicrotask(() => {
       if (abort.signal.aborted) return
+      activatedEncryptedRef.current = new Set()
+      setActivatedEncryptedIds(new Set())
+      encryptedMeshStatesRef.current = {}
+      setEncryptedMeshStates({})
+      connectingEncryptedRef.current.clear()
       setControlClient(control)
       setTunnelManager(tunnels)
     })
@@ -728,16 +765,35 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
   }, [localDeviceId, localDevice, tunnelManager, refreshSessionsInternal])
 
-  // Follow every reachable device's session list while it is reachable: a conversation another client starts, renames
-  // or deletes shows up here as it happens, and a just-enabled agent's conversations arrive without another read.
+  // Follow every reachable non-encrypted device and every user-activated paired encrypted device:
+  // encrypted devices stay disconnected until the user clicks into them (opening their dedicated Mesh on demand).
+  const activatedEncryptedKey = Array.from(activatedEncryptedIds).toSorted().join(",")
+  const trustedDevicesKey = Object.keys(deviceTrusts).toSorted().join(",")
   const watchedDevicesKey = devices
-    .filter((d) => d.presence !== "offline")
+    .filter((d) => {
+      if (d.presence === "offline") return false
+      if (isRemoteEncryptedDevice(d, { isLocalDevice, hasTrust: Boolean(deviceTrusts[d.id]) })) {
+        return activatedEncryptedIds.has(d.id) && Boolean(deviceTrusts[d.id])
+      }
+      return true
+    })
     .map((d) => `${d.id}:${d.mode_hint}`)
     .join("|")
   useEffect(() => {
     if (!tunnelManager || !watchedDevicesKey) return
     const abort = new AbortController()
-    const watched = devicesRef.current.filter((d) => d.presence !== "offline")
+    const watched = devicesRef.current.filter((d) => {
+      if (d.presence === "offline") return false
+      if (
+        isRemoteEncryptedDevice(d, {
+          isLocalDevice: (id) => tunnelManager.isLocalDevice(id),
+          hasTrust: Boolean(deviceTrustsRef.current[d.id]),
+        })
+      ) {
+        return activatedEncryptedRef.current.has(d.id) && Boolean(deviceTrustsRef.current[d.id])
+      }
+      return true
+    })
     for (const dev of watched) {
       void (async () => {
         let attempt = 0
@@ -817,7 +873,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     const targets = devicesRef.current.filter((d) => {
       if (deviceId && d.id !== deviceId) return false
       if (d.presence !== "online") return false
-      if (d.mode_hint === "encrypted" && !d.is_local && !trusts[d.id]) return false
+      const remoteEnc = isRemoteEncryptedDevice(d, {
+        isLocalDevice: (id) => tunnels.isLocalDevice(id),
+        hasTrust: Boolean(trusts[d.id]),
+      })
+      if (remoteEnc) {
+        if (!trusts[d.id]) return false
+        if (!deviceId && !activatedEncryptedRef.current.has(d.id)) return false
+      }
       return true
     })
     await Promise.all(
@@ -832,12 +895,97 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     )
   }, [])
 
-  // Fetch persistent projects whenever reachable devices change or a pairing trust is added.
-  const projectFetchKey = `${watchedDevicesKey}::${Object.keys(deviceTrusts).toSorted().join(",")}`
+  // Fetch persistent projects whenever reachable devices change or an encrypted device is activated.
+  const projectFetchKey = `${watchedDevicesKey}::${activatedEncryptedKey}::${trustedDevicesKey}`
   useEffect(() => {
     if (!tunnelManager || !watchedDevicesKey) return
     void refreshDeviceProjects()
   }, [tunnelManager, watchedDevicesKey, projectFetchKey, refreshDeviceProjects])
+
+  const connectEncryptedDeviceInternal = useCallback(
+    async (deviceId: string, forceReconnect: boolean) => {
+      if (!activatedEncryptedRef.current.has(deviceId)) {
+        const nextSet = new Set(activatedEncryptedRef.current)
+        nextSet.add(deviceId)
+        activatedEncryptedRef.current = nextSet
+        setActivatedEncryptedIds(nextSet)
+      }
+      const tunnels = tunnelsRef.current
+      const dev = devicesRef.current.find((d) => d.id === deviceId)
+      const trusts = deviceTrustsRef.current
+      if (!tunnels || !dev || dev.presence !== "online" || !trusts[deviceId]) {
+        return
+      }
+      if (!forceReconnect) {
+        if (connectingEncryptedRef.current.has(deviceId)) return
+        const currentStatus = encryptedMeshStatesRef.current[deviceId]?.status
+        if (currentStatus === "ready" || currentStatus === "error") return
+      }
+      if (forceReconnect) {
+        await tunnels.closeDevice(deviceId).catch(() => undefined)
+      }
+      connectingEncryptedRef.current.add(deviceId)
+      updateEncryptedMeshState(deviceId, { status: "connecting" })
+      const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+      const localE2eeSet = new Set(Object.keys(trusts))
+      try {
+        const [sessionsPayload, projectsRes] = await Promise.all([
+          tunnels.listSessions(dev),
+          tunnels.listProjects(dev, false),
+        ])
+        setMergeState((prev) =>
+          applySessionMergeEvent(
+            prev,
+            {
+              source: "client_tunnel",
+              result: { device_id: dev.id, status: "ok", value: sessionsPayload },
+            },
+            localE2eeSet
+          )
+        )
+        if (!dev.is_local) {
+          void vault.saveDeviceSessionCache(effectiveAccountId, dev.id, sessionsPayload)
+        }
+        setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: projectsRes.projects }))
+        updateEncryptedMeshState(deviceId, { status: "ready" })
+      } catch (err) {
+        const code = err instanceof PairingError ? err.code : "e2e_handshake_failed"
+        const message = err instanceof Error ? err.message : String(err)
+        setMergeState((prev) =>
+          applySessionMergeEvent(
+            prev,
+            {
+              source: "client_tunnel",
+              result: {
+                device_id: dev.id,
+                status: "error",
+                error: { code, message },
+              },
+            },
+            localE2eeSet
+          )
+        )
+        updateEncryptedMeshState(deviceId, { status: "error", error: message })
+      } finally {
+        connectingEncryptedRef.current.delete(deviceId)
+      }
+    },
+    [updateEncryptedMeshState]
+  )
+
+  const activateEncryptedDevice = useCallback(
+    async (deviceId: string) => {
+      await connectEncryptedDeviceInternal(deviceId, false)
+    },
+    [connectEncryptedDeviceInternal]
+  )
+
+  const retryEncryptedDevice = useCallback(
+    async (deviceId: string) => {
+      await connectEncryptedDeviceInternal(deviceId, true)
+    },
+    [connectEncryptedDeviceInternal]
+  )
 
   const findOnlineDevice = useCallback((deviceId: string) => {
     const dev = devicesRef.current.find((d) => d.id === deviceId)
@@ -1057,7 +1205,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [accounts, desktopState?.status?.logged_in, refreshDesktopState])
 
   const startSasPairing = useCallback(
-    async (deviceId: string, clientLabel?: string): Promise<SasPairingChallenge> => {
+    async (deviceId: string, clientLabel?: string): Promise<SasPairingRequest> => {
       const tunnels = tunnelsRef.current
       if (!tunnels) throw new Error("Not signed in")
       const device = devicesRef.current.find((d) => d.id === deviceId)
@@ -1067,7 +1215,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         (isDesktopApp()
           ? desktopState?.status?.device_name || "Agents Anywhere Desktop"
           : typeof navigator !== "undefined"
-            ? navigator.userAgent.split(" ").slice(-1)[0] || "Web Browser"
+            ? formatClientLabel(navigator.userAgent)
             : "Web Browser")
       return tunnels.startSasPairing(device, label)
     },
@@ -1098,23 +1246,40 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       for (const t of updatedTrusts) map[t.device_id] = t
       setDeviceTrusts(map)
       deviceTrustsRef.current = map
-      void refreshSessions()
+      void connectEncryptedDeviceInternal(params.deviceId, true)
       return { deviceId: res.deviceId }
     },
-    [refreshSessions]
+    [connectEncryptedDeviceInternal]
   )
 
-  const removeLocalDeviceTrust = useCallback(async (deviceId: string) => {
-    const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
-    await tunnelsRef.current?.closeDevice(deviceId)
-    await vault.removeDeviceTrust(effectiveAccountId, deviceId)
-    setDeviceTrusts((prev) => {
-      const next = { ...prev }
-      delete next[deviceId]
-      deviceTrustsRef.current = next
-      return next
-    })
-  }, [])
+  const removeLocalDeviceTrust = useCallback(
+    async (deviceId: string) => {
+      const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+      await tunnelsRef.current?.closeDevice(deviceId)
+      await vault.removeDeviceTrust(effectiveAccountId, deviceId)
+      setDeviceTrusts((prev) => {
+        const next = { ...prev }
+        delete next[deviceId]
+        deviceTrustsRef.current = next
+        return next
+      })
+      if (activatedEncryptedRef.current.has(deviceId)) {
+        const nextSet = new Set(activatedEncryptedRef.current)
+        nextSet.delete(deviceId)
+        activatedEncryptedRef.current = nextSet
+        setActivatedEncryptedIds(nextSet)
+      }
+      connectingEncryptedRef.current.delete(deviceId)
+      updateEncryptedMeshState(deviceId, null)
+      setDeviceProjectsMap((prev) => {
+        if (!(deviceId in prev)) return prev
+        const next = { ...prev }
+        delete next[deviceId]
+        return next
+      })
+    },
+    [updateEncryptedMeshState]
+  )
 
   const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
     const next = await vault.updatePreferences(patch)
@@ -1135,6 +1300,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setClientIdentity(fresh)
     setDeviceTrusts({})
     deviceTrustsRef.current = {}
+    activatedEncryptedRef.current = new Set()
+    setActivatedEncryptedIds(new Set())
+    encryptedMeshStatesRef.current = {}
+    setEncryptedMeshStates({})
+    connectingEncryptedRef.current.clear()
   }, [])
 
   const sessions = useMemo(() => getMergedSessions(mergeState), [mergeState])
@@ -1152,6 +1322,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       refreshDesktopState,
       devices,
       deviceTrusts,
+      encryptedMeshStates,
+      activateEncryptedDevice,
+      retryEncryptedDevice,
       mergeState,
       sessions,
       projects,
@@ -1194,6 +1367,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       refreshDesktopState,
       devices,
       deviceTrusts,
+      encryptedMeshStates,
+      activateEncryptedDevice,
+      retryEncryptedDevice,
       mergeState,
       sessions,
       projects,

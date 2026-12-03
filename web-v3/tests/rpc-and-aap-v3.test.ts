@@ -13,7 +13,9 @@ import { inspectRpcError, isRouterRefusal } from "@/lib/errors/rpc-error"
 import { signInNeeded } from "@/lib/workbench/sign-in"
 import { transferAttachment, type TransferPorts } from "@/lib/attachments/transfer"
 import { conversationEdits } from "@/components/conversation/side-panel"
-import { slugAgentId } from "@/lib/mesh/device-tunnel"
+import { DeviceTunnelManager, slugAgentId } from "@/lib/mesh/device-tunnel"
+import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
+import { TerminalSession } from "@/lib/terminal/session"
 import type { Message, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import { buildProjectGroups, sortDeviceSessions } from "@/lib/workbench/tree"
 
@@ -424,5 +426,124 @@ describe("Phase 3 Spec §7 project hierarchy & manual/recent sorting", () => {
       { ...sessions[1]!, pinned: true },
     ]
     expect(sortDeviceSessions(withPin, "manual").map((s) => s.id)).toEqual(["s2", "s1"])
+  })
+})
+
+describe("DeviceTunnelManager.attachTerminal UTF-8 <-> base64 transcoding", () => {
+  it("transcodes Connector UTF-8 ANSI prompt frames and typed input without reconnects", async () => {
+    const sentToConnector: unknown[] = []
+    let releaseWait: (() => void) | null = null
+    const outboundQueue = [
+      {
+        type: "snapshot",
+        seq: 1,
+        data: "\x1b[1m~ %\x1b[0m 你好",
+        cols: 80,
+        rows: 24,
+        cursor: { x: 8, y: 0 },
+        alt_screen: false,
+        modes: {
+          mouse_tracking: "none",
+          bracketed_paste: false,
+          application_cursor_keys: false,
+        },
+      },
+      {
+        type: "control",
+        generation: 1,
+        controller_id: "principal:web_client",
+        controller_label: "Chrome · macOS",
+        controller_connected: true,
+        you: true,
+        cols: 80,
+        rows: 24,
+      },
+      {
+        type: "output",
+        seq: 2,
+        data: "\r\nAA_LIVE_TERM_OK\r\n",
+      },
+    ]
+
+    let idx = 0
+    const fakeDuplex = {
+      trailers: {},
+      send: async (item: unknown) => {
+        sentToConnector.push(item)
+      },
+      closeSend: async () => undefined,
+      cancel: async () => {
+        releaseWait?.()
+      },
+      next: async () => {
+        if (idx < outboundQueue.length) {
+          return { done: false as const, value: outboundQueue[idx++] }
+        }
+        await new Promise<void>((resolve) => {
+          releaseWait = resolve
+        })
+        return { done: true as const, value: undefined }
+      },
+      return: async () => {
+        releaseWait?.()
+        return { done: true as const, value: undefined }
+      },
+      [Symbol.asyncIterator]() {
+        return fakeDuplex
+      },
+    }
+
+    const fakeMesh = {
+      duplex: () => fakeDuplex,
+      close: async () => undefined,
+    }
+    const manager = new DeviceTunnelManager("acct_test", null)
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set("dev_term_1", {
+      deviceId: "dev_term_1",
+      mode: "normal",
+      tunnelId: "tun_term_1",
+      expiresAtMs: Date.now() + 3600_000,
+      mesh: fakeMesh,
+    })
+
+    const decodedChunks: string[] = []
+    const utf8 = new TextDecoder()
+    const transport = createMeshTerminalTransport(manager, {
+      id: "dev_term_1",
+      mode_hint: "normal",
+      presence: "online",
+    })
+    const session = new TerminalSession({
+      terminalId: "term_1",
+      transport,
+      initialMode: "control",
+      renderer: {
+        reset(data) {
+          decodedChunks.push(utf8.decode(data))
+        },
+        write(data) {
+          decodedChunks.push(utf8.decode(data))
+        },
+        resize() {},
+      },
+    })
+
+    session.start()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(session.getState().status).toBe("live")
+    expect(session.getState().attempt).toBe(0)
+    expect(session.getState().you).toBe(true)
+    expect(decodedChunks.join("")).toBe("\x1b[1m~ %\x1b[0m 你好\r\nAA_LIVE_TERM_OK\r\n")
+
+    expect(session.input("echo ok\r", { intent: "type" })).toBe("sent")
+    await new Promise((r) => setTimeout(r, 10))
+    expect(sentToConnector).toContainEqual({
+      type: "input",
+      data: "echo ok\r",
+      generation: 1,
+    })
+
+    session.dispose()
   })
 })

@@ -13,7 +13,7 @@
 // into that device's projects & conversations.
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -31,7 +31,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
-  KeyRoundIcon,
   LaptopIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -94,6 +93,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
@@ -112,6 +112,7 @@ import {
   buildSidebarSections,
   capSidebarSessions,
   deviceHref,
+  isRemoteEncryptedDevice,
   sessionHref,
   sessionKey,
   tildePath,
@@ -165,12 +166,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const pathname = usePathname()
   const router = useRouter()
   const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
-  const { openPalette, openRegisterDevice, openPairDevice, openSettings } = useWorkbenchUi()
+  const { openPalette, openRegisterDevice, openSettings } = useWorkbenchUi()
   const {
     accounts,
     activeAccount,
     devices,
     deviceTrusts,
+    encryptedMeshStates,
+    activateEncryptedDevice,
+    retryEncryptedDevice,
     deviceProjectsMap,
     isLocalDevice,
     sessions,
@@ -188,6 +192,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
+  const [sidebarPairDevice, setSidebarPairDevice] = useState<DeviceRecord | null>(null)
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>(DEFAULT_SIDEBAR_FILTER)
   const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [openProjectMenuKey, setOpenProjectMenuKey] = useState<string | null>(null)
@@ -230,16 +235,50 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return m ? `${decodeURIComponent(m[1])}:${decodeURIComponent(m[2])}` : null
   }, [pathname])
 
-  // Assistant-first page flip: follows the route into a device, the back button leaves it.
-  const [drill, setDrill] = useState<{ id: string | null; route: string | null; dir: "in" | "out" }>({
+  const isRemoteEnc = (dev: DeviceRecord) =>
+    isRemoteEncryptedDevice(dev, { isLocalDevice, hasTrust: Boolean(deviceTrusts[dev.id]) })
+
+  // Sidebar page flip:
+  // - Assistant-first mode: follows the route into any device, back button leaves it.
+  // - Default mode: remote encrypted devices flip the sidebar into their dedicated E2EE mesh view;
+  //   normal & local devices stay on Page 1.
+  const [drill, setDrill] = useState<{ id: string | null; route: string | null; path: string; dir: "in" | "out" }>({
     id: routeDeviceId,
     route: routeDeviceId,
+    path: pathname,
     dir: "in",
   })
-  if (drill.route !== routeDeviceId) {
-    setDrill({ id: routeDeviceId ?? drill.id, route: routeDeviceId, dir: "in" })
+  if (drill.route !== routeDeviceId || drill.path !== pathname) {
+    if (preferences.assistantPrimary) {
+      setDrill({ id: routeDeviceId ?? drill.id, route: routeDeviceId, path: pathname, dir: "in" })
+    } else if (routeDeviceId) {
+      const routeDev = devices.find((d) => d.id === routeDeviceId)
+      if (!routeDev || isRemoteEnc(routeDev)) {
+        setDrill({ id: routeDeviceId, route: routeDeviceId, path: pathname, dir: "in" })
+      } else {
+        setDrill({ id: null, route: routeDeviceId, path: pathname, dir: drill.id ? "out" : "in" })
+      }
+    } else if (pathname === "/new") {
+      setDrill({ id: drill.id, route: null, path: pathname, dir: drill.dir })
+    } else {
+      setDrill({ id: null, route: null, path: pathname, dir: drill.id ? "out" : "in" })
+    }
   }
   const drilledDevice = drill.id ? (devices.find((d) => d.id === drill.id) ?? null) : null
+  const activeDrilledDevice = preferences.assistantPrimary
+    ? drilledDevice
+    : !orchesDrill.open && drilledDevice && isRemoteEnc(drilledDevice)
+      ? drilledDevice
+      : null
+
+  const activeEncryptedDrillId =
+    activeDrilledDevice && isRemoteEnc(activeDrilledDevice) ? activeDrilledDevice.id : null
+  const activeEncryptedOnline = activeDrilledDevice?.presence === "online"
+  const activeEncryptedPaired = Boolean(activeEncryptedDrillId && deviceTrusts[activeEncryptedDrillId])
+  useEffect(() => {
+    if (!activeEncryptedDrillId || !activeEncryptedOnline || !activeEncryptedPaired) return
+    void activateEncryptedDevice(activeEncryptedDrillId)
+  }, [activateEncryptedDevice, activeEncryptedDrillId, activeEncryptedOnline, activeEncryptedPaired])
 
   const pins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const expandedProjects = useMemo(() => new Set(prefs.expandedProjects ?? []), [prefs.expandedProjects])
@@ -257,11 +296,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const isUnpairedRemote = (dev: DeviceRecord) =>
     dev.mode_hint === "encrypted" && !dev.is_local && !isLocalDevice(dev.id) && !deviceTrusts[dev.id]
 
+  // Default Page 1 excludes ALL remote encrypted devices (paired or unpaired):
+  // their projects and conversations live inside their dedicated flipped sidebar page behind their E2EE mesh.
   const excludedDeviceIds = useMemo(
     () =>
       new Set(
         devices
-          .filter((d) => d.mode_hint === "encrypted" && !d.is_local && !isLocalDevice(d.id) && !deviceTrusts[d.id])
+          .filter((d) => isRemoteEncryptedDevice(d, { isLocalDevice, hasTrust: Boolean(deviceTrusts[d.id]) }))
           .map((d) => d.id)
       ),
     [deviceTrusts, devices, isLocalDevice]
@@ -348,8 +389,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }
 
   const openCreateProject = (preferredDeviceId?: string) => {
+    const preferredValid =
+      preferredDeviceId &&
+      devices.some((d) => d.id === preferredDeviceId && d.presence === "online" && !isUnpairedRemote(d))
+        ? preferredDeviceId
+        : null
     const defaultDeviceId =
-      (preferredDeviceId && onlinePairedDevices.some((d) => d.id === preferredDeviceId) ? preferredDeviceId : null) ??
+      preferredValid ??
       (sidebarFilter.deviceId !== "all" && onlinePairedDevices.some((d) => d.id === sidebarFilter.deviceId)
         ? sidebarFilter.deviceId
         : null) ??
@@ -589,7 +635,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   /** Renders an AA v2-style collapsible project row (`Folder`/`FolderOpen` + hover `...` & `SquarePen` + indented sessions). */
   const renderCrossDeviceProjectItem = (
     project: CrossDeviceProjectGroup,
-    sectionList: readonly CrossDeviceProjectGroup[]
+    sectionList: readonly CrossDeviceProjectGroup[],
+    opts?: { hideDeviceName?: boolean }
   ) => {
     const isExpanded = expandedProjects.has(project.key)
     const displayName =
@@ -608,10 +655,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const projDropKey = `proj:${project.key}`
 
     const identityParts: string[] = []
-    if (sidebarFilter.deviceId !== "all" || duplicateProjectNames.has(displayName)) {
+    if (!opts?.hideDeviceName && (sidebarFilter.deviceId !== "all" || duplicateProjectNames.has(displayName))) {
       identityParts.push(project.deviceName)
     }
-    if (sidebarFilter.agent !== "all" && project.agents.length > 0) {
+    if (!opts?.hideDeviceName && sidebarFilter.agent !== "all" && project.agents.length > 0) {
       const [primary, ...rest] = project.agents
       identityParts.push(rest.length > 0 ? `${primary!.label} +${rest.length}` : primary!.label)
     }
@@ -1001,7 +1048,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <Link
           href="/"
           onClick={() => {
-            setDrill({ id: null, route: routeDeviceId, dir: "out" })
+            setDrill({ id: null, route: null, path: "/", dir: drill.id ? "out" : "in" })
             closeOnMobile()
           }}
           className="mr-auto inline-flex h-9 w-fit items-center rounded-md px-2 text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
@@ -1056,6 +1103,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       const href = deviceHref(dev.id)
       const unpaired = isUnpairedRemote(dev)
       const online = dev.presence === "online"
+      const remoteEnc = isRemoteEnc(dev)
       return (
         <SidebarMenuItem key={dev.id}>
           <SidebarMenuButton
@@ -1067,6 +1115,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <span className="min-w-0 flex-1 truncate">{dev.name}</span>
             {drillIn && <ChevronRightIcon className="size-3.5! text-muted-foreground" />}
           </SidebarMenuButton>
+          {!drillIn && remoteEnc && (
+            <SidebarMenuBadge className="pointer-events-none top-1/2! -translate-y-1/2 text-muted-foreground transition-opacity group-focus-within/menu-item:opacity-0 group-hover/menu-item:opacity-0 group-has-data-popup-open/menu-item:opacity-0">
+              <ChevronRightIcon className="size-3.5" />
+            </SidebarMenuBadge>
+          )}
           {!drillIn && (
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -1081,12 +1134,19 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <EllipsisIcon />
               </DropdownMenuTrigger>
               <DropdownMenuContent side="right" align="start" className="w-52">
-                <DropdownMenuItem onClick={() => go(href)}>
+                <DropdownMenuItem onClick={() => onPick(dev)}>
                   <LaptopIcon />
                   {t("conv.openDevice")}
                 </DropdownMenuItem>
                 {online && !unpaired && (
-                  <DropdownMenuItem onClick={() => go(`/new?device=${encodeURIComponent(dev.id)}`)}>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      if (remoteEnc) {
+                        setDrill({ id: dev.id, route: null, path: "/new", dir: "in" })
+                      }
+                      go(`/new?device=${encodeURIComponent(dev.id)}`)
+                    }}
+                  >
                     <SquarePenIcon />
                     {t("wb.newConversation")}
                   </DropdownMenuItem>
@@ -1101,7 +1161,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   }
                 >
                   <CopyIcon />
-                  {t("conv.copyId")}
+                  {t("devices.copyId")}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1116,30 +1176,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <SidebarGroupLabel className="flex items-center justify-between pr-1">
           <SectionTrigger label={t("shell.navDevices")} open={devicesSectionOpen} />
           {activeAccount && (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t("wb.addDevice")}
-                    title={t("wb.addDevice")}
-                    className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                  />
-                }
-              >
-                <PlusIcon className="size-3.5" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="right" align="start" className="w-56">
-                <DropdownMenuItem onClick={openRegisterDevice}>
-                  <LaptopIcon />
-                  {t("devices.register")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={openPairDevice}>
-                  <KeyRoundIcon />
-                  {t("devices.pair")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <button
+              type="button"
+              aria-label={t("wb.addDevice")}
+              title={t("wb.addDevice")}
+              onClick={openRegisterDevice}
+              className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
           )}
         </SidebarGroupLabel>
         <CollapsibleContent>
@@ -1150,9 +1195,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("wb.noDevicesHint")}</p>
                 </SidebarMenuItem>
               ) : assistantMode ? (
-                flatDeviceRows((dev) => setDrill({ id: dev.id, route: routeDeviceId, dir: "in" }), true)
+                flatDeviceRows((dev) => setDrill({ id: dev.id, route: routeDeviceId, path: pathname, dir: "in" }), true)
               ) : (
-                flatDeviceRows((dev) => go(deviceHref(dev.id)), false)
+                flatDeviceRows((dev) => {
+                  const href = deviceHref(dev.id)
+                  if (isRemoteEnc(dev)) {
+                    setDrill({ id: dev.id, route: dev.id, path: href, dir: "in" })
+                  }
+                  go(href)
+                }, false)
               )}
             </SidebarMenu>
           </SidebarGroupContent>
@@ -1253,6 +1304,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   if (preferences.assistantPrimary && drilledDevice) {
     const dev = drilledDevice
     const unpaired = isUnpairedRemote(dev)
+    const meshState = isRemoteEnc(dev) ? encryptedMeshStates[dev.id] : undefined
+    const devSessions = sessions.filter((s) => s.device_id === dev.id)
+    const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
     content = (
       <div
         key={`dev-${dev.id}`}
@@ -1264,7 +1318,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   className="text-muted-foreground"
-                  onClick={() => setDrill({ id: null, route: routeDeviceId, dir: "out" })}
+                  onClick={() => setDrill({ id: null, route: routeDeviceId, path: pathname, dir: "out" })}
                 >
                   <ArrowLeftIcon />
                   <span>{t("shell.backToAssistantList")}</span>
@@ -1288,7 +1342,32 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {!unpaired && (
+        {unpaired ? (
+          <div className="mx-3 mt-2 space-y-3 rounded-xl bg-sidebar-accent/50 p-3 text-xs text-muted-foreground">
+            <LockIcon className="size-4 text-foreground" />
+            <p className="leading-relaxed">{t("devices.sidebarUnpairedHint")}</p>
+            {dev.presence === "online" && (
+              <Button type="button" size="sm" className="w-full" onClick={() => setSidebarPairDevice(dev)}>
+                {t("devices.sasStartButton")}
+              </Button>
+            )}
+          </div>
+        ) : meshState?.status === "connecting" && !hasAnyData ? (
+          <div className="mx-3 mt-2 flex items-center gap-2 rounded-xl px-2 py-4 text-xs text-muted-foreground">
+            <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
+            <span>{t("devices.sidebarConnectingMesh")}</span>
+          </div>
+        ) : meshState?.status === "error" && !hasAnyData ? (
+          <div className="mx-3 mt-2 space-y-2.5 rounded-xl bg-destructive/10 p-3 text-xs">
+            <div className="flex items-start gap-2 text-destructive">
+              <CircleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 break-words">{meshState.error}</span>
+            </div>
+            <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+              {t("devices.sidebarRetryMesh")}
+            </Button>
+          </div>
+        ) : (
           <>
             <SidebarGroup className="py-0">
               <SidebarGroupContent>
@@ -1386,9 +1465,275 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </SidebarGroup>
       </div>
     )
+  } else if (!preferences.assistantPrimary && activeDrilledDevice) {
+    const dev = activeDrilledDevice
+    const unpaired = isUnpairedRemote(dev)
+    const online = dev.presence === "online"
+    const meshState = encryptedMeshStates[dev.id]
+    const devSessions = sessions.filter((s) => s.device_id === dev.id)
+    const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
+    const devSections = buildSidebarSections({
+      devices: [dev],
+      sessions: devSessions,
+      deviceProjectsMap,
+      deviceSortModes,
+      localPins: pins,
+    })
+    const devHasPinned = devSections.pinnedProjects.length > 0 || devSections.pinnedSessions.length > 0
+    const devUnassignedCapped = capSidebarSessions(devSections.unassignedSessions, {
+      expanded: showAllUnassigned,
+      activeKey: activeSessionKey,
+      limit: UNASSIGNED_SESSION_PREVIEW,
+    })
+    const devUnassignedUnread = devSections.unassignedSessions.some((s) => s.unread)
+    const subtitle = !online
+      ? t("devices.e2eeOffline")
+      : unpaired
+        ? t("devices.e2eeUnpaired")
+        : meshState?.status === "connecting"
+          ? t("devices.sidebarConnectingMesh")
+          : t("devices.e2eeOnline")
+
+    content = (
+      <div
+        key={`enc-dev-${dev.id}`}
+        className="flex flex-col animate-in fade-in slide-in-from-right-6 duration-200 motion-reduce:animate-none"
+      >
+        <SidebarGroup className="pb-0">
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  className="text-muted-foreground"
+                  onClick={() => {
+                    setDrill({ id: null, route: null, path: "/", dir: "out" })
+                    if (routeDeviceId === dev.id || pathname === "/new") go("/")
+                  }}
+                >
+                  <ArrowLeftIcon />
+                  <span>{t("shell.backToWorkbench")}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  isActive={pathname === deviceHref(dev.id)}
+                  render={<Link href={deviceHref(dev.id)} onClick={closeOnMobile} />}
+                  size="lg"
+                >
+                  <DeviceStatusIcon device={dev} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-medium">{dev.name}</span>
+                    <span className="truncate text-xs font-normal text-muted-foreground">{subtitle}</span>
+                  </span>
+                </SidebarMenuButton>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <SidebarMenuAction
+                        showOnHover
+                        className="top-1/2! -translate-y-1/2"
+                        aria-label={t("conv.more")}
+                      />
+                    }
+                  >
+                    <EllipsisIcon />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent side="right" align="start" className="w-52">
+                    <DropdownMenuItem onClick={() => go(deviceHref(dev.id))}>
+                      <LaptopIcon />
+                      {t("conv.openDevice")}
+                    </DropdownMenuItem>
+                    {online && !unpaired && (
+                      <DropdownMenuItem onClick={() => go(`/new?device=${encodeURIComponent(dev.id)}`)}>
+                        <SquarePenIcon />
+                        {t("wb.newConversation")}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onClick={() =>
+                        void navigator.clipboard
+                          ?.writeText(dev.id)
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed")))
+                      }
+                    >
+                      <CopyIcon />
+                      {t("devices.copyId")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        {unpaired ? (
+          <div className="mx-3 mt-2 space-y-3 rounded-xl bg-sidebar-accent/50 p-3 text-xs text-muted-foreground">
+            <LockIcon className="size-4 text-foreground" />
+            <p className="leading-relaxed">{t("devices.sidebarUnpairedHint")}</p>
+            {online && (
+              <Button type="button" size="sm" className="w-full" onClick={() => setSidebarPairDevice(dev)}>
+                {t("devices.sasStartButton")}
+              </Button>
+            )}
+          </div>
+        ) : meshState?.status === "connecting" && !hasAnyData ? (
+          <div className="mx-3 mt-2 flex items-center gap-2 rounded-xl px-2 py-4 text-xs text-muted-foreground">
+            <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
+            <span>{t("devices.sidebarConnectingMesh")}</span>
+          </div>
+        ) : meshState?.status === "error" && !hasAnyData ? (
+          <div className="mx-3 mt-2 space-y-2.5 rounded-xl bg-destructive/10 p-3 text-xs">
+            <div className="flex items-start gap-2 text-destructive">
+              <CircleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 break-words">{meshState.error}</span>
+            </div>
+            <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+              {t("devices.sidebarRetryMesh")}
+            </Button>
+          </div>
+        ) : (
+          <>
+            {meshState?.status === "error" && hasAnyData && (
+              <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <span className="min-w-0 truncate">{meshState.error}</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+                  {t("devices.sidebarRetryMesh")}
+                </Button>
+              </div>
+            )}
+
+            <SidebarGroup className="py-0">
+              <SidebarGroupContent>
+                <SidebarMenu>{newConversationRow(dev.id)}</SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+
+            {devHasPinned && (
+              <SidebarGroup>
+                <Collapsible open={pinnedSectionOpen} onOpenChange={(open) => setPrefs({ pinnedSectionOpen: open })}>
+                  <SidebarGroupLabel>
+                    <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
+                  </SidebarGroupLabel>
+                  <CollapsibleContent>
+                    <SidebarGroupContent>
+                      <SidebarMenu>
+                        {devSections.pinnedProjects.map((project) =>
+                          renderCrossDeviceProjectItem(project, devSections.pinnedProjects, { hideDeviceName: true })
+                        )}
+                        {devSections.pinnedSessions.map((s) => renderRow(s, false))}
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  </CollapsibleContent>
+                </Collapsible>
+              </SidebarGroup>
+            )}
+
+            <SidebarGroup>
+              <Collapsible open={projectsSectionOpen} onOpenChange={(open) => setPrefs({ projectsSectionOpen: open })}>
+                <SidebarGroupLabel className="flex items-center justify-between pr-1">
+                  <SectionTrigger label={t("shell.navProjects")} open={projectsSectionOpen} />
+                  {online && (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label={t("projects.createTitle")}
+                            onClick={() => openCreateProject(dev.id)}
+                            className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                          />
+                        }
+                      >
+                        <PlusIcon className="size-3.5" />
+                      </TooltipTrigger>
+                      <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
+                    </Tooltip>
+                  )}
+                </SidebarGroupLabel>
+                <CollapsibleContent>
+                  <SidebarGroupContent>
+                    <SidebarMenu>
+                      {devSections.regularProjects.length === 0 ? (
+                        <SidebarMenuItem>
+                          <p className="px-3 py-1.5 text-xs text-muted-foreground">
+                            {online ? t("projects.empty") : t("sessions.staleCache")}
+                          </p>
+                        </SidebarMenuItem>
+                      ) : (
+                        devSections.regularProjects.map((project) =>
+                          renderCrossDeviceProjectItem(project, devSections.regularProjects, { hideDeviceName: true })
+                        )
+                      )}
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </CollapsibleContent>
+              </Collapsible>
+            </SidebarGroup>
+
+            {devSections.unassignedSessions.length > 0 && (
+              <SidebarGroup>
+                <Collapsible
+                  open={unassignedSectionOpen}
+                  onOpenChange={(open) => setPrefs({ unassignedSectionOpen: open })}
+                >
+                  <SidebarGroupLabel className="flex items-center justify-between pr-1">
+                    <SectionTrigger label={t("shell.navUnassigned")} open={unassignedSectionOpen} />
+                    {devUnassignedUnread && (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={t("wb.markAllRead")}
+                              onClick={() =>
+                                void markAllRead(devSections.unassignedSessions.filter((s) => s.unread))
+                              }
+                              className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                            />
+                          }
+                        >
+                          <CheckCheckIcon className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
+                      </Tooltip>
+                    )}
+                  </SidebarGroupLabel>
+                  <CollapsibleContent>
+                    <SidebarGroupContent>
+                      <SidebarMenu>
+                        {devUnassignedCapped.visible.map((s) => renderRow(s, true))}
+                        {devUnassignedCapped.hiddenCount > 0 && (
+                          <SidebarMenuItem>
+                            <button
+                              type="button"
+                              onClick={() => setShowAllUnassigned(true)}
+                              className="w-full rounded-lg px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                            >
+                              {t("projects.showMoreSessions", { count: devUnassignedCapped.hiddenCount })}
+                            </button>
+                          </SidebarMenuItem>
+                        )}
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  </CollapsibleContent>
+                </Collapsible>
+              </SidebarGroup>
+            )}
+          </>
+        )}
+      </div>
+    )
   } else {
     content = (
-      <>
+      <div
+        key="classic-home"
+        className={cn(
+          "flex flex-col",
+          drill.dir === "out" && "animate-in fade-in slide-in-from-left-6 duration-200 motion-reduce:animate-none"
+        )}
+      >
         <SidebarGroup className="pt-0 pb-0">
           <SidebarGroupContent>
             <SidebarMenu>
@@ -1592,7 +1937,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </Collapsible>
           </SidebarGroup>
         )}
-      </>
+      </div>
     )
   }
 
@@ -1771,6 +2116,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           await updateDeviceProject(deviceId, id, { name })
           toast.success(t("common.saved"))
         }}
+      />
+
+      {/* Inline 4-stage SAS pairing dialog launched from encrypted device sidebar */}
+      <PairDeviceDialog
+        open={Boolean(sidebarPairDevice)}
+        onOpenChange={(open) => {
+          if (!open) setSidebarPairDevice(null)
+        }}
+        deviceId={sidebarPairDevice?.id}
+        deviceNameHint={sidebarPairDevice?.name}
       />
 
       {!isMobile && sidebarState === "expanded" && (

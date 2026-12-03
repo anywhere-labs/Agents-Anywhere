@@ -138,7 +138,7 @@ export interface DesktopBridge {
     list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>
     resolve(input: {
       pairingId: string
-      decision: "approve" | "reject"
+      decision: "allow" | "approve" | "reject"
       sasCode?: string
     }): Promise<LocalAdminResolvePairingResponse>
     listClients(): Promise<PairedClientsListResponse>

@@ -126,7 +126,7 @@ const bridge: DesktopBridge = {
   pairings: Object.freeze({
     list: (includeTerminal?: boolean) =>
       invoke<LocalAdminPairing[]>(IPC.pairingsList, includeTerminal ?? false),
-    resolve: (input: { pairingId: string; decision: "approve" | "reject"; sasCode?: string }) =>
+    resolve: (input: { pairingId: string; decision: "allow" | "approve" | "reject"; sasCode?: string }) =>
       invoke<LocalAdminResolvePairingResponse>(IPC.pairingsResolve, input),
     listClients: () => invoke<PairedClientsListResponse>(IPC.pairingsClientsList),
     revokeClient: (clientPubKey: string) =>
