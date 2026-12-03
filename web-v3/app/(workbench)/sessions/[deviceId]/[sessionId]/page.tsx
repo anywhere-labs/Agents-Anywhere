@@ -223,6 +223,32 @@ export default function SessionWorkspacePage() {
   const readOnly = !device || offline || Boolean(connectError)
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
 
+  // Mark unread sessions as read on Connector once opened while online.
+  const markedReadRef = useRef<string | null>(null)
+  useEffect(() => {
+    const key = `${deviceId}:${sessionId}`
+    if (!summary?.unread || !tunnelManager || !tunnelDevice || offline) return
+    if (markedReadRef.current === key) return
+    markedReadRef.current = key
+    void tunnelManager
+      .markSessionRead(tunnelDevice, sessionId, false)
+      .then(() => refreshSessions())
+      .catch(() => {
+        if (markedReadRef.current === key) markedReadRef.current = null
+      })
+  }, [deviceId, offline, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
+
+  const handleTogglePin = useCallback(() => {
+    const nextPinned = !pinned
+    setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey({ device_id: deviceId, id: sessionId })) }))
+    if (tunnelManager && tunnelDevice && !offline) {
+      void tunnelManager
+        .setSessionPinned(tunnelDevice, sessionId, nextPinned)
+        .then(() => refreshSessions())
+        .catch(() => undefined)
+    }
+  }, [deviceId, offline, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
+
   // The sidebar's list is a fan-out snapshot: when this conversation's state or title changes, refresh it so its
   // running / waiting marks and title follow (the Connector's watch_list stream is not wired to the Web yet).
   const liveState = control?.state
@@ -703,7 +729,7 @@ export default function SessionWorkspacePage() {
             readOnly={readOnly}
             actions={{
               rename,
-              togglePin: () => setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey({ device_id: deviceId, id: sessionId })) })),
+              togglePin: handleTogglePin,
               fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
               compact: () => compact(),
               details: () => setDetailsOpen(true),

@@ -230,6 +230,18 @@ export interface SessionSummary {
   state: SessionState
   unread: boolean
   pinned: boolean
+  sort_key?: string
+  updated_at: Instant
+}
+
+export interface ProjectRecordView {
+  id: string
+  cwd: string
+  name: string
+  pinned: boolean
+  sort_key: string
+  archived: boolean
+  created_at: Instant
   updated_at: Instant
 }
 

@@ -64,7 +64,7 @@ export function ConsoleShell({
           />
           {banner}
           <div className="min-w-0 flex-1">
-            <PageTransition key={pathname} arrival="rise">
+            <PageTransition key={pathname} arrival="fade">
               {children}
             </PageTransition>
           </div>

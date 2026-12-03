@@ -51,6 +51,7 @@ import type {
   ClientDeviceTrustRecord,
   DevicePlatform,
   DeviceRecord,
+  ProjectRecordView,
   SasPairingChallenge,
   SasPairingStatus,
   SessionSummary,
@@ -79,6 +80,8 @@ export interface WorkbenchContextValue {
   mergeState: SessionMergeState
   sessions: SessionSummary[]
   projects: { device_id: string; cwd: string; name: string }[]
+  /** Per-device persistent projects from `aa.v3.Device/list_projects` (Spec §7). */
+  deviceProjectsMap: Record<string, ProjectRecordView[]>
   controlClient: ControlPlaneClient | null
   tunnelManager: DeviceTunnelManager | null
   meshConnected: boolean
@@ -98,6 +101,26 @@ export interface WorkbenchContextValue {
   signOutAllAccounts: () => Promise<void>
   refreshDevices: () => Promise<void>
   refreshSessions: () => Promise<void>
+  refreshDeviceProjects: (deviceId?: string) => Promise<void>
+  ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
+  updateDeviceProject: (
+    deviceId: string,
+    projectId: string,
+    patch: { name?: string; pinned?: boolean; archived?: boolean }
+  ) => Promise<ProjectRecordView>
+  reorderDeviceProject: (
+    deviceId: string,
+    projectId: string,
+    prevId?: string | null,
+    nextId?: string | null
+  ) => Promise<ProjectRecordView>
+  deleteDeviceProject: (deviceId: string, projectId: string) => Promise<void>
+  reorderDeviceSession: (
+    deviceId: string,
+    sessionId: string,
+    prevId?: string | null,
+    nextId?: string | null
+  ) => Promise<void>
   startSasPairing: (deviceId: string, clientLabel?: string) => Promise<SasPairingChallenge>
   pollSasPairingStatus: (
     deviceId: string,
@@ -133,6 +156,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [cloudDevices, setCloudDevices] = useState<DeviceRecord[]>([])
   const [deviceTrusts, setDeviceTrusts] = useState<Record<string, ClientDeviceTrustRecord>>({})
   const [mergeState, setMergeState] = useState<SessionMergeState>(() => createSessionMergeState())
+  const [deviceProjectsMap, setDeviceProjectsMap] = useState<Record<string, ProjectRecordView[]>>({})
   const [meshConnected, setMeshConnected] = useState(false)
   const [meshError, setMeshError] = useState<string | null>(null)
 
@@ -521,6 +545,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setCloudDevices([])
         setDeviceTrusts({})
         setMergeState(createSessionMergeState())
+        setDeviceProjectsMap({})
         setMeshConnected(false)
         setMeshError(null)
         void controlRef.current?.close()
@@ -785,6 +810,123 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     )
   }, [refreshSessionsInternal])
 
+  const refreshDeviceProjects = useCallback(async (deviceId?: string) => {
+    const tunnels = tunnelsRef.current
+    if (!tunnels) return
+    const trusts = deviceTrustsRef.current
+    const targets = devicesRef.current.filter((d) => {
+      if (deviceId && d.id !== deviceId) return false
+      if (d.presence !== "online") return false
+      if (d.mode_hint === "encrypted" && !d.is_local && !trusts[d.id]) return false
+      return true
+    })
+    await Promise.all(
+      targets.map(async (dev) => {
+        try {
+          const res = await tunnels.listProjects(dev, false)
+          setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: res.projects }))
+        } catch {
+          // Keep last known projects for this device
+        }
+      })
+    )
+  }, [])
+
+  // Fetch persistent projects whenever reachable devices change or a pairing trust is added.
+  const projectFetchKey = `${watchedDevicesKey}::${Object.keys(deviceTrusts).toSorted().join(",")}`
+  useEffect(() => {
+    if (!tunnelManager || !watchedDevicesKey) return
+    void refreshDeviceProjects()
+  }, [tunnelManager, watchedDevicesKey, projectFetchKey, refreshDeviceProjects])
+
+  const findOnlineDevice = useCallback((deviceId: string) => {
+    const dev = devicesRef.current.find((d) => d.id === deviceId)
+    if (!dev) throw new Error("Device not found")
+    return dev
+  }, [])
+
+  const ensureDeviceProject = useCallback(
+    async (deviceId: string, cwd: string, name?: string) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      const created = await tunnels.ensureProject(dev, cwd, name)
+      setDeviceProjectsMap((prev) => {
+        const list = prev[deviceId] ?? []
+        const exists = list.some((p) => p.id === created.id)
+        return {
+          ...prev,
+          [deviceId]: exists ? list.map((p) => (p.id === created.id ? created : p)) : [created, ...list],
+        }
+      })
+      return created
+    },
+    [findOnlineDevice]
+  )
+
+  const updateDeviceProject = useCallback(
+    async (
+      deviceId: string,
+      projectId: string,
+      patch: { name?: string; pinned?: boolean; archived?: boolean }
+    ) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      const updated = await tunnels.updateProject(dev, projectId, patch)
+      setDeviceProjectsMap((prev) => {
+        const list = prev[deviceId] ?? []
+        const next = updated.archived
+          ? list.filter((p) => p.id !== projectId)
+          : list.map((p) => (p.id === projectId ? updated : p))
+        return { ...prev, [deviceId]: next }
+      })
+      return updated
+    },
+    [findOnlineDevice]
+  )
+
+  const reorderDeviceProject = useCallback(
+    async (deviceId: string, projectId: string, prevId?: string | null, nextId?: string | null) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      const updated = await tunnels.reorderProject(dev, projectId, prevId, nextId)
+      setDeviceProjectsMap((prev) => {
+        const list = prev[deviceId] ?? []
+        return { ...prev, [deviceId]: list.map((p) => (p.id === projectId ? updated : p)) }
+      })
+      void refreshDeviceProjects(deviceId)
+      return updated
+    },
+    [findOnlineDevice, refreshDeviceProjects]
+  )
+
+  const deleteDeviceProject = useCallback(
+    async (deviceId: string, projectId: string) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      await tunnels.deleteProject(dev, projectId)
+      setDeviceProjectsMap((prev) => ({
+        ...prev,
+        [deviceId]: (prev[deviceId] ?? []).filter((p) => p.id !== projectId),
+      }))
+    },
+    [findOnlineDevice]
+  )
+
+  const reorderDeviceSession = useCallback(
+    async (deviceId: string, sessionId: string, prevId?: string | null, nextId?: string | null) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      await tunnels.reorderSession(dev, sessionId, prevId, nextId)
+      await refreshSessions()
+    },
+    [findOnlineDevice, refreshSessions]
+  )
+
   const signInLocal = useCallback(
     async (params: { serverUrl: string; email: string; password: string }) => {
       const serverUrl = normalizeServerUrl(params.serverUrl)
@@ -1013,6 +1155,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       mergeState,
       sessions,
       projects,
+      deviceProjectsMap,
       controlClient,
       tunnelManager,
       meshConnected,
@@ -1026,6 +1169,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       signOutAllAccounts,
       refreshDevices,
       refreshSessions,
+      refreshDeviceProjects,
+      ensureDeviceProject,
+      updateDeviceProject,
+      reorderDeviceProject,
+      deleteDeviceProject,
+      reorderDeviceSession,
       startSasPairing,
       pollSasPairingStatus,
       completeSasPairing,
@@ -1048,6 +1197,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       mergeState,
       sessions,
       projects,
+      deviceProjectsMap,
       controlClient,
       tunnelManager,
       meshConnected,
@@ -1061,6 +1211,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       signOutAllAccounts,
       refreshDevices,
       refreshSessions,
+      refreshDeviceProjects,
+      ensureDeviceProject,
+      updateDeviceProject,
+      reorderDeviceProject,
+      deleteDeviceProject,
+      reorderDeviceSession,
       startSasPairing,
       pollSasPairingStatus,
       completeSasPairing,

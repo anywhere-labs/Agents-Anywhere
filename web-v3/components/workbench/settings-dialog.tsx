@@ -35,12 +35,15 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
 
-export type SettingsSection = "general" | "account" | "drive" | "apps" | "encryption"
+export type SettingsSection = "general" | "orches" | "account" | "drive" | "apps" | "encryption"
 
 const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon }[] = [
   { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon },
+  { id: "orches", label: "settings.nav.orches", Icon: OrchesIcon as typeof UserIcon },
   { id: "account", label: "settings.nav.account", Icon: UserIcon },
   { id: "drive", label: "settings.nav.drive", Icon: CloudIcon },
   { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon },
@@ -50,7 +53,12 @@ const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon 
 const CLOUD_SECTIONS: ReadonlySet<SettingsSection> = new Set(["account", "drive", "apps"])
 
 /** Earlier anchors (`/settings#vault` …), still in old links. */
-const LEGACY_SECTIONS: Record<string, SettingsSection> = { appearance: "general", mcp: "apps", vault: "encryption" }
+const LEGACY_SECTIONS: Record<string, SettingsSection> = {
+  appearance: "general",
+  assistant: "orches",
+  mcp: "apps",
+  vault: "encryption",
+}
 
 export function settingsSectionFrom(raw: string | null | undefined): SettingsSection | null {
   if (!raw) return null
@@ -291,12 +299,19 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
         </Group>
       )}
 
+      {section === "orches" && <OrchesSettings onClose={onClose} />}
+
       {section === "account" && activeAccount && (
         <>
           <Group
             action={
               activeAccount.authMode === "oidc" && oidcIssuer ? (
-                <Button variant="outline" size="sm" render={<a href={oidcIssuer} target="_blank" rel="noopener noreferrer" />}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  nativeButton={false}
+                  render={<a href={oidcIssuer} target="_blank" rel="noopener noreferrer" />}
+                >
                   <ExternalLinkIcon className="size-3.5" />
                   {t("settings.manageAtIdp")}
                 </Button>

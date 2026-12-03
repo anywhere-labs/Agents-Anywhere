@@ -71,8 +71,8 @@ export function CommandPalette({
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
-  const { activeAccount, devices, deviceTrusts, sessions, tunnelManager, preferences } = useWorkbench()
-  const { conversations, selectConversation, setDrawerOpen } = useAssistant()
+  const { activeAccount, devices, deviceTrusts, sessions, tunnelManager } = useWorkbench()
+  const { conversations, selectConversation } = useAssistant()
   const { openSettings } = useWorkbenchUi()
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
@@ -110,11 +110,11 @@ export function CommandPalette({
         group: gActions,
         icon: <OrchesIcon />,
         label: t("shell.quickAssistant"),
-        hint: "⌘J",
+        hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
         haystack: `${t("shell.quickAssistant")} orches assistant pi`,
-        run: () => setDrawerOpen(true),
+        run: () => router.push("/orches"),
       },
-      // Registering a device is a call to the cloud server: only with an account.
+      // Registering or pairing a remote cloud device requires an active cloud account.
       ...(activeAccount
         ? [
             {
@@ -125,16 +125,16 @@ export function CommandPalette({
               haystack: `${t("devices.register")} register device connector`,
               run: onRegisterDevice,
             },
+            {
+              key: "act:pair",
+              group: gActions,
+              icon: <KeyRoundIcon />,
+              label: t("devices.pair"),
+              haystack: `${t("devices.pair")} pair encrypted sas`,
+              run: onPairDevice,
+            },
           ]
         : []),
-      {
-        key: "act:pair",
-        group: gActions,
-        icon: <KeyRoundIcon />,
-        label: t("devices.pair"),
-        haystack: `${t("devices.pair")} pair encrypted`,
-        run: onPairDevice,
-      },
       {
         key: "act:shortcuts",
         group: gActions,
@@ -146,7 +146,7 @@ export function CommandPalette({
       }
     )
 
-    for (const s of [...sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))) {
+    for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
       const meta = `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(s.cwd)}`
       out.push({
         key: `conv:${sessionKey(s)}`,
@@ -170,8 +170,7 @@ export function CommandPalette({
         haystack: `${c.title} orches assistant`,
         run: () => {
           selectConversation(c.id)
-          if (preferences.assistantPrimary) router.push("/")
-          else setDrawerOpen(true)
+          router.push(`/orches/${encodeURIComponent(c.id)}`)
         },
       })
     }
@@ -221,6 +220,7 @@ export function CommandPalette({
     // Account, drive and app grants are kept by the cloud server: with no account there is nothing to open.
     const settings: [string, ReactNode, string, string][] = [
       ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance orches mode"],
+      ["orches", <OrchesIcon key="i" />, t("settings.nav.orches"), "orches assistant byok tokens mcp e2ee model"],
       ...(activeAccount
         ? ([
             ["account", <UserIcon key="i" />, t("settings.nav.account"), "account role limits quota"],
@@ -252,11 +252,9 @@ export function CommandPalette({
     openSettings,
     onRegisterDevice,
     onShortcuts,
-    preferences.assistantPrimary,
     router,
     selectConversation,
     sessions,
-    setDrawerOpen,
     t,
     tunnelManager,
   ])
@@ -294,6 +292,11 @@ export function CommandPalette({
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
           <input
             autoFocus
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={flat[active] ? `palette-opt-${active}` : undefined}
+            aria-autocomplete="list"
             value={query}
             placeholder={t("palette.placeholder")}
             aria-label={t("wb.search")}
@@ -306,8 +309,12 @@ export function CommandPalette({
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault()
                 const n = flat.length
-                if (n) setIndex((active + (e.key === "ArrowDown" ? 1 : n - 1)) % n)
-              } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (n) {
+                  const next = (active + (e.key === "ArrowDown" ? 1 : n - 1)) % n
+                  setIndex(next)
+                  document.getElementById(`palette-opt-${next}`)?.scrollIntoView({ block: "nearest" })
+                }
+              } else if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                 e.preventDefault()
                 pick(flat[active])
               }
@@ -315,7 +322,7 @@ export function CommandPalette({
           />
           <kbd className="hidden rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground sm:inline">Esc</kbd>
         </div>
-        <div className="max-h-[min(60vh,28rem)] overflow-y-auto p-1.5" role="listbox" aria-label={t("wb.search")}>
+        <div id="command-palette-listbox" className="max-h-[min(60dvh,28rem)] overflow-y-auto p-1.5" role="listbox" aria-label={t("wb.search")}>
           {flat.length === 0 && (
             <p className="px-3 py-8 text-center text-sm text-muted-foreground">{t("palette.noResults")}</p>
           )}
@@ -327,6 +334,7 @@ export function CommandPalette({
                 return (
                   <button
                     key={item.key}
+                    id={`palette-opt-${i}`}
                     type="button"
                     role="option"
                     aria-selected={i === active}

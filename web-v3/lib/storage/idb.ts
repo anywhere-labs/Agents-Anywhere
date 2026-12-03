@@ -149,6 +149,8 @@ export interface UserPreferences {
   assistantModel?: AssistantModelPref | null
   assistantMcpServers: AssistantMcpServerConfig[]
   assistantExperimental: AssistantExperimentalPrefs
+  /** User-chosen semantic dot color id per device_id (empty = deterministic palette fallback). */
+  deviceColors?: Record<string, string>
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -157,6 +159,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   assistantModel: null,
   assistantMcpServers: [],
   assistantExperimental: DEFAULT_EXPERIMENTAL_PREFS,
+  deviceColors: {},
 }
 
 // ---------------------------------------------------------------------------

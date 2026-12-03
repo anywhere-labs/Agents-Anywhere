@@ -85,7 +85,7 @@ export function DriveFilePage({
         </div>
         {row.nameHidden && <p className="-mt-2 truncate font-mono text-xs text-muted-foreground">{row.name}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => handlers.onDownload(row)}>
+          <Button size="sm" disabled={row.encrypted} onClick={() => handlers.onDownload(row)}>
             <DownloadIcon className="size-4" />
             {t("drive.download")}
           </Button>

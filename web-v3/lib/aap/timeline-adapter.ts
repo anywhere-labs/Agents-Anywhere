@@ -141,6 +141,7 @@ export function mapAapSession(
 
 export function mapAapSessionSummary(aap: AapSession, deviceId: string): SessionSummary {
   const ext = aap.ext ?? {}
+  const sortKey = typeof ext["aa/sort_key"] === "string" ? ext["aa/sort_key"] : undefined
   return {
     id: aap.id,
     title: aap.title,
@@ -150,6 +151,7 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     state: mapAapSessionState(aap.status),
     unread: Boolean(ext["aa/unread"]),
     pinned: Boolean(ext["aa/pinned"]),
+    ...(sortKey ? { sort_key: sortKey } : {}),
     updated_at: aap.updated_at,
   }
 }

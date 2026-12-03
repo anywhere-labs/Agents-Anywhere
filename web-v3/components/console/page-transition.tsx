@@ -22,23 +22,26 @@ const directions = {
 
 /**
  * Wraps a console frame or content area in React `<ViewTransition>`:
- * - `arrival="enter"`: fades the whole console up into view (`console-enter`).
- * - `arrival="rise"`: gently lifts each arriving page (`page-rise`).
+ * - `arrival="enter"`: fades the whole console smoothly into view (`nav-enter`).
+ * - `arrival="fade"` (or legacy `"rise"`): pure opacity fade between pages (`nav-fade`).
  * - `NAV_FORWARD` / `NAV_BACK`: directional horizontal slide between sections.
  */
 export function PageTransition({
   arrival,
   children,
 }: {
-  arrival?: "rise" | "enter"
+  arrival?: "fade" | "rise" | "enter"
   children: React.ReactNode
 }) {
+  const mapped = arrival === "rise" ? "fade" : arrival
   return (
     <ViewTransition
       enter={
-        arrival ? { ...directions, default: `nav-${arrival}` } : directions
+        mapped ? { ...directions, default: `nav-${mapped}` } : directions
       }
-      exit={directions}
+      exit={
+        mapped === "fade" ? { ...directions, default: "nav-fade" } : directions
+      }
       default="none"
     >
       {children}

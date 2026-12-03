@@ -130,7 +130,7 @@ export const en = {
   "devices.mode": "Mode",
   "devices.secretOnce": "Save this device secret now — it will not be shown again.",
   "devices.pair": "Pair encrypted device",
-  "devices.pairDesc": "Run `aa-connector pair` on the work machine (or use \"Add client\" in the desktop app) and enter the pairing code here, or paste the pairing link.",
+  "devices.pairDesc": "Choose an online encrypted device to start verification, then confirm the matching 8-character SAS code on that device.",
   "devices.pairInputLabel": "Pairing code",
   "devices.pairInputPlaceholder": "e.g. 7KQ2M-X9PTA, or paste an aa-pair:// link",
   "devices.pairCodeHint": "10 letters and digits, not case-sensitive. A typo does not burn the code; each code allows 8 tries.",

@@ -20,12 +20,16 @@ export interface WorkbenchLocalPrefs {
   pins: string[]
   lastStart: LastStart | null
   panel: { open: boolean; tab: string }
+  expandedDevices?: string[]
+  collapsedProjects?: string[]
 }
 
 const DEFAULTS: WorkbenchLocalPrefs = {
   pins: [],
   lastStart: null,
   panel: { open: false, tab: "files" },
+  expandedDevices: [],
+  collapsedProjects: [],
 }
 
 const listeners = new Set<() => void>()

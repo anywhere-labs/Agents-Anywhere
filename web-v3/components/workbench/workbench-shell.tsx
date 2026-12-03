@@ -85,7 +85,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
 
   const lastNonOrchesPathRef = useRef<string>("/")
-  const onOrchesRoute = pathname === "/orches" || pathname === "/assistant"
+  const onOrchesRoute = pathname === "/orches" || pathname.startsWith("/orches/") || pathname === "/assistant"
   useEffect(() => {
     if (!onOrchesRoute) {
       lastNonOrchesPathRef.current = pathname || "/"
@@ -102,6 +102,21 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setSettingsOpen(true)
     }
   }
+
+  // Open a settings section requested via `?settings=<section>` (e.g. OAuth returnTo `/orches?settings=orches`).
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const url = new URL(window.location.href)
+    const raw = url.searchParams.get("settings")
+    if (!raw) return
+    const sec = settingsSectionFrom(raw) ?? "general"
+    queueMicrotask(() => {
+      setSettingsSection(sec)
+      setSettingsOpen(true)
+    })
+    url.searchParams.delete("settings")
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
+  }, [pathname])
 
   const [sidebarOpen, setSidebarOpenState] = useState(storedSidebarOpen)
   const setSidebarOpen = useCallback((open: boolean) => {
@@ -188,60 +203,61 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
   return (
     <WorkbenchUiContext.Provider value={ui}>
-      <SidebarProvider
-        open={sidebarOpen}
-        onOpenChange={setSidebarOpen}
-        data-resizing={sidebarResizing ? "true" : undefined}
-        style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
-        className="relative h-svh overflow-hidden"
-      >
-        <WorkbenchSidebar
-          resize={{
-            width: sidebarShown,
-            min: SIDEBAR_WIDTH.min,
-            max: sidebarMax,
-            preview: sidebarWidth.preview,
-            commit: sidebarWidth.commit,
-            reset: sidebarWidth.reset,
-            onResizing: setSidebarResizing,
-          }}
-        />
+      <PageTransition arrival="enter">
+        <SidebarProvider
+          open={sidebarOpen}
+          onOpenChange={setSidebarOpen}
+          data-resizing={sidebarResizing ? "true" : undefined}
+          style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
+          className="relative h-dvh overflow-hidden"
+        >
+          <WorkbenchSidebar
+            resize={{
+              width: sidebarShown,
+              min: SIDEBAR_WIDTH.min,
+              max: sidebarMax,
+              preview: sidebarWidth.preview,
+              commit: sidebarWidth.commit,
+              reset: sidebarWidth.reset,
+              onResizing: setSidebarResizing,
+            }}
+          />
 
-        <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-          {!hideMobileBar && (
-            <div className="flex shrink-0 items-center justify-between border-b md:hidden">
-              <CollapsedNavBar openLabel={t("shell.openNavigation")} />
-              <div className="flex items-center gap-1 pr-3">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("wb.search")}
-                  onClick={() => setPaletteOpen(true)}
-                >
-                  <SearchIcon className="size-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("shell.quickAssistant")}
-                  aria-pressed={onOrchesRoute}
-                  onClick={() =>
-                    router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
-                  }
-                >
-                  <OrchesIcon className="size-4" />
-                </Button>
+          <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+            {!hideMobileBar && (
+              <div className="flex shrink-0 items-center justify-between border-b md:hidden">
+                <CollapsedNavBar openLabel={t("shell.openNavigation")} className="border-b-0" />
+                <div className="flex items-center gap-1 pr-3">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("wb.search")}
+                    onClick={() => setPaletteOpen(true)}
+                  >
+                    <SearchIcon className="size-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("shell.quickAssistant")}
+                    aria-pressed={onOrchesRoute}
+                    onClick={() =>
+                      router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
+                    }
+                  >
+                    <OrchesIcon className="size-4" />
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            {!hideMobileBar && <SidebarReopen floating />}
-            <PageTransition key={pathname} arrival="rise">
-              {children}
-            </PageTransition>
-          </div>
-        </SidebarInset>
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+              {!hideMobileBar && <SidebarReopen floating />}
+              <PageTransition key={pathname} arrival="fade">
+                {children}
+              </PageTransition>
+            </div>
+          </SidebarInset>
 
         <CommandPalette
           open={paletteOpen}
@@ -318,7 +334,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
         <Dialog open={Boolean(conflict)} onOpenChange={() => undefined}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent showCloseButton={false} className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>{t("assistant.conflictTitle")}</DialogTitle>
               <DialogDescription>{t("assistant.conflictDesc")}</DialogDescription>
@@ -326,11 +342,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
             {conflict && (
               <div className="space-y-1.5 rounded-xl bg-background p-4 text-xs">
                 <div>
-                  <span className="text-muted-foreground">Local: </span>
+                  <span className="text-muted-foreground">{t("assistant.conflictLocal")}: </span>
                   <span className="font-medium text-foreground">{conflict.localTitle}</span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">Cloud: </span>
+                  <span className="text-muted-foreground">{t("assistant.conflictCloud")}: </span>
                   <span className="font-medium text-foreground">{conflict.cloudTitle}</span>
                 </div>
               </div>
@@ -348,7 +364,8 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
         <PairDeviceDialog open={pairOpen} onOpenChange={setPairOpen} />
-      </SidebarProvider>
+        </SidebarProvider>
+      </PageTransition>
     </WorkbenchUiContext.Provider>
   )
 }

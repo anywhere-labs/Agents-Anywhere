@@ -14,7 +14,8 @@ import { signInNeeded } from "@/lib/workbench/sign-in"
 import { transferAttachment, type TransferPorts } from "@/lib/attachments/transfer"
 import { conversationEdits } from "@/components/conversation/side-panel"
 import { slugAgentId } from "@/lib/mesh/device-tunnel"
-import type { Message } from "@/lib/types/v3"
+import type { Message, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+import { buildProjectGroups, sortDeviceSessions } from "@/lib/workbench/tree"
 
 describe("Phase 2 RPC error inspection & router refusal detection", () => {
   it("extracts reason/aapCode uniformly across MeshCallError and AapClientError", () => {
@@ -330,5 +331,98 @@ describe("Phase 2 Drive transfer & unified diff parsing", () => {
     expect(files[0]?.path).toBe("src/app.ts")
     expect(files[0]?.additions).toBe(1)
     expect(files[0]?.deletions).toBe(1)
+  })
+})
+
+describe("Phase 3 Spec §7 project hierarchy & manual/recent sorting", () => {
+  const records: ProjectRecordView[] = [
+    {
+      id: "p1",
+      cwd: "/work/alpha",
+      name: "Alpha Core",
+      pinned: false,
+      sort_key: "b0",
+      archived: false,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T01:00:00Z",
+    },
+    {
+      id: "p2",
+      cwd: "/work/beta",
+      name: "Beta Lab",
+      pinned: true,
+      sort_key: "c0",
+      archived: false,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:30:00Z",
+    },
+    {
+      id: "p3",
+      cwd: "/work/gamma",
+      name: "Gamma Empty",
+      pinned: false,
+      sort_key: "a0",
+      archived: false,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:10:00Z",
+    },
+    {
+      id: "p_arch",
+      cwd: "/work/old",
+      name: "Archived",
+      pinned: false,
+      sort_key: "z0",
+      archived: true,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:01:00Z",
+    },
+  ]
+
+  const sessions: SessionSummary[] = [
+    {
+      id: "s1",
+      title: "Older manually first",
+      agent: "codex",
+      device_id: "dev_1",
+      cwd: "/work/alpha",
+      state: "idle",
+      unread: false,
+      pinned: false,
+      sort_key: "a0",
+      updated_at: "2026-12-01T02:00:00Z",
+    },
+    {
+      id: "s2",
+      title: "Newer manually second",
+      agent: "claude",
+      device_id: "dev_1",
+      cwd: "/work/alpha",
+      state: "idle",
+      unread: true,
+      pinned: false,
+      sort_key: "b0",
+      updated_at: "2026-12-01T03:00:00Z",
+    },
+  ]
+
+  it("merges persistent projects (including empty folders), excludes archived, and respects recent vs manual order", () => {
+    const recentGroups = buildProjectGroups("dev_1", sessions, records, "recent")
+    // Pinned Beta Lab first, then Alpha Core (updated 03:00 via session), then empty Gamma Empty (00:10)
+    expect(recentGroups.map((g) => g.name)).toEqual(["Beta Lab", "Alpha Core", "Gamma Empty"])
+    expect(recentGroups[1]?.sessions.map((s) => s.id)).toEqual(["s2", "s1"])
+
+    const manualGroups = buildProjectGroups("dev_1", sessions, records, "manual")
+    // Pinned Beta Lab first, then sort_key a0 (Gamma Empty) before b0 (Alpha Core)
+    expect(manualGroups.map((g) => g.name)).toEqual(["Beta Lab", "Gamma Empty", "Alpha Core"])
+    // Inside Alpha Core, sort_key a0 (s1) before b0 (s2)
+    expect(manualGroups[2]?.sessions.map((s) => s.id)).toEqual(["s1", "s2"])
+  })
+
+  it("keeps pinned sessions above unpinned in both sort modes", () => {
+    const withPin: SessionSummary[] = [
+      { ...sessions[0]!, pinned: false },
+      { ...sessions[1]!, pinned: true },
+    ]
+    expect(sortDeviceSessions(withPin, "manual").map((s) => s.id)).toEqual(["s2", "s1"])
   })
 })

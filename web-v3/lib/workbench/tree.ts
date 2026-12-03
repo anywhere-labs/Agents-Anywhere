@@ -1,14 +1,29 @@
-// The workbench hierarchy (docs/v3/client-experience-proposal.md §1): device → agent → project (cwd) → conversation.
-// A project is only a working directory: conversations of different agents in the same directory share it, and its
-// name is the directory's last segment. Framework-free so the sidebar, ⌘K and the device page agree on one shape.
+// The workbench hierarchy (spec §7): Device → Persistent Project (cwd) → Conversation (with Agent icon).
+// Framework-free so the sidebar, ⌘K and the device page agree on one shape.
 
-import type { SessionSummary } from "@/lib/types/v3"
+import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+
+export type SortMode = "recent" | "manual"
 
 export interface ProjectNode {
   /** `${deviceId}:${cwd}` */
   key: string
   cwd: string
   name: string
+  sessions: SessionSummary[]
+  updated_at: string
+}
+
+export interface DeviceProjectGroup {
+  /** Persistent project record id when registered on Connector (`aa.v3.Device/list_projects`). */
+  id?: string
+  /** `${deviceId}:${cwd}` */
+  key: string
+  cwd: string
+  name: string
+  pinned: boolean
+  sort_key: string
+  archived: boolean
   sessions: SessionSummary[]
   updated_at: string
 }
@@ -90,14 +105,121 @@ export function buildDeviceTree(sessions: SessionSummary[]): AgentNode[] {
   return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 }
 
-/** Every project of one device (all agents together), newest first: the directory picker's suggestions. */
-export function deviceProjects(sessions: SessionSummary[], extra: string[] = []): { cwd: string; name: string }[] {
-  const seen = new Map<string, string>()
-  for (const s of [...sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-    if (s.cwd && !seen.has(s.cwd)) seen.set(s.cwd, s.updated_at)
+function compareSortKey(a: string | undefined, b: string | undefined): number {
+  const sa = a ?? ""
+  const sb = b ?? ""
+  if (sa < sb) return -1
+  if (sa > sb) return 1
+  return 0
+}
+
+/** Sort sessions inside a project or device: pinned first, then manual `sort_key` or `updated_at` desc. */
+export function sortDeviceSessions(
+  sessions: readonly SessionSummary[],
+  sortMode: SortMode = "recent",
+  localPins?: ReadonlySet<string>
+): SessionSummary[] {
+  const isPinned = (s: SessionSummary) => s.pinned || Boolean(localPins?.has(sessionKey(s)))
+  return sessions.toSorted((a, b) => {
+    const pa = isPinned(a)
+    const pb = isPinned(b)
+    if (pa !== pb) return pa ? -1 : 1
+    if (sortMode === "manual") {
+      if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+        return compareSortKey(a.sort_key, b.sort_key)
+      }
+      if (a.sort_key && !b.sort_key) return -1
+      if (!a.sort_key && b.sort_key) return 1
+    }
+    return b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id)
+  })
+}
+
+/**
+ * Spec §7 Device → Persistent Project → Session hierarchy.
+ * Merges `aa.v3.Device/list_projects` records with any unrecorded session `cwd`s so both empty added folders and
+ * existing conversations appear in one consistent tree.
+ */
+export function buildProjectGroups(
+  deviceId: string,
+  sessions: readonly SessionSummary[],
+  records: readonly ProjectRecordView[] = [],
+  sortMode: SortMode = "recent",
+  localPins?: ReadonlySet<string>
+): DeviceProjectGroup[] {
+  const byCwd = new Map<string, DeviceProjectGroup>()
+  const archivedCwds = new Set<string>()
+  for (const rec of records) {
+    if (rec.archived) {
+      archivedCwds.add(rec.cwd)
+      continue
+    }
+    byCwd.set(rec.cwd, {
+      id: rec.id,
+      key: `${deviceId}:${rec.cwd}`,
+      cwd: rec.cwd,
+      name: rec.name || projectName(rec.cwd),
+      pinned: rec.pinned,
+      sort_key: rec.sort_key,
+      archived: false,
+      sessions: [],
+      updated_at: rec.updated_at,
+    })
   }
-  for (const cwd of extra) if (cwd && !seen.has(cwd)) seen.set(cwd, "")
-  return [...seen.keys()].map((cwd) => ({ cwd, name: projectName(cwd) }))
+  for (const s of sessions) {
+    const cwd = s.cwd || "~"
+    let group = byCwd.get(cwd)
+    if (!group) {
+      // If a session lives in an archived project, only skip if no live sessions? Keep visible if user has sessions in it.
+      if (archivedCwds.has(cwd) && s.state !== "running" && s.state !== "waiting") continue
+      group = {
+        key: `${deviceId}:${cwd}`,
+        cwd,
+        name: projectName(cwd),
+        pinned: false,
+        sort_key: "",
+        archived: false,
+        sessions: [],
+        updated_at: s.updated_at,
+      }
+      byCwd.set(cwd, group)
+    }
+    group.sessions.push(s)
+    group.updated_at = newer(group.updated_at, s.updated_at)
+  }
+
+  const list = [...byCwd.values()]
+  for (const g of list) {
+    g.sessions = sortDeviceSessions(g.sessions, sortMode, localPins)
+  }
+  return list.toSorted((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    if (sortMode === "manual") {
+      if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+        return compareSortKey(a.sort_key, b.sort_key)
+      }
+      if (a.sort_key && !b.sort_key) return -1
+      if (!a.sort_key && b.sort_key) return 1
+    }
+    return b.updated_at.localeCompare(a.updated_at) || a.name.localeCompare(b.name)
+  })
+}
+
+/** Every project of one device (all agents together), newest first: the directory picker's suggestions. */
+export function deviceProjects(
+  sessions: SessionSummary[],
+  extra: string[] = [],
+  records: readonly ProjectRecordView[] = []
+): { cwd: string; name: string }[] {
+  const seen = new Map<string, string>()
+  for (const rec of records) {
+    if (!rec.archived && rec.cwd && !seen.has(rec.cwd)) seen.set(rec.cwd, rec.name || projectName(rec.cwd))
+  }
+  for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
+    if (s.cwd && !seen.has(s.cwd)) seen.set(s.cwd, projectName(s.cwd))
+  }
+  for (const cwd of extra) if (cwd && !seen.has(cwd)) seen.set(cwd, projectName(cwd))
+  return [...seen.entries()].map(([cwd, name]) => ({ cwd, name }))
 }
 
 export const sessionKey = (s: Pick<SessionSummary, "device_id" | "id">) => `${s.device_id}:${s.id}`

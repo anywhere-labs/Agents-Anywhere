@@ -1,1 +1,11 @@
-export { default } from "@/app/(workbench)/assistant/page"
+"use client"
+
+import { AssistantPanel } from "@/components/workbench/assistant-panel"
+
+export default function OrchesPage() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <AssistantPanel />
+    </div>
+  )
+}

@@ -131,7 +131,7 @@ export const zhCN: Messages = {
   "devices.mode": "安全模式",
   "devices.secretOnce": "请立即妥善保存此设备密钥，关闭后将不再显示。",
   "devices.pair": "配对加密设备",
-  "devices.pairDesc": "在工作设备上运行 `aa-connector pair`（或在桌面端「添加客户端」）拿到配对码，填到这里；也可以粘贴配对链接。",
+  "devices.pairDesc": "选择一台在线的加密设备发起配对，并在目标设备上核对一致的 8 位安全码完成确认。",
   "devices.pairInputLabel": "配对码",
   "devices.pairInputPlaceholder": "例如 7KQ2M-X9PTA，或粘贴 aa-pair:// 链接",
   "devices.pairCodeHint": "10 位字母和数字，不区分大小写。输错不会作废，每个配对码最多可以试 8 次。",

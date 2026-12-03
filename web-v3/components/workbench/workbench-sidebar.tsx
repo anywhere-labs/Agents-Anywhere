@@ -1,17 +1,21 @@
 "use client"
 
-// The workbench sidebar (docs/v3/client-experience-proposal.md §2.1 / §2.2).
+// The workbench sidebar (Spec §7):
 //
-// Device-first (default): New conversation and Orches, Devices (one line each, with presence and lock), Pinned, then
-// Recent across devices. The header folds the sidebar away (⌘B); its right edge is dragged to resize it.
+// Device-first (default): New conversation, Orches, Drive (when signed in), Devices (expandable
+// `Device (color dot online / grey offline) → Persistent Project → Session (with AgentIcon)` with
+// pin, rename, archive, add folder, and recent/manual Fractional Indexing reorder), Pinned, and Recent.
 //
 // Assistant-first: Orches' conversations are the main list, devices below; picking a device flips the sidebar to
-// that device's page (back button, its conversations, a new conversation on it).
+// that device's projects & conversations (back button, new conversation, projects → conversations).
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useMemo, useState } from "react"
 import {
+  ArchiveIcon,
+  ArrowDownIcon,
   ArrowLeftIcon,
+  ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
@@ -19,6 +23,8 @@ import {
   CloudIcon,
   CopyIcon,
   EllipsisIcon,
+  FolderIcon,
+  FolderPlusIcon,
   KeyRoundIcon,
   LaptopIcon,
   LoaderCircleIcon,
@@ -69,20 +75,32 @@ import {
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { DeviceStatusIcon } from "@/components/workbench/device-status"
+import { FolderPickerDialog } from "@/components/workbench/folder-picker"
+import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { DeviceStatusIcon } from "@/components/workbench/device-status"
-import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
-import { agentLabel, deviceHref, sessionHref, sessionKey } from "@/lib/workbench/tree"
+import {
+  agentLabel,
+  buildProjectGroups,
+  deviceHref,
+  sessionHref,
+  sessionKey,
+  tildePath,
+  type DeviceProjectGroup,
+  type SortMode,
+} from "@/lib/workbench/tree"
 
 const RECENT_LIMIT = 40
+const OFFLINE_PREFS_KEY = "local::offline"
 
 function SessionStatus({ state, unread }: { state: SessionSummary["state"]; unread: boolean }) {
   if (state === "running") return <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />
@@ -114,6 +132,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     activeAccount,
     devices,
     deviceTrusts,
+    deviceProjectsMap,
+    isLocalDevice,
     sessions,
     preferences,
     switchAccount,
@@ -121,8 +141,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     signOutAllAccounts,
     tunnelManager,
     refreshSessions,
+    ensureDeviceProject,
+    updateDeviceProject,
+    reorderDeviceProject,
+    reorderDeviceSession,
   } = useWorkbench()
+
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
+  const [renamingProject, setRenamingProject] = useState<{
+    deviceId: string
+    project: DeviceProjectGroup
+    name: string
+  } | null>(null)
+  const [addFolderDevice, setAddFolderDevice] = useState<DeviceRecord | null>(null)
+  const [dragState, setDragState] = useState<
+    | { kind: "project"; deviceId: string; projectKey: string; projectId?: string; cwd: string; name: string }
+    | { kind: "session"; deviceId: string; projectKey: string; sessionId: string }
+    | null
+  >(null)
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
+
   const {
     conversations,
     activeConversationId,
@@ -131,8 +169,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     deleteConversation,
     encryptionEnabled,
   } = useAssistant()
-  const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
-  const onOrchesRoute = pathname === "/orches" || pathname === "/assistant"
+
+  const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId ?? OFFLINE_PREFS_KEY)
+  const onOrchesRoute = pathname === "/orches" || pathname.startsWith("/orches/") || pathname === "/assistant"
   const [orchesDrill, setOrchesDrill] = useState<{ open: boolean; route: boolean }>({
     open: onOrchesRoute,
     route: onOrchesRoute,
@@ -157,15 +196,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     setDrill({ id: routeDeviceId ?? drill.id, route: routeDeviceId, dir: "in" })
   }
   const drilledDevice = drill.id ? (devices.find((d) => d.id === drill.id) ?? null) : null
-  const drilledSessions = useMemo(
-    () =>
-      drilledDevice
-        ? sessions.filter((s) => s.device_id === drilledDevice.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-        : [],
-    [drilledDevice, sessions]
-  )
 
   const pins = useMemo(() => new Set(prefs.pins), [prefs.pins])
+  const expandedDevices = useMemo(() => new Set(prefs.expandedDevices ?? []), [prefs.expandedDevices])
+  const collapsedProjects = useMemo(() => new Set(prefs.collapsedProjects ?? []), [prefs.collapsedProjects])
+
   const isPinned = (s: SessionSummary) => s.pinned || pins.has(sessionKey(s))
   const pinnedSessions = useMemo(
     () => sessions.filter((s) => s.pinned || pins.has(sessionKey(s))),
@@ -173,16 +208,33 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   )
   const recentSessions = useMemo(
     () =>
-      [...sessions]
+      sessions
         .filter((s) => !(s.pinned || pins.has(sessionKey(s))))
-        // Running conversations first, then by last activity (v2 session-list-order).
-        .sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || b.updated_at.localeCompare(a.updated_at))
+        .toSorted(
+          (a, b) =>
+            Number(b.state === "running") - Number(a.state === "running") ||
+            b.updated_at.localeCompare(a.updated_at)
+        )
         .slice(0, RECENT_LIMIT),
     [pins, sessions]
   )
+
   const deviceName = (id: string) => devices.find((d) => d.id === id)?.name ?? id
   const isEncrypted = (id: string) =>
     Boolean(deviceTrusts[id]) || devices.find((d) => d.id === id)?.mode_hint === "encrypted"
+  const isUnpairedRemote = (dev: DeviceRecord) =>
+    dev.mode_hint === "encrypted" && !dev.is_local && !isLocalDevice(dev.id) && !deviceTrusts[dev.id]
+
+  const deviceSortMode = (deviceId: string): SortMode => {
+    const cached = tunnelManager ? deviceInfoCache.get(tunnelManager, deviceId).settings?.sort_mode : undefined
+    return cached === "manual" ? "manual" : "recent"
+  }
+
+  const projectsForDevice = (dev: DeviceRecord): DeviceProjectGroup[] => {
+    const devSessions = sessions.filter((s) => s.device_id === dev.id)
+    const records = deviceProjectsMap[dev.id] ?? []
+    return buildProjectGroups(dev.id, devSessions, records, deviceSortMode(dev.id), pins)
+  }
 
   const go = (href: string) => {
     router.push(href)
@@ -190,6 +242,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }
   const closeOnMobile = () => {
     if (isMobile) setOpenMobile(false)
+  }
+
+  const toggleDeviceExpanded = (deviceId: string) => {
+    setPrefs((p) => ({ expandedDevices: toggleIn(p.expandedDevices ?? [], deviceId) }))
+  }
+
+  const toggleProjectCollapsed = (projectKey: string) => {
+    setPrefs((p) => ({ collapsedProjects: toggleIn(p.collapsedProjects ?? [], projectKey) }))
   }
 
   const togglePin = (s: SessionSummary) => {
@@ -204,10 +264,50 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     }
   }
 
-  const hasIndicator = (s: SessionSummary) => s.state === "running" || s.state === "waiting" || s.state === "error" || s.unread
+  const ensureProjectId = async (deviceId: string, project: DeviceProjectGroup): Promise<string> => {
+    if (project.id) return project.id
+    const created = await ensureDeviceProject(deviceId, project.cwd, project.name)
+    return created.id
+  }
 
-  /** The row's menu (v2 session row context menu): pin, rename, copy ID, open the device. */
-  const rowMenu = (s: SessionSummary) => (
+  const moveProject = async (deviceId: string, list: DeviceProjectGroup[], fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
+    const target = list[fromIndex]!
+    try {
+      const targetId = await ensureProjectId(deviceId, target)
+      const without = list.filter((_, i) => i !== fromIndex)
+      const insertAt = Math.min(toIndex, without.length)
+      const prevProj = insertAt > 0 ? without[insertAt - 1]! : null
+      const nextProj = insertAt < without.length ? without[insertAt]! : null
+      const prevId = prevProj ? await ensureProjectId(deviceId, prevProj) : null
+      const nextId = nextProj ? await ensureProjectId(deviceId, nextProj) : null
+      await reorderDeviceProject(deviceId, targetId, prevId, nextId)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const moveSession = async (deviceId: string, list: SessionSummary[], fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
+    const target = list[fromIndex]!
+    const without = list.filter((_, i) => i !== fromIndex)
+    const insertAt = Math.min(toIndex, without.length)
+    const prevId = insertAt > 0 ? without[insertAt - 1]!.id : null
+    const nextId = insertAt < without.length ? without[insertAt]!.id : null
+    try {
+      await reorderDeviceSession(deviceId, target.id, prevId, nextId)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const hasIndicator = (s: SessionSummary) =>
+    s.state === "running" || s.state === "waiting" || s.state === "error" || s.unread
+
+  const rowMenu = (
+    s: SessionSummary,
+    orderCtx?: { list: SessionSummary[]; index: number; online: boolean }
+  ) => (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={<SidebarMenuAction showOnHover className="top-1/2! -translate-y-1/2" aria-label={t("conv.more")} />}
@@ -219,6 +319,24 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           <PinIcon />
           {isPinned(s) ? t("wb.unpin") : t("wb.pin")}
         </DropdownMenuItem>
+        {orderCtx && orderCtx.online && orderCtx.list.length > 1 && (
+          <>
+            <DropdownMenuItem
+              disabled={orderCtx.index === 0}
+              onClick={() => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index - 1)}
+            >
+              <ArrowUpIcon />
+              {t("projects.moveUp")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={orderCtx.index === orderCtx.list.length - 1}
+              onClick={() => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index + 1)}
+            >
+              <ArrowDownIcon />
+              {t("projects.moveDown")}
+            </DropdownMenuItem>
+          </>
+        )}
         <DropdownMenuItem
           disabled={devices.find((d) => d.id === s.device_id)?.presence !== "online"}
           onClick={() => setRenaming({ session: s, title: s.title })}
@@ -259,15 +377,69 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     }
   }
 
-  /**
-   * A conversation row: one line, like any chat app. Agent and device are in the tooltip; an encrypted device's
-   * conversations carry a lock. Running / waiting / unread marks give way to the row's menu on hover.
-   */
-  // Every conversation row leads with its agent's icon (the name is in the tooltip).
-  const renderRow = (s: SessionSummary, showAge = false) => {
+  const submitProjectRename = async () => {
+    if (!renamingProject) return
+    const { deviceId, project, name } = renamingProject
+    const next = name.trim()
+    setRenamingProject(null)
+    if (!next || next === project.name) return
+    try {
+      const id = await ensureProjectId(deviceId, project)
+      await updateDeviceProject(deviceId, id, { name: next })
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const renderRow = (
+    s: SessionSummary,
+    showAge = false,
+    orderCtx?: { projectKey: string; list: SessionSummary[]; index: number; online: boolean }
+  ) => {
     const href = sessionHref(s.device_id, s.id)
+    const rowDropKey = orderCtx ? `sess:${orderCtx.projectKey}:${s.id}` : null
     return (
-      <SidebarMenuItem key={sessionKey(s)}>
+      <SidebarMenuItem
+        key={sessionKey(s)}
+        draggable={Boolean(orderCtx?.online)}
+        onDragStart={(e) => {
+          if (!orderCtx?.online) return
+          e.stopPropagation()
+          setDragState({
+            kind: "session",
+            deviceId: s.device_id,
+            projectKey: orderCtx.projectKey,
+            sessionId: s.id,
+          })
+          e.dataTransfer.effectAllowed = "move"
+        }}
+        onDragOver={(e) => {
+          if (!orderCtx || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = "move"
+          if (rowDropKey) setDropTargetKey(rowDropKey)
+        }}
+        onDragLeave={() => {
+          if (rowDropKey && dropTargetKey === rowDropKey) setDropTargetKey(null)
+        }}
+        onDrop={(e) => {
+          if (!orderCtx || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
+          e.preventDefault()
+          e.stopPropagation()
+          const fromIndex = orderCtx.list.findIndex((item) => item.id === dragState.sessionId)
+          setDragState(null)
+          setDropTargetKey(null)
+          if (fromIndex >= 0 && fromIndex !== orderCtx.index) {
+            void moveSession(s.device_id, orderCtx.list, fromIndex, orderCtx.index)
+          }
+        }}
+        onDragEnd={() => {
+          setDragState(null)
+          setDropTargetKey(null)
+        }}
+        className={cn(rowDropKey && dropTargetKey === rowDropKey && "rounded-lg ring-1 ring-ring")}
+      >
         <SidebarMenuButton
           isActive={pathname === href}
           render={<Link href={href} onClick={closeOnMobile} />}
@@ -284,12 +456,196 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         ) : (
           showAge && (
             <SidebarMenuBadge className="top-1/2! -translate-y-1/2 transition-opacity group-focus-within/menu-item:opacity-0 group-hover/menu-item:opacity-0 group-has-data-popup-open/menu-item:opacity-0">
-              <span className="text-xs font-normal tabular-nums text-muted-foreground">{shortAgo(s.updated_at, locale)}</span>
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                {shortAgo(s.updated_at, locale)}
+              </span>
             </SidebarMenuBadge>
           )
         )}
-        {rowMenu(s)}
+        {rowMenu(s, orderCtx)}
       </SidebarMenuItem>
+    )
+  }
+
+  /** Renders a device's persistent projects (`Project → Session (with AgentIcon)`). */
+  const renderDeviceProjects = (dev: DeviceRecord, indented: boolean) => {
+    const groups = projectsForDevice(dev)
+    const online = dev.presence === "online"
+    if (groups.length === 0) {
+      return (
+        <p className={cn("py-1 text-xs text-muted-foreground", indented ? "pl-8 pr-3" : "px-3")}>
+          {online ? t("projects.empty") : t("sessions.staleCache")}
+        </p>
+      )
+    }
+    return (
+      <div className={cn("flex flex-col gap-0.5", indented && "mt-0.5 pl-4")}>
+        {groups.map((project, projIndex) => {
+          const isCollapsed = collapsedProjects.has(project.key)
+          const projDropKey = `proj:${project.key}`
+          const displayName =
+            tildePath(project.cwd) === "~" && project.name === "~" ? t("newConv.homeDirectory") : project.name
+          return (
+            <div
+              key={project.key}
+              draggable={online}
+              onDragStart={(e) => {
+                if (!online) return
+                setDragState({
+                  kind: "project",
+                  deviceId: dev.id,
+                  projectKey: project.key,
+                  projectId: project.id,
+                  cwd: project.cwd,
+                  name: project.name,
+                })
+                e.dataTransfer.effectAllowed = "move"
+              }}
+              onDragOver={(e) => {
+                if (dragState?.kind !== "project" || dragState.deviceId !== dev.id) return
+                e.preventDefault()
+                e.dataTransfer.dropEffect = "move"
+                setDropTargetKey(projDropKey)
+              }}
+              onDragLeave={() => {
+                if (dropTargetKey === projDropKey) setDropTargetKey(null)
+              }}
+              onDrop={(e) => {
+                if (dragState?.kind !== "project" || dragState.deviceId !== dev.id) return
+                e.preventDefault()
+                const fromIndex = groups.findIndex((g) => g.key === dragState.projectKey)
+                setDragState(null)
+                setDropTargetKey(null)
+                if (fromIndex >= 0 && fromIndex !== projIndex) {
+                  void moveProject(dev.id, groups, fromIndex, projIndex)
+                }
+              }}
+              onDragEnd={() => {
+                setDragState(null)
+                setDropTargetKey(null)
+              }}
+              className={cn("flex flex-col", dropTargetKey === projDropKey && "rounded-lg ring-1 ring-ring")}
+            >
+              <div className="group/project relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => toggleProjectCollapsed(project.key)}
+                  title={tildePath(project.cwd)}
+                  className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 pr-8 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                >
+                  <ChevronRightIcon
+                    className={cn("size-3 shrink-0 transition-transform", !isCollapsed && "rotate-90")}
+                  />
+                  <FolderIcon className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{displayName}</span>
+                  {project.pinned && <PinIcon className="size-3 shrink-0 opacity-70" />}
+                </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={t("conv.more")}
+                        className="absolute right-1 flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/project:opacity-100 group-focus-within/project:opacity-100 data-[popup-open]:opacity-100"
+                      />
+                    }
+                  >
+                    <EllipsisIcon className="size-3.5" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent side="right" align="start" className="w-52">
+                    <DropdownMenuItem
+                      disabled={!online}
+                      onClick={() =>
+                        go(`/new?device=${encodeURIComponent(dev.id)}&cwd=${encodeURIComponent(project.cwd)}`)
+                      }
+                    >
+                      <PlusIcon />
+                      {t("wb.newConversation")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!online}
+                      onClick={() => setRenamingProject({ deviceId: dev.id, project, name: displayName })}
+                    >
+                      <SquarePenIcon />
+                      {t("projects.rename")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!online}
+                      onClick={() =>
+                        void (async () => {
+                          try {
+                            const id = await ensureProjectId(dev.id, project)
+                            await updateDeviceProject(dev.id, id, { pinned: !project.pinned })
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : String(err))
+                          }
+                        })()
+                      }
+                    >
+                      <PinIcon />
+                      {project.pinned ? t("projects.unpin") : t("projects.pin")}
+                    </DropdownMenuItem>
+                    {online && groups.length > 1 && (
+                      <>
+                        <DropdownMenuItem
+                          disabled={projIndex === 0}
+                          onClick={() => void moveProject(dev.id, groups, projIndex, projIndex - 1)}
+                        >
+                          <ArrowUpIcon />
+                          {t("projects.moveUp")}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={projIndex === groups.length - 1}
+                          onClick={() => void moveProject(dev.id, groups, projIndex, projIndex + 1)}
+                        >
+                          <ArrowDownIcon />
+                          {t("projects.moveDown")}
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      disabled={!online}
+                      onClick={() =>
+                        void (async () => {
+                          try {
+                            const id = await ensureProjectId(dev.id, project)
+                            await updateDeviceProject(dev.id, id, { archived: true })
+                            toast.success(t("common.saved"))
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : String(err))
+                          }
+                        })()
+                      }
+                    >
+                      <ArchiveIcon />
+                      {t("projects.archive")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {!isCollapsed && (
+                <SidebarMenu className="mt-0.5 pl-3">
+                  {project.sessions.length === 0 ? (
+                    <SidebarMenuItem>
+                      <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("projects.emptySessions")}</p>
+                    </SidebarMenuItem>
+                  ) : (
+                    project.sessions.map((s, sessIdx) =>
+                      renderRow(s, false, {
+                        projectKey: project.key,
+                        list: project.sessions,
+                        index: sessIdx,
+                        online,
+                      })
+                    )
+                  )}
+                </SidebarMenu>
+              )}
+            </div>
+          )
+        })}
+      </div>
     )
   }
 
@@ -349,21 +705,69 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarHeader>
   )
 
-  /** One line per device: its state (online, offline, locked, unlocked, a problem) as one mark, then its name. */
   const deviceRows = (onPick: (dev: DeviceRecord) => void, drillIn: boolean) =>
     devices.map((dev) => {
       const href = deviceHref(dev.id)
+      const unpaired = isUnpairedRemote(dev)
+      const canExpand = !drillIn && !unpaired
+      const isExpanded =
+        canExpand && (expandedDevices.has(dev.id) || (expandedDevices.size === 0 && devices.length === 1))
+      const online = dev.presence === "online"
+
       return (
         <SidebarMenuItem key={dev.id}>
-          <SidebarMenuButton
-            isActive={pathname === href}
-            onClick={() => onPick(dev)}
-            className={cn(dev.presence === "offline" && "text-muted-foreground")}
-          >
-            <DeviceStatusIcon device={dev} />
-            <span className="min-w-0 flex-1 truncate">{dev.name}</span>
-            {drillIn && <ChevronRightIcon className="size-3.5! text-muted-foreground" />}
-          </SidebarMenuButton>
+          <div className="group/dev relative flex items-center">
+            {canExpand && (
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                aria-label={dev.name}
+                onClick={() => toggleDeviceExpanded(dev.id)}
+                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+              >
+                <ChevronRightIcon className={cn("size-3.5 transition-transform", isExpanded && "rotate-90")} />
+              </button>
+            )}
+            <SidebarMenuButton
+              isActive={pathname === href}
+              onClick={() => onPick(dev)}
+              className={cn("flex-1", dev.presence === "offline" && "text-muted-foreground")}
+            >
+              <DeviceStatusIcon device={dev} />
+              <span className="min-w-0 flex-1 truncate">{dev.name}</span>
+              {drillIn && <ChevronRightIcon className="size-3.5! text-muted-foreground" />}
+            </SidebarMenuButton>
+            {canExpand && online && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <SidebarMenuAction
+                      showOnHover
+                      className="top-1/2! -translate-y-1/2"
+                      aria-label={t("conv.more")}
+                    />
+                  }
+                >
+                  <EllipsisIcon />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="right" align="start" className="w-52">
+                  <DropdownMenuItem onClick={() => setAddFolderDevice(dev)}>
+                    <FolderPlusIcon />
+                    {t("projects.addFolder")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => go(`/new?device=${encodeURIComponent(dev.id)}`)}>
+                    <SquarePenIcon />
+                    {t("wb.newConversation")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => go(href)}>
+                    <LaptopIcon />
+                    {t("conv.openDevice")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+          {isExpanded && renderDeviceProjects(dev, true)}
         </SidebarMenuItem>
       )
     })
@@ -371,21 +775,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const devicesGroup = (assistantMode: boolean) => (
     <SidebarGroup>
       <SidebarGroupLabel>{t("shell.navDevices")}</SidebarGroupLabel>
-      <DropdownMenu>
-        <DropdownMenuTrigger render={<SidebarGroupAction title={t("wb.addDevice")} />}>
-          <PlusIcon />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="start" className="w-56">
-          <DropdownMenuItem onClick={openRegisterDevice}>
-            <LaptopIcon />
-            {t("devices.register")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={openPairDevice}>
-            <KeyRoundIcon />
-            {t("devices.pair")}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {activeAccount && (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<SidebarGroupAction title={t("wb.addDevice")} />}>
+            <PlusIcon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" className="w-56">
+            <DropdownMenuItem onClick={openRegisterDevice}>
+              <LaptopIcon />
+              {t("devices.register")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={openPairDevice}>
+              <KeyRoundIcon />
+              {t("devices.pair")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <SidebarGroupContent>
         <SidebarMenu>
           {devices.length === 0 && (
@@ -401,7 +807,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarGroup>
   )
 
-  /** New conversation, as a plain row like ChatGPT's and Claude.ai's (on a device's page: on that device). */
   const newConversationRow = (deviceId?: string) => {
     const href = deviceId ? `/new?device=${encodeURIComponent(deviceId)}` : "/new"
     return (
@@ -414,7 +819,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     )
   }
 
-  /** Orches entry (spec §6.2): in Classic mode drills the left sidebar into Orches and navigates to `/orches`. */
   const orchesRow = (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -431,7 +835,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarMenuItem>
   )
 
-  /** The cloud drive: files to keep, share between devices and point conversations at (`drive:/…`). */
   const driveRow = (
     <SidebarMenuItem>
       <SidebarMenuButton isActive={pathname === "/drive"} render={<Link href="/drive" onClick={closeOnMobile} />}>
@@ -441,11 +844,56 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarMenuItem>
   )
 
+  const renderOrchesConversationItems = (baseHome: boolean) => (
+    <SidebarMenu>
+      {conversations.length === 0 && (
+        <SidebarMenuItem>
+          <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("wb.assistantEmpty")}</p>
+        </SidebarMenuItem>
+      )}
+      {conversations.slice(0, 30).map((conv) => {
+        const href = `/orches/${encodeURIComponent(conv.id)}`
+        const isActive =
+          (baseHome ? pathname === "/" || onOrchesRoute : onOrchesRoute) && conv.id === activeConversationId
+        return (
+          <SidebarMenuItem key={conv.id}>
+            <SidebarMenuButton
+              isActive={isActive}
+              onClick={() => {
+                selectConversation(conv.id)
+                go(href)
+              }}
+            >
+              {encryptionEnabled && <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+              <span className="min-w-0 flex-1 truncate">{conv.title || t("wb.untitled")}</span>
+            </SidebarMenuButton>
+            <SidebarMenuBadge className="group-hover/menu-item:opacity-0">
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                {shortAgo(conv.updatedAt, locale)}
+              </span>
+            </SidebarMenuBadge>
+            <SidebarMenuAction
+              showOnHover
+              aria-label={t("common.delete")}
+              onClick={() => void deleteConversation(conv.id)}
+            >
+              <Trash2Icon />
+            </SidebarMenuAction>
+          </SidebarMenuItem>
+        )
+      })}
+    </SidebarMenu>
+  )
+
   let content: React.ReactNode
   if (preferences.assistantPrimary && drilledDevice) {
     const dev = drilledDevice
+    const unpaired = isUnpairedRemote(dev)
     content = (
-      <div key={`dev-${dev.id}`} className="flex flex-col animate-in fade-in slide-in-from-right-6 duration-200 motion-reduce:animate-none">
+      <div
+        key={`dev-${dev.id}`}
+        className="flex flex-col animate-in fade-in slide-in-from-right-6 duration-200 motion-reduce:animate-none"
+      >
         <SidebarGroup className="pb-0">
           <SidebarGroupContent>
             <SidebarMenu>
@@ -476,26 +924,27 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup className="py-0">
-          <SidebarGroupContent>
-            <SidebarMenu>{newConversationRow(dev.id)}</SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>{t("wb.conversations")}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {drilledSessions.length === 0 && (
-                <SidebarMenuItem>
-                  <p className="px-3 py-1.5 text-sm text-muted-foreground">
-                    {dev.presence === "online" ? t("wb.deviceNoConversations") : t("sessions.staleCache")}
-                  </p>
-                </SidebarMenuItem>
+        {!unpaired && (
+          <>
+            <SidebarGroup className="py-0">
+              <SidebarGroupContent>
+                <SidebarMenu>{newConversationRow(dev.id)}</SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+            <SidebarGroup>
+              <SidebarGroupLabel>{t("device.projects")}</SidebarGroupLabel>
+              {dev.presence === "online" && (
+                <SidebarGroupAction
+                  title={t("projects.addFolder")}
+                  onClick={() => setAddFolderDevice(dev)}
+                >
+                  <FolderPlusIcon />
+                </SidebarGroupAction>
               )}
-              {drilledSessions.map((s) => renderRow(s, true))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+              <SidebarGroupContent>{renderDeviceProjects(dev, false)}</SidebarGroupContent>
+            </SidebarGroup>
+          </>
+        )}
       </div>
     )
   } else if (preferences.assistantPrimary) {
@@ -513,55 +962,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   onClick={async () => {
-                    await startNewConversation()
-                    go("/")
+                    const created = await startNewConversation()
+                    go(created ? `/orches/${encodeURIComponent(created.id)}` : "/orches")
                   }}
                 >
                   <SquarePenIcon />
                   <span className="min-w-0 flex-1 truncate">{t("assistant.newChat")}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+              {activeAccount && driveRow}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup>
           <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {conversations.length === 0 && (
-                <SidebarMenuItem>
-                  <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("wb.assistantEmpty")}</p>
-                </SidebarMenuItem>
-              )}
-              {conversations.slice(0, 30).map((conv) => (
-                <SidebarMenuItem key={conv.id}>
-                  <SidebarMenuButton
-                    isActive={(pathname === "/" || pathname === "/assistant") && conv.id === activeConversationId}
-                    onClick={() => {
-                      selectConversation(conv.id)
-                      if (pathname !== "/" && pathname !== "/assistant") go("/")
-                      else closeOnMobile()
-                    }}
-                  >
-                    {encryptionEnabled && <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />}
-                    <span className="min-w-0 flex-1 truncate">{conv.title || t("wb.untitled")}</span>
-                  </SidebarMenuButton>
-                  <SidebarMenuBadge className="group-hover/menu-item:opacity-0">
-                    <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                      {shortAgo(conv.updatedAt, locale)}
-                    </span>
-                  </SidebarMenuBadge>
-                  <SidebarMenuAction
-                    showOnHover
-                    aria-label={t("common.delete")}
-                    onClick={() => void deleteConversation(conv.id)}
-                  >
-                    <Trash2Icon />
-                  </SidebarMenuAction>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
+          <SidebarGroupContent>{renderOrchesConversationItems(true)}</SidebarGroupContent>
         </SidebarGroup>
         {devicesGroup(true)}
       </div>
@@ -590,8 +1005,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   onClick={async () => {
-                    await startNewConversation()
-                    go("/orches")
+                    const created = await startNewConversation()
+                    go(created ? `/orches/${encodeURIComponent(created.id)}` : "/orches")
                   }}
                 >
                   <SquarePenIcon />
@@ -603,42 +1018,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </SidebarGroup>
         <SidebarGroup>
           <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {conversations.length === 0 && (
-                <SidebarMenuItem>
-                  <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("wb.assistantEmpty")}</p>
-                </SidebarMenuItem>
-              )}
-              {conversations.slice(0, 30).map((conv) => (
-                <SidebarMenuItem key={conv.id}>
-                  <SidebarMenuButton
-                    isActive={onOrchesRoute && conv.id === activeConversationId}
-                    onClick={() => {
-                      selectConversation(conv.id)
-                      if (!onOrchesRoute) go("/orches")
-                      else closeOnMobile()
-                    }}
-                  >
-                    {encryptionEnabled && <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />}
-                    <span className="min-w-0 flex-1 truncate">{conv.title || t("wb.untitled")}</span>
-                  </SidebarMenuButton>
-                  <SidebarMenuBadge className="group-hover/menu-item:opacity-0">
-                    <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                      {shortAgo(conv.updatedAt, locale)}
-                    </span>
-                  </SidebarMenuBadge>
-                  <SidebarMenuAction
-                    showOnHover
-                    aria-label={t("common.delete")}
-                    onClick={() => void deleteConversation(conv.id)}
-                  >
-                    <Trash2Icon />
-                  </SidebarMenuAction>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
+          <SidebarGroupContent>{renderOrchesConversationItems(false)}</SidebarGroupContent>
         </SidebarGroup>
       </div>
     )
@@ -650,7 +1030,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <SidebarMenu>
               {newConversationRow()}
               {orchesRow}
-              {/* The drive lives on the cloud server: without an account there is nothing behind it. */}
               {activeAccount && driveRow}
             </SidebarMenu>
           </SidebarGroupContent>
@@ -671,7 +1050,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           <SidebarGroup>
             <SidebarGroupLabel>{t("shell.navRecent")}</SidebarGroupLabel>
             <SidebarGroupContent>
-              <SidebarMenu>{recentSessions.map((s) => renderRow(s))}</SidebarMenu>
+              <SidebarMenu>{recentSessions.map((s) => renderRow(s, true))}</SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
         )}
@@ -682,9 +1061,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   return (
     <Sidebar collapsible="offcanvas">
       {header}
-      <SidebarContent className="overflow-x-hidden">
-        {content}
-      </SidebarContent>
+      <SidebarContent className="overflow-x-hidden">{content}</SidebarContent>
 
       {/* Bottom Footer Account Switcher (or Local Offline settings shortcut on Desktop) */}
       {!activeAccount && (
@@ -702,9 +1079,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <span className="truncate text-sm font-medium text-sidebar-foreground">
                 {t("desktop.offlineMode")}
               </span>
-              <span className="truncate text-xs text-muted-foreground">
-                {t("shell.navSettings")}
-              </span>
+              <span className="truncate text-xs text-muted-foreground">{t("shell.navSettings")}</span>
             </div>
             <SettingsIcon className="size-4 shrink-0 text-muted-foreground" />
           </Button>
@@ -721,7 +1096,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 />
               }
             >
-              <UserAvatar user={activeAccount.user} className="size-6 text-[10px]" />
+              <UserAvatar user={activeAccount.user} className="size-6 text-xs" />
               <div className="flex min-w-0 flex-1 flex-col text-left leading-tight">
                 <span className="truncate text-sm font-medium text-sidebar-foreground">
                   {activeAccount.user.display_name || activeAccount.user.email}
@@ -784,6 +1159,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </DropdownMenu>
         </SidebarFooter>
       )}
+
+      {/* Session rename dialog */}
       <Dialog open={Boolean(renaming)} onOpenChange={(open) => !open && setRenaming(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -814,7 +1191,68 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {/* Drag the right edge to resize (double-click: the default width); the header button folds it away. */}
+
+      {/* Project rename dialog */}
+      <Dialog open={Boolean(renamingProject)} onOpenChange={(open) => !open && setRenamingProject(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("projects.renameTitle")}</DialogTitle>
+          </DialogHeader>
+          <form
+            id="sidebar-project-rename"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void submitProjectRename()
+            }}
+          >
+            <Input
+              autoFocus
+              value={renamingProject?.name ?? ""}
+              placeholder={t("projects.renamePlaceholder")}
+              aria-label={t("projects.renameTitle")}
+              onChange={(e) => setRenamingProject((r) => (r ? { ...r, name: e.target.value } : r))}
+            />
+          </form>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenamingProject(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" form="sidebar-project-rename">
+              {t("common.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add project folder picker */}
+      <FolderPickerDialog
+        open={Boolean(addFolderDevice)}
+        onOpenChange={(open) => {
+          if (!open) setAddFolderDevice(null)
+        }}
+        tunnelManager={tunnelManager}
+        device={
+          addFolderDevice
+            ? {
+                id: addFolderDevice.id,
+                mode_hint: addFolderDevice.mode_hint,
+                presence: addFolderDevice.presence,
+              }
+            : null
+        }
+        onPick={(path) => {
+          const target = addFolderDevice
+          setAddFolderDevice(null)
+          if (!target) return
+          void ensureDeviceProject(target.id, path)
+            .then(() => {
+              setPrefs((p) => ({ expandedDevices: toggleIn(p.expandedDevices ?? [], target.id, true) }))
+              toast.success(t("common.saved"))
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+        }}
+      />
+
       {!isMobile && sidebarState === "expanded" && (
         <ResizeHandle
           edge="right"

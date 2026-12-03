@@ -2,7 +2,7 @@
 
 // The admin console: anywhere-ui's console template (ConsoleShell — wordmark switcher, grouped nav, account switcher
 // at the bottom), separate from the workbench. Only admins get in; everyone else goes back to the workbench.
-import { ArrowLeftIcon, CloudIcon, LayoutDashboardIcon } from "lucide-react"
+import { ArrowLeftIcon, CloudIcon, GlobeIcon, LayoutDashboardIcon } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useEffect } from "react"
 
@@ -12,7 +12,7 @@ import type { NavGroup } from "@/components/console/nav"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { SidebarMenu, SidebarMenuItem } from "@/components/ui/sidebar"
-import { ADMIN_DRIVE, ADMIN_HOME } from "@/lib/admin/paths"
+import { ADMIN_DRIVE, ADMIN_HOME, ADMIN_PREVIEWS } from "@/lib/admin/paths"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -35,6 +35,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       items: [
         { title: t("admin.nav.overview"), href: ADMIN_HOME, icon: LayoutDashboardIcon },
         { title: t("admin.nav.drive"), href: ADMIN_DRIVE, icon: CloudIcon },
+        { title: t("admin.nav.previews"), href: ADMIN_PREVIEWS, icon: GlobeIcon },
       ],
     },
   ]

@@ -45,6 +45,7 @@ import {
   type TokensModelItem,
 } from "@/lib/assistant/tokens"
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
   vault,
@@ -55,6 +56,8 @@ import type {
   AssistantKeyEnvelopeView,
   AssistantTokensView,
 } from "@/lib/types/v3"
+
+const OFFLINE_ACCOUNT_ID = "local::offline"
 
 export interface PendingToolConfirm {
   id: string
@@ -244,6 +247,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     runningRef.current = running
   }, [running])
 
+  const desktopMode = isDesktopApp()
+  const effectiveAccountId = activeAccount?.accountId ?? (desktopMode ? OFFLINE_ACCOUNT_ID : null)
+
   // Cmd/Ctrl+J is handled by WorkbenchShell (navigating to /orches per spec §6.2).
 
   const makeSyncCtx = useCallback((): AssistantSyncContext | null => {
@@ -264,19 +270,22 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [activeAccount, getFreshAccessToken])
 
   const makeVfs = useCallback((): AssistantVfsManager | null => {
-    if (!activeAccount) return null
+    if (!effectiveAccountId) return null
     return new AssistantVfsManager({
-      accountId: activeAccount.accountId,
-      userId: activeAccount.user.id,
-      serverUrl: activeAccount.serverUrl,
-      getAccessToken: getFreshAccessToken,
+      accountId: effectiveAccountId,
+      userId: activeAccount?.user.id ?? "local",
+      serverUrl: activeAccount?.serverUrl ?? "",
+      getAccessToken: async () => {
+        if (!activeAccount) throw new Error("Offline local mode")
+        return getFreshAccessToken()
+      },
       getEncryptionContext: () => ({
-        enabled: encryptionEnabledRef.current,
-        dek: dekRef.current,
-        keyVersion: envelopeRef.current?.key_version ?? null,
+        enabled: Boolean(activeAccount) && encryptionEnabledRef.current,
+        dek: activeAccount ? dekRef.current : null,
+        keyVersion: activeAccount ? (envelopeRef.current?.key_version ?? null) : null,
       }),
     })
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, effectiveAccountId, getFreshAccessToken])
 
   const refreshVfs = useCallback(async () => {
     const vfs = makeVfs()
@@ -337,12 +346,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [makeSyncCtx])
 
-  // Hydrate account assistant data + SSE cross-device stream
-  const activeAccountId = activeAccount?.accountId ?? null
+  // Hydrate account (or Local-First Desktop offline) assistant data + optional SSE cross-device stream
   useEffect(() => {
     const abort = new AbortController()
     const acct = activeAccount
-    if (!acct) {
+    if (!effectiveAccountId) {
       queueMicrotask(() => {
         if (abort.signal.aborted) return
         setConversations([])
@@ -361,8 +369,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
     ;(async () => {
       const [localConvs, cachedDek] = await Promise.all([
-        vault.listAssistantConversations(acct.accountId),
-        vault.getCachedAssistantDek(acct.accountId),
+        vault.listAssistantConversations(effectiveAccountId),
+        acct ? vault.getCachedAssistantDek(effectiveAccountId) : Promise.resolve(null),
       ])
       if (abort.signal.aborted) return
       setConversations(localConvs)
@@ -370,6 +378,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
       const vfs = makeVfs()
       if (vfs) setVfsFiles(await vfs.listFiles())
+
+      // Desktop Local-First offline mode: local conversations, BYOK & local VFS are ready with zero cloud calls.
+      if (!acct) {
+        setEnvelope(null)
+        setEncryptionEnabled(false)
+        encryptionEnabledRef.current = false
+        setDekBytes(null)
+        dekRef.current = null
+        setTokensStatus(null)
+        setTokensModels([])
+        return
+      }
 
       try {
         const token = await getFreshAccessToken()
@@ -419,8 +439,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   dekRef.current = null
                 }
                 void (async () => {
-                  const t = await getFreshAccessToken()
-                  const fresh = await fetchAssistantEncryption(acct.serverUrl, t)
+                  const tok = await getFreshAccessToken()
+                  const fresh = await fetchAssistantEncryption(acct.serverUrl, tok)
                   setEncryptionEnabled(fresh.enabled)
                   encryptionEnabledRef.current = fresh.enabled
                   setEnvelope(fresh.envelope)
@@ -443,7 +463,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       abort.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAccountId, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
+  }, [effectiveAccountId, activeAccount?.accountId, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -455,18 +475,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const startNewConversation = useCallback(async () => {
-    if (!activeAccount) return null
+    if (!effectiveAccountId) return null
     const id = newConversationId()
     const hash = await computeConversationHash("New chat", [], null)
     const created: LocalAssistantConversation = {
-      key: `${activeAccount.accountId}::${id}`,
-      accountId: activeAccount.accountId,
+      key: `${effectiveAccountId}::${id}`,
+      accountId: effectiveAccountId,
       id,
       title: "New chat",
       updatedAt: Date.now(),
       hash,
       syncedHash: null,
-      encrypted: encryptionEnabledRef.current,
+      encrypted: Boolean(activeAccount) && encryptionEnabledRef.current,
       messages: [],
       settings: null,
     }
@@ -474,19 +494,23 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setConversations((prev) => [created, ...prev])
     setActiveConversationId(id)
     return created
-  }, [activeAccount])
+  }, [activeAccount, effectiveAccountId])
 
   const deleteConversation = useCallback(
     async (id: string) => {
+      if (!effectiveAccountId) return
       const ctx = makeSyncCtx()
-      if (!ctx) return
-      await removeConversationEverywhere(ctx, id).catch(() =>
-        vault.deleteAssistantConversation(ctx.accountId, id)
-      )
+      if (ctx) {
+        await removeConversationEverywhere(ctx, id).catch(() =>
+          vault.deleteAssistantConversation(ctx.accountId, id)
+        )
+      } else {
+        await vault.deleteAssistantConversation(effectiveAccountId, id)
+      }
       setConversations((prev) => prev.filter((c) => c.id !== id))
       setActiveConversationId((prev) => (prev === id ? null : prev))
     },
-    [makeSyncCtx]
+    [effectiveAccountId, makeSyncCtx]
   )
 
   const answerToolConfirm = useCallback(
@@ -507,11 +531,15 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const sendMessage = useCallback(
     async (text: string) => {
       const trimmed = text.trim()
-      if (!trimmed || !activeAccount || runningRef.current) return
+      if (!trimmed || !effectiveAccountId || runningRef.current) return
 
       const modelPref = preferences.assistantModel
       const apiKey =
-        modelPref?.source === "tokens" ? tokensStatus?.key ?? "" : modelPref?.apiKey ?? ""
+        modelPref?.source === "tokens"
+          ? activeAccount
+            ? (tokensStatus?.key ?? "")
+            : ""
+          : (modelPref?.apiKey ?? "")
       if (!modelPref || !apiKey) {
         throw new Error("Configure Tokens Anywhere or a local BYOK API key first")
       }
@@ -631,6 +659,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [
       activeAccount,
       activeConversation,
+      effectiveAccountId,
       makeSyncCtx,
       makeVfs,
       preferences.assistantExperimental.jsExecution,
@@ -653,7 +682,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         ...local,
         key: `${ctx.accountId}::${copyId}`,
         id: copyId,
-        title: `${local.title}（本机）`,
+        title: `${local.title} ${t("assistant.localCopySuffix")}`,
         syncedHash: null,
         updatedAt: Date.now(),
       }
@@ -663,7 +692,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     await pullConversationFromCloud(ctx, conflict.id)
     setConflict(null)
     setConversations(await vault.listAssistantConversations(ctx.accountId))
-  }, [conflict, makeSyncCtx])
+  }, [conflict, makeSyncCtx, t])
 
   const resolveConflictUseCloud = useCallback(async () => {
     const ctx = makeSyncCtx()
@@ -867,6 +896,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   )
 
   const syncVfsWithDrive = useCallback(async () => {
+    if (!activeAccount) return { uploaded: 0, downloaded: 0, enabled: false }
     const vfs = makeVfs()
     if (!vfs) return { uploaded: 0, downloaded: 0, enabled: false }
     setVfsSyncing(true)
@@ -877,7 +907,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     } finally {
       setVfsSyncing(false)
     }
-  }, [makeVfs, refreshVfs])
+  }, [activeAccount, makeVfs, refreshVfs])
 
   const value = useMemo<AssistantContextValue>(
     () => ({
