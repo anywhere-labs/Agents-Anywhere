@@ -90,7 +90,7 @@ export function ConsoleSidebar({
   return (
     <Sidebar>
       <div className="contents" onClickCapture={closeDrawerOnLink}>
-        <SidebarHeader className="px-3 pt-4">
+        <SidebarHeader className="desktop-drag desktop-mac-sidebar-header px-3 pt-4">
           <SectionSwitcher
             homeHref={home}
             homeLabel={homeLabel}

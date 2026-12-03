@@ -2,6 +2,7 @@
 // AA v3 is strictly an OAuth/OIDC client — it does NOT provide IdP/OAuth provider services.
 
 import { fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
+import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { StoredAccountSession } from "@/lib/storage/idb"
 import type { OidcPublicConfig } from "@/lib/types/v3"
 import { SessionExpiredError } from "@/lib/auth/session"
@@ -39,6 +40,9 @@ async function pkceChallenge(verifier: string): Promise<string> {
 }
 
 export function oidcCallbackUri(): string {
+  if (isDesktopApp()) {
+    return "agents-anywhere://auth/oidc/callback"
+  }
   return `${window.location.origin}/auth/oidc/callback`
 }
 
@@ -101,7 +105,8 @@ export async function completeOidcCallback(params: {
     redirect_uri: pending.redirectUri,
     code_verifier: pending.verifier,
   })
-  const tokRes = await fetch(pending.tokenEndpoint, {
+  await ensureDesktopAllowedOrigin(pending.tokenEndpoint)
+  const tokRes = await fetch(controlFetchUrl(pending.tokenEndpoint), {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: form.toString(),
@@ -150,7 +155,8 @@ export async function refreshOidcSession(
     client_id: session.oidcClientId,
     refresh_token: session.refreshToken,
   })
-  const res = await fetch(session.tokenEndpoint, {
+  await ensureDesktopAllowedOrigin(session.tokenEndpoint)
+  const res = await fetch(controlFetchUrl(session.tokenEndpoint), {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: form.toString(),

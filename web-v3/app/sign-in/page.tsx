@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { PasswordInput } from "@/components/auth/password-input"
 import { Field, Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { LanguageButton } from "@/components/language-menu"
 import { SignInShell, StepHeading } from "@/components/sign-in/sign-in-shell"
 import { FullPageSpinner, Spinner } from "@/components/spinner"
@@ -115,7 +116,14 @@ function SignInInner() {
         oidc: config.oidc,
         returnTo: nextPath,
       })
-      window.location.assign(authorizeUrl)
+      const bridge = getDesktopBridge()
+      if (bridge) {
+        await bridge.openExternal(authorizeUrl)
+        toast.info(t("desktop.oidcWaiting"))
+        setSubmitting(false)
+      } else {
+        window.location.assign(authorizeUrl)
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
       setSubmitting(false)

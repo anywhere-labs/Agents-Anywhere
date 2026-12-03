@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ThemeProvider } from "next-themes"
 import { useState, type ReactNode } from "react"
 
+import { DesktopHostSync } from "@/components/desktop/desktop-host-sync"
 import { HtmlLang } from "@/components/i18n-provider"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -36,6 +37,7 @@ export function Providers({ children }: { children: ReactNode }) {
           <WorkbenchProvider>
             <AssistantProvider>
               <HtmlLang />
+              <DesktopHostSync />
               {children}
               <Toaster position="bottom-right" />
             </AssistantProvider>

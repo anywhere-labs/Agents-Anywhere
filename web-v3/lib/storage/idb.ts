@@ -283,6 +283,11 @@ function randomClientId(): string {
 // In the desktop app these secrets live in the OS keychain; IndexedDB keeps a placeholder (`lib/platform/desktop.ts`).
 const CLIENT_KEY_SECRET = "client_identity.private_key"
 const refreshTokenSecret = (accountId: string) => `account.${accountId}.refresh_token`
+const accessTokenSecret = (accountId: string) => `account.${accountId}.access_token`
+const assistantDekSecret = (accountId: string) => `assistant.${accountId}.dek`
+const controlledDeviceSecret = (accountId: string) => `controlled_device.${accountId}.secret`
+const ASSISTANT_MODEL_API_KEY_SECRET = "preferences.assistant_model.api_key"
+const mcpServerTokenSecret = (serverId: string) => `preferences.mcp.${serverId}.token`
 
 async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> {
   const privateKey = (await sealSecret(CLIENT_KEY_SECRET, record.privateKey)) ?? record.privateKey
@@ -290,7 +295,15 @@ async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> 
 }
 
 async function openAccountSession(row: StoredAccountSession): Promise<StoredAccountSession> {
-  return { ...row, refreshToken: await openSecret(refreshTokenSecret(row.accountId), row.refreshToken) }
+  const [refreshToken, accessToken] = await Promise.all([
+    openSecret(refreshTokenSecret(row.accountId), row.refreshToken).catch(() => null),
+    openSecret(accessTokenSecret(row.accountId), row.accessToken).catch(() => ""),
+  ])
+  return {
+    ...row,
+    refreshToken,
+    accessToken: accessToken ?? "",
+  }
 }
 
 export const vault = {
@@ -299,9 +312,15 @@ export const vault = {
   async getOrCreateClientIdentity(): Promise<ClientIdentityRecord> {
     const existing = await backend.get<ClientIdentityRecord>("meta", "client_identity")
     if (existing?.clientId && existing.privateKey && existing.publicKey) {
-      const privateKey = await openSecret(CLIENT_KEY_SECRET, existing.privateKey)
+      let privateKey: string | null
+      try {
+        privateKey = await openSecret(CLIENT_KEY_SECRET, existing.privateKey)
+      } catch (err) {
+        // Transient OS keychain denial/lock must NEVER wipe device_trust pairings!
+        throw err
+      }
       if (privateKey) return { ...existing, privateKey }
-      // The key is gone from the OS keychain: devices pinned to the old identity must be paired again.
+      // The key is genuinely absent from the OS keychain: devices pinned to the old identity must be paired again.
       return this.regenerateClientIdentity()
     }
     const pair = await generateE2EKey()
@@ -346,14 +365,26 @@ export const vault = {
   },
 
   async saveAccountSession(session: StoredAccountSession): Promise<void> {
-    const refreshToken = await sealSecret(refreshTokenSecret(session.accountId), session.refreshToken)
-    await backend.put("account_sessions", session.accountId, { ...session, refreshToken })
+    const [refreshToken, accessToken] = await Promise.all([
+      sealSecret(refreshTokenSecret(session.accountId), session.refreshToken),
+      sealSecret(accessTokenSecret(session.accountId), session.accessToken),
+    ])
+    await backend.put("account_sessions", session.accountId, {
+      ...session,
+      refreshToken,
+      accessToken: accessToken ?? "",
+    })
     await backend.put("meta", "active_account_id", session.accountId)
   },
 
   async removeAccountSession(accountId: string): Promise<void> {
     await backend.del("account_sessions", accountId)
-    await forgetSecret(refreshTokenSecret(accountId))
+    await Promise.all([
+      forgetSecret(refreshTokenSecret(accountId)),
+      forgetSecret(accessTokenSecret(accountId)),
+      forgetSecret(assistantDekSecret(accountId)),
+      forgetSecret(controlledDeviceSecret(accountId)),
+    ])
     await backend.del("assistant_keys", accountId)
     const active = await this.getActiveAccountId()
     if (active === accountId) {
@@ -364,7 +395,14 @@ export const vault = {
 
   async clearAllAccountSessions(): Promise<void> {
     const rows = await backend.listAll<StoredAccountSession>("account_sessions")
-    await Promise.all(rows.map((row) => forgetSecret(refreshTokenSecret(row.accountId))))
+    await Promise.all(
+      rows.flatMap((row) => [
+        forgetSecret(refreshTokenSecret(row.accountId)),
+        forgetSecret(accessTokenSecret(row.accountId)),
+        forgetSecret(assistantDekSecret(row.accountId)),
+        forgetSecret(controlledDeviceSecret(row.accountId)),
+      ])
+    )
     await backend.clearStore("account_sessions")
     await backend.clearStore("assistant_keys")
     await backend.del("meta", "active_account_id")
@@ -464,15 +502,21 @@ export const vault = {
   // ── Cached unlocked assistant DEK ──
 
   async getCachedAssistantDek(accountId: string): Promise<CachedAssistantDek | null> {
-    return backend.get<CachedAssistantDek>("assistant_keys", accountId)
+    const row = await backend.get<CachedAssistantDek>("assistant_keys", accountId)
+    if (!row) return null
+    const dekB64 = await openSecret(assistantDekSecret(accountId), row.dekB64).catch(() => null)
+    if (!dekB64) return null
+    return { ...row, dekB64 }
   },
 
   async saveCachedAssistantDek(entry: CachedAssistantDek): Promise<void> {
-    await backend.put("assistant_keys", entry.accountId, entry)
+    const dekB64 = (await sealSecret(assistantDekSecret(entry.accountId), entry.dekB64)) ?? entry.dekB64
+    await backend.put("assistant_keys", entry.accountId, { ...entry, dekB64 })
   },
 
   async clearCachedAssistantDek(accountId: string): Promise<void> {
     await backend.del("assistant_keys", accountId)
+    await forgetSecret(assistantDekSecret(accountId))
   },
 
   // ── Assistant VFS entries (OPFS metadata + IDB fallback content) ──
@@ -499,25 +543,49 @@ export const vault = {
   // ── Experimental controlled mode: this browser's assistant as a device ──
 
   async getControlledDevice(accountId: string): Promise<ControlledDeviceCredential | null> {
-    return backend.get<ControlledDeviceCredential>("meta", `controlled_device::${accountId}`)
+    const row = await backend.get<ControlledDeviceCredential>("meta", `controlled_device::${accountId}`)
+    if (!row) return null
+    const deviceSecret = await openSecret(controlledDeviceSecret(accountId), row.deviceSecret).catch(() => null)
+    if (!deviceSecret) return null
+    return { ...row, deviceSecret }
   },
 
   async saveControlledDevice(entry: ControlledDeviceCredential): Promise<void> {
-    await backend.put("meta", `controlled_device::${entry.accountId}`, entry)
+    const deviceSecret =
+      (await sealSecret(controlledDeviceSecret(entry.accountId), entry.deviceSecret)) ?? entry.deviceSecret
+    await backend.put("meta", `controlled_device::${entry.accountId}`, { ...entry, deviceSecret })
   },
 
   async clearControlledDevice(accountId: string): Promise<void> {
     await backend.del("meta", `controlled_device::${accountId}`)
+    await forgetSecret(controlledDeviceSecret(accountId))
   },
 
   // ── Preferences ──
 
   async getPreferences(): Promise<UserPreferences> {
     const saved = await backend.get<Partial<UserPreferences>>("meta", "preferences")
+    const mergedModel = saved?.assistantModel
+      ? {
+          ...saved.assistantModel,
+          apiKey:
+            (await openSecret(ASSISTANT_MODEL_API_KEY_SECRET, saved.assistantModel.apiKey).catch(() => undefined)) ??
+            undefined,
+        }
+      : undefined
+    const servers = await Promise.all(
+      (saved?.assistantMcpServers ?? []).map(async (srv) => ({
+        ...srv,
+        token: srv.token
+          ? (await openSecret(mcpServerTokenSecret(srv.id), srv.token).catch(() => undefined)) ?? undefined
+          : undefined,
+      }))
+    )
     return {
       ...DEFAULT_PREFERENCES,
       ...saved,
-      assistantMcpServers: saved?.assistantMcpServers ?? [],
+      assistantModel: mergedModel,
+      assistantMcpServers: servers,
       assistantExperimental: { ...DEFAULT_EXPERIMENTAL_PREFS, ...saved?.assistantExperimental },
     }
   },
@@ -530,13 +598,43 @@ export const vault = {
       assistantMcpServers: patch.assistantMcpServers ?? current.assistantMcpServers,
       assistantExperimental: { ...current.assistantExperimental, ...patch.assistantExperimental },
     }
-    await backend.put("meta", "preferences", next)
+    const sealedApiKey = next.assistantModel?.apiKey
+      ? (await sealSecret(ASSISTANT_MODEL_API_KEY_SECRET, next.assistantModel.apiKey)) ?? undefined
+      : undefined
+    if (!next.assistantModel?.apiKey) {
+      await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
+    }
+    const removedServers = current.assistantMcpServers.filter(
+      (oldSrv) => !next.assistantMcpServers.some((s) => s.id === oldSrv.id)
+    )
+    await Promise.all(removedServers.map((s) => forgetSecret(mcpServerTokenSecret(s.id))))
+    const sealedServers = await Promise.all(
+      next.assistantMcpServers.map(async (srv) => {
+        if (!srv.token) {
+          await forgetSecret(mcpServerTokenSecret(srv.id))
+          return srv
+        }
+        return {
+          ...srv,
+          token: (await sealSecret(mcpServerTokenSecret(srv.id), srv.token)) ?? undefined,
+        }
+      })
+    )
+    const toStore: UserPreferences = {
+      ...next,
+      assistantModel: next.assistantModel ? { ...next.assistantModel, apiKey: sealedApiKey } : undefined,
+      assistantMcpServers: sealedServers,
+    }
+    await backend.put("meta", "preferences", toStore)
     return next
   },
 
   async clearAll(): Promise<void> {
     await this.clearAllAccountSessions()
     await forgetSecret(CLIENT_KEY_SECRET)
+    await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
+    const saved = await backend.get<Partial<UserPreferences>>("meta", "preferences").catch(() => null)
+    await Promise.all((saved?.assistantMcpServers ?? []).map((s) => forgetSecret(mcpServerTokenSecret(s.id))))
     for (const s of STORES) await backend.clearStore(s)
   },
 

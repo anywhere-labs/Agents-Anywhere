@@ -1,12 +1,13 @@
 /**
  * Agents Anywhere v3 Desktop — Electron main process (spec §2).
  *
- * - Serves bundled `web-v3` static export at `app://aa/` (verified_app green lock) and proxies
- *   `/api/control/*` + `/api/remote` in the main process (no CORS needed).
+ * - Serves bundled `web-v3` static export at `app://aa/` (verified_app green lock) with strict CSP
+ *   and allowlisted `/api/control/*` + `/api/remote` reverse proxy (no SSRF / localhost CSRF).
+ * - Uses native frameless chrome (macOS `hiddenInset`, Windows dynamic `titleBarOverlay`) synced
+ *   with `nativeTheme`, persisted window bounds, and localized (`zh-CN` / `en`) menus, tray & alerts.
  * - Supervises or attaches to `connector-v3` via `ConnectorSupervisor` (`serve --rpc` /
  *   `LocalAdminClient` over `127.0.0.1` `LocalRouter`).
- * - Streams `watch_status` (tray + UI + local tunnel push) and `watch_pairings` (native OS
- *   notification + window raise for cross-device SAS approval).
+ * - Streams `watch_status` and `watch_pairings` (native OS notifications for SAS approval & lockout).
  * - Exposes a strictly verified `window.aaDesktop` preload bridge (`app://aa/` senders only).
  */
 
@@ -17,10 +18,13 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   Notification,
+  powerMonitor,
   protocol,
   safeStorage,
+  screen,
   session,
   shell,
   Tray,
@@ -35,8 +39,12 @@ import {
   IPC,
   type ConflictAction,
   type DesktopConflictInfo,
+  type DesktopLocale,
   type DesktopLocalConnection,
+  type DesktopSettings,
   type DesktopStateSnapshot,
+  type DesktopThemeMode,
+  type DesktopWindowBounds,
   type DeviceMode,
   type LocalAdminPairing,
   type LocalAdminPairingEvent,
@@ -46,6 +54,7 @@ import {
   APP_ORIGIN,
   APP_SCHEME,
   controlProxyTarget,
+  isLoopbackOrLinkLocalHost,
   proxyRequest,
   serveStatic,
 } from "./app-protocol.js";
@@ -65,6 +74,7 @@ import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
 
 const APP_NAME = "Agents Anywhere";
+const APP_USER_MODEL_ID = "dev.agentsanywhere.desktop.v3";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 protocol.registerSchemesAsPrivileged([
@@ -83,14 +93,37 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let lastTraySignature = "";
 let quitting = false;
 let supervisorStopped = false;
 let conflictDialogOpen = false;
 let shellEnv: NodeJS.ProcessEnv = { ...process.env };
-let pendingRoute: string | null = deepLinkFromArgv(process.argv);
+const pendingDeepLinks: string[] = [];
+const initialDeepLink = deepLinkFromArgv(process.argv);
+if (initialDeepLink) pendingDeepLinks.push(initialDeepLink);
+let rendererReadyForDeepLinks = false;
+let boundsSaveTimer: NodeJS.Timeout | null = null;
+
+/** Origins explicitly authorized for `/api/remote?url=...` proxy calls (never arbitrary localhost). */
+const allowedRemoteOrigins = new Set<string>();
+/** Exact MeshCall WebSocket `host:port` endpoints permitted to have `Origin` stripped on upgrade. */
+const allowedWsHosts = new Set<string>();
+
 let supervisor: ConnectorSupervisor;
 let settings: SettingsStore;
 let secrets: SecureStore;
+
+// ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
+
+function currentLocale(): DesktopLocale {
+  return settings?.get().locale === "en" ? "en" : "zh-CN";
+}
+
+function tr(zh: string, en: string): string {
+  return currentLocale() === "en" ? en : zh;
+}
+
+// ── Config, Origins & Theme Helpers ──────────────────────────────────────────────────────────────────────────────
 
 function readConfig(): { defaultControlUrl: string } {
   try {
@@ -116,8 +149,171 @@ function isAppUrl(raw: string): boolean {
   }
 }
 
+function safeOpenExternal(raw: string): Promise<void> {
+  if (!/^https?:\/\//iu.test(raw)) {
+    throw new Error("only http(s) links can be opened");
+  }
+  return shell.openExternal(raw);
+}
+
 function effectiveControlUrl(): string {
-  return settings.get().controlUrl || supervisor?.getState().status?.server_url || "";
+  return settings?.get().controlUrl || supervisor?.getState().status?.server_url || "";
+}
+
+function originOf(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function wsHostOf(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "ws:" && u.protocol !== "wss:") return null;
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedRemoteOrigin(origin: string, parsed: URL): boolean {
+  const configuredControlOrigin = originOf(settings?.get().controlUrl);
+  const statusControlOrigin = originOf(supervisor?.getState().status?.server_url);
+  if (origin === configuredControlOrigin || origin === statusControlOrigin) {
+    return true;
+  }
+  if (!allowedRemoteOrigins.has(origin)) {
+    return false;
+  }
+  // Never allow dynamically registered origins to hit loopback/link-local unless explicitly set as controlUrl.
+  if (isLoopbackOrLinkLocalHost(parsed.hostname)) {
+    return false;
+  }
+  return true;
+}
+
+function registerAllowedRemoteOrigin(raw: string): void {
+  const parsed = (() => {
+    try {
+      return new URL(raw);
+    } catch {
+      return null;
+    }
+  })();
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return;
+  if (isLoopbackOrLinkLocalHost(parsed.hostname)) {
+    const ctrl = originOf(settings?.get().controlUrl);
+    if (parsed.origin !== ctrl) return;
+  }
+  allowedRemoteOrigins.add(parsed.origin);
+}
+
+function registerAllowedWsEndpoint(raw: string): void {
+  const host = wsHostOf(raw);
+  if (host) allowedWsHosts.add(host);
+}
+
+function isAllowedMeshWsUrl(rawUrl: string): boolean {
+  const target = wsHostOf(rawUrl);
+  if (!target) return false;
+  const localRouter = wsHostOf(supervisor?.getState().localConnection?.routerUrl);
+  if (localRouter && target === localRouter) return true;
+  return allowedWsHosts.has(target);
+}
+
+function resolvedCanvasColors(): { isDark: boolean; bg: string; symbolColor: string } {
+  const isDark = nativeTheme.shouldUseDarkColors;
+  return {
+    isDark,
+    bg: isDark ? "#000000" : "#ffffff",
+    symbolColor: isDark ? "#fafafa" : "#09090b",
+  };
+}
+
+function applyTheme(themeMode?: DesktopThemeMode): void {
+  const mode = themeMode ?? settings?.get().theme ?? "dark";
+  nativeTheme.themeSource = mode;
+  syncWindowChromeTheme();
+}
+
+function syncWindowChromeTheme(): void {
+  const { bg, symbolColor } = resolvedCanvasColors();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    win.setBackgroundColor(bg);
+    if (process.platform === "win32") {
+      try {
+        win.setTitleBarOverlay({
+          color: bg,
+          symbolColor,
+          height: 44,
+        });
+      } catch {
+        // Not supported on older Windows builds
+      }
+    }
+  }
+}
+
+function clampBoundsToScreen(bounds?: DesktopWindowBounds): {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+} {
+  const defaultWidth = 1320;
+  const defaultHeight = 860;
+  if (!bounds) {
+    return { width: defaultWidth, height: defaultHeight, maximized: false };
+  }
+  const width = Math.max(900, Math.round(bounds.width));
+  const height = Math.max(600, Math.round(bounds.height));
+  if (typeof bounds.x === "number" && typeof bounds.y === "number") {
+    const display = screen.getDisplayMatching({ x: bounds.x, y: bounds.y, width, height });
+    const area = display.workArea;
+    const clampedW = Math.min(width, area.width);
+    const clampedH = Math.min(height, area.height);
+    const clampedX = Math.max(area.x, Math.min(bounds.x, area.x + area.width - clampedW));
+    const clampedY = Math.max(area.y, Math.min(bounds.y, area.y + area.height - clampedH));
+    return {
+      x: clampedX,
+      y: clampedY,
+      width: clampedW,
+      height: clampedH,
+      maximized: Boolean(bounds.maximized),
+    };
+  }
+  return { width, height, maximized: Boolean(bounds.maximized) };
+}
+
+function scheduleBoundsSave(win: BrowserWindow): void {
+  if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+  boundsSaveTimer = setTimeout(() => {
+    boundsSaveTimer = null;
+    if (win.isDestroyed()) return;
+    const maximized = win.isMaximized();
+    const b = maximized ? win.getNormalBounds() : win.getBounds();
+    try {
+      settings.update({
+        windowBounds: {
+          x: b.x,
+          y: b.y,
+          width: b.width,
+          height: b.height,
+          maximized,
+        },
+      });
+    } catch {
+      // Ignore transient disk write errors
+    }
+  }, 300);
 }
 
 function broadcast(channel: string, payload: unknown): void {
@@ -129,60 +325,128 @@ function broadcast(channel: string, payload: unknown): void {
 // ── Window ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function createWindow(): BrowserWindow {
+  const { bg, symbolColor } = resolvedCanvasColors();
+  const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
+  const isMac = process.platform === "darwin";
+  const isWin = process.platform === "win32";
+  rendererReadyForDeepLinks = false;
+
   const win = new BrowserWindow({
-    width: 1320,
-    height: 860,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    ...(initialBounds.x !== undefined ? { x: initialBounds.x } : {}),
+    ...(initialBounds.y !== undefined ? { y: initialBounds.y } : {}),
     minWidth: 900,
     minHeight: 600,
     title: APP_NAME,
     show: false,
-    backgroundColor: "#0b0d12",
-    ...(process.platform === "linux" ? { icon: resolveIconPath(app.getAppPath()) } : {}),
+    backgroundColor: bg,
+    ...(isMac
+      ? {
+          titleBarStyle: "hiddenInset" as const,
+          trafficLightPosition: { x: 16, y: 16 },
+        }
+      : isWin
+        ? {
+            titleBarStyle: "hidden" as const,
+            titleBarOverlay: {
+              color: bg,
+              symbolColor,
+              height: 44,
+            },
+            icon: resolveIconPath(app.getAppPath()),
+          }
+        : {
+            icon: resolveIconPath(app.getAppPath()),
+          }),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.cjs"),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
-      spellcheck: false,
+      spellcheck: true,
     },
   });
-  win.once("ready-to-show", () => win.show());
+
+  win.once("ready-to-show", () => {
+    if (initialBounds.maximized) win.maximize();
+    win.show();
+  });
+
+  win.on("resize", () => scheduleBoundsSave(win));
+  win.on("move", () => scheduleBoundsSave(win));
+
   win.on("close", (event) => {
+    scheduleBoundsSave(win);
     if (quitting) return;
     // Keep Connector running in the background (tray); closing only hides the window.
+    // On macOS, keep the Dock icon visible so Cmd+Tab & Dock click restore the window naturally.
     event.preventDefault();
     win.hide();
-    if (process.platform === "darwin") app.dock?.hide();
   });
   win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      rendererReadyForDeepLinks = false;
+    }
   });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//u.test(url)) void shell.openExternal(url);
+    if (/^https?:\/\//iu.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
     if (isAppUrl(url)) return;
     event.preventDefault();
-    if (/^https?:\/\//u.test(url)) void shell.openExternal(url);
+    if (/^https?:\/\//iu.test(url)) void shell.openExternal(url);
   });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  void win.loadURL(appUrl(pendingRoute ?? "/"));
-  pendingRoute = null;
+
+  // Native right-click context menu for copy/paste/cut & optional DevTools inspect.
+  win.webContents.on("context-menu", (_event, params) => {
+    const items: MenuItemConstructorOptions[] = [];
+    if (params.isEditable) {
+      items.push(
+        { role: "cut", label: tr("剪切", "Cut"), enabled: params.editFlags.canCut },
+        { role: "copy", label: tr("复制", "Copy"), enabled: params.editFlags.canCopy },
+        { role: "paste", label: tr("粘贴", "Paste"), enabled: params.editFlags.canPaste },
+        { type: "separator" },
+        { role: "selectAll", label: tr("全选", "Select All") },
+      );
+    } else if (params.selectionText.trim().length > 0) {
+      items.push({ role: "copy", label: tr("复制", "Copy") });
+    }
+    if (!app.isPackaged || process.env.AA_DEBUG === "1") {
+      if (items.length > 0) items.push({ type: "separator" });
+      items.push({
+        label: tr("检查元素", "Inspect Element"),
+        click: () => win.webContents.inspectElement(params.x, params.y),
+      });
+    }
+    if (items.length > 0) {
+      Menu.buildFromTemplate(items).popup({ window: win });
+    }
+  });
+
+  const initialRoute = pendingDeepLinks.length > 0 ? pendingDeepLinks.shift()! : "/";
+  void win.loadURL(appUrl(initialRoute));
   return win;
 }
 
 function showWindow(route?: string): void {
   if (process.platform === "darwin") void app.dock?.show();
   if (!mainWindow || mainWindow.isDestroyed()) {
-    if (route) pendingRoute = route;
+    if (route) pendingDeepLinks.push(route);
     mainWindow = createWindow();
     return;
   }
   if (route) {
-    // Deliver route to live SPA via IPC; also navigate if on a different document.
-    mainWindow.webContents.send(IPC.deepLinkEvent, route);
+    if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.send(IPC.deepLinkEvent, route);
+    } else {
+      pendingDeepLinks.push(route);
+    }
     if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
       void mainWindow.loadURL(appUrl(route));
     }
@@ -192,6 +456,15 @@ function showWindow(route?: string): void {
   mainWindow.focus();
 }
 
+function openSettingsInWindow(): void {
+  showWindow();
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send(IPC.openSettingsEvent);
+  } else {
+    pendingDeepLinks.push("/settings");
+  }
+}
+
 // ── Notifications & Conflict Dialog ──────────────────────────────────────────────────────────────────────────────
 
 function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
@@ -199,13 +472,31 @@ function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
     !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
   if (needsNotification && Notification.isSupported()) {
     const note = new Notification({
-      title: `${APP_NAME} — 跨设备配对请求`,
-      body: `${pairing.client_label} 请求配对，核对码：${pairing.sas_code ?? ""}`,
+      title: `${APP_NAME} — ${tr("跨设备配对请求", "Cross-device pairing request")}`,
+      body: tr(
+        `${pairing.client_label} 请求配对，核对码：${pairing.sas_code ?? ""}`,
+        `${pairing.client_label} wants to pair. Security code: ${pairing.sas_code ?? ""}`,
+      ),
     });
     note.on("click", () => showWindow());
     note.show();
   }
   showWindow();
+}
+
+function handlePairingLockout(event: Extract<LocalAdminPairingEvent, { type: "lockout" }>): void {
+  if (Notification.isSupported()) {
+    const minutes = Math.max(1, Math.ceil((event.retry_after_seconds ?? 600) / 60));
+    const note = new Notification({
+      title: `${APP_NAME} — ${tr("配对安全锁定提醒", "Pairing security lockout")}`,
+      body: tr(
+        `连续检测到 ${event.failure_count ?? 5} 次配对失败，已自动暂停配对 ${minutes} 分钟以防暴力破解。`,
+        `Paused pairing for ${minutes} min after ${event.failure_count ?? 5} failed pairing attempts.`,
+      ),
+    });
+    note.on("click", () => showWindow());
+    note.show();
+  }
 }
 
 async function handleConflictPrompt(conflict: DesktopConflictInfo): Promise<void> {
@@ -214,14 +505,20 @@ async function handleConflictPrompt(conflict: DesktopConflictInfo): Promise<void
   try {
     const detail =
       conflict.kind === "incompatible_version"
-        ? `检测到本机已有不兼容版本的外部 Connector 正在运行（当前 ${conflict.foundVersion}，需要 ${conflict.expectedVersion}，PID ${conflict.pid ?? "未知"}）。`
-        : `检测到旧 Connector 进程${conflict.pid ? `（PID ${conflict.pid}）` : ""}持有锁文件但无响应。`;
+        ? tr(
+            `检测到本机已有不兼容版本的外部 Connector 正在运行（当前 ${conflict.foundVersion}，需要 ${conflict.expectedVersion}，PID ${conflict.pid ?? "未知"}）。`,
+            `An incompatible external Connector is running (${conflict.foundVersion}, expected ${conflict.expectedVersion}, PID ${conflict.pid ?? "unknown"}).`,
+          )
+        : tr(
+            `检测到旧 Connector 进程${conflict.pid ? `（PID ${conflict.pid}）` : ""}持有锁文件但无响应。`,
+            `An unresponsive Connector process${conflict.pid ? ` (PID ${conflict.pid})` : ""} is holding the lock file.`,
+          );
     const result = await dialog.showMessageBox({
       type: "warning",
-      title: `${APP_NAME} — 本机 Connector 冲突`,
+      title: `${APP_NAME} — ${tr("本机 Connector 冲突", "Local Connector conflict")}`,
       message: conflict.message,
-      detail: `${detail}\n\n数据目录：${conflict.dataDir}`,
-      buttons: ["停止旧进程并接管", "退出"],
+      detail: `${detail}\n\n${tr("数据目录", "Data directory")}: ${conflict.dataDir}`,
+      buttons: [tr("停止旧进程并接管", "Stop old process & take over"), tr("退出", "Quit")],
       defaultId: 0,
       cancelId: 1,
     });
@@ -238,46 +535,77 @@ async function handleConflictPrompt(conflict: DesktopConflictInfo): Promise<void
 // ── Tray & Menu ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 function ownershipLabel(state: DesktopStateSnapshot): string {
+  const modeText =
+    state.status?.mode === "encrypted"
+      ? tr("加密", "encrypted")
+      : state.status?.mode === "normal"
+        ? tr("标准", "normal")
+        : "";
+  const onlineSuffix = state.status?.online
+    ? tr(`（在线 · ${modeText}）`, ` (online · ${modeText})`)
+    : tr("（离线）", " (offline)");
   switch (state.ownership) {
     case "managed":
-      return `本机 Connector：托管运行中${state.status?.online ? `（在线 · ${state.status.mode}）` : "（离线）"}`;
+      return `${tr("本机 Connector：托管运行中", "Local Connector: managed")}${onlineSuffix}`;
     case "attached":
-      return `已连接外部本机 Connector${state.status?.online ? `（在线 · ${state.status.mode}）` : "（离线）"}`;
+      return `${tr("已连接外部本机 Connector", "Attached to external Connector")}${onlineSuffix}`;
     case "starting":
-      return "本机 Connector：启动中…";
+      return tr("本机 Connector：启动中…", "Local Connector: starting…");
     case "conflict":
-      return "本机 Connector：存在冲突（等待处理）";
+      return tr("本机 Connector：存在冲突（等待处理）", "Local Connector: lock conflict");
     case "error":
-      return "本机 Connector：已停止（出错）";
+      return tr("本机 Connector：已停止（出错）", "Local Connector: error");
     case "stopped":
     default:
-      return "本机 Connector：已停止";
+      return tr("本机 Connector：已停止", "Local Connector: stopped");
   }
 }
 
-function refreshTray(state?: DesktopStateSnapshot): void {
+function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   if (!tray) return;
   const s = state ?? supervisor.getState();
+  const signature = JSON.stringify([
+    currentLocale(),
+    s.ownership,
+    s.status?.online ?? false,
+    s.status?.mode ?? null,
+    s.localConnection?.routerUrl ?? null,
+    s.pendingPairings.length,
+    s.dataDir,
+  ]);
+  if (!force && signature === lastTraySignature) return;
+  lastTraySignature = signature;
+
   const active = s.ownership === "managed" || s.ownership === "attached" || s.ownership === "starting";
   tray.setToolTip(`${APP_NAME} — ${ownershipLabel(s)}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: `打开 ${APP_NAME}`, click: () => showWindow() },
+      { label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`), click: () => showWindow() },
       { type: "separator" },
       { label: ownershipLabel(s), enabled: false },
-      ...(s.localConnection ? [{ label: `本机 Router：${s.localConnection.routerUrl}`, enabled: false }] : []),
+      ...(s.localConnection
+        ? [{ label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`, enabled: false }]
+        : []),
       ...(s.pendingPairings.length > 0
-        ? [{ label: `待审批配对：${s.pendingPairings.length} 个`, click: () => showWindow() }]
+        ? [
+            {
+              label: tr(`待审批配对：${s.pendingPairings.length} 个`, `Pending pairings: ${s.pendingPairings.length}`),
+              click: () => showWindow(),
+            },
+          ]
         : []),
       active
         ? {
-            label: s.ownership === "attached" ? "断开外部 Connector" : "停止 Connector",
+            label:
+              s.ownership === "attached"
+                ? tr("断开外部 Connector", "Detach external Connector")
+                : tr("停止 Connector", "Stop Connector"),
             click: () => void supervisor.stop(),
           }
-        : { label: "启动 / 连接 Connector", click: () => void supervisor.start() },
-      { label: "打开日志目录", click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
+        : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
+      { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
       { type: "separator" },
-      { label: `退出 ${APP_NAME}`, click: () => app.quit() },
+      { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => app.quit() },
     ]),
   );
 }
@@ -288,7 +616,7 @@ function createTray(): void {
   tray.on("click", () => {
     if (process.platform !== "darwin") showWindow();
   });
-  refreshTray();
+  refreshTray(undefined, true);
 }
 
 function createMenu(): void {
@@ -302,31 +630,31 @@ function createMenu(): void {
             submenu: [
               { role: "about" },
               { type: "separator" },
-              { label: "设置…", accelerator: "Cmd+,", click: () => showWindow("/settings") },
+              { label: tr("设置…", "Settings…"), accelerator: "Cmd+,", click: () => openSettingsInWindow() },
               { type: "separator" },
               { role: "hide" },
               { role: "hideOthers" },
               { role: "unhide" },
               { type: "separator" },
-              { label: `退出 ${APP_NAME}`, accelerator: "Cmd+Q", click: () => app.quit() },
+              { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), accelerator: "Cmd+Q", click: () => app.quit() },
             ],
           } satisfies MenuItemConstructorOptions,
         ]
       : []),
     {
-      label: "文件",
+      label: tr("文件", "File"),
       submenu: [
-        { label: "关闭窗口", accelerator: "CmdOrCtrl+W", click: () => mainWindow?.close() },
-        ...(isMac ? [] : [{ type: "separator" as const }, { label: "退出", click: () => app.quit() }]),
+        { label: tr("关闭窗口", "Close Window"), accelerator: "CmdOrCtrl+W", click: () => mainWindow?.close() },
+        ...(isMac ? [] : [{ type: "separator" as const }, { label: tr("退出", "Quit"), click: () => app.quit() }]),
       ],
     },
     { role: "editMenu" },
     {
-      label: "视图",
+      label: tr("视图", "View"),
       submenu: [
         { role: "reload" },
         { role: "forceReload" },
-        ...(app.isPackaged ? [] : [{ role: "toggleDevTools" as const }]),
+        ...(!app.isPackaged || process.env.AA_DEBUG === "1" ? [{ role: "toggleDevTools" as const }] : []),
         { type: "separator" },
         { role: "resetZoom" },
         { role: "zoomIn" },
@@ -337,10 +665,10 @@ function createMenu(): void {
     },
     { role: "windowMenu" },
     {
-      label: "帮助",
+      label: tr("帮助", "Help"),
       submenu: [
-        { label: "打开日志目录", click: () => void shell.openPath(resolveConnectorLogsDir(dataDir)) },
-        { label: "打开 Connector 数据目录", click: () => void shell.openPath(dataDir) },
+        { label: tr("打开日志目录", "Open Logs Folder"), click: () => void shell.openPath(resolveConnectorLogsDir(dataDir)) },
+        { label: tr("打开 Connector 数据目录", "Open Connector Data Folder"), click: () => void shell.openPath(dataDir) },
       ],
     },
   ];
@@ -359,11 +687,15 @@ function installProtocol(): void {
 
     let target: string | null;
     try {
-      target = controlProxyTarget(url, effectiveControlUrl());
+      target = controlProxyTarget(url, effectiveControlUrl(), {
+        isAllowedRemoteOrigin,
+      });
     } catch (error) {
+      const msg = (error as Error).message;
+      const status = msg.includes("not allowed") ? 403 : 400;
       return new Response(
-        JSON.stringify({ code: "bad_proxy", detail: (error as Error).message }),
-        { status: 400, headers: { "content-type": "application/json" } },
+        JSON.stringify({ code: status === 403 ? "proxy_origin_forbidden" : "bad_proxy", detail: msg }),
+        { status, headers: { "content-type": "application/json" } },
       );
     }
     if (target) {
@@ -375,8 +707,12 @@ function installProtocol(): void {
     return serveStatic(webRoot, url.pathname, fallbackHtml);
   });
 
-  // Strip Origin on WebSocket upgrades so local & edge MeshCall Routers treat Electron like a native client.
+  // Scope WebSocket Origin stripping STRICTLY to known MeshCall Router endpoints (never arbitrary `*://*`).
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["ws://*/*", "wss://*/*"] }, (details, callback) => {
+    if (!isAllowedMeshWsUrl(details.url)) {
+      callback({ requestHeaders: details.requestHeaders });
+      return;
+    }
     const headers = { ...details.requestHeaders };
     for (const key of Object.keys(headers)) {
       if (key.toLowerCase() === "origin") delete headers[key];
@@ -428,6 +764,7 @@ function installIpc(): void {
     ),
   );
   handleIpc(IPC.authLoginPoll, () => supervisor.loginPoll());
+  handleIpc(IPC.authLoginCancel, () => supervisor.loginCancel());
   handleIpc(IPC.authGetAccessToken, (minValiditySeconds) =>
     supervisor.getAccessToken(
       typeof minValiditySeconds === "number" ? minValiditySeconds : undefined,
@@ -456,13 +793,33 @@ function installIpc(): void {
     supervisor.revokeClient(String(clientPubKey ?? "")),
   );
 
-  // Settings & external links
+  // Settings, allowlists, deep links & external links
   handleIpc(IPC.settingsGet, () => settings.get());
   handleIpc(IPC.settingsSetControlUrl, (url) => settings.update({ controlUrl: String(url ?? "") }));
+  handleIpc(IPC.settingsUpdate, (patch) => {
+    const prev = settings.get();
+    const updated = settings.update((patch ?? {}) as Partial<DesktopSettings>);
+    if (updated.theme !== prev.theme) {
+      applyTheme(updated.theme);
+    }
+    if (updated.locale !== prev.locale) {
+      createMenu();
+      refreshTray(undefined, true);
+    }
+    return updated;
+  });
+  handleIpc(IPC.netAllowRemoteOrigin, (urlOrOrigin) => {
+    registerAllowedRemoteOrigin(String(urlOrOrigin ?? ""));
+  });
+  handleIpc(IPC.netAllowWsEndpoint, (url) => {
+    registerAllowedWsEndpoint(String(url ?? ""));
+  });
   handleIpc(IPC.openExternal, async (url) => {
-    const value = String(url ?? "");
-    if (!/^https?:\/\//u.test(value)) throw new Error("only http(s) links can be opened");
-    await shell.openExternal(value);
+    await safeOpenExternal(String(url ?? ""));
+  });
+  handleIpc(IPC.deepLinkConsumePending, () => {
+    rendererReadyForDeepLinks = true;
+    return pendingDeepLinks.splice(0, pendingDeepLinks.length);
   });
 
   // Push events from ConnectorSupervisor to tray & renderer windows
@@ -489,6 +846,9 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setName(APP_NAME);
+  if (process.platform === "win32") {
+    app.setAppUserModelId(APP_USER_MODEL_ID);
+  }
   if (process.defaultApp && process.argv[1]) {
     app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
   } else {
@@ -502,14 +862,22 @@ if (!app.requestSingleInstanceLock()) {
   app.on("open-url", (event, url) => {
     event.preventDefault();
     if (app.isReady()) openDeepLink(url);
-    else pendingRoute = deepLinkRoute(url) ?? pendingRoute;
+    else {
+      const route = deepLinkRoute(url);
+      if (route) pendingDeepLinks.push(route);
+    }
   });
 
   app.whenReady().then(async () => {
     const config = readConfig();
     settings = new SettingsStore(path.join(app.getPath("userData"), "desktop-settings.json"), {
       controlUrl: process.env.AA_DESKTOP_CONTROL_URL || config.defaultControlUrl,
+      theme: "dark",
+      locale: "zh-CN",
     });
+    applyTheme(settings.get().theme);
+    nativeTheme.on("updated", () => syncWindowChromeTheme());
+
     secrets = new SecureStore(
       path.join(app.getPath("userData"), "secure-store.json"),
       createElectronKeychainCipher(safeStorage),
@@ -525,11 +893,16 @@ if (!app.requestSingleInstanceLock()) {
       execPath: process.execPath,
       dataDir: resolveConnectorDataDir(),
       env: () => shellEnv,
-      openExternal: (url) => shell.openExternal(url),
+      openExternal: (url) => safeOpenExternal(url),
       getDefaultServerUrl: () => effectiveControlUrl(),
       onConflict: (conflict) => void handleConflictPrompt(conflict),
       onPairingApprovalNeeded: (pairing) => handlePairingApprovalNeeded(pairing),
+      onPairingLockout: (ev) => handlePairingLockout(ev),
       onQuitRequested: () => app.quit(),
+    });
+
+    powerMonitor.on("resume", () => {
+      supervisor?.checkTunnelFreshness();
     });
 
     installProtocol();
@@ -546,6 +919,10 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("before-quit", (event) => {
     quitting = true;
+    if (boundsSaveTimer) {
+      clearTimeout(boundsSaveTimer);
+      boundsSaveTimer = null;
+    }
     if (supervisorStopped || !supervisor) return;
     event.preventDefault();
     supervisorStopped = true;

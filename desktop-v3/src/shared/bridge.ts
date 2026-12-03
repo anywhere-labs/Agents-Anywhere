@@ -9,6 +9,7 @@
 import type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -24,6 +25,7 @@ import type {
 export type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -56,6 +58,7 @@ export const IPC = {
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
   authLoginPoll: "aa:auth:login-poll",
+  authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
   authLogout: "aa:auth:logout",
   authEnrollOnline: "aa:auth:enroll-online",
@@ -71,11 +74,16 @@ export const IPC = {
   pairingsClientRevoke: "aa:pairings:client-revoke",
   pairingsEvent: "aa:pairings:event",
 
-  // Desktop settings, shell links & deep links
+  // Desktop settings, network allowlists, shell links & deep links
   settingsGet: "aa:settings:get",
   settingsSetControlUrl: "aa:settings:set-control-url",
+  settingsUpdate: "aa:settings:update",
+  netAllowRemoteOrigin: "aa:net:allow-remote-origin",
+  netAllowWsEndpoint: "aa:net:allow-ws-endpoint",
   openExternal: "aa:open-external",
   deepLinkEvent: "aa:deep-link-event",
+  deepLinkConsumePending: "aa:deep-link-consume-pending",
+  openSettingsEvent: "aa:ui:open-settings",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -118,8 +126,23 @@ export interface DesktopStateSnapshot {
   dataDir: string;
 }
 
+export type DesktopThemeMode = "dark" | "light" | "system";
+export type DesktopLocale = "zh-CN" | "en";
+
+export interface DesktopWindowBounds {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized?: boolean;
+}
+
 export interface DesktopSettings {
   controlUrl: string;
+  theme?: DesktopThemeMode;
+  locale?: DesktopLocale;
+  windowBounds?: DesktopWindowBounds;
+  localOnlyProfiles?: string[];
 }
 
 export interface DesktopBridge {
@@ -148,6 +171,7 @@ export interface DesktopBridge {
       watch?: boolean;
     }): Promise<LocalAdminLoginStart>;
     loginPoll(): Promise<LocalAdminLoginState>;
+    loginCancel(): Promise<LocalAdminLoginCancelResponse>;
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>;
     logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse>;
     enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus>;
@@ -170,7 +194,14 @@ export interface DesktopBridge {
   readonly settings: {
     get(): Promise<DesktopSettings>;
     setControlUrl(url: string): Promise<DesktopSettings>;
+    update(patch: Partial<DesktopSettings>): Promise<DesktopSettings>;
+  };
+  readonly network: {
+    allowRemoteOrigin(urlOrOrigin: string): Promise<void>;
+    allowWsEndpoint(url: string): Promise<void>;
   };
   openExternal(url: string): Promise<void>;
   onDeepLink(listener: (route: string) => void): () => void;
+  consumePendingDeepLinks(): Promise<string[]>;
+  onOpenSettings(listener: () => void): () => void;
 }

@@ -5,6 +5,7 @@
 import { Mesh, Router, UnauthenticatedError } from "meshcall/web"
 
 import { issueClientRouterToken } from "@/lib/api/control-http"
+import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
 import type {
   DeviceRecord,
   DeviceSessionResult,
@@ -60,7 +61,9 @@ export class ControlPlaneClient {
       if (!entry) {
         throw new Error("Control plane returned no configured MeshCall routers")
       }
-      const router = new Router(toWebRouterUrl(entry.router_url))
+      const routerUrl = toWebRouterUrl(entry.router_url)
+      await ensureDesktopAllowedWs(routerUrl)
+      const router = new Router(routerUrl)
       const mesh = new Mesh(router, { token: entry.token })
       await mesh.connect()
       this.mesh = mesh

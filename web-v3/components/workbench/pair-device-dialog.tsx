@@ -78,8 +78,9 @@ export function PairDeviceDialog({
     encryptedDevices.find((d) => d.presence === "online")?.id ??
     encryptedDevices[0]?.id ??
     null
-  const targetId = deviceId ?? pickedDeviceId ?? fallbackDeviceId
-  const target = devices.find((d) => d.id === targetId) ?? null
+  const requestedId = deviceId && !isLocalDevice(deviceId) ? deviceId : null
+  const targetId = requestedId ?? pickedDeviceId ?? fallbackDeviceId
+  const target = encryptedDevices.find((d) => d.id === targetId) ?? null
 
   const describeError = (err: unknown): string => {
     if (err instanceof PairingError) {

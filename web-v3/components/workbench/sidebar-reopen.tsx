@@ -22,8 +22,8 @@ export function SidebarReopen({ floating = false }: { floating?: boolean }) {
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center gap-0.5",
-        floating && "absolute top-3 left-3 z-30 rounded-full bg-background/80 backdrop-blur",
+        "desktop-no-drag flex shrink-0 items-center gap-0.5",
+        floating && "desktop-mac-floating-reopen absolute top-3 left-3 z-30 rounded-full bg-background/80 backdrop-blur",
         !isMobile && "animate-in fade-in duration-300 motion-reduce:animate-none"
       )}
     >

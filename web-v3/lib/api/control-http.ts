@@ -36,7 +36,7 @@ import type {
   RegisterDeviceResponse,
   UserView,
 } from "@/lib/types/v3"
-import { clientPlatform, controlFetchUrl } from "@/lib/platform/desktop"
+import { clientPlatform, controlFetchUrl, ensureDesktopAllowedOrigin } from "@/lib/platform/desktop"
 
 export class ControlApiError extends Error {
   readonly status: number
@@ -71,7 +71,9 @@ async function requestJson<T>(
   }
   if (token) merged.set("Authorization", `Bearer ${token}`)
 
-  const res = await fetch(controlFetchUrl(`${normalizeServerUrl(serverUrl)}${path}`), {
+  const rawTarget = `${normalizeServerUrl(serverUrl)}${path}`
+  await ensureDesktopAllowedOrigin(rawTarget)
+  const res = await fetch(controlFetchUrl(rawTarget), {
     ...rest,
     headers: merged,
   })
@@ -259,7 +261,7 @@ export function issueClientRouterToken(
   return requestJson<ClientRouterTokenResponse>(serverUrl, "/auth/router-token", {
     method: "POST",
     token,
-    body: JSON.stringify({ client_id: clientId, platform: "web" }),
+    body: JSON.stringify({ client_id: clientId, platform: clientPlatform() }),
   })
 }
 

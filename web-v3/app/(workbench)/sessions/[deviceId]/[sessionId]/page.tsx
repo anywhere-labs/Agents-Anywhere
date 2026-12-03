@@ -82,7 +82,7 @@ export default function SessionWorkspacePage() {
   const params = useRouteParams<{ deviceId: string; sessionId: string }>("/sessions/[deviceId]/[sessionId]")
   const router = useRouter()
   const { t, locale } = useI18n()
-  const { activeAccount, clientIdentity, sessions, refreshSessions } = useWorkbench()
+  const { activeAccount, clientIdentity, sessions, isLocalDevice, refreshSessions } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const sessionId = decodeURIComponent(params.sessionId ?? "")
@@ -608,7 +608,7 @@ export default function SessionWorkspacePage() {
             cwd={cwd}
             state={control?.state ?? summary?.state}
             encrypted={encrypted}
-            paired={Boolean(trust)}
+            paired={Boolean(trust || isLocalDevice(deviceId))}
             pinned={pinned}
             panelOpen={panelOpen}
             onTogglePanel={() => setPanel(!panelOpen)}

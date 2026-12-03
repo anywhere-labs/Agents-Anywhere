@@ -11,15 +11,22 @@ export function fallbackPageHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agents Anywhere v3 Desktop (Host Diagnostic)</title>
   <style>
-    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
-    body { margin: 0; padding: 28px; background: #0b0d12; color: #e6eaf2; line-height: 1.5; }
+    :root { color-scheme: dark light; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
+    body { margin: 0; padding: 52px 28px 28px; background: #000000; color: #fafafa; line-height: 1.5; }
     .wrap { max-width: 860px; margin: 0 auto; }
-    h1 { margin: 0 0 8px; font-size: 20px; }
-    p { margin: 0 0 18px; color: #9aa4b6; font-size: 14px; }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+    p { margin: 0 0 18px; color: #a1a1aa; font-size: 14px; }
     .bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
-    button { background: #1e293b; color: #e6eaf2; border: 1px solid #334155; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 13px; }
-    button:hover { background: #2b3a52; }
-    pre { background: #111520; border: 1px solid #222a3a; border-radius: 10px; padding: 16px; overflow: auto; font-size: 12px; color: #cbd5e1; }
+    button { background: #18181b; color: #fafafa; border: 1px solid #27272a; border-radius: 9999px; padding: 8px 16px; cursor: pointer; font-size: 13px; }
+    button:hover { background: #27272a; }
+    pre { background: #09090b; border: 1px solid #18181b; border-radius: 16px; padding: 16px; overflow: auto; font-size: 12px; color: #d4d4d8; }
+    @media (prefers-color-scheme: light) {
+      body { background: #ffffff; color: #09090b; }
+      p { color: #52525b; }
+      button { background: #f4f4f5; color: #09090b; border-color: #e4e4e7; }
+      button:hover { background: #e4e4e7; }
+      pre { background: #f4f4f5; border-color: #e4e4e7; color: #18181b; }
+    }
   </style>
 </head>
 <body>

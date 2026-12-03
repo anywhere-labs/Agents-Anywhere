@@ -21,6 +21,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { type DetailItem } from "@/components/console/detail-list"
 import { PageContainer } from "@/components/console/page-header"
@@ -40,6 +41,7 @@ import { FileBrowser } from "@/components/workbench/file-browser"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -111,10 +113,11 @@ function DeviceWorkbenchPageInner() {
   const searchParams = useSearchParams()
   const router = useRouter()
   const { t, locale } = useI18n()
-  const { sessions, controlClient, refreshDevices, removeLocalDeviceTrust } = useWorkbench()
+  const { sessions, controlClient, desktopState, isLocalDevice, refreshDesktopState, refreshDevices, removeLocalDeviceTrust } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
+  const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
   const status = info.status
   const settings = info.settings
   const tunnelError = info.error
@@ -151,18 +154,19 @@ function DeviceWorkbenchPageInner() {
   const [pairOpen, setPairOpen] = useState(false)
   const [fingerprintState, setFingerprintState] = useState<{ pub: string; fp: string } | null>(null)
 
+  const fingerprintPub = trust?.device_pub ?? (isLocal ? device?.e2e_public_key_hint ?? null : null)
   useEffect(() => {
-    if (!trust?.device_pub) return
+    if (!fingerprintPub) return
     let alive = true
-    const pub = trust.device_pub
+    const pub = fingerprintPub
     void formatKeyFingerprint(pub).then((fp) => {
       if (alive) setFingerprintState({ pub, fp })
     })
     return () => {
       alive = false
     }
-  }, [trust?.device_pub])
-  const fingerprint = trust?.device_pub && fingerprintState?.pub === trust.device_pub ? fingerprintState.fp : null
+  }, [fingerprintPub])
+  const fingerprint = fingerprintPub && fingerprintState?.pub === fingerprintPub ? fingerprintState.fp : null
 
   const call = async (task: () => Promise<unknown>, ok?: string) => {
     try {
@@ -173,10 +177,40 @@ function DeviceWorkbenchPageInner() {
     }
   }
 
+  const renameCurrentDevice = async (next: string) => {
+    if (!device) return
+    if (isLocal && tunnelManager && tunnelDevice) {
+      await tunnelManager.updateDeviceSettings(tunnelDevice, { device_name: next })
+      if (controlClient && desktopState?.status?.mode) {
+        await controlClient.renameDevice(device.id, next).catch(() => undefined)
+      }
+      await refreshDesktopState()
+      await refreshDevices()
+      return
+    }
+    if (!controlClient) {
+      throw new Error(t("devices.offline"))
+    }
+    await controlClient.renameDevice(device.id, next)
+    await refreshDevices()
+  }
+
   const handleDelete = async () => {
-    if (!controlClient || !device) return
+    if (!device) return
     setDeleting(true)
     try {
+      if (isLocal) {
+        const bridge = getDesktopBridge()
+        if (bridge && desktopState?.status?.mode) {
+          await bridge.auth.logout({ unbind: true })
+          await refreshDesktopState()
+          await refreshDevices()
+          setDeleteOpen(false)
+          return
+        }
+        return
+      }
+      if (!controlClient) return
       await controlClient.deleteDevice(device.id)
       await refreshDevices()
       setDeleteOpen(false)
@@ -286,15 +320,17 @@ function DeviceWorkbenchPageInner() {
   const commitName = () => {
     const next = editingName?.trim()
     setEditingName(null)
-    if (!next || next === device.name || !controlClient) return
-    void call(async () => {
-      await controlClient.renameDevice(device.id, next)
-      await refreshDevices()
-    }, t("common.saved"))
+    if (!next || next === device.name) return
+    if (!isLocal && !controlClient) return
+    void call(() => renameCurrentDevice(next), t("common.saved"))
   }
   const refresh = () => {
     void reload()
     void deviceAgents.search()
+    if (isLocal && !desktopState?.status?.online) {
+      void refreshDesktopState()
+      return
+    }
     void call(async () => {
       if (!controlClient) return
       const res = await controlClient.pingDevice(device.id)
@@ -345,7 +381,7 @@ function DeviceWorkbenchPageInner() {
             <span className={cn("size-2 rounded-full", online ? "bg-success" : "bg-muted-foreground/40")} />
             {online ? t("devices.online") : t("device.offlineCached")}
           </span>
-          {encrypted && <E2eeLockBadge paired={Boolean(trust)} compact className="shrink-0" />}
+          {encrypted && <E2eeLockBadge paired={Boolean(trust || isLocalDevice(device.id))} compact className="shrink-0" />}
           </div>
           <div ref={headerActionsRef} className="ml-auto flex shrink-0 items-center gap-1.5">
             <Button
@@ -407,6 +443,7 @@ function DeviceWorkbenchPageInner() {
 
           {/* Overview: one column of plain sections (v2) */}
           <TabsContent value="overview" className="mt-6 space-y-8">
+            {isLocal && <DesktopThisComputer variant="full" />}
             <DeviceAgents
               tunnelManager={tunnelManager}
               device={tunnelDevice}
@@ -606,19 +643,16 @@ function DeviceWorkbenchPageInner() {
         tunnelManager={tunnelManager}
         device={tunnelDevice}
         encrypted={encrypted}
+        isLocal={isLocal}
         trust={trust ?? null}
         fingerprint={fingerprint}
         settings={settings ?? null}
         details={details}
-        onRename={async (next) => {
-          if (!controlClient) return
-          await controlClient.renameDevice(device.id, next)
-          await refreshDevices()
-        }}
+        onRename={renameCurrentDevice}
         onSettings={(updated) => tunnelManager && deviceInfoCache.patchSettings(tunnelManager, device.id, updated)}
         onPair={() => setPairOpen(true)}
         onUnpin={() => removeLocalDeviceTrust(deviceId)}
-        onDelete={() => setDeleteOpen(true)}
+        onDelete={!isLocal || Boolean(desktopState?.status?.mode) ? () => setDeleteOpen(true) : undefined}
       />
       <PairDeviceDialog
         open={pairOpen}

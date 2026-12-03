@@ -144,6 +144,33 @@ export function resolveStaticFile(root: string, pathname: string): StaticHit | n
   return isFile(notFound) ? { file: notFound, status: 404 } : null;
 }
 
+export const APP_CSP = [
+  "default-src 'self' app:",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' app:",
+  "style-src 'self' 'unsafe-inline' app:",
+  "img-src 'self' app: data: blob: https: http:",
+  "media-src 'self' app: data: blob:",
+  "font-src 'self' app: data:",
+  "connect-src 'self' app: ws: wss: https: http:",
+  "worker-src 'self' app: blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+export function isLoopbackOrLinkLocalHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+  return (
+    lower === "localhost" ||
+    lower.endsWith(".localhost") ||
+    lower === "::1" ||
+    lower === "0.0.0.0" ||
+    lower.startsWith("127.") ||
+    lower.startsWith("169.254.") ||
+    lower.startsWith("fe80:")
+  );
+}
+
 export async function serveStatic(
   root: string,
   pathname: string,
@@ -156,6 +183,7 @@ export async function serveStatic(
         status: 200,
         headers: {
           "content-type": "text/html; charset=utf-8",
+          "content-security-policy": APP_CSP,
           "x-content-type-options": "nosniff",
           "cache-control": "no-cache",
         },
@@ -164,9 +192,11 @@ export async function serveStatic(
     return new Response("Not found", { status: 404 });
   }
   const body = await readFile(hit.file);
+  const contentType = contentTypeFor(hit.file);
   const headers: Record<string, string> = {
-    "content-type": contentTypeFor(hit.file),
+    "content-type": contentType,
     "x-content-type-options": "nosniff",
+    ...(contentType.startsWith("text/html") ? { "content-security-policy": APP_CSP } : {}),
     "cache-control": hit.file.includes(`${path.sep}_next${path.sep}static${path.sep}`)
       ? "public, max-age=31536000, immutable"
       : "no-cache",
@@ -196,11 +226,20 @@ const STRIP_RESPONSE_HEADERS = new Set([
   "set-cookie",
 ]);
 
+export interface ControlProxyOptions {
+  isAllowedRemoteOrigin?: (origin: string, parsed: URL) => boolean;
+}
+
 /**
  * Maps `/api/control/*` and `/api/remote?url=...` to their upstream http(s) URL, or returns `null`
- * for non-proxy app paths.
+ * for non-proxy app paths. When `isAllowedRemoteOrigin` is provided, `/api/remote` strictly enforces
+ * the allowlist to prevent SSRF / localhost CSRF.
  */
-export function controlProxyTarget(url: URL, controlUrl: string): string | null {
+export function controlProxyTarget(
+  url: URL,
+  controlUrl: string,
+  options?: ControlProxyOptions,
+): string | null {
   if (url.pathname === "/api/control" || url.pathname.startsWith("/api/control/")) {
     const base = controlUrl.trim().replace(/\/+$/u, "");
     if (!/^https?:\/\//u.test(base)) {
@@ -218,6 +257,9 @@ export function controlProxyTarget(url: URL, controlUrl: string): string | null 
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error("invalid proxy target");
+    }
+    if (options?.isAllowedRemoteOrigin && !options.isAllowedRemoteOrigin(parsed.origin, parsed)) {
+      throw new Error("remote proxy origin is not allowed");
     }
     return parsed.toString();
   }

@@ -125,16 +125,15 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
   }, [ready, activeAccount, desktopMode, router])
 
-  // Desktop deep-link routing (`agents-anywhere://...`, including Tokens Anywhere OAuth callbacks).
+  // Desktop menu `Cmd+,` opens SettingsDialog in-place without navigating away from current conversation.
   useEffect(() => {
     const bridge = getDesktopBridge()
-    if (!bridge) return
-    return bridge.onDeepLink((route) => {
-      if (route && route.startsWith("/")) {
-        router.push(route)
-      }
+    if (!bridge?.onOpenSettings) return
+    return bridge.onOpenSettings(() => {
+      setSettingsSection(null)
+      setSettingsOpen(true)
     })
-  }, [router])
+  }, [])
 
   // Workbench-wide keys: ⌘K search, ⌘J jump to /orches (or back), ⌘⇧O new conversation, ⌘/ shortcuts, ⌘, settings.
   useEffect(() => {

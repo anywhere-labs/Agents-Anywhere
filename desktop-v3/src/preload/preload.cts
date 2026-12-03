@@ -14,6 +14,7 @@ import type {
   DeviceMode,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -46,6 +47,7 @@ const IPC = {
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
   authLoginPoll: "aa:auth:login-poll",
+  authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
   authLogout: "aa:auth:logout",
   authEnrollOnline: "aa:auth:enroll-online",
@@ -62,8 +64,13 @@ const IPC = {
 
   settingsGet: "aa:settings:get",
   settingsSetControlUrl: "aa:settings:set-control-url",
+  settingsUpdate: "aa:settings:update",
+  netAllowRemoteOrigin: "aa:net:allow-remote-origin",
+  netAllowWsEndpoint: "aa:net:allow-ws-endpoint",
   openExternal: "aa:open-external",
   deepLinkEvent: "aa:deep-link-event",
+  deepLinkConsumePending: "aa:deep-link-consume-pending",
+  openSettingsEvent: "aa:ui:open-settings",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -105,6 +112,7 @@ const bridge: DesktopBridge = {
     loginStart: (input?: { serverUrl?: string; openBrowser?: boolean; watch?: boolean }) =>
       invoke<LocalAdminLoginStart>(IPC.authLoginStart, input ?? {}),
     loginPoll: () => invoke<LocalAdminLoginState>(IPC.authLoginPoll),
+    loginCancel: () => invoke<LocalAdminLoginCancelResponse>(IPC.authLoginCancel),
     getAccessToken: (minValiditySeconds?: number) =>
       invoke<LocalAdminAccessToken>(IPC.authGetAccessToken, minValiditySeconds),
     logout: (options?: { unbind?: boolean }) =>
@@ -129,9 +137,16 @@ const bridge: DesktopBridge = {
   settings: Object.freeze({
     get: () => invoke<DesktopSettings>(IPC.settingsGet),
     setControlUrl: (url: string) => invoke<DesktopSettings>(IPC.settingsSetControlUrl, url),
+    update: (patch: Partial<DesktopSettings>) => invoke<DesktopSettings>(IPC.settingsUpdate, patch ?? {}),
+  }),
+  network: Object.freeze({
+    allowRemoteOrigin: (urlOrOrigin: string) => invoke<void>(IPC.netAllowRemoteOrigin, urlOrOrigin),
+    allowWsEndpoint: (url: string) => invoke<void>(IPC.netAllowWsEndpoint, url),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   onDeepLink: (listener: (route: string) => void) => subscribe<string>(IPC.deepLinkEvent, listener),
+  consumePendingDeepLinks: () => invoke<string[]>(IPC.deepLinkConsumePending),
+  onOpenSettings: (listener: () => void) => subscribe<void>(IPC.openSettingsEvent, () => listener()),
 };
 
 contextBridge.exposeInMainWorld("aaDesktop", Object.freeze(bridge));

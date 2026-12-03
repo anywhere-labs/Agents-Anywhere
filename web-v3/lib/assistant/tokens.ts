@@ -6,6 +6,7 @@ import {
   fetchAssistantTokens,
   putAssistantTokens,
 } from "@/lib/api/control-http"
+import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { AssistantModelPref } from "@/lib/storage/idb"
 
 export type ModelFormat = AssistantModelPref["format"]
@@ -49,6 +50,9 @@ async function sha256Base64Url(input: string): Promise<string> {
 }
 
 export function tokensCallbackUri(): string {
+  if (isDesktopApp()) {
+    return "agents-anywhere://oauth/tokens/callback"
+  }
   return `${window.location.origin}/oauth/tokens/callback`
 }
 
@@ -87,7 +91,9 @@ export async function startTokensConnect(options: {
 
 async function revokeAtTokens(tokensUrl: string, clientId: string, token: string): Promise<void> {
   try {
-    await fetch(`${tokensUrl}/api/v1/oauth/revoke`, {
+    const url = `${tokensUrl}/api/v1/oauth/revoke`
+    await ensureDesktopAllowedOrigin(url)
+    await fetch(controlFetchUrl(url), {
       method: "POST",
       body: new URLSearchParams({ token, client_id: clientId }),
     })
@@ -119,7 +125,9 @@ export async function completeTokensCallback(params: {
     throw new Error("Tokens OAuth issuer mismatch")
   }
 
-  const tokRes = await fetch(`${pending.tokensUrl}/api/v1/oauth/token`, {
+  const tokUrl = `${pending.tokensUrl}/api/v1/oauth/token`
+  await ensureDesktopAllowedOrigin(tokUrl)
+  const tokRes = await fetch(controlFetchUrl(tokUrl), {
     method: "POST",
     body: new URLSearchParams({
       grant_type: "authorization_code",
@@ -141,7 +149,9 @@ export async function completeTokensCallback(params: {
     )
   }
 
-  const keyRes = await fetch(`${pending.tokensUrl}/api/v1/keys/managed`, {
+  const keyUrl = `${pending.tokensUrl}/api/v1/keys/managed`
+  await ensureDesktopAllowedOrigin(keyUrl)
+  const keyRes = await fetch(controlFetchUrl(keyUrl), {
     method: "POST",
     headers: {
       Authorization: `Bearer ${tokData.access_token}`,
@@ -278,7 +288,9 @@ export async function fetchTokensModels(
   apiKey: string
 ): Promise<TokensModelItem[]> {
   const base = tokensUrl.replace(/\/+$/, "")
-  const res = await fetch(`${base}/v1/models?protocol=any`, {
+  const url = `${base}/v1/models?protocol=any`
+  await ensureDesktopAllowedOrigin(url)
+  const res = await fetch(controlFetchUrl(url), {
     headers: { Authorization: `Bearer ${apiKey}` },
   })
   if (res.status === 401) {

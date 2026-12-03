@@ -31,18 +31,19 @@ export function deviceState(
 }
 
 /** The device's state, with the last status read's error (from the shared device cache; nothing is fetched here). */
-export function useDeviceState(device: Pick<DeviceRecord, "id" | "presence" | "mode_hint">): {
+export function useDeviceState(device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local">): {
   state: DeviceState
   label: string
 } {
   const { t } = useI18n()
-  const { tunnelManager, deviceTrusts } = useWorkbench()
+  const { tunnelManager, deviceTrusts, isLocalDevice } = useWorkbench()
   const error = useSyncExternalStore(
     deviceInfoCache.subscribe,
     () => deviceInfoCache.get(tunnelManager, device.id).error,
     () => null
   )
-  const paired = Boolean(deviceTrusts[device.id])
+  const local = Boolean(device.is_local || isLocalDevice(device.id))
+  const paired = Boolean(deviceTrusts[device.id]) || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
   const label =
     state === "offline"
@@ -63,7 +64,7 @@ export function DeviceStatusIcon({
   device,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local">
   className?: string
 }) {
   const { state, label } = useDeviceState(device)

@@ -72,7 +72,7 @@ import {
   generateRandomNonce,
   PairingError,
 } from "@/lib/mesh/pairing"
-import { clientPlatform, type DesktopLocalConnection } from "@/lib/platform/desktop"
+import { clientPlatform, ensureDesktopAllowedWs, type DesktopLocalConnection } from "@/lib/platform/desktop"
 import { vault } from "@/lib/storage/idb"
 import type {
   AgentEntry,
@@ -564,6 +564,8 @@ export class DeviceTunnelManager {
         deviceId: device.id,
         ...(trust ? { e2eKey: trust.device_pub } : {}),
       })
+      const remoteRouterUrl = toWebSocketUrl(opened.router_url)
+      await ensureDesktopAllowedWs(remoteRouterUrl)
 
       if (requireE2ee) {
         if (!opened.credential.startsWith("mtun_e2e.")) {
@@ -573,7 +575,7 @@ export class DeviceTunnelManager {
           )
         }
         const identity = await vault.getOrCreateClientIdentity()
-        const mesh = new Mesh(new Router(toWebSocketUrl(opened.router_url)), {
+        const mesh = new Mesh(new Router(remoteRouterUrl), {
           tunnel: opened.credential,
           e2eKey: trust!.device_pub,
           e2eIdentity: {
@@ -601,7 +603,7 @@ export class DeviceTunnelManager {
         return pooled
       }
 
-      const mesh = new Mesh(new Router(toWebSocketUrl(opened.router_url)), {
+      const mesh = new Mesh(new Router(remoteRouterUrl), {
         tunnel: opened.credential,
       })
       await mesh.connect()
@@ -1064,9 +1066,9 @@ export class DeviceTunnelManager {
         hostname: info.hostname,
         cwd: info.settings.default_cwd ?? "~",
         arch: info.arch,
-        node_version: info.os_release,
+        node_version: info.node_version ?? info.os_release,
         connector_version: info.connector_version,
-        uptime_seconds: 0,
+        uptime_seconds: info.uptime_seconds ?? 0,
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
         runtimes,
@@ -1083,7 +1085,7 @@ export class DeviceTunnelManager {
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
         require_pairing_confirm: true,
-        max_rpc_file_bytes: DEFAULT_MAX_RPC_FILE_BYTES,
+        max_rpc_file_bytes: info.max_rpc_file_bytes ?? DEFAULT_MAX_RPC_FILE_BYTES,
         device_name: info.device_name,
         idle_sleep_seconds: info.settings.idle_sleep_seconds,
         sort_mode: info.settings.sort_mode,
@@ -1101,7 +1103,8 @@ export class DeviceTunnelManager {
       await devClient.update_settings(
         patch.idle_sleep_seconds,
         patch.sort_mode,
-        patch.default_cwd
+        patch.default_cwd,
+        patch.device_name
       )
       return this.getDeviceSettings(device)
     })

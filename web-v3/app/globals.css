@@ -656,3 +656,44 @@ html[data-language-pending] body {
   font-size: 0.875em;
   line-height: 1.6;
 }
+
+/* Desktop Electron frameless window drag regions & macOS traffic-light safe insets */
+.desktop-drag {
+  -webkit-app-region: drag;
+}
+.desktop-no-drag,
+.desktop-drag button,
+.desktop-drag a,
+.desktop-drag input,
+.desktop-drag textarea,
+.desktop-drag select,
+.desktop-drag [role="button"],
+.desktop-drag [data-slot="dialog-content"],
+.desktop-drag [data-slot="popover-content"],
+.desktop-drag [data-slot="dropdown-menu-content"] {
+  -webkit-app-region: no-drag;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {
+  padding-top: 2.25rem;
+  height: auto;
+  min-height: 4.75rem;
+  padding-bottom: 0.5rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-floating-reopen {
+  left: 5.25rem;
+  top: 0.625rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-standalone-header {
+  padding-left: 5.5rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-collapsed-clearance {
+  padding-left: 5.25rem;
+}
+
+html[data-desktop-platform="win32"] .desktop-win-header-end {
+  padding-right: 8.5rem;
+}

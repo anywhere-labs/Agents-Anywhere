@@ -10,6 +10,7 @@
 import type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -26,6 +27,7 @@ import type { DeviceMode, TrustTier } from "@/lib/types/v3"
 export type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -78,8 +80,23 @@ export interface DesktopStateSnapshot {
   dataDir: string
 }
 
+export type DesktopThemeMode = "dark" | "light" | "system"
+export type DesktopLocale = "zh-CN" | "en"
+
+export interface DesktopWindowBounds {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  maximized?: boolean
+}
+
 export interface DesktopSettings {
   controlUrl: string
+  theme?: DesktopThemeMode
+  locale?: DesktopLocale
+  windowBounds?: DesktopWindowBounds
+  localOnlyProfiles?: string[]
 }
 
 export interface DesktopBridge {
@@ -108,6 +125,7 @@ export interface DesktopBridge {
       watch?: boolean
     }): Promise<LocalAdminLoginStart>
     loginPoll(): Promise<LocalAdminLoginState>
+    loginCancel?: () => Promise<LocalAdminLoginCancelResponse>
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>
     logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse>
     enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus>
@@ -130,9 +148,16 @@ export interface DesktopBridge {
   readonly settings: {
     get(): Promise<DesktopSettings>
     setControlUrl(url: string): Promise<DesktopSettings>
+    update?: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>
+  }
+  readonly network?: {
+    allowRemoteOrigin(urlOrOrigin: string): Promise<void>
+    allowWsEndpoint(url: string): Promise<void>
   }
   openExternal(url: string): Promise<void>
   onDeepLink(listener: (route: string) => void): () => void
+  consumePendingDeepLinks?: () => Promise<string[]>
+  onOpenSettings?: (listener: () => void) => () => void
 }
 
 declare global {
@@ -176,25 +201,56 @@ export function controlFetchUrl(url: string): string {
   return `/api/remote?url=${encodeURIComponent(url)}`
 }
 
+export async function ensureDesktopAllowedOrigin(url: string): Promise<void> {
+  const bridge = getDesktopBridge()
+  if (!bridge?.network?.allowRemoteOrigin || !/^https?:\/\//i.test(url)) return
+  await bridge.network.allowRemoteOrigin(url).catch(() => undefined)
+}
+
+export async function ensureDesktopAllowedWs(url: string): Promise<void> {
+  const bridge = getDesktopBridge()
+  if (!bridge?.network?.allowWsEndpoint || !/^wss?:\/\//i.test(url)) return
+  await bridge.network.allowWsEndpoint(url).catch(() => undefined)
+}
+
 // ── Secrets ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Marker left in IndexedDB where the real value lives in the OS keychain. */
 export const KEYCHAIN_PLACEHOLDER = "@aa-desktop-keychain"
+/** Marker left in IndexedDB when Desktop OS keychain is unavailable (held in memory only, never plaintext on disk). */
+export const EPHEMERAL_SECRET_PLACEHOLDER = "@aa-desktop-ephemeral"
+
+const ephemeralDesktopSecrets = new Map<string, string>()
 
 /**
  * Move `value` into the OS keychain under `key` and return what IndexedDB should keep instead.
- * Without the desktop bridge (or when the keychain is unavailable) the value itself is returned.
+ * On Desktop when the OS keychain is unavailable (e.g. Linux `basic_text` refused per spec §2),
+ * secrets are NEVER written to IndexedDB in plaintext — they live only in process memory for this session.
+ * In a standard browser (`!bridge`), IndexedDB stores the value directly.
  */
 export async function sealSecret(key: string, value: string | null | undefined): Promise<string | null> {
   if (value === null || value === undefined || value === "") return value ?? null
   const bridge = getDesktopBridge()
-  if (!bridge || !(await bridge.secureStore.available().catch(() => false))) return value
+  if (!bridge) return value
+  const available = await bridge.secureStore.available().catch(() => false)
+  if (!available) {
+    ephemeralDesktopSecrets.set(key, value)
+    return EPHEMERAL_SECRET_PLACEHOLDER
+  }
+  ephemeralDesktopSecrets.delete(key)
   await bridge.secureStore.set(key, value)
   return KEYCHAIN_PLACEHOLDER
 }
 
-/** Resolve a value written by `sealSecret`. */
+/**
+ * Resolve a value written by `sealSecret`.
+ * Throws if the Desktop OS keychain fails to decrypt or is temporarily locked so callers do NOT mistake
+ * transient keychain failures for a missing key and wipe paired device trust.
+ */
 export async function openSecret(key: string, stored: string | null | undefined): Promise<string | null> {
+  if (stored === EPHEMERAL_SECRET_PLACEHOLDER) {
+    return ephemeralDesktopSecrets.get(key) ?? null
+  }
   if (stored !== KEYCHAIN_PLACEHOLDER) return stored ?? null
   const bridge = getDesktopBridge()
   if (!bridge) return null
@@ -202,6 +258,7 @@ export async function openSecret(key: string, stored: string | null | undefined)
 }
 
 export async function forgetSecret(key: string): Promise<void> {
+  ephemeralDesktopSecrets.delete(key)
   const bridge = getDesktopBridge()
   if (bridge) await bridge.secureStore.delete(key).catch(() => undefined)
 }

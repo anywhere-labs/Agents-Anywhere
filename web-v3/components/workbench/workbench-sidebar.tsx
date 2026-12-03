@@ -294,7 +294,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }
 
   const header = (
-    <SidebarHeader className="h-14 justify-center px-3 py-0">
+    <SidebarHeader className="desktop-drag desktop-mac-sidebar-header h-14 justify-center px-3 py-0">
       <div className="flex items-center gap-0.5">
         <Link
           href="/"

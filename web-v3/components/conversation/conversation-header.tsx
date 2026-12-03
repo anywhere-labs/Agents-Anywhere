@@ -22,6 +22,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
+import { useSidebar } from "@/components/ui/sidebar"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -88,6 +89,7 @@ export function ConversationHeader({
   actions: HeaderActions
 }) {
   const { t } = useI18n()
+  const { state: sidebarState, isMobile } = useSidebar()
   const [editing, setEditing] = useState<string | null>(null)
 
   const commitRename = async () => {
@@ -97,7 +99,12 @@ export function ConversationHeader({
   }
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
+    <header
+      className={cn(
+        "desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4",
+        !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+      )}
+    >
       <SidebarReopen />
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {/* The conversation first, like any chat app, behind its agent's icon; where it runs follows in quieter type. */}

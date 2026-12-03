@@ -23,7 +23,7 @@ const ALLOWED: ReadonlyArray<RegExp> = [
   /^\/oauth\/tokens\/callback$/u,
 ];
 
-/** Returns the app-relative route (`path + search`) for a deep link, or `null` if disallowed. */
+/** Returns the app-relative route (`path + search + hash`) for a deep link, or `null` if disallowed. */
 export function deepLinkRoute(raw: string): string | null {
   let url: URL;
   try {
@@ -39,7 +39,7 @@ export function deepLinkRoute(raw: string): string | null {
   }
   const route = `/${segments.join("/")}`;
   if (!ALLOWED.some((re) => re.test(route))) return null;
-  return `${route}${url.search}`;
+  return `${route}${url.search}${url.hash}`;
 }
 
 export function deepLinkFromArgv(argv: readonly string[]): string | null {

@@ -32,6 +32,7 @@ export function DeviceSettingsDialog({
   tunnelManager,
   device,
   encrypted,
+  isLocal = false,
   trust,
   fingerprint,
   settings,
@@ -50,6 +51,7 @@ export function DeviceSettingsDialog({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   encrypted: boolean
+  isLocal?: boolean
   /** This browser's pinned key of the device (paired). */
   trust: { device_pub: string } | null
   fingerprint: string | null
@@ -59,12 +61,13 @@ export function DeviceSettingsDialog({
   onSettings: (settings: DeviceSettings) => void
   onPair: () => void
   onUnpin: () => Promise<void>
-  onDelete: () => void
+  onDelete?: () => void
 }) {
   const { t } = useI18n()
   const online = device?.presence === "online"
   const [draftName, setDraftName] = useState(name)
   const [unpinOpen, setUnpinOpen] = useState(false)
+  const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
   const [pairedClients, setPairedClients] = useState<PairedClientEntry[]>([])
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
@@ -90,11 +93,12 @@ export function DeviceSettingsDialog({
     }
   }
 
+  const canReadPaired = Boolean(trust || isLocal)
   const loadPaired = useCallback(async () => {
-    if (!tunnelManager || !device || !online || !encrypted || !trust) return
+    if (!tunnelManager || !device || !online || !encrypted || !canReadPaired) return
     const paired = await tunnelManager.listPairedClients(device).catch(() => ({ clients: [] }))
     setPairedClients(paired.clients)
-  }, [device, encrypted, online, trust, tunnelManager])
+  }, [canReadPaired, device, encrypted, online, tunnelManager])
 
   useEffect(() => {
     if (!open || shown !== "encryption") return
@@ -157,16 +161,18 @@ export function DeviceSettingsDialog({
                   <DetailList items={details} />
                 </div>
               </Group>
-              <Group>
-                <Card>
-                  <Row label={t("device.delete")} hint={t("devices.deleteConfirmDesc")}>
-                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
-                      <Trash2Icon className="size-3.5" />
-                      {t("common.delete")}
-                    </Button>
-                  </Row>
-                </Card>
-              </Group>
+              {onDelete && (
+                <Group>
+                  <Card>
+                    <Row label={t("device.delete")} hint={t("devices.deleteConfirmDesc")}>
+                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
+                        <Trash2Icon className="size-3.5" />
+                        {t("common.delete")}
+                      </Button>
+                    </Row>
+                  </Card>
+                </Group>
+              )}
             </>
           )}
 
@@ -202,25 +208,29 @@ export function DeviceSettingsDialog({
             <>
               <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
                 <Card>
-                  <Row
-                    label={trust ? t("e2ee.paired") : t("devices.unpaired")}
-                    hint={trust ? t("e2ee.pairedHint") : t("devices.unpairedHint")}
-                  >
-                    <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
-                      {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
-                    </Button>
-                  </Row>
-                  {trust && (
+                  {isLocal ? (
+                    <Row label={t("desktop.localTrusted")} hint={t("desktop.localTrustedHint")} />
+                  ) : (
+                    <Row
+                      label={trust ? t("e2ee.paired") : t("devices.unpaired")}
+                      hint={trust ? t("e2ee.pairedHint") : t("devices.unpairedHint")}
+                    >
+                      <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
+                        {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
+                      </Button>
+                    </Row>
+                  )}
+                  {(trust || fingerprint) && (
                     <div className="py-3">
                       <CopyableValue
                         label={t("devices.pairFingerprint")}
-                        value={fingerprint ?? trust.device_pub}
+                        value={fingerprint ?? trust?.device_pub ?? ""}
                         copyLabel={t("common.copy")}
                         copyFailedLabel={t("common.copyFailed")}
                       />
                     </div>
                   )}
-                  {trust && (
+                  {trust && !isLocal && (
                     <Row label={t("device.removePin")} hint={t("e2ee.removePinHint")}>
                       <Button variant="outline" size="sm" onClick={() => setUnpinOpen(true)}>
                         {t("common.delete")}
@@ -230,7 +240,7 @@ export function DeviceSettingsDialog({
                 </Card>
               </Group>
 
-              {trust && (
+              {canReadPaired && (
                 <Group title={t("devices.pairedClients")}>
                   <Card>
                     {pairedClients.length === 0 ? (
@@ -242,13 +252,7 @@ export function DeviceSettingsDialog({
                             variant="outline"
                             size="sm"
                             disabled={!online}
-                            onClick={() =>
-                              void call(async () => {
-                                if (!tunnelManager || !device) return
-                                await tunnelManager.revokePairedClient(device, client.client_pub)
-                                setPairedClients((prev) => prev.filter((c) => c.client_pub !== client.client_pub))
-                              }, t("common.saved"))
-                            }
+                            onClick={() => setRevokeTarget(client)}
                           >
                             {t("e2ee.revoke")}
                           </Button>
@@ -275,6 +279,28 @@ export function DeviceSettingsDialog({
           await onUnpin()
           setUnpinOpen(false)
           toast.success(t("common.saved"))
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRevokeTarget(null)
+        }}
+        title={t("desktop.revokeClientConfirmTitle", {
+          name: revokeTarget?.label || revokeTarget?.platform || "",
+        })}
+        description={t("desktop.revokeClientConfirmDesc")}
+        confirmLabel={t("e2ee.revoke")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        onConfirm={async () => {
+          if (!revokeTarget || !tunnelManager || !device) return
+          const target = revokeTarget
+          await call(async () => {
+            await tunnelManager.revokePairedClient(device, target.client_pub)
+            setPairedClients((prev) => prev.filter((c) => c.client_pub !== target.client_pub))
+          }, t("common.saved"))
+          setRevokeTarget(null)
         }}
       />
     </>
