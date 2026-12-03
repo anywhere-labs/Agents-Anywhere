@@ -6,8 +6,11 @@
 // once output arrives and a reasoning while it is written; whatever the reader opens or closes by hand wins.
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
-import { CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon } from 'lucide-react'
+import { CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
+import { mapAapTurnsToMessages } from '@/lib/aap/timeline-adapter'
+import { sortTurns, upsertItemInList, upsertTurnInList, type AapSession, type AapTurn, type SlotSnapshot } from '@/lib/aap/web-client'
 import type { AssistantMessage, PendingRequest, PlanPart, SubagentPart, ThinkingPart, ToolPart } from '@/lib/types/v3'
+import { parseUnifiedDiff } from '@/lib/workbench/unified-diff'
 import { Badge } from '@/components/ui/badge'
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import {
@@ -73,11 +76,28 @@ export const StepRow = memo(function StepRow({ step, ctx }: { step: Step; ctx: S
       return <PlanStep message={step} part={part} />
     case 'tool': {
       const { pending, answered } = ctx.requestsFor(part, step.id)
+      const fallbackAnswered: AnsweredRequest[] =
+        answered.length === 0 && part.resolved_by
+          ? [
+              {
+                request: {
+                  request_id: part.id,
+                  message_id: step.id,
+                  tool_call_id: part.id,
+                  title: part.title,
+                  options: [],
+                },
+                by: part.resolved_by,
+                option_id: part.status === 'failed' ? 'reject' : 'allow',
+              },
+            ]
+          : []
+      const shownAnswered = answered.length > 0 ? answered : fallbackAnswered
       return (
         <>
           <ToolStep message={step} part={part} request={pending} />
           {pending && env.approvals === 'inline' && <Confirmation request={pending} tool={part} />}
-          {answered.map((a) => (
+          {shownAnswered.map((a) => (
             <Answered key={a.request.request_id} request={a.request} by={a.by} device={a.device} option_id={a.option_id} />
           ))}
         </>
@@ -464,10 +484,22 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
   )
 }
 
-/** ACP diffs carry both sides; Code Block › Diff draws the line diff with its added / removed variants. */
+/** ACP/AAP diffs: supports both (oldText, newText) pairs and unified diff patches when oldText is empty. */
 function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; newText: string }) {
   const env = useThreadEnv()
-  const rows = lineDiff(oldText, newText)
+  const rows = useMemo(() => {
+    if (!oldText && (newText.startsWith('diff --git') || newText.startsWith('--- ') || newText.includes('\n@@ '))) {
+      const parsed = parseUnifiedDiff(newText)
+      if (parsed.length > 0) {
+        return parsed.flatMap((f) =>
+          f.lines
+            .filter((l) => l.kind !== 'hunk')
+            .map((l) => ({ kind: l.kind === 'add' ? ('add' as const) : l.kind === 'del' ? ('del' as const) : ('same' as const), text: l.text }))
+        )
+      }
+    }
+    return lineDiff(oldText, newText)
+  }, [oldText, newText])
   const { additions, deletions } = diffCounts(rows)
   const [limit, setLimit] = useState(PREVIEW)
   const shownRows = rows.length > limit ? rows.slice(0, limit) : rows
@@ -531,24 +563,105 @@ export function PlanStep({ message, part }: { message: AssistantMessage; part: P
 // ── Subagent ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
-  const running = part.status === 'running'
-  const failed = part.status === 'failed'
-  const steps = (ctx.subagentSteps.get(part.id) ?? []).filter((m): m is Step => m.parts[0].type !== 'text' && m.parts[0].type !== 'compaction')
-  const words = (ctx.subagentSteps.get(part.id) ?? []).filter((m) => m.parts[0].type === 'text')
+  const env = useThreadEnv()
   const state = useOpen(false)
+  const [slotTurns, setSlotTurns] = useState<AapTurn[] | null>(null)
+  const [slotSummary, setSlotSummary] = useState<string | null>(null)
+  const [slotStatus, setSlotStatus] = useState<SubagentPart['status'] | null>(null)
+  const [loadingSlot, setLoadingSlot] = useState(false)
+
+  useEffect(() => {
+    if (!state.open || (!env.watchSlot && !env.getSlot)) return
+    const abort = new AbortController()
+    let alive = true
+    setLoadingSlot(true)
+    const applySnapshot = (snap: SlotSnapshot) => {
+      if (snap.kind !== 'timeline') return
+      setSlotTurns(sortTurns(snap.turns))
+      if (snap.slot.summary) setSlotSummary(snap.slot.summary)
+      if (snap.slot.status === 'completed' || snap.slot.status === 'ready') setSlotStatus('completed')
+      else if (snap.slot.status === 'failed') setSlotStatus('failed')
+      else if (snap.slot.status === 'cancelled') setSlotStatus('cancelled')
+      else setSlotStatus('running')
+      setLoadingSlot(false)
+    }
+    ;(async () => {
+      try {
+        if (env.watchSlot) {
+          for await (const ev of env.watchSlot(part.id, abort.signal)) {
+            if (!alive || abort.signal.aborted) break
+            if (ev.type === 'slot_snapshot') {
+              applySnapshot(ev.snapshot)
+            } else if (ev.type === 'turn_upsert') {
+              setSlotTurns((prev) => upsertTurnInList(prev ?? [], ev.turn))
+              setLoadingSlot(false)
+            } else if (ev.type === 'item_upsert') {
+              setSlotTurns((prev) =>
+                (prev ?? []).map((t) =>
+                  t.id === ev.turn_id ? { ...t, items: upsertItemInList(t.items, ev.item) } : t
+                )
+              )
+              setLoadingSlot(false)
+            }
+          }
+        } else if (env.getSlot) {
+          const snap = await env.getSlot(part.id)
+          if (alive) applySnapshot(snap)
+        }
+      } catch {
+        if (alive) setLoadingSlot(false)
+      }
+    })()
+    return () => {
+      alive = false
+      abort.abort()
+    }
+  }, [env, part.id, state.open])
+
+  const liveMessages = useMemo(() => {
+    if (!slotTurns) return null
+    const pseudoSession = {
+      id: env.sessionMeta?.id ?? part.id,
+      title: env.sessionMeta?.title ?? part.title,
+      agent: { id: env.sessionMeta?.agent ?? 'subagent', title: env.sessionMeta?.agent ?? 'subagent' },
+      cwd: env.sessionMeta?.cwd,
+      status: 'running',
+      created_at: part.started_at,
+      updated_at: part.started_at,
+    } as unknown as AapSession
+    return mapAapTurnsToMessages(slotTurns, { session: pseudoSession, slots: [] }).filter(
+      (m): m is AssistantMessage => m.role === 'assistant'
+    )
+  }, [env.sessionMeta, part.id, part.started_at, part.title, slotTurns])
+
+  const combined = liveMessages ?? ctx.subagentSteps.get(part.id) ?? []
+  const effectiveStatus = slotStatus ?? part.status
+  const running = effectiveStatus === 'running'
+  const failed = effectiveStatus === 'failed'
+  const steps = combined.filter((m): m is Step => m.parts[0].type !== 'text' && m.parts[0].type !== 'compaction')
+  const words = combined.filter((m) => m.parts[0].type === 'text')
+  const toolCalls = liveMessages
+    ? steps.filter((s) => s.parts[0].type === 'tool').length
+    : part.tool_count
   const who = part.agent_type ?? '子 Agent'
-  const what = part.description || part.title
+  const what = slotSummary || part.description || part.title
   return (
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>
         <TraceLine status={running ? 'running' : failed ? 'error' : undefined}>
           <TraceTitle>
-            {running ? '正在运行' : failed ? '没能完成' : part.status === 'cancelled' ? '取消了' : '运行了'} {who}：{what}
+            {running ? '正在运行' : failed ? '没能完成' : effectiveStatus === 'cancelled' ? '取消了' : '运行了'} {who}：{what}
           </TraceTitle>
-          <TraceDescription>{part.tool_count} 次调用</TraceDescription>
+          {toolCalls > 0 && <TraceDescription>{toolCalls} 次调用</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent keepMounted className={cn(FLUSH, 'flex flex-col gap-3')}>
+        {loadingSlot && steps.length === 0 && words.length === 0 && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <LoaderCircleIcon className="size-3.5 animate-spin" />
+            <span>Loading…</span>
+          </div>
+        )}
         {steps.length > 0 && (
           <Trace>
             {steps.map((s) => (

@@ -1,30 +1,26 @@
 "use client"
 
-// Getting an agent onto a device, from its row on the device page. Three ways, the same on every agent: one click (the
-// device runs the agent's own install command, without a terminal; its output shows here and it can be cancelled), the
-// same command copied into a terminal of the device, or the path of a program that is installed but was not found. An
-// agent that is there but not what starts it (Node.js's `npx`) is told so instead: installing it again would not help.
+// Installing a built-in catalog agent on a device (`aa.v3.Agents/install`):
+// one-click execution (with full exit_code/error/output feedback) or copy command into device terminal.
 import { useEffect, useState } from "react"
-import { ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
-import { MeshCallError } from "meshcall/web"
+import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { Card, Group } from "@/components/workbench/settings-parts"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { Group } from "@/components/workbench/settings-parts"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
+import type { DeviceTunnelManager, InstallAgentResponse } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { isInstalled, isInstalling, preferredMethod } from "@/lib/workbench/agents"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
 const METHOD_NAMES: Record<string, string> = { npm: "npm", brew: "Homebrew", winget: "WinGet", uv: "uv" }
-/** What starts an agent besides its own program, and where to get it. */
 const LAUNCHERS: Record<string, { name: string; href: string }> = {
   npx: { name: "Node.js", href: "https://nodejs.org" },
 }
@@ -45,9 +41,7 @@ export function AgentInstallDialog({
   device: TunnelDevice | null
   entry: AgentEntry | null
   onEntry: (entry: AgentEntry) => void
-  /** Look for the agents again. */
   onSearch: () => Promise<void>
-  /** Open a terminal of the device (the command has been copied). */
   onOpenTerminal: () => void
 }) {
   return (
@@ -91,35 +85,40 @@ function AgentInstallBody({
   const online = device?.presence === "online"
   const methods = entry.install?.methods ?? []
   const job = entry.install?.job
-  const installing = isInstalling(job)
-  const [methodId, setMethodId] = useState(() => (installing ? job?.method : preferredMethod(entry)) ?? "")
-  const [program, setProgram] = useState("")
-  const [pending, setPending] = useState<"install" | "cancel" | "program" | "search" | null>(null)
+  const [methodId, setMethodId] = useState(() => preferredMethod(entry) ?? "")
+  const [pending, setPending] = useState<"install" | "search" | null>(null)
+  const [lastResult, setLastResult] = useState<InstallAgentResponse | null>(null)
+  const [showLogs, setShowLogs] = useState(true)
+  const installing = pending === "install" || isInstalling(job)
   const launcher = entry.missing ? (LAUNCHERS[entry.missing] ?? { name: entry.missing, href: undefined }) : null
   const method = methods.find((m) => m.id === methodId) ?? methods[0]
   const installed = isInstalled(entry)
 
-  // Installed meanwhile (here, in a terminal, or from another window): there is nothing left to do here. The page says so.
   useEffect(() => {
     if (installed) onClose()
   }, [installed, onClose])
 
-  const run = async (what: "install" | "cancel" | "program", task: (manager: DeviceTunnelManager, device: TunnelDevice) => Promise<AgentEntry>) => {
-    if (!tunnelManager || !device) return
-    setPending(what)
+  const runInstall = async () => {
+    if (!tunnelManager || !device || !method) return
+    setPending("install")
+    setLastResult(null)
     try {
-      onEntry(await task(tunnelManager, device))
+      const { result, entry: updated } = await tunnelManager.installAgent(device, entry.id, method.id)
+      setLastResult(result)
+      setShowLogs(result.state === "failed" || !result.installed)
+      if (updated) onEntry(updated)
+      if (result.state === "failed") {
+        toast.error(
+          result.error
+            ? t("install.failedBecause", { error: result.error })
+            : t("install.failed", { code: result.exit_code ?? "?" })
+        )
+      } else if (!result.installed) {
+        toast.warning(t("install.notFound"))
+      }
     } catch (err) {
-      const reason = err instanceof MeshCallError ? err.reason : undefined
-      toast.error(
-        reason === "program_not_found"
-          ? t("install.programNotFound")
-          : reason === "program_path_relative"
-            ? t("install.programRelative")
-            : err instanceof Error
-              ? err.message
-              : String(err)
-      )
+      const info = inspectRpcError(err)
+      toast.error(info.message)
     } finally {
       setPending(null)
     }
@@ -142,11 +141,20 @@ function AgentInstallBody({
     onOpenTerminal()
   }
 
+  const effectiveState = lastResult?.state ?? job?.state
+  const effectiveError = lastResult?.error ?? job?.error
+  const effectiveExitCode = lastResult?.exit_code ?? job?.exit_code
+  const effectiveOutput = lastResult?.output ?? job?.output ?? ""
+
   let status: string | null = null
-  if (job?.state === "waiting") status = t("install.waiting")
-  else if (job?.state === "cancelled") status = t("install.cancelled")
-  else if (job?.state === "failed") status = job.error ? t("install.failedBecause", { error: job.error }) : t("install.failed", { code: job.exit_code ?? "?" })
-  else if (job?.state === "succeeded") status = t("install.notFound")
+  if (effectiveState === "waiting") status = t("install.waiting")
+  else if (effectiveState === "failed") {
+    status = effectiveError
+      ? t("install.failedBecause", { error: effectiveError })
+      : t("install.failed", { code: effectiveExitCode ?? "?" })
+  } else if (effectiveState === "succeeded" && !(lastResult?.installed ?? installed)) {
+    status = t("install.notFound")
+  }
 
   return (
     <>
@@ -221,35 +229,42 @@ function AgentInstallBody({
               </div>
               {!method.available && <p className="text-xs text-muted-foreground">{t("install.needs", { program: method.needs ?? "" })}</p>}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {installing ? (
-                  <Button variant="outline" size="sm" disabled={pending !== null || !online} onClick={() => void run("cancel", (m, d) => m.cancelInstall(d, entry.id))}>
-                    {pending === "cancel" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-                    {t("common.cancel")}
-                  </Button>
-                ) : (
-                  <Button variant="outline" size="sm" disabled={!online} onClick={() => void copyAndOpen()}>
-                    <TerminalIcon className="size-3.5" />
-                    {t("install.terminal")}
-                  </Button>
-                )}
+                <Button variant="outline" size="sm" disabled={installing || !online} onClick={() => void copyAndOpen()}>
+                  <TerminalIcon className="size-3.5" />
+                  {t("install.terminal")}
+                </Button>
                 <Button
                   size="sm"
                   disabled={installing || pending !== null || !online || !method.available}
-                  onClick={() => void run("install", (m, d) => m.installAgent(d, entry.id, method.id))}
+                  onClick={() => void runInstall()}
                 >
-                  {(installing || pending === "install") && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                  {installing && <LoaderCircleIcon className="size-3.5 animate-spin" />}
                   {installing ? t("install.running") : t("install.oneClick")}
                 </Button>
               </div>
-              {job && (status || job.output) && (
+              {(status || effectiveOutput) && (
                 <div className="space-y-2 border-t border-border pt-3">
                   {status && (
-                    <p className={job.state === "failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{status}</p>
+                    <p className={effectiveState === "failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+                      {status}
+                    </p>
                   )}
-                  {job.output && (
-                    <pre className="max-h-48 overflow-y-auto rounded-lg bg-background px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground">
-                      {job.output}
-                    </pre>
+                  {effectiveOutput && (
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowLogs((v) => !v)}
+                        className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        {showLogs ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
+                        {showLogs ? t("install.hideLogs") : t("install.showLogs")}
+                      </button>
+                      {showLogs && (
+                        <pre className="max-h-56 overflow-y-auto rounded-lg bg-background px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground">
+                          {effectiveOutput}
+                        </pre>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -257,32 +272,12 @@ function AgentInstallBody({
           </Group>
         )}
 
-        {!launcher && entry.install && (
-          <Group title={t("install.already")} description={t("install.alreadyHint", { agent: entry.name })}>
-            <Card>
-              <form
-                className="flex items-center gap-2 py-3"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  if (program.trim()) void run("program", (m, d) => m.updateAgent(d, { id: entry.id, program: program.trim() }))
-                }}
-              >
-                <Input
-                  value={program}
-                  onChange={(e) => setProgram(e.target.value)}
-                  placeholder="/usr/local/bin/…"
-                  aria-label={t("install.path")}
-                  className="font-mono text-sm"
-                  spellCheck={false}
-                />
-                <Button type="submit" variant="outline" size="sm" disabled={!program.trim() || pending !== null || !online}>
-                  {pending === "program" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-                  {t("install.use")}
-                </Button>
-              </form>
-            </Card>
-          </Group>
-        )}
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search()}>
+            {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+            {t("install.search")}
+          </Button>
+        </div>
       </div>
     </>
   )

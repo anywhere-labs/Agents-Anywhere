@@ -163,7 +163,7 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
                 </MessageAction>
               )}
               {message.rewindable && env.rewind && (
-                <MessageAction label="撤回到这条消息之前" onClick={() => env.rewind!(message.id)}>
+                <MessageAction label="撤回到这条消息之前" onClick={() => env.rewind!(message.id, message.files_restorable)}>
                   <Undo2Icon />
                 </MessageAction>
               )}

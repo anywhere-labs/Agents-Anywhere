@@ -71,6 +71,9 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
         id: sel.id,
         name: sel.label,
         category: sel.role as ConfigOption["category"],
+        kind: "toggle",
+        ...(sel.disabled ? { disabled: true } : {}),
+        ...(sel.disabled_reason ? { disabled_reason: sel.disabled_reason } : {}),
         current,
         options: [
           { value: "true", name: "On" },
@@ -79,11 +82,12 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
       })
       continue
     }
+    const values = Array.isArray(sel.values) ? sel.values : undefined
     const current =
       typeof sel.value === "string"
         ? sel.value
-        : Array.isArray(sel.values)
-          ? (sel.values[0] ?? "")
+        : values
+          ? (values[0] ?? "")
           : ""
     const options = (sel.options ?? []).map((opt) => ({
       value: opt.value,
@@ -91,12 +95,16 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
       ...(opt.description ? { description: opt.description } : {}),
       ...(opt.group ? { group: opt.group } : {}),
     }))
-    if (!options.length && !current) continue
+    if (!options.length && !current && !values?.length) continue
     out.push({
       id: sel.id,
       name: sel.label,
       category: sel.role as ConfigOption["category"],
+      kind: sel.kind,
+      ...(sel.disabled ? { disabled: true } : {}),
+      ...(sel.disabled_reason ? { disabled_reason: sel.disabled_reason } : {}),
       current,
+      ...(values ? { values } : {}),
       options,
     })
   }
@@ -118,6 +126,8 @@ export function mapAapSession(
     updated_at: aap.updated_at,
     message_count: aap.turn_count ?? 0,
     config: mapAapSelectionsToConfig(aap.selections ?? []),
+    ...(aap.capabilities ? { capabilities: aap.capabilities } : {}),
+    ...(aap.commands?.length ? { commands: aap.commands } : {}),
     ...(aap.forked_from
       ? {
           forked_from: {
@@ -153,6 +163,7 @@ export function mapInspectContextToPrepared(
     agent: ctx.agent.id,
     cwd: ctx.cwd ?? cwd ?? "",
     config: mapAapSelectionsToConfig(ctx.selections ?? []),
+    ...(ctx.commands?.length ? { commands: ctx.commands } : {}),
     expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
   }
 }
@@ -271,6 +282,7 @@ export function mapAapItemToMessage(
       ...(turn.checkpoint?.files_restorable || snapshot.session.capabilities?.rewind?.available
         ? { rewindable: true }
         : {}),
+      ...(turn.checkpoint?.files_restorable ? { files_restorable: true } : {}),
       parts: contentPartsToUserParts(item.parts),
     }
     return msg
@@ -284,6 +296,7 @@ export function mapAapItemToMessage(
   } else if (item.type === "thinking") {
     part = { type: "thinking", text: item.text }
   } else if (item.type === "tool") {
+    const resolvedBy = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : undefined
     part = {
       type: "tool",
       id: item.id,
@@ -301,6 +314,7 @@ export function mapAapItemToMessage(
             })),
           }
         : {}),
+      ...(resolvedBy ? { resolved_by: resolvedBy } : {}),
     }
   } else if (item.type === "slot_ref") {
     const slot = snapshot.slots.find((s) => s.id === item.slot_id)
@@ -412,19 +426,50 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
         : undefined
 
   const pending: PendingRequest[] = snapshot.interactions.map((inter) => {
-    const options: PermissionOption[] = inter.actions.map((act) => ({
-      id: act.id,
-      name: act.label,
-      kind: inferPermissionKind(act.id, "tone" in act ? act.tone : undefined),
-    }))
+    const options: PermissionOption[] = inter.actions
+      .filter((act) => act.kind === "button")
+      .map((act) => ({
+        id: act.id,
+        name: act.label,
+        kind: inferPermissionKind(act.id, "tone" in act ? act.tone : undefined),
+      }))
     return {
       request_id: inter.id,
       message_id: inter.item_id ?? inter.turn_id ?? inter.id,
       tool_call_id: inter.item_id ?? inter.id,
-      title: inter.summary ? `${inter.title} — ${inter.summary}` : inter.title,
+      title: inter.title,
+      ...(inter.summary ? { summary: inter.summary } : {}),
+      role: inter.role,
+      blocking: inter.blocking,
+      ...(inter.slot_id ? { slot_id: inter.slot_id } : {}),
+      ...(inter.badge ? { badge: inter.badge } : {}),
+      ...(inter.metrics?.length ? { metrics: inter.metrics } : {}),
       options,
+      actions: inter.actions,
     }
   })
+
+  const answered = snapshot.turns.flatMap((turn) =>
+    turn.items.flatMap((item) => {
+      if (item.type !== "tool") return []
+      const by = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : null
+      if (!by) return []
+      const optionId =
+        typeof item.ext?.["aa/resolved_action"] === "string"
+          ? item.ext["aa/resolved_action"]
+          : item.status === "failed"
+            ? "reject"
+            : "allow"
+      return [
+        {
+          request_id: item.id,
+          by,
+          option_id: optionId,
+          at: turn.ended_at ?? turn.started_at,
+        },
+      ]
+    })
+  )
 
   const queued: QueuedMessage[] = snapshot.queued.map((q) => {
     const clientMsgId = q.client_msg_id ?? q.id
@@ -470,7 +515,9 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
     },
     steer,
     pending,
+    ...(answered.length > 0 ? { answered } : {}),
     queued,
+    ...(snapshot.slots.length > 0 ? { slots: snapshot.slots } : {}),
     ...(snapshot.session.usage
       ? {
           usage: {
@@ -490,6 +537,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
 
 export interface AapSessionBridgeState {
   view: ClientSessionView | undefined
+  /** Ordered AAP `turn.id`s in chronological `seq` order, used for `rewind(after_turn_id)`. */
+  turnIds: string[]
   /** Maps `client_msg_id` -> AAP `queue_id` for cancel/steer operations. */
   queueIdByClientMsgId: Map<string, string>
   /** Maps item/message ID -> AAP `turn_id` for fork/rewind operations. */
@@ -499,19 +548,36 @@ export interface AapSessionBridgeState {
 export function createAapSessionBridgeState(): AapSessionBridgeState {
   return {
     view: undefined,
+    turnIds: [],
     queueIdByClientMsgId: new Map(),
     turnIdByMessageId: new Map(),
   }
 }
 
-function indexTurnIds(view: ClientSessionView, target: Map<string, string>): void {
-  target.clear()
+function indexTurnIds(view: ClientSessionView, bridge: AapSessionBridgeState): void {
+  bridge.turnIdByMessageId.clear()
+  bridge.turnIds = view.turns.map((t) => t.id)
   for (const turn of view.turns) {
-    target.set(turn.id, turn.id)
+    bridge.turnIdByMessageId.set(turn.id, turn.id)
     for (const item of turn.items) {
-      target.set(item.id, turn.id)
+      bridge.turnIdByMessageId.set(item.id, turn.id)
     }
   }
+}
+
+/**
+ * Given a target `messageId` (or `turnId`) whose turn the user wants to rewind BEFORE / redo,
+ * returns the `after_turn_id` to keep (`null` when rewinding before the very first turn).
+ */
+export function resolveRewindAfterTurnId(
+  bridge: Pick<AapSessionBridgeState, "turnIds" | "turnIdByMessageId"> | undefined,
+  messageId: string
+): string | null {
+  if (!bridge) return null
+  const turnId = bridge.turnIdByMessageId.get(messageId) ?? messageId
+  const idx = bridge.turnIds.indexOf(turnId)
+  if (idx <= 0) return null
+  return bridge.turnIds[idx - 1] ?? null
 }
 
 /**
@@ -526,7 +592,7 @@ export function reduceAapWatchEventToUiEvents(
   const next = applyAapWatchEvent(bridge.view, event)
   bridge.view = next
   if (!next) return []
-  indexTurnIds(next, bridge.turnIdByMessageId)
+  indexTurnIds(next, bridge)
 
   const syncControl = () => {
     const { control, queueIdByClientMsgId } = mapAapSnapshotToControl(next)
@@ -578,9 +644,9 @@ export function reduceAapWatchEventToUiEvents(
     }
     case "slot_summary_upsert":
     case "slot_deleted": {
-      // Re-emit any slot_ref item referencing this slot so SubagentPart status updates live.
+      // Re-emit any slot_ref item referencing this slot AND update control.slots live.
       const slotId = event.type === "slot_summary_upsert" ? event.slot.id : event.slot_id
-      const out: WatchEvent[] = []
+      const out: WatchEvent[] = [{ type: "control", control: syncControl() }]
       for (const turn of next.turns) {
         for (const item of turn.items) {
           if (item.type === "slot_ref" && item.slot_id === slotId) {

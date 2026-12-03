@@ -4,8 +4,8 @@
 // followed while one is being installed, and searched for again on request. Kept by the page, so switching its tabs does
 // not start over.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { MeshCallError } from "meshcall/web"
 
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
@@ -30,6 +30,10 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
     running: info.status === "running" && !info.sleeping ? 1 : 0,
     sessions: info.session_count,
     installed: info.installed,
+    program: info.program ?? undefined,
+    version: info.version,
+    protocol: info.protocol,
+    provider_id: info.provider_id,
   }
 }
 
@@ -85,7 +89,7 @@ export function useDeviceAgents({
       const res = await tunnelManager.listAgents(device)
       setList({ deviceId: device.id, managed: true, entries: res.agents })
     } catch (err) {
-      if (err instanceof MeshCallError && err.code === "method_not_found") setList({ deviceId: device.id, managed: false, entries: [] })
+      if (inspectRpcError(err).code === "method_not_found") setList({ deviceId: device.id, managed: false, entries: [] })
     }
   }, [device, tunnelManager])
 

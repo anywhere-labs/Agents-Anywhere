@@ -28,6 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
+import type { SelectionValue } from "@/lib/aap/web-client"
 import type { ConfigOption } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -77,12 +78,13 @@ function ModePicker({
 }: {
   option: ConfigOption
   agent: string
-  onChange: (id: string, value: string) => void
+  onChange: (id: string, value: SelectionValue) => void
   disabled?: boolean
 }) {
   const { t } = useI18n()
   const cur = option.options.find((x) => x.value === option.current) ?? { value: option.current, name: option.current }
   const level = modeLevel(cur.value)
+  const isDisabled = disabled || option.disabled
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -90,7 +92,8 @@ function ModePicker({
           <InputGroupButton
             size="sm"
             variant="ghost"
-            disabled={disabled}
+            disabled={isDisabled}
+            title={option.disabled_reason}
             aria-label={`${option.name}: ${cur.name}`}
             className={cn(TRIGGER, "shrink-0 [&_svg]:size-[15px]", level === "all" && "text-warning hover:text-warning")}
           />
@@ -137,7 +140,7 @@ function Radio({
   label,
 }: {
   option: ConfigOption
-  onChange: (id: string, value: string) => void
+  onChange: (id: string, value: SelectionValue) => void
   label?: string
 }) {
   // Choices with a group (a model's provider) are listed under it, so the names keep the whole row.
@@ -160,7 +163,13 @@ function Radio({
               <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
             )}
             {g.items.map((o) => (
-              <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick title={o.description}>
+              <DropdownMenuRadioItem
+                key={o.value}
+                value={o.value}
+                disabled={option.disabled}
+                closeOnClick
+                title={option.disabled_reason ?? o.description}
+              >
                 <span className="min-w-0 truncate">{modelName(o)}</span>
               </DropdownMenuRadioItem>
             ))}
@@ -185,7 +194,7 @@ export function ConfigPickers({
 }: {
   config?: ConfigOption[]
   agent: string
-  onChange: (configId: string, value: string) => void
+  onChange: (configId: string, value: SelectionValue) => void
   disabled?: boolean
   loading?: boolean
   place: "model" | "mode"
@@ -241,14 +250,39 @@ export function ConfigPickers({
         )}
         {rest.length > 0 && (model || thought) && <DropdownMenuSeparator />}
         {rest.map((o) => {
+          if (o.kind === "multi") {
+            const selected = new Set(o.values ?? (o.current ? [o.current] : []))
+            return (
+              <DropdownMenuGroup key={o.id}>
+                <DropdownMenuLabel>{o.name}</DropdownMenuLabel>
+                {o.options.map((opt) => (
+                  <DropdownMenuCheckboxItem
+                    key={opt.value}
+                    checked={selected.has(opt.value)}
+                    disabled={o.disabled}
+                    title={o.disabled_reason ?? opt.description}
+                    onCheckedChange={(checked) => {
+                      const next = new Set(selected)
+                      if (checked) next.add(opt.value)
+                      else next.delete(opt.value)
+                      onChange(o.id, [...next])
+                    }}
+                  >
+                    {opt.name}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuGroup>
+            )
+          }
           const sw = switchValues(o)
           if (sw) {
             return (
               <DropdownMenuGroup key={o.id}>
                 <DropdownMenuCheckboxItem
                   checked={o.current === sw.on}
-                  onCheckedChange={(on) => onChange(o.id, on ? sw.on : sw.off)}
-                  title={o.description}
+                  disabled={o.disabled}
+                  onCheckedChange={(on) => onChange(o.id, o.kind === "toggle" ? Boolean(on) : on ? sw.on : sw.off)}
+                  title={o.disabled_reason ?? o.description}
                 >
                   {o.name}
                 </DropdownMenuCheckboxItem>

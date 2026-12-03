@@ -1,0 +1,334 @@
+import { describe, expect, it, vi } from "vitest"
+import { MeshCallError, UnauthenticatedError } from "meshcall/web"
+
+import { AapClientError, type AapSnapshot } from "@/lib/aap/web-client"
+import {
+  createAapSessionBridgeState,
+  mapAapSession,
+  mapAapSnapshotToControl,
+  reduceAapWatchEventToUiEvents,
+  resolveRewindAfterTurnId,
+} from "@/lib/aap/timeline-adapter"
+import { inspectRpcError, isRouterRefusal } from "@/lib/errors/rpc-error"
+import { signInNeeded } from "@/lib/workbench/sign-in"
+import { transferAttachment, type TransferPorts } from "@/lib/attachments/transfer"
+import { conversationEdits } from "@/components/conversation/side-panel"
+import { slugAgentId } from "@/lib/mesh/device-tunnel"
+import type { Message } from "@/lib/types/v3"
+
+describe("Phase 2 RPC error inspection & router refusal detection", () => {
+  it("extracts reason/aapCode uniformly across MeshCallError and AapClientError", () => {
+    const aapErr = new AapClientError("unauthenticated", "Please sign in", {
+      details: {
+        reason: "agent_auth_required",
+        agent_message: "Run claude login",
+        auth_methods: [{ id: "aa:program", name: "claude login", kind: "terminal" }],
+      },
+    })
+    expect(inspectRpcError(aapErr)).toMatchObject({
+      code: "unauthenticated",
+      aapCode: "unauthenticated",
+      reason: "agent_auth_required",
+    })
+    const needed = signInNeeded(aapErr)
+    expect(needed).not.toBeNull()
+    expect(needed?.message).toBe("Run claude login")
+    expect(needed?.methods).toHaveLength(1)
+
+    const meshErr = new MeshCallError("failed_precondition", "Already exists", {
+      details: { reason: "agent_exists" },
+    })
+    expect(inspectRpcError(meshErr).reason).toBe("agent_exists")
+  })
+
+  it("distinguishes router refusals from application-level UnauthenticatedError", () => {
+    const routerErr = new UnauthenticatedError("Router refused token", {
+      details: { source: "router" },
+    })
+    const appErr = new UnauthenticatedError("Agent auth required", {
+      details: { reason: "agent_auth_required", aap_code: "unauthenticated" },
+    })
+    expect(isRouterRefusal(routerErr)).toBe(true)
+    expect(isRouterRefusal(appErr)).toBe(false)
+  })
+
+  it("slugAgentId strips leading non-alphanumerics and stays valid", () => {
+    expect(slugAgentId("---My Agent: v2---")).toBe("my-agent-v2")
+    expect(slugAgentId("...custom.bot")).toBe("custom.bot")
+    expect(/^[a-z0-9]/.test(slugAgentId("!!!"))).toBe(true)
+  })
+})
+
+describe("Phase 2 AAP v0.1 timeline adapter: interactions, slots, capabilities, commands & rewind", () => {
+  const baseSnapshot: AapSnapshot = {
+    epoch: "ep_1",
+    has_more: false,
+    load: { state: "ready" },
+    session: {
+      id: "ses_1",
+      title: "Demo",
+      agent: { id: "claude", title: "Claude" },
+      cwd: "/repo",
+      status: "waiting_interaction",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:01:00Z",
+      turn_count: 2,
+      actions: [],
+      selections: [
+        {
+          id: "mode",
+          kind: "single",
+          role: "mode",
+          label: "Mode",
+          value: "ask",
+          disabled: true,
+          disabled_reason: "Locked by policy",
+          options: [{ value: "ask", label: "Ask" }],
+        },
+        {
+          id: "tools",
+          kind: "multi",
+          role: "tools",
+          label: "Tools",
+          values: ["fs", "git"],
+          options: [
+            { value: "fs", label: "FS" },
+            { value: "git", label: "Git" },
+          ],
+        },
+      ],
+      capabilities: {
+        send: { supported: true, available: true },
+        steer: { supported: true, available: true },
+        queue: { supported: true, available: false },
+        interrupt: { supported: true, available: true },
+        rename: { supported: true, available: false },
+        delete: { supported: true, available: true },
+        fork: { supported: true, available: false },
+        rewind: { supported: true, available: true },
+        set_selections: { supported: true, available: true },
+        run_command: { supported: true, available: true },
+        input_image: { supported: true, available: false },
+        input_audio: { supported: false, available: false },
+        input_file: { supported: true, available: true },
+      },
+      commands: [
+        {
+          id: "git:commit",
+          name: "git:commit",
+          description: "Commit changes",
+          execution: "turn",
+          args: { mode: "optional" },
+        },
+      ],
+    },
+    turns: [
+      {
+        id: "t1",
+        seq: 1,
+        status: "completed",
+        started_at: "2026-12-01T00:00:00Z",
+        ended_at: "2026-12-01T00:00:10Z",
+        checkpoint: { files_restorable: true },
+        items: [
+          { id: "u1", seq: 1, type: "user", parts: [{ type: "text", text: "First" }] },
+          {
+            id: "tool1",
+            seq: 2,
+            type: "tool",
+            kind: "edit",
+            title: "Edit file",
+            status: "completed",
+            ext: { "aa/resolved_by": "user:u_2" },
+          },
+        ],
+      },
+      {
+        id: "t2",
+        seq: 2,
+        status: "running",
+        started_at: "2026-12-01T00:00:20Z",
+        items: [{ id: "u2", seq: 1, type: "user", parts: [{ type: "text", text: "Second" }] }],
+      },
+    ],
+    queued: [],
+    interactions: [
+      {
+        id: "int_form",
+        role: "question",
+        blocking: true,
+        title: "Choose environment",
+        summary: "Select target region",
+        created_at: "2026-12-01T00:00:25Z",
+        actions: [
+          {
+            id: "submit",
+            kind: "form",
+            label: "Confirm",
+            fields: [
+              {
+                id: "env",
+                label: "Environment",
+                required: true,
+                input: {
+                  type: "single_select",
+                  options: [{ value: "staging", label: "Staging" }],
+                  allow_custom: true,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "int_non_blocking",
+        role: "notice",
+        blocking: false,
+        title: "Heads up",
+        created_at: "2026-12-01T00:00:26Z",
+        actions: [{ id: "ok", kind: "button", label: "Dismiss" }],
+      },
+    ],
+    slots: [
+      {
+        id: "slot_plan",
+        kind: "document",
+        role: "plan",
+        title: "Implementation Plan",
+        status: "ready",
+        updated_at: "2026-12-01T00:00:30Z",
+      },
+    ],
+  }
+
+  it("maps rich interactions, answered attribution, slots, capabilities, disabled/multi selections, and commands", () => {
+    const mappedSession = mapAapSession(baseSnapshot.session, { id: "dev_1", name: "Mac" })
+    expect(mappedSession.capabilities?.rename.available).toBe(false)
+    expect(mappedSession.capabilities?.fork.available).toBe(false)
+    expect(mappedSession.commands?.[0]?.id).toBe("git:commit")
+    expect(mappedSession.config[0]?.disabled).toBe(true)
+    expect(mappedSession.config[1]?.kind).toBe("multi")
+    expect(mappedSession.config[1]?.values).toEqual(["fs", "git"])
+
+    const { control } = mapAapSnapshotToControl(baseSnapshot)
+    expect(control.pending).toHaveLength(2)
+    expect(control.pending[0]?.actions?.[0]?.kind).toBe("form")
+    expect(control.pending[1]?.blocking).toBe(false)
+    expect(control.answered?.[0]?.by).toBe("user:u_2")
+    expect(control.slots?.[0]?.id).toBe("slot_plan")
+  })
+
+  it("fixes rewindSession off-by-one: rewinding before turn 2 keeps turn 1, before turn 1 keeps null", () => {
+    const bridge = createAapSessionBridgeState()
+    const uiEvents = reduceAapWatchEventToUiEvents(
+      bridge,
+      { type: "snapshot", snapshot: baseSnapshot },
+      { id: "dev_1", name: "Mac" }
+    )
+    expect(uiEvents[0]?.type).toBe("snapshot")
+    expect(resolveRewindAfterTurnId(bridge, "u1")).toBeNull()
+    expect(resolveRewindAfterTurnId(bridge, "u2")).toBe("t1")
+    expect(resolveRewindAfterTurnId(bridge, "t2")).toBe("t1")
+  })
+})
+
+describe("Phase 2 Drive transfer & unified diff parsing", () => {
+  it("passes presigned download_url and iv_base64url on encrypted >8MiB Drive transfers", async () => {
+    const originalXhr = globalThis.XMLHttpRequest
+    class FakeXHR {
+      status = 200
+      upload: { onprogress?: (e: { loaded: number }) => void } = {}
+      onload?: () => void
+      onerror?: () => void
+      onabort?: () => void
+      open() {}
+      setRequestHeader() {}
+      getAllResponseHeaders() {
+        return "etag: \"abc\"\r\n"
+      }
+      getResponseHeader(name: string) {
+        return name.toLowerCase() === "etag" ? "\"abc\"" : null
+      }
+      send() {
+        this.upload.onprogress?.({ loaded: 16 })
+        this.onload?.()
+      }
+      abort() {}
+    }
+    ;(globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = FakeXHR
+
+    try {
+      const fetchDriveFile = vi.fn(async (p) => ({
+        path: `/tmp/${p.name}`,
+        name: p.name,
+        mime: p.mime ?? "application/octet-stream",
+        size: 16,
+      }))
+      const ports: TransferPorts = {
+        saveAttachment: vi.fn(),
+        fetchDriveFile,
+        createUpload: vi.fn(async () => ({
+          file: { id: "file_1" } as never,
+          upload: { method: "PUT" as const, url: "https://storage.example/put", headers: {}, expires_at: "2026-12-01T01:00:00Z" },
+        })),
+        completeUpload: vi.fn(async () => ({ id: "file_1" } as never)),
+        createDownload: vi.fn(async () => ({
+          file: { id: "file_1" } as never,
+          download: { method: "GET" as const, url: "https://storage.example/get-signed", headers: {}, expires_at: "2026-12-01T01:00:00Z" },
+        })),
+      }
+      const file = new File([new Uint8Array(16).fill(7)], "big.bin", { type: "application/octet-stream" })
+      await transferAttachment(file, {
+        route: { kind: "drive" },
+        sessionId: "ses_1",
+        encrypted: true,
+        ports,
+      })
+
+      expect(fetchDriveFile).toHaveBeenCalledTimes(1)
+      const callArg = fetchDriveFile.mock.calls[0]?.[0]
+      expect(callArg?.download_url).toBe("https://storage.example/get-signed")
+      expect(callArg?.file_key).toBeTruthy()
+      expect(callArg?.iv_base64url).toBeTruthy()
+    } finally {
+      ;(globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = originalXhr
+    }
+  })
+
+  it("parses unified diffs in SidePanel conversationEdits when old_text is omitted", () => {
+    const unified = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -1,2 +1,2 @@",
+      "-const a = 1",
+      "+const a = 2",
+      " export default a",
+    ].join("\n")
+    const messages: Message[] = [
+      {
+        id: "m1",
+        seq: 1,
+        done: true,
+        role: "assistant",
+        turn_id: "t1",
+        created_at: "2026-12-01T00:00:00Z",
+        parts: [
+          {
+            type: "tool",
+            id: "tool_1",
+            title: "Patch",
+            kind: "edit",
+            status: "completed",
+            diffs: [{ path: "src/app.ts", new_text: unified }],
+          },
+        ],
+      },
+    ]
+    const files = conversationEdits(messages)
+    expect(files).toHaveLength(1)
+    expect(files[0]?.path).toBe("src/app.ts")
+    expect(files[0]?.additions).toBe(1)
+    expect(files[0]?.deletions).toBe(1)
+  })
+})

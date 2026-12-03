@@ -20,8 +20,10 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, PreviewInfo } from "@/lib/mesh/device-tunnel"
-import { getDesktopBridge } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -37,7 +39,9 @@ export function DevicePreviewsPanel({
   online: boolean
   encrypted: boolean
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const { activeAccount } = useWorkbench()
+  const offlineDesktop = isDesktopApp() && !activeAccount
   const [previews, setPreviews] = useState<PreviewInfo[]>([])
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -81,6 +85,10 @@ export function DevicePreviewsPanel({
             })
           } else if (ev.type === "closed" && ev.preview_id) {
             setPreviews((prev) => prev.filter((p) => p.preview_id !== ev.preview_id))
+          } else if (ev.type === "error") {
+            const msg = ev.error || "Preview tunnel error"
+            setError(msg)
+            toast.error(msg)
           }
         }
       } catch {
@@ -155,6 +163,14 @@ export function DevicePreviewsPanel({
     return (
       <div className="rounded-card bg-card p-8 text-center text-sm text-muted-foreground">
         {t("newConv.offline")}
+      </div>
+    )
+  }
+
+  if (offlineDesktop) {
+    return (
+      <div className="rounded-card bg-card p-8 text-center text-sm text-muted-foreground">
+        {t("previews.offlineDesktopHint")}
       </div>
     )
   }
@@ -267,8 +283,23 @@ export function DevicePreviewsPanel({
                     )}
                     {p.visibility === "public" ? t("previews.public") : t("previews.private")}
                   </Badge>
+                  {p.status && p.status !== "active" && (
+                    <Badge variant={p.status === "error" ? "destructive" : "warning"}>{p.status}</Badge>
+                  )}
                 </div>
-                <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{p.url}</p>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                  <span className="truncate font-mono">{p.url}</span>
+                  {p.expires_at && (
+                    <span className="shrink-0 tabular-nums">
+                      {t("previews.expiresAt", {
+                        time: new Date(p.expires_at).toLocaleTimeString(locale === "zh-CN" ? "zh-CN" : "en-US", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }),
+                      })}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Button

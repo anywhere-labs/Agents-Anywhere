@@ -7,7 +7,7 @@
 // composer before anything is sent (starting with the ones last used with this agent). The conversation is created
 // when the first message is sent (create takes the started agent over, with the options picked here), its attachments
 // are uploaded into it, the message is sent, and the page moves into the conversation.
-import { MeshCallError } from "meshcall/web"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useMemo, useState } from "react"
 import {
@@ -37,16 +37,19 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
+import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import type { SelectionValue } from "@/lib/aap/web-client"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { rememberStart, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
 import type { SignInMethod } from "@/lib/types/v3"
 import { signInText } from "@/lib/workbench/sign-in"
-import { agentLabel, deviceProjects, projectName, sessionHref, tildePath } from "@/lib/workbench/tree"
+import { agentLabel, deviceHref, deviceProjects, projectName, sessionHref, tildePath } from "@/lib/workbench/tree"
 import { titleFromMessage } from "@/lib/workbench/title"
 
 const CHIP =
@@ -103,12 +106,14 @@ function NewConversationInner() {
   )
   const [dirMenuOpen, setDirMenuOpen] = useState(false)
   const [browseOpen, setBrowseOpen] = useState(false)
+  const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [starting, setStarting] = useState(false)
 
   const quota = useDriveQuota()
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
   const drafts = useDraftAttachments({
     ports,
+    cwd: cwd ?? undefined,
     encrypted,
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,
@@ -130,11 +135,19 @@ function NewConversationInner() {
   })
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
-  const [picked, setPicked] = useState<{ key: string | null; values: Record<string, string> }>({ key: null, values: {} })
+  const [picked, setPicked] = useState<{ key: string | null; values: Record<string, SelectionValue> }>({ key: null, values: {} })
   const ownPicks = useMemo(() => (picked.key === agentKey ? picked.values : {}), [agentKey, picked])
+  const stringPicks = useMemo(() => {
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(ownPicks)) {
+      if (typeof v === "string") out[k] = v
+      else if (typeof v === "boolean") out[k] = v ? "true" : "false"
+    }
+    return out
+  }, [ownPicks])
   const shownConfig = useMemo(
-    () => (prep.status === "ready" ? withPicks(prep.prepared.config, ownPicks) : []),
-    [ownPicks, prep]
+    () => (prep.status === "ready" ? withPicks(prep.prepared.config, stringPicks) : []),
+    [stringPicks, prep]
   )
 
   const drop = useDropZone((files) => drafts.add(files), Boolean(ready))
@@ -153,52 +166,73 @@ function NewConversationInner() {
     setStarting(true)
     let created: string | null = null
     try {
-      // Take the started agent over; still starting: wait for it (preparing again joins the start in progress).
-      let prepared = prep.status === "ready" ? prep.prepared : null
-      if (prep.status === "starting") {
-        prepared = await tunnelManager.prepareSession(tunnelDevice, { agent, ...(cwd ? { cwd } : {}) }).catch(() => null)
+      const prepared = prep.status === "ready" ? prep.prepared : null
+      const baseChanged: Record<string, SelectionValue> = prepared
+        ? changedPicks(prepared.config, withPicks(prepared.config, stringPicks))
+        : {}
+      const config: Record<string, SelectionValue> = { ...baseChanged }
+      for (const [k, v] of Object.entries(ownPicks)) {
+        if (Array.isArray(v) || typeof v === "boolean") config[k] = v
+        else if (!prepared) config[k] = v
       }
-      // With a started agent only what differs from its options is sent; otherwise (a start that failed) what was
-      // picked here. The device starts from the agent's newest settings either way.
-      const config = prepared ? changedPicks(prepared.config, withPicks(prepared.config, ownPicks)) : ownPicks
       const title = titleFromMessage(text)
+      const needsUpload = drafts.items.some((d) => !d.ref)
+      const readyFileRefs = drafts.items
+        .map((d) => d.ref)
+        .filter((r): r is NonNullable<typeof r> => Boolean(r?.isFileRef))
+        .map((r) => ({ path: r.path, label: r.name }))
+      const canSingleRpc = !needsUpload && (Boolean(text) || readyFileRefs.length > 0)
+
       const session = await tunnelManager.createSession(tunnelDevice, {
         agent,
         ...(title ? { title } : {}),
         ...(cwd ? { cwd } : {}),
-        ...(prepared ? { prepared_id: prepared.prepared_id } : {}),
         ...(Object.keys(config).length ? { config } : {}),
+        ...(canSingleRpc
+          ? {
+              initial_send: {
+                client_msg_id: `msg_${crypto.randomUUID()}`,
+                content: text || undefined,
+                file_refs: readyFileRefs.length ? readyFileRefs : undefined,
+                delivery: "auto",
+              },
+            }
+          : {}),
       })
       created = session.id
       setPrefs((p) => ({ lastStart: rememberStart(p.lastStart, deviceId, agent, cwd) }))
-      const refs = drafts.items.length ? await drafts.upload(session.id) : []
-      if (refs === null) {
-        // Its attachments did not all go: open it with the text kept, to add the files again there.
-        toast.error(t("attach.blocked"))
-        return handOver(session.id, text)
-      }
-      if (text || refs.length) {
-        await tunnelManager.sendMessage(tunnelDevice, {
-          id: session.id,
-          client_msg_id: `msg_${crypto.randomUUID()}`,
-          content: text || undefined,
-          delivery: "auto",
-          attachments: refs.length ? refs : undefined,
-        })
+
+      if (!canSingleRpc) {
+        const refs = drafts.items.length ? await drafts.upload(session.id) : []
+        if (refs === null) {
+          toast.error(t("attach.blocked"))
+          return handOver(session.id, text)
+        }
+        const uploadedAttachments = refs.filter((r) => !r.isFileRef)
+        const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
+        if (text || uploadedAttachments.length || fileRefs.length) {
+          await tunnelManager.sendMessage(tunnelDevice, {
+            id: session.id,
+            client_msg_id: `msg_${crypto.randomUUID()}`,
+            content: text || undefined,
+            delivery: "auto",
+            attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
+            file_refs: fileRefs.length ? fileRefs : undefined,
+          })
+        }
       }
       drafts.clear()
       void refreshSessions()
       router.push(sessionHref(deviceId, session.id))
       return true
     } catch (err) {
+      const errInfo = inspectRpcError(err)
       const error =
-        err instanceof MeshCallError && err.reason === "agent_disabled"
+        errInfo.reason === "agent_disabled"
           ? t("newConv.agentDisabled", { agent: agentName })
-          : err instanceof MeshCallError && err.reason === "agent_not_installed"
+          : errInfo.reason === "agent_not_installed"
             ? t("newConv.agentNotInstalled", { agent: agentName })
-            : err instanceof Error
-              ? err.message
-              : String(err)
+            : errInfo.message
       if (created) {
         toast.error(t("newConv.sendFailed", { error }))
         return handOver(created, text)
@@ -353,23 +387,30 @@ function NewConversationInner() {
         </div>
 
         {notice && (
-          <p className="text-center text-sm leading-relaxed text-muted-foreground">
-            {notice}
-            {signInMethods.length > 0 && agent && (
-              <button
-                type="button"
-                onClick={() => setSignIn({ id: agent, name: agentName, methods: signInMethods })}
-                className="ml-2 font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {t("agentSignIn.action")}
-              </button>
+          <div className="flex flex-col items-center gap-2 text-center">
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {notice}
+              {signInMethods.length > 0 && agent && (
+                <button
+                  type="button"
+                  onClick={() => setSignIn({ id: agent, name: agentName, methods: signInMethods })}
+                  className="ml-2 font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  {t("agentSignIn.action")}
+                </button>
+              )}
+              {onRetry && (
+                <button type="button" onClick={onRetry} className="ml-2 font-medium text-foreground underline-offset-4 hover:underline">
+                  {t("wb.retry")}
+                </button>
+              )}
+            </p>
+            {online && info.status && runtimes.length === 0 && device && (
+              <Button size="sm" variant="outline" render={<Link href={deviceHref(device.id)} />} nativeButton={false}>
+                {t("newConv.manageAgents", { device: device.name })}
+              </Button>
             )}
-            {onRetry && (
-              <button type="button" onClick={onRetry} className="ml-2 font-medium text-foreground underline-offset-4 hover:underline">
-                {t("wb.retry")}
-              </button>
-            )}
-          </p>
+          </div>
         )}
 
         <Composer
@@ -382,6 +423,7 @@ function NewConversationInner() {
           placeholder={starting ? t("newConv.starting") : t("newConv.placeholder", { agent: agentName })}
           drafts={drafts}
           draftKey="new"
+          onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
           onSubmit={(text) => start(text)}
         />
         {starting && (
@@ -399,6 +441,15 @@ function NewConversationInner() {
         device={tunnelDevice}
         start={cwd ?? undefined}
         onPick={(path) => setPickedCwd({ device: deviceId, cwd: path })}
+      />
+      <DeviceFilePickerDialog
+        open={deviceFileOpen}
+        onOpenChange={setDeviceFileOpen}
+        tunnelManager={tunnelManager}
+        device={tunnelDevice}
+        deviceName={device?.name ?? deviceId ?? ""}
+        start={cwd ?? undefined}
+        onPick={(file) => drafts.addFileRef(file.path, file.name, file.size)}
       />
       <AgentSignInDialog
         target={signIn}

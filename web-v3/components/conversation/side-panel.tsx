@@ -21,11 +21,13 @@ import {
 } from "lucide-react"
 
 import { diffCounts, lineDiff } from "@/components/conversation/diff"
+import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
 import { FileBrowser } from "@/components/workbench/file-browser"
+import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
@@ -128,7 +130,15 @@ export function SidePanel({
             <ConversationTerminal tunnelManager={tunnelManager} device={device} sessionId={sessionId} cwd={cwd} />
           </div>
         )}
-        {tab === "plan" && <PlanTab messages={messages} control={control} />}
+        {tab === "plan" && (
+          <PlanTab
+            tunnelManager={tunnelManager}
+            device={device}
+            sessionId={sessionId}
+            messages={messages}
+            control={control}
+          />
+        )}
       </div>
     </aside>
   )
@@ -189,13 +199,36 @@ function FileRow({ file, defaultOpen }: { file: DiffFile; defaultOpen?: boolean 
 }
 
 /** The edits this conversation's tool calls made, per file (from ToolPart.diffs). */
-function conversationEdits(messages: Message[]): DiffFile[] {
+export function conversationEdits(messages: Message[]): DiffFile[] {
   const byPath = new Map<string, DiffFile>()
   for (const m of messages) {
     if (m.role !== "assistant") continue
     const part = m.parts[0]
     if (part.type !== "tool") continue
     for (const d of (part as ToolPart).diffs ?? []) {
+      const looksUnified =
+        !d.old_text &&
+        (d.new_text.startsWith("diff --git") || d.new_text.startsWith("--- ") || d.new_text.includes("\n@@ "))
+      if (looksUnified) {
+        const parsed = parseUnifiedDiff(d.new_text)
+        if (parsed.length > 0) {
+          for (const pf of parsed) {
+            const key = pf.path || d.path
+            const file = byPath.get(key) ?? {
+              path: key,
+              status: pf.status,
+              additions: 0,
+              deletions: 0,
+              lines: [],
+            }
+            file.additions += pf.additions
+            file.deletions += pf.deletions
+            file.lines.push(...pf.lines)
+            byPath.set(key, file)
+          }
+          continue
+        }
+      }
       const rows = lineDiff(d.old_text ?? "", d.new_text)
       const counts = diffCounts(rows)
       const file = byPath.get(d.path) ?? {
@@ -393,7 +426,130 @@ function ConversationTerminal({
 
 // ── Plan ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function PlanTab({ messages, control }: { messages: Message[]; control: Control | null }) {
+function SlotCard({
+  tunnelManager,
+  device,
+  sessionId,
+  slot,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  slot: SlotSummary
+}) {
+  const { t } = useI18n()
+  const [snap, setSnap] = useState<SlotSnapshot | null>(null)
+
+  useEffect(() => {
+    if (!tunnelManager || !device || device.presence !== "online") return
+    const abort = new AbortController()
+    let alive = true
+    ;(async () => {
+      try {
+        for await (const ev of tunnelManager.watchSlot(device, sessionId, slot.id, abort.signal)) {
+          if (!alive || abort.signal.aborted) break
+          if (ev.type === "slot_snapshot") {
+            setSnap(ev.snapshot)
+          }
+        }
+      } catch {
+        if (alive && !abort.signal.aborted) {
+          const fallback = await tunnelManager.getSlot(device, sessionId, slot.id).catch(() => null)
+          if (alive && fallback) setSnap(fallback)
+        }
+      }
+    })()
+    return () => {
+      alive = false
+      abort.abort()
+    }
+  }, [device, sessionId, slot.id, tunnelManager])
+
+  if (!snap) {
+    return (
+      <section className="space-y-2">
+        <p className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
+          <LoaderCircleIcon className="size-3.5 animate-spin" />
+          {slot.title}
+        </p>
+      </section>
+    )
+  }
+
+  if (snap.kind === "checklist") {
+    const doneCount = snap.entries.filter((e) => e.status === "completed").length
+    return (
+      <section className="space-y-2">
+        <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
+          {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
+        </p>
+        <ul className="space-y-1 rounded-2xl bg-card p-2">
+          {snap.entries.map((e, i) => (
+            <li key={e.id ?? i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
+              {e.status === "completed" ? (
+                <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              ) : e.status === "in_progress" ? (
+                <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+              ) : (
+                <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span
+                className={cn(
+                  "min-w-0 leading-relaxed",
+                  e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+                )}
+              >
+                {e.text}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+
+  if (snap.kind === "document") {
+    return (
+      <section className="space-y-2">
+        <p className="px-1 text-xs font-medium text-muted-foreground">{slot.title || t("aap.planDocument")}</p>
+        <div className="rounded-2xl bg-card px-4 py-3 text-sm">
+          <Markdown size="compact">{snap.content}</Markdown>
+        </div>
+      </section>
+    )
+  }
+
+  if (snap.kind === "log") {
+    return (
+      <section className="space-y-2">
+        <div className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
+          {slot.status === "running" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+          <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.slotLogs")}</span>
+          {snap.exit_code != null && <span className="tabular-nums">exit {snap.exit_code}</span>}
+        </div>
+        <pre className="max-h-56 overflow-auto rounded-2xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+          {snap.text}
+        </pre>
+      </section>
+    )
+  }
+
+  return null
+}
+
+function PlanTab({
+  tunnelManager,
+  device,
+  sessionId,
+  messages,
+  control,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  messages: Message[]
+  control: Control | null
+}) {
   const { t } = useI18n()
   const plan = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -402,10 +558,17 @@ function PlanTab({ messages, control }: { messages: Message[]; control: Control 
     }
     return null
   }, [messages])
+  const panelSlots = useMemo(
+    () => (control?.slots ?? []).filter((s) => s.kind === "checklist" || s.kind === "document" || s.kind === "log"),
+    [control?.slots]
+  )
   const background = control?.background ?? []
   const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
+      {panelSlots.map((slot) => (
+        <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+      ))}
       {plan ? (
         <section className="space-y-2">
           <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
@@ -434,7 +597,7 @@ function PlanTab({ messages, control }: { messages: Message[]; control: Control 
           </ul>
         </section>
       ) : (
-        <p className="px-1 pt-2 text-xs text-muted-foreground">{t("panel.noPlan")}</p>
+        panelSlots.length === 0 && <p className="px-1 pt-2 text-xs text-muted-foreground">{t("panel.noPlan")}</p>
       )}
       {background.length > 0 && (
         <section className="space-y-2">

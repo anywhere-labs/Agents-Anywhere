@@ -66,6 +66,8 @@ export function ConversationHeader({
   panelOpen,
   onTogglePanel,
   canCompact,
+  canRename = true,
+  canDelete = true,
   pendingCount,
   readOnly,
   actions,
@@ -84,6 +86,8 @@ export function ConversationHeader({
   panelOpen: boolean
   onTogglePanel: () => void
   canCompact: boolean
+  canRename?: boolean
+  canDelete?: boolean
   pendingCount: number
   readOnly: boolean
   actions: HeaderActions
@@ -136,7 +140,7 @@ export function ConversationHeader({
         ) : (
           <button
             type="button"
-            disabled={readOnly}
+            disabled={readOnly || !canRename}
             title={t("conv.rename")}
             onClick={() => setEditing(title)}
             className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground hover:bg-surface-hover disabled:hover:bg-transparent"
@@ -208,7 +212,7 @@ export function ConversationHeader({
           <EllipsisIcon className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuItem disabled={readOnly} onClick={() => setEditing(title)}>
+          <DropdownMenuItem disabled={readOnly || !canRename} onClick={() => setEditing(title)}>
             <PencilIcon />
             {t("conv.rename")}
           </DropdownMenuItem>
@@ -242,7 +246,7 @@ export function ConversationHeader({
             {t("conv.openDevice")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" disabled={readOnly} onClick={actions.remove}>
+          <DropdownMenuItem variant="destructive" disabled={readOnly || !canDelete} onClick={actions.remove}>
             <Trash2Icon />
             {t("conv.delete")}
           </DropdownMenuItem>

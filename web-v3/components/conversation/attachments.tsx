@@ -11,7 +11,7 @@ import { CircleAlertIcon, FileTextIcon, LoaderCircleIcon, UploadIcon, XIcon } fr
 
 import { useI18n } from "@/components/i18n-provider"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import { completeDriveUpload, createDriveUpload, deleteDriveFile } from "@/lib/api/control-http"
+import { completeDriveUpload, createDriveUpload, deleteDriveFile, fetchDriveDownloadUrl } from "@/lib/api/control-http"
 import { rememberPreview, sentPreview } from "@/lib/attachments/previews"
 import {
   MAX_ATTACHMENTS,
@@ -45,6 +45,8 @@ export interface Draft {
 export interface DraftAttachments {
   items: Draft[]
   add: (files: File[]) => void
+  /** Attach an existing file path on the device directly as an AAP `file_ref` (no upload). */
+  addFileRef: (path: string, name?: string, size?: number) => void
   remove: (id: string) => void
   /** Drop these chips (the ones just sent), or all of them. Chips added while a send was in flight stay. */
   clear: (ids?: string[]) => void
@@ -56,20 +58,25 @@ export interface DraftAttachments {
   busy: boolean
 }
 
-/** Tunnel + control-plane calls the transfer needs, for one device. */
+/** Tunnel + control-plane calls the transfer needs, for one device (works offline for local RPC attachments). */
 export function useTransferPorts(
   manager: DeviceTunnelManager | null,
   device: TunnelDevice | null
 ): TransferPorts | null {
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const serverUrl = activeAccount?.serverUrl
-  if (!manager || !device || !serverUrl) return null
+  if (!manager || !device) return null
   return {
     saveAttachment: (payload) => manager.saveAttachment(device, payload),
     fetchDriveFile: (payload) => manager.fetchDriveFile(device, payload),
-    createUpload: async (payload) => createDriveUpload(serverUrl, await getFreshAccessToken(), payload),
-    completeUpload: async (fileId, etag) => completeDriveUpload(serverUrl, await getFreshAccessToken(), fileId, etag),
-    deleteUpload: async (fileId) => deleteDriveFile(serverUrl, await getFreshAccessToken(), fileId),
+    ...(serverUrl
+      ? {
+          createUpload: async (payload) => createDriveUpload(serverUrl, await getFreshAccessToken(), payload),
+          completeUpload: async (fileId, etag) => completeDriveUpload(serverUrl, await getFreshAccessToken(), fileId, etag),
+          createDownload: async (fileId) => fetchDriveDownloadUrl(serverUrl, await getFreshAccessToken(), fileId),
+          deleteUpload: async (fileId) => deleteDriveFile(serverUrl, await getFreshAccessToken(), fileId),
+        }
+      : {}),
   }
 }
 
@@ -77,6 +84,8 @@ export function useDraftAttachments(opts: {
   ports: TransferPorts | null
   /** Upload on add when the conversation exists. */
   sessionId?: string
+  /** Optional conversation cwd so Connector saves attachments inside `<cwd>/.agents-anywhere/attachments/`. */
+  cwd?: string
   encrypted: boolean
   rpcMaxBytes?: number | null
   quota?: DriveQuotaView | null
@@ -106,7 +115,7 @@ export function useDraftAttachments(opts: {
       if (d.route.kind === "reject") return Promise.resolve(null)
       const route = d.route
       const job = (async () => {
-        const { ports, encrypted } = optsRef.current
+        const { ports, encrypted, cwd } = optsRef.current
         if (!ports) {
           set(d.id, { status: "error", error: t("composer.placeholderOffline") })
           return null
@@ -116,6 +125,7 @@ export function useDraftAttachments(opts: {
           const ref = await transferAttachment(d.file, {
             route,
             sessionId,
+            cwd,
             encrypted,
             ports,
             onProgress: (p) => set(d.id, { status: p.phase, sent: p.sent }),
@@ -174,6 +184,28 @@ export function useDraftAttachments(opts: {
     [t, uploadOne]
   )
 
+  const addFileRef = useCallback((path: string, name?: string, size = 0) => {
+    const label = name || path.split(/[\\/]/).pop() || path
+    const ref: AttachmentRef = {
+      path,
+      name: label,
+      mime: "text/plain",
+      size,
+      isFileRef: true,
+    }
+    const nextDraft: Draft = {
+      id: Math.random().toString(36).slice(2, 10),
+      file: new File([], label, { type: "text/plain" }),
+      image: false,
+      route: { kind: "rpc" },
+      status: "ready",
+      sent: size,
+      ref,
+    }
+    setItems((all) => [...all, nextDraft])
+    itemsRef.current = [...itemsRef.current, nextDraft]
+  }, [])
+
   const remove = useCallback((id: string) => {
     const d = itemsRef.current.find((x) => x.id === id)
     if (d?.preview && !d.ref) URL.revokeObjectURL(d.preview)
@@ -218,6 +250,7 @@ export function useDraftAttachments(opts: {
   return {
     items,
     add,
+    addFileRef,
     remove,
     clear,
     restore,
@@ -246,31 +279,37 @@ export function DraftChips({ drafts }: { drafts: DraftAttachments }) {
                 ? t("attach.uploading", { percent: pct })
                 : d.status === "saving"
                   ? t("attach.saving")
-                  : d.route.kind === "drive"
-                    ? t("attach.viaDrive", { size: formatSize(size) })
-                    : formatSize(size)
+                  : d.ref?.isFileRef
+                    ? d.ref.path
+                    : d.route.kind === "drive"
+                      ? t("attach.viaDrive", { size: formatSize(size) })
+                      : formatSize(size)
         return (
           <div
             key={d.id}
-            title={d.status === "error" ? d.error : d.file.name}
+            title={d.status === "error" ? d.error : d.ref?.isFileRef ? d.ref.path : d.file.name}
             data-state={d.status}
             className={cn(
-              "relative flex h-11 max-w-72 min-w-0 items-center gap-2 overflow-hidden rounded-xl bg-card py-1.5 pr-1 pl-1.5",
+              "relative flex h-11 max-w-72 min-w-0 items-center gap-2 overflow-hidden rounded-xl bg-card py-1.5 pr-1 pl-2",
               d.status === "error" && "bg-destructive/10"
             )}
           >
-            <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-raised text-muted-foreground">
-              {d.status === "error" ? (
-                <CircleAlertIcon className="size-4 text-destructive" />
-              ) : d.preview ? (
-                // eslint-disable-next-line @next/next/no-img-element
+            {d.preview ? (
+              <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={d.preview} alt="" className="size-full object-cover" />
-              ) : working ? (
-                <LoaderCircleIcon className="size-4 animate-spin" />
-              ) : (
-                <FileTextIcon className="size-4" />
-              )}
-            </span>
+              </span>
+            ) : (
+              <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
+                {d.status === "error" ? (
+                  <CircleAlertIcon className="size-4 text-destructive" />
+                ) : working ? (
+                  <LoaderCircleIcon className="size-4 animate-spin" />
+                ) : (
+                  <FileTextIcon className="size-4" />
+                )}
+              </span>
+            )}
             <span className="flex min-w-0 flex-col leading-tight">
               <span className="truncate text-xs text-foreground">{d.file.name}</span>
               <span

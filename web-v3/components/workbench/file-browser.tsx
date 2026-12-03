@@ -124,11 +124,13 @@ export function FilePreview({
   tunnelManager,
   device,
   path,
+  mtime,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   path: string
+  mtime?: string | null
   className?: string
 }) {
   const { t } = useI18n()
@@ -140,7 +142,7 @@ export function FilePreview({
   useEffect(() => {
     if (!tunnelManager || !device) return
     let alive = true
-    const key = `${device.id}:${path}`
+    const key = `${device.id}:${path}:${mtime ?? ""}`
     const cached = readCache.get(key)
     queueMicrotask(() => {
       if (alive) setState(cached ? { path, result: cached } : { path })
@@ -148,6 +150,7 @@ export function FilePreview({
     void tunnelManager
       .readFile(device, path, { maxBytes: binaryKind ? BINARY_MAX : PREVIEW_MAX })
       .then((result) => {
+        remember(`${device.id}:${path}:${result.mtime}`, result)
         remember(key, result)
         if (alive) setState({ path, result })
       })
@@ -157,7 +160,7 @@ export function FilePreview({
     return () => {
       alive = false
     }
-  }, [binaryKind, device, nonce, path, tunnelManager])
+  }, [binaryKind, device, mtime, nonce, path, tunnelManager])
 
   const result = state?.path === path ? state.result : undefined
   const error = state?.path === path ? state.error : undefined
@@ -398,6 +401,8 @@ export function FileBrowser({
     </div>
   )
 
+  const activeMtime = listing?.entries.find((e) => e.path === file)?.mtime ?? null
+
   if (layout === "stack") {
     return (
       <div className={cn("flex min-h-0 flex-1 flex-col", className)}>
@@ -409,7 +414,7 @@ export function FileBrowser({
                 {t("panel.back")}
               </Button>
             </div>
-            <FilePreview tunnelManager={tunnelManager} device={device} path={file} className="flex-1" />
+            <FilePreview tunnelManager={tunnelManager} device={device} path={file} mtime={activeMtime} className="flex-1" />
           </div>
         ) : (
           list
@@ -437,7 +442,7 @@ export function FileBrowser({
                 {t("panel.back")}
               </Button>
             </div>
-            <FilePreview tunnelManager={tunnelManager} device={device} path={file} className="flex-1" />
+            <FilePreview tunnelManager={tunnelManager} device={device} path={file} mtime={activeMtime} className="flex-1" />
           </>
         ) : (
           <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>

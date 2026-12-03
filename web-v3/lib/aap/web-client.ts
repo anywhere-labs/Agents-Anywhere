@@ -9,26 +9,34 @@ import {
   CallCancelledError,
   ErrorCode,
   MeshCallError,
+  UnauthenticatedError,
   type MeshCallRpc,
 } from "meshcall/web"
 import type {
   AgentDescriptor,
   AgentsWatchEvent,
   AuthenticateResult,
+  AuthMethod,
+  ChecklistEntry,
   CommandInvocation,
   ContentPart,
   CreateSessionRequest,
   CreateSessionResponse,
+  FormField,
   ID,
   InspectContextRequest,
   InspectContextResponse,
+  Interaction,
+  InteractionAction,
   RunSessionActionResponse,
   Selection,
   SelectionValue,
   SendResult,
   Session,
+  SessionCapabilities,
   SessionsWatchEvent,
   SlotSnapshot,
+  SlotSummary,
   SlotWatchEvent,
   Snapshot,
   TimelineItem,
@@ -37,23 +45,32 @@ import type {
   WatchEvent as AapWatchEvent,
 } from "@anywhere-labs/aap"
 
+export type CommandDescriptor = NonNullable<Session["commands"]>[number]
+
 export type {
   AgentDescriptor,
   AgentsWatchEvent,
   AuthenticateResult,
+  AuthMethod,
+  ChecklistEntry,
   CommandInvocation,
   ContentPart,
   CreateSessionRequest,
   CreateSessionResponse,
+  FormField,
   InspectContextRequest,
   InspectContextResponse,
+  Interaction,
+  InteractionAction,
   RunSessionActionResponse,
   Selection,
   SelectionValue,
   SendResult,
   Session as AapSession,
+  SessionCapabilities,
   SessionsWatchEvent,
   SlotSnapshot,
+  SlotSummary,
   SlotWatchEvent,
   Snapshot as AapSnapshot,
   TimelineItem,
@@ -95,6 +112,12 @@ export class AapClientError extends Error {
   }
 }
 
+function isRouterAuthRefusal(err: unknown): boolean {
+  if (!(err instanceof UnauthenticatedError)) return false
+  const details = err.details as Record<string, unknown> | undefined
+  return details?.source === "router"
+}
+
 function fromMeshCallError(err: unknown): AapClientError {
   if (err instanceof AapClientError) return err
   if (err instanceof CallCancelledError) {
@@ -102,30 +125,34 @@ function fromMeshCallError(err: unknown): AapClientError {
   }
   if (err instanceof MeshCallError) {
     const details = err.details as Record<string, unknown> | undefined
+    const rest: Record<string, unknown> = {}
+    if (details) {
+      for (const [k, v] of Object.entries(details)) {
+        if (k !== "aap_code") rest[k] = v
+      }
+    }
+    if (err.reason && typeof rest.reason !== "string") {
+      rest.reason = err.reason
+    }
+    const preserved = Object.keys(rest).length > 0 ? rest : undefined
     const aapCode = typeof details?.aap_code === "string" ? (details.aap_code as AapErrorCode) : null
     if (aapCode) {
-      const rest: Record<string, unknown> = {}
-      if (details) {
-        for (const [k, v] of Object.entries(details)) {
-          if (k !== "aap_code") rest[k] = v
-        }
-      }
       return new AapClientError(aapCode, err.message, {
         retryable: err.retryable,
-        details: Object.keys(rest).length > 0 ? rest : undefined,
+        details: preserved,
       })
     }
     switch (err.code) {
       case ErrorCode.INVALID_ARGUMENT:
-        return new AapClientError("invalid_argument", err.message)
+        return new AapClientError("invalid_argument", err.message, { details: preserved })
       case ErrorCode.UNAUTHENTICATED:
-        return new AapClientError("unauthenticated", err.message)
+        return new AapClientError("unauthenticated", err.message, { details: preserved })
       case ErrorCode.CANCELLED:
-        return new AapClientError("cancelled", err.message)
+        return new AapClientError("cancelled", err.message, { details: preserved })
       case ErrorCode.RESOURCE_EXHAUSTED:
-        return new AapClientError("payload_too_large", err.message, { retryable: err.retryable })
+        return new AapClientError("payload_too_large", err.message, { retryable: err.retryable, details: preserved })
       default:
-        return new AapClientError("internal", err.message, { retryable: err.retryable })
+        return new AapClientError("internal", err.message, { retryable: err.retryable, details: preserved })
     }
   }
   return new AapClientError("internal", err instanceof Error ? err.message : String(err))
@@ -159,7 +186,7 @@ export class AapWebClient {
         ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       })
     } catch (err) {
-      if (err instanceof MeshCallError && err.code === ErrorCode.UNAUTHENTICATED) {
+      if (isRouterAuthRefusal(err)) {
         throw err
       }
       throw fromMeshCallError(err)
@@ -193,7 +220,7 @@ export class AapWebClient {
           if (options?.signal?.aborted || err instanceof CallCancelledError) {
             return
           }
-          if (err instanceof MeshCallError && err.code === ErrorCode.UNAUTHENTICATED) {
+          if (isRouterAuthRefusal(err)) {
             throw err
           }
           throw fromMeshCallError(err)

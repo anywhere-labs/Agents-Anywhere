@@ -179,7 +179,7 @@ export function TerminalsPanel({
               >
                 <button type="button" className="min-w-0 flex-1 text-left" onClick={() => select(term.id)}>
                   <p className="truncate font-mono text-xs font-medium text-foreground">
-                    {term.shell} · {term.id.slice(0, 8)}
+                    {term.title?.trim() || `${term.shell} · ${term.id.slice(0, 8)}`}
                   </p>
                   <p className="truncate font-mono text-xs text-muted-foreground">{term.cwd}</p>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">

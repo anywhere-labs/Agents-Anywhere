@@ -5,6 +5,85 @@
 // - server-v3/aa_control/core/models.py (auth, drive, assistant, mcp)
 
 export type ID = string
+
+export interface CapabilityStateView {
+  supported: boolean
+  available: boolean
+  reason?: string
+}
+
+export interface SessionCapabilitiesView {
+  send: CapabilityStateView
+  steer: CapabilityStateView
+  queue: CapabilityStateView
+  interrupt: CapabilityStateView
+  rename: CapabilityStateView
+  delete: CapabilityStateView
+  fork: CapabilityStateView
+  rewind: CapabilityStateView
+  set_selections: CapabilityStateView
+  run_command: CapabilityStateView
+  input_image: CapabilityStateView
+  input_audio: CapabilityStateView
+  input_file: CapabilityStateView
+  [key: string]: CapabilityStateView | undefined
+}
+
+export interface CommandDescriptorView {
+  id: string
+  name: string
+  description?: string
+  execution?: "turn" | "action"
+  disabled?: boolean
+  args?: { mode?: "none" | "optional" | "required"; placeholder?: string }
+}
+
+export interface SelectChoiceView {
+  value: string
+  label: string
+  description?: string
+}
+
+export type FormFieldInputView =
+  | { type: "text"; placeholder?: string; secret?: boolean; default_value?: string }
+  | { type: "single_select"; options: SelectChoiceView[]; allow_custom?: boolean }
+  | { type: "multi_select"; options: SelectChoiceView[]; allow_custom?: boolean }
+
+export interface FormFieldView {
+  id: string
+  label: string
+  description?: string
+  required?: boolean
+  input: FormFieldInputView
+}
+
+export type InteractionToneView = "default" | "accent" | "success" | "warning" | "danger"
+
+export type InteractionActionView =
+  | { id: string; kind: "button"; label: string; tone?: InteractionToneView; confirm?: string }
+  | {
+      id: string
+      kind: "text_input"
+      label: string
+      placeholder?: string
+      initial_value?: string
+      submit_label?: string
+      multiline?: boolean
+    }
+  | { id: string; kind: "form"; label: string; fields: FormFieldView[]; submit_label?: string }
+  | { id: string; kind: "open_url"; label: string; url: string; confirm_label?: string }
+
+export interface SlotSummaryView {
+  id: string
+  kind: "timeline" | "document" | "checklist" | "log"
+  role: string
+  title: string
+  status: "ready" | "running" | "waiting_interaction" | "completed" | "failed" | "cancelled"
+  summary?: string
+  parent_turn_id?: string
+  parent_item_id?: string
+  updated_at: string
+}
 export type Instant = string
 
 export type DeviceMode = "normal" | "encrypted"
@@ -269,7 +348,11 @@ export interface ConfigOption {
   name: string
   description?: string
   category?: "mode" | "model" | "thought_level" | "model_config" | (string & {})
+  kind?: "single" | "multi" | "toggle"
+  disabled?: boolean
+  disabled_reason?: string
   current: string
+  values?: string[]
   options: { value: string; name: string; description?: string; group?: string }[]
 }
 
@@ -279,6 +362,8 @@ export interface SignInMethod {
   name: string
   description?: string
   kind: "agent" | "terminal"
+  authKind?: "oauth_url" | "device_code" | "api_key" | "external_cli"
+  fields?: FormFieldView[]
 }
 
 /**
@@ -338,6 +423,8 @@ export interface AgentEntry {
   protocol?: "acp" | "aap"
   version?: string | null
   provider_id?: string | null
+  /** Explicit launch command override from `aa.v3.Agents/get_settings` (`null` = Connector default). */
+  command_override?: string | null
 }
 
 /** A model provider kept by CC Switch on a device. Its key never leaves the device. */
@@ -431,10 +518,14 @@ export interface AgentUpdate {
   enabled?: boolean
   /** Only for an agent the user added. */
   name?: string
-  command?: string
-  args?: string[]
+  command?: string | null
+  args?: string[] | null
   env?: Record<string, string | null>
   reset?: boolean
+  /** Names of existing env vars to clear when `reset: true`. */
+  existing_env_keys?: string[]
+  /** Restart the running process immediately if settings change. */
+  restart_if_running?: boolean
   approvals?: boolean
   /** 0: never close idle processes. */
   idle_close_minutes?: number
@@ -456,6 +547,7 @@ export interface PreparedAgent {
   agent: AgentKind
   cwd: string
   config: ConfigOption[]
+  commands?: CommandDescriptorView[]
   expires_at: Instant
 }
 
@@ -470,6 +562,8 @@ export interface Session {
   updated_at: Instant
   message_count: number
   config: ConfigOption[]
+  capabilities?: SessionCapabilitiesView
+  commands?: CommandDescriptorView[]
   forked_from?: { session_id: ID; message_id: ID }
 }
 
@@ -493,6 +587,7 @@ export interface ToolPart {
   output?: unknown
   diffs?: { path: string; old_text?: string; new_text: string }[]
   locations?: { path: string; line?: number }[]
+  resolved_by?: string
 }
 
 export interface PlanEntry {
@@ -573,6 +668,7 @@ export interface UserMessage {
   client_msg_id?: string
   steered?: true
   rewindable?: boolean
+  files_restorable?: boolean
   parts: UserPart[]
 }
 
@@ -602,7 +698,14 @@ export interface PendingRequest {
   message_id: ID
   tool_call_id: ID
   title: string
+  summary?: string
+  role?: string
+  blocking?: boolean
+  slot_id?: ID
+  badge?: { label: string; tone?: "default" | "accent" | "success" | "warning" | "danger" }
+  metrics?: { label: string; value: string }[]
   options: PermissionOption[]
+  actions?: InteractionActionView[]
 }
 
 export interface AnsweredRequest {
@@ -650,6 +753,7 @@ export interface Control {
   answered?: AnsweredRequest[]
   queued: QueuedMessage[]
   background?: BackgroundTask[]
+  slots?: SlotSummaryView[]
   usage?: ContextUsage
   capabilities?: { compact: boolean; compact_instructions?: boolean }
   load?: { state: TimelineLoadState; error?: string; retryable?: boolean }
@@ -717,6 +821,7 @@ export interface ReadFileResult {
 
 export interface TerminalInfo {
   id: string
+  title?: string
   cwd: string
   shell: string
   cols: number

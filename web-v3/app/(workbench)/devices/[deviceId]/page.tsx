@@ -118,6 +118,7 @@ function DeviceWorkbenchPageInner() {
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
+  const unpaired = encrypted && !trust && !isLocal
   const status = info.status
   const settings = info.settings
   const tunnelError = info.error
@@ -238,7 +239,7 @@ function DeviceWorkbenchPageInner() {
     tunnelManager,
     device: tunnelDevice,
     deviceId,
-    shown: tab === "overview",
+    shown: tab === "overview" && !unpaired,
     onNews: ({ kind, entry }) =>
       kind === "installed" ? toast.success(t("install.done", { agent: entry.name })) : toast.error(t("install.failedToast", { agent: entry.name })),
   })
@@ -384,18 +385,20 @@ function DeviceWorkbenchPageInner() {
           {encrypted && <E2eeLockBadge paired={Boolean(trust || isLocalDevice(device.id))} compact className="shrink-0" />}
           </div>
           <div ref={headerActionsRef} className="ml-auto flex shrink-0 items-center gap-1.5">
-            <Button
-              ref={headerMainActionRef as React.RefObject<HTMLButtonElement | null>}
-              size={headerCompact ? "icon-sm" : "sm"}
-              disabled={!online}
-              aria-label={t("wb.newConversation")}
-              title={headerCompact ? t("wb.newConversation") : undefined}
-              render={<Link href={newHref({})} />}
-              nativeButton={false}
-            >
-              <PlusIcon className={headerCompact ? "size-4" : "size-3.5"} />
-              {!headerCompact && t("wb.newConversation")}
-            </Button>
+            {!unpaired && (
+              <Button
+                ref={headerMainActionRef as React.RefObject<HTMLButtonElement | null>}
+                size={headerCompact ? "icon-sm" : "sm"}
+                disabled={!online}
+                aria-label={t("wb.newConversation")}
+                title={headerCompact ? t("wb.newConversation") : undefined}
+                render={<Link href={newHref({})} />}
+                nativeButton={false}
+              >
+                <PlusIcon className={headerCompact ? "size-4" : "size-3.5"} />
+                {!headerCompact && t("wb.newConversation")}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon-sm"
@@ -411,27 +414,27 @@ function DeviceWorkbenchPageInner() {
           </div>
         </div>
 
-        {tunnelError?.code === "e2e_not_paired" && (
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card p-5">
-            <div className="flex items-start gap-3">
-              <LockIcon className="mt-0.5 size-5 shrink-0 text-warning" />
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">{t("devices.unpaired")}</p>
-                <p className="text-sm text-muted-foreground">{t("devices.unpairedHint")}</p>
-              </div>
-            </div>
-            <Button size="sm" onClick={() => setPairOpen(true)}>
+        {unpaired ? (
+          <div className="flex flex-1 flex-col items-center justify-center py-20 text-center">
+            <LockIcon className="size-8 stroke-[1.5] text-muted-foreground" />
+            <h2 className="mt-4 text-base font-semibold text-foreground">{t("devices.unpaired")}</h2>
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
+            <Button size="sm" className="mt-5" disabled={!online} onClick={() => setPairOpen(true)}>
               {t("devices.pair")}
             </Button>
+            {!online && (
+              <p className="mt-2.5 text-xs text-muted-foreground">{t("newConv.offline")}</p>
+            )}
           </div>
-        )}
-        {tunnelError && tunnelError.code !== "e2e_not_paired" && (
-          <p className="rounded-2xl bg-card px-4 py-3 text-sm text-destructive">
-            {tunnelError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : tunnelError.message}
-          </p>
-        )}
+        ) : (
+          <>
+            {tunnelError && tunnelError.code !== "e2e_not_paired" && (
+              <p className="rounded-2xl bg-card px-4 py-3 text-sm text-destructive">
+                {tunnelError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : tunnelError.message}
+              </p>
+            )}
 
-        <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
+            <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
           <TabsList variant="pill" scrollable>
             <TabsTrigger value="overview">{t("devices.tabOverview")}</TabsTrigger>
             <TabsTrigger value="conversations">{t("device.tabConversations")}</TabsTrigger>
@@ -632,6 +635,8 @@ function DeviceWorkbenchPageInner() {
           </TabsContent>
 
         </Tabs>
+          </>
+        )}
       </PageContainer>
 
       <DeviceSettingsDialog

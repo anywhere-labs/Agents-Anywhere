@@ -8,7 +8,6 @@
 // conversation are attached.
 // Behaviour follows AA v2 web-next mapped to aa.v3.Sessions: watch (snapshot then live), send with
 // delivery auto / queue / steer, answer, set_config, stop, rename, fork, compact, delete, unqueue, steer_queued.
-import { MeshCallError } from "meshcall/web"
 import { useRouter } from "next/navigation"
 import {
   useCallback,
@@ -34,7 +33,7 @@ import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -43,13 +42,16 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
 import type { PanelWidthSpec } from "@/hooks/use-panel-width"
+import type { SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -107,10 +109,12 @@ export default function SessionWorkspacePage() {
   const [deleting, setDeleting] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [openFile, setOpenFile] = useState<{ path: string; nonce: number } | null>(null)
+  const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
   // Rewinding drops a message and everything after it (and the agent's context): asked first. With `content`, the
   // prompt is sent again (regenerate).
-  const [rewindTarget, setRewindTarget] = useState<{ id: string; content?: string } | null>(null)
+  const [rewindTarget, setRewindTarget] = useState<{ id: string; content?: string; filesRestorable?: boolean } | null>(null)
+  const [rewindFiles, setRewindFiles] = useState(false)
 
   const getScrollRoot = useCallback(() => viewportRef.current, [])
   useWindowTrimmer(store, getScrollRoot)
@@ -235,6 +239,7 @@ export default function SessionWorkspacePage() {
   const drafts = useDraftAttachments({
     ports,
     sessionId,
+    cwd,
     encrypted,
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,
@@ -244,7 +249,8 @@ export default function SessionWorkspacePage() {
   // there, refuses new turns: say so, with the way to the device page where it is turned on or installed again.
   const showError = useCallback(
     (err: unknown) => {
-      const reason = err instanceof MeshCallError ? err.reason : undefined
+      const infoErr = inspectRpcError(err)
+      const reason = infoErr.reason
       const text =
         reason === "agent_disabled"
           ? t("conv.agentDisabled")
@@ -256,7 +262,7 @@ export default function SessionWorkspacePage() {
                 ? signInText(t, agentName, signInNeeded(err))
                 : null
       if (text) toast.error(text, { action: { label: t("conv.openDevice"), onClick: () => router.push(deviceHref(deviceId)) } })
-      else toast.error(errorText(err))
+      else toast.error(infoErr.message)
     },
     [agentName, deviceId, router, t]
   )
@@ -270,11 +276,15 @@ export default function SessionWorkspacePage() {
         toast.error(drafts.busy ? t("attach.busy") : t("attach.blocked"))
         return false
       }
+      const uploadedAttachments = refs.filter((r) => !r.isFileRef)
+      const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
       const clientMsgId = `msg_${crypto.randomUUID()}`
       const sentIds = drafts.items.map((d) => d.id)
       const parts: (ImagePart | FilePart | { type: "text"; text: string })[] = [
         ...refs.map((a) =>
-          a.mime.startsWith("image/") ? ({ type: "image", ...a } as const) : ({ type: "file", ...a } as const)
+          !a.isFileRef && a.mime.startsWith("image/")
+            ? ({ type: "image", ...a } as const)
+            : ({ type: "file", ...a } as const)
         ),
         ...(text ? [{ type: "text" as const, text }] : []),
       ]
@@ -284,7 +294,6 @@ export default function SessionWorkspacePage() {
         done: true,
         role: "user",
         client_msg_id: clientMsgId,
-        // The Connector records who sent it; until the echo arrives this is the reader's own, shown as outgoing.
         created_at: new Date().toISOString(),
         parts,
       })
@@ -294,7 +303,8 @@ export default function SessionWorkspacePage() {
           client_msg_id: clientMsgId,
           content: text || undefined,
           delivery,
-          attachments: refs.length ? refs : undefined,
+          attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
+          file_refs: fileRefs.length ? fileRefs : undefined,
         })
         drafts.clear(sentIds)
         return true
@@ -327,15 +337,15 @@ export default function SessionWorkspacePage() {
   }, [call, sessionId, tunnelDevice, tunnelManager])
 
   const runRewind = useCallback(
-    (target: { id: string; content?: string }) => {
+    (target: { id: string; content?: string }, mode: "conversation" | "both" = "conversation") => {
       if (!tunnelManager || !tunnelDevice) return
-      void call(() => tunnelManager.rewindSession(tunnelDevice, sessionId, target.id, target.content))
+      void call(() => tunnelManager.rewindSession(tunnelDevice, sessionId, target.id, target.content, mode))
     },
     [call, sessionId, tunnelDevice, tunnelManager]
   )
 
   const handleConfig = useCallback(
-    (configId: string, value: string) => {
+    (configId: string, value: SelectionValue) => {
       if (!tunnelManager || !tunnelDevice) return
       void call(async () => {
         const updated = await tunnelManager.setSessionConfig(tunnelDevice, sessionId, configId, value)
@@ -459,6 +469,17 @@ export default function SessionWorkspacePage() {
     [isMobile, setPrefs]
   )
 
+  const caps = session?.capabilities
+  const canRename = caps?.rename ? caps.rename.available : true
+  const canDelete = caps?.delete ? caps.delete.available : true
+  const canFork = caps?.fork ? caps.fork.available : true
+  const canRewind = caps?.rewind ? caps.rewind.available : true
+  const canQueue = caps?.queue ? caps.queue.available : true
+  const canInterrupt = caps?.interrupt ? caps.interrupt.available : true
+  const canSetSelections = caps?.set_selections ? caps.set_selections.available : true
+  const canAttachImage = caps?.input_image ? caps.input_image.available : true
+  const canAttachFile = caps?.input_file ? caps.input_file.available : true
+
   const myName = activeAccount?.user.display_name ?? ""
   const myId = activeAccount?.user.id
   const myPub = clientIdentity?.publicKey
@@ -479,10 +500,15 @@ export default function SessionWorkspacePage() {
         tunnelManager && tunnelDevice
           ? (path, mime) => loadDeviceImage(tunnelManager, tunnelDevice, path, mime)
           : undefined,
-      answer: (requestId, optionId) => {
+      answer: (requestId, optionId, input) => {
         if (!tunnelManager || !tunnelDevice) return
         void call(() =>
-          tunnelManager.answerApproval(tunnelDevice, { id: sessionId, request_id: requestId, option_id: optionId })
+          tunnelManager.interactSession(tunnelDevice, {
+            session_id: sessionId,
+            interaction_id: requestId,
+            action_id: optionId,
+            ...(input !== undefined ? { input } : {}),
+          })
         )
       },
       open: (target) => {
@@ -492,8 +518,6 @@ export default function SessionWorkspacePage() {
         }
         let path: string
         if (target.kind === "url") {
-          // Web links open in a new tab; a path the agent linked (absolute, ~/…, relative to the conversation's
-          // directory, or file://) opens in the side panel (client-experience-proposal §3.3).
           const url = target.url
           if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith("file:")) {
             window.open(url, "_blank", "noopener,noreferrer")
@@ -514,40 +538,100 @@ export default function SessionWorkspacePage() {
         setPanel(true, "files")
       },
       copy,
-      rewind: (messageId) => setRewindTarget({ id: messageId }),
-      regenerate: (messageId) => {
-        const s = store.get()
-        const index = s.messages.findIndex((m) => m.id === messageId)
-        const message = s.messages[index]
-        if (!message || message.role !== "user") return
-        const content = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")
-        if (!content.trim()) return
-        // The agent restarts without the earlier turns: say so first when there are any.
-        if (index > 0 || s.has_more) setRewindTarget({ id: messageId, content })
-        else runRewind({ id: messageId, content })
-      },
-      fork: forkAt,
+      rewind: canRewind
+        ? (messageId, filesRestorable) => {
+            setRewindFiles(false)
+            setRewindTarget({ id: messageId, filesRestorable })
+          }
+        : undefined,
+      regenerate: canRewind
+        ? (messageId) => {
+            const s = store.get()
+            const index = s.messages.findIndex((m) => m.id === messageId)
+            const message = s.messages[index]
+            if (!message || message.role !== "user") return
+            const content = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")
+            if (!content.trim()) return
+            if (index > 0 || s.has_more) {
+              setRewindFiles(false)
+              setRewindTarget({ id: messageId, content, filesRestorable: message.files_restorable })
+            } else {
+              runRewind({ id: messageId, content }, "conversation")
+            }
+          }
+        : undefined,
+      fork: canFork ? forkAt : undefined,
+      getSlot:
+        tunnelManager && tunnelDevice
+          ? (slotId) => tunnelManager.getSlot(tunnelDevice, sessionId, slotId)
+          : undefined,
+      watchSlot:
+        tunnelManager && tunnelDevice
+          ? (slotId, signal) => tunnelManager.watchSlot(tunnelDevice, sessionId, slotId, signal)
+          : undefined,
+      sessionMeta: session
+        ? { id: session.id, agent: session.agent, cwd: session.cwd, title: session.title }
+        : undefined,
     }),
-    [call, copy, cwd, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, setPanel, store, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, copy, cwd, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
   )
 
   const commands = useMemo<ComposerCommand[]>(() => {
     const list: ComposerCommand[] = []
-    if (canCompact) list.push({ name: "compact", description: t("composer.cmdCompact"), run: (arg) => compact(arg || undefined) })
-    list.push({
-      name: "rename",
-      description: t("composer.cmdRename"),
-      run: async (arg) => {
-        if (arg) await rename(arg)
-      },
-    })
-    if (lastAssistantId) list.push({ name: "fork", description: t("composer.cmdFork"), run: () => forkAt(lastAssistantId) })
-    if (running) list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
+    const seen = new Set<string>()
+    for (const cmd of session?.commands ?? []) {
+      if (cmd.disabled) continue
+      const cmdName = cmd.name.replace(/^\//, "")
+      if (!cmdName || seen.has(cmdName.toLowerCase())) continue
+      seen.add(cmdName.toLowerCase())
+      list.push({
+        name: cmdName,
+        description: cmd.description ?? "",
+        run: async (arg) => {
+          if (!tunnelManager || !tunnelDevice) return
+          if (cmd.execution === "action") {
+            const res = await call(() =>
+              tunnelManager.runSessionCommand(tunnelDevice, sessionId, cmd.id, arg || undefined)
+            )
+            if (res) toast.success(res.notice || t("composer.commandDone"))
+          } else {
+            await call(() =>
+              tunnelManager.sendMessage(tunnelDevice, {
+                id: sessionId,
+                client_msg_id: `msg_${crypto.randomUUID()}`,
+                content: arg || `/${cmdName}`,
+                command: { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) },
+                delivery: running ? "queue" : "auto",
+              })
+            )
+          }
+        },
+      })
+    }
+    if (canCompact && !seen.has("compact")) {
+      list.push({ name: "compact", description: t("composer.cmdCompact"), run: (arg) => compact(arg || undefined) })
+    }
+    if (canRename && !seen.has("rename")) {
+      list.push({
+        name: "rename",
+        description: t("composer.cmdRename"),
+        run: async (arg) => {
+          if (arg) await rename(arg)
+        },
+      })
+    }
+    if (canFork && lastAssistantId && !seen.has("fork")) {
+      list.push({ name: "fork", description: t("composer.cmdFork"), run: () => forkAt(lastAssistantId) })
+    }
+    if (running && canInterrupt && !seen.has("stop")) {
+      list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
+    }
     return list
-  }, [canCompact, compact, forkAt, handleStop, lastAssistantId, rename, running, t])
+  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
+  const blockingPendingCount = pending.filter((p) => p.blocking !== false).length
   const queueActions = {
     onSteer: (q: QueuedMessage) =>
       tunnelManager && tunnelDevice && void call(() => tunnelManager.steerQueued(tunnelDevice, sessionId, q.client_msg_id)),
@@ -613,12 +697,14 @@ export default function SessionWorkspacePage() {
             panelOpen={panelOpen}
             onTogglePanel={() => setPanel(!panelOpen)}
             canCompact={canCompact}
-            pendingCount={pending.length}
+            canRename={canRename}
+            canDelete={canDelete}
+            pendingCount={blockingPendingCount}
             readOnly={readOnly}
             actions={{
               rename,
               togglePin: () => setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey({ device_id: deviceId, id: sessionId })) })),
-              fork: lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
+              fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
               compact: () => compact(),
               details: () => setDetailsOpen(true),
               copyId: () => copy(sessionId),
@@ -759,13 +845,14 @@ export default function SessionWorkspacePage() {
                     messages={timeline.messages}
                     agent={agentName || "Agent"}
                     disabled={readOnly}
-                    onAnswer={async (requestId, optionId) => {
+                    onAnswer={async (requestId, optionId, input) => {
                       if (!tunnelManager || !tunnelDevice) return
                       await call(() =>
-                        tunnelManager.answerApproval(tunnelDevice, {
-                          id: sessionId,
-                          request_id: requestId,
-                          option_id: optionId,
+                        tunnelManager.interactSession(tunnelDevice, {
+                          session_id: sessionId,
+                          interaction_id: requestId,
+                          action_id: optionId,
+                          ...(input !== undefined ? { input } : {}),
                         })
                       )
                     }}
@@ -783,6 +870,11 @@ export default function SessionWorkspacePage() {
                     draftKey={`${deviceId}:${sessionId}`}
                     inject={inject}
                     commands={commands}
+                    canAttachImage={canAttachImage}
+                    canAttachFile={canAttachFile}
+                    canQueue={canQueue}
+                    canSetSelections={canSetSelections}
+                    onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
                     context={<ContextMeter usage={control?.usage} />}
                     above={
                       <QueueRows
@@ -793,7 +885,7 @@ export default function SessionWorkspacePage() {
                       />
                     }
                     onSubmit={handleSubmit}
-                    onStop={handleStop}
+                    onStop={canInterrupt ? handleStop : undefined}
                     autoFocus={centered}
                   />
                 </div>
@@ -870,21 +962,60 @@ export default function SessionWorkspacePage() {
         onConfirm={() => void handleDelete()}
       />
 
-      <ConfirmDialog
+      <Dialog
         open={rewindTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRewindTarget(null)
         }}
-        title={rewindTarget?.content ? t("conv.regenerateTitle") : t("conv.rewindTitle")}
-        description={rewindTarget?.content ? t("conv.regenerateDesc") : t("conv.rewindDesc")}
-        confirmLabel={rewindTarget?.content ? t("conv.regenerate") : t("conv.rewind")}
-        cancelLabel={t("common.cancel")}
-        destructive={!rewindTarget?.content}
-        onConfirm={() => {
-          const target = rewindTarget
-          setRewindTarget(null)
-          if (target) runRewind(target)
-        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{rewindTarget?.content ? t("conv.regenerateTitle") : t("conv.rewindTitle")}</DialogTitle>
+            <DialogDescription>
+              {rewindTarget?.content ? t("conv.regenerateDesc") : t("conv.rewindDesc")}
+            </DialogDescription>
+          </DialogHeader>
+          {rewindTarget?.filesRestorable && (
+            <label className="flex items-start gap-2.5 rounded-2xl bg-card px-3.5 py-3 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rewindFiles}
+                onChange={(e) => setRewindFiles(e.target.checked)}
+                className="mt-1 size-4 accent-foreground"
+              />
+              <span className="min-w-0 space-y-0.5">
+                <span className="block font-medium text-foreground">{t("aap.rewindFilesOption")}</span>
+                <span className="block text-xs text-muted-foreground">{t("aap.rewindFilesHint")}</span>
+              </span>
+            </label>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setRewindTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant={rewindTarget?.content ? "default" : "destructive"}
+              onClick={() => {
+                const target = rewindTarget
+                const mode = target?.filesRestorable && rewindFiles ? "both" : "conversation"
+                setRewindTarget(null)
+                if (target) runRewind(target, mode)
+              }}
+            >
+              {rewindTarget?.content ? t("conv.regenerate") : t("conv.rewind")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <DeviceFilePickerDialog
+        open={deviceFileOpen}
+        onOpenChange={setDeviceFileOpen}
+        tunnelManager={tunnelManager}
+        device={tunnelDevice}
+        deviceName={device?.name ?? deviceId}
+        start={cwd}
+        onPick={(file) => drafts.addFileRef(file.path, file.name, file.size)}
       />
 
       <PairDeviceDialog

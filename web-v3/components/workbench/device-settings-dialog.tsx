@@ -1,27 +1,33 @@
 "use client"
 
-// A device's settings (the gear on its page), in the split dialog settings use: 通用 (its name, what it is, deleting it),
-// 权限 (MCP, on normal devices) and 加密 (how this client reaches it: an encrypted device and its pairing, this browser's
-// pinned key, the clients paired with it; a normal device says it is not encrypted and how to turn that on).
+// A device's settings (the gear on its page), in the split dialog settings use:
+// - General: name, idle sleep, sidebar sort mode, default workspace folder, hardware info, delete/unbind
+// - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
+// - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
 import { useCallback, useEffect, useState } from "react"
-import { LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyableValue } from "@/components/console/copyable-value"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
+import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
+import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 export type DeviceSection = "general" | "permissions" | "encryption"
+
+const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
 export function DeviceSettingsDialog({
   open,
@@ -52,7 +58,7 @@ export function DeviceSettingsDialog({
   device: TunnelDevice | null
   encrypted: boolean
   isLocal?: boolean
-  /** This browser's pinned key of the device (paired). */
+  /** This client's pinned key of the device (paired). */
   trust: { device_pub: string } | null
   fingerprint: string | null
   settings: DeviceSettings | null
@@ -66,6 +72,7 @@ export function DeviceSettingsDialog({
   const { t } = useI18n()
   const online = device?.presence === "online"
   const [draftName, setDraftName] = useState(name)
+  const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
   const [pairedClients, setPairedClients] = useState<PairedClientEntry[]>([])
@@ -120,7 +127,27 @@ export function DeviceSettingsDialog({
     void call(() => onRename(next), t("common.saved"))
   }
 
+  const idleSleepLabel = (seconds: number | null) => {
+    if (seconds == null || seconds === 0) return t("device.idleSleepNever")
+    if (seconds % 3600 === 0) return t("device.idleSleepHours", { count: seconds / 3600 })
+    return t("device.idleSleepMinutes", { count: Math.max(1, Math.round(seconds / 60)) })
+  }
+
+  const idleSleepChoices = (() => {
+    const cur = settings?.idle_sleep_seconds ?? null
+    const base = cur != null && cur > 0 && !IDLE_SLEEP_OPTIONS.includes(cur) ? [...IDLE_SLEEP_OPTIONS, cur] : IDLE_SLEEP_OPTIONS
+    return base
+      .toSorted((a, b) => {
+        if (a == null && b == null) return 0
+        if (a == null) return 1
+        if (b == null) return -1
+        return a - b
+      })
+      .map((s) => ({ value: s == null ? "never" : String(s), label: idleSleepLabel(s) }))
+  })()
+
   const desktop = isDesktopApp()
+  const bridge = desktop ? getDesktopBridge() : null
 
   return (
     <>
@@ -149,11 +176,88 @@ export function DeviceSettingsDialog({
                       onChange={(e) => setDraftName(e.target.value)}
                       onBlur={saveName}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur()
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                          e.currentTarget.blur()
+                        }
                       }}
                       autoComplete="off"
                     />
                   </div>
+                  {settings && (
+                    <>
+                      <Row label={t("device.idleSleep")} hint={t("device.idleSleepHint")}>
+                        <DropdownSelect
+                          value={settings.idle_sleep_seconds == null || settings.idle_sleep_seconds === 0 ? "never" : String(settings.idle_sleep_seconds)}
+                          options={idleSleepChoices}
+                          disabled={!online || !tunnelManager || !device}
+                          onChange={(val) =>
+                            void call(async () => {
+                              if (!tunnelManager || !device) return
+                              const nextVal = val === "never" ? null : Number(val)
+                              onSettings(await tunnelManager.updateDeviceSettings(device, { idle_sleep_seconds: nextVal }))
+                            }, t("common.saved"))
+                          }
+                          label={t("device.idleSleep")}
+                          align="end"
+                        />
+                      </Row>
+                      <Row label={t("device.sortMode")} hint={t("device.sortModeHint")}>
+                        <DropdownSelect
+                          value={settings.sort_mode ?? "recent"}
+                          options={[
+                            { value: "recent", label: t("device.sortRecent") },
+                            { value: "manual", label: t("device.sortManual") },
+                          ]}
+                          disabled={!online || !tunnelManager || !device}
+                          onChange={(val) =>
+                            void call(async () => {
+                              if (!tunnelManager || !device) return
+                              onSettings(
+                                await tunnelManager.updateDeviceSettings(device, {
+                                  sort_mode: val === "manual" ? "manual" : "recent",
+                                })
+                              )
+                            }, t("common.saved"))
+                          }
+                          label={t("device.sortMode")}
+                          align="end"
+                        />
+                      </Row>
+                      <Row
+                        label={t("device.defaultCwd")}
+                        hint={
+                          settings.default_cwd ? tildePath(settings.default_cwd) : t("device.defaultCwdUnset")
+                        }
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {settings.default_cwd && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!online || !tunnelManager || !device}
+                              onClick={() =>
+                                void call(async () => {
+                                  if (!tunnelManager || !device) return
+                                  onSettings(await tunnelManager.updateDeviceSettings(device, { default_cwd: null }))
+                                }, t("common.saved"))
+                              }
+                            >
+                              {t("device.clear")}
+                            </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!online || !tunnelManager || !device}
+                            onClick={() => setFolderOpen(true)}
+                          >
+                            <FolderIcon className="size-3.5" />
+                            {t("device.chooseFolder")}
+                          </Button>
+                        </div>
+                      </Row>
+                    </>
+                  )}
                 </Card>
               </Group>
               <Group title={t("device.info")}>
@@ -179,19 +283,29 @@ export function DeviceSettingsDialog({
           {shown === "permissions" && settings && (
             <Group>
               <Card>
-                <Row label={t("devices.allowMcp")} hint={t("devices.allowMcpDesc")}>
-                  <Switch
-                    checked={settings.allow_mcp}
-                    disabled={!online}
-                    aria-label={t("devices.allowMcp")}
-                    onCheckedChange={(checked) =>
-                      void call(async () => {
-                        if (!tunnelManager || !device) return
-                        onSettings(await tunnelManager.updateDeviceSettings(device, { allow_mcp: Boolean(checked) }))
-                      }, t("common.saved"))
-                    }
-                  />
-                </Row>
+                {isLocal && bridge ? (
+                  <Row label={t("devices.allowMcp")} hint={t("devices.allowMcpDesc")}>
+                    <Switch
+                      checked={settings.allow_mcp}
+                      disabled={!online}
+                      aria-label={t("devices.allowMcp")}
+                      onCheckedChange={(checked) =>
+                        void call(async () => {
+                          await bridge.auth.setMcp(Boolean(checked))
+                          if (tunnelManager && device) {
+                            onSettings(await tunnelManager.getDeviceSettings(device))
+                          }
+                        }, t("common.saved"))
+                      }
+                    />
+                  </Row>
+                ) : (
+                  <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
+                    <span className="text-sm text-muted-foreground">
+                      {settings.allow_mcp ? t("device.allowMcpEnabled") : t("device.allowMcpDisabled")}
+                    </span>
+                  </Row>
+                )}
               </Card>
             </Group>
           )}
@@ -266,6 +380,21 @@ export function DeviceSettingsDialog({
           )}
         </div>
       </SplitDialog>
+
+      <FolderPickerDialog
+        open={folderOpen}
+        onOpenChange={setFolderOpen}
+        tunnelManager={tunnelManager}
+        device={device}
+        start={settings?.default_cwd ?? undefined}
+        onPick={(path) => {
+          setFolderOpen(false)
+          void call(async () => {
+            if (!tunnelManager || !device) return
+            onSettings(await tunnelManager.updateDeviceSettings(device, { default_cwd: path }))
+          }, t("common.saved"))
+        }}
+      />
 
       <ConfirmDialog
         open={unpinOpen}

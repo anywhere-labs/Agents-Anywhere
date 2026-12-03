@@ -25,6 +25,7 @@ export function DropdownSelect<T extends string>({
   align = "start",
   variant = "outline",
   size = "sm",
+  disabled,
   className,
   contentClassName,
   itemClassName,
@@ -39,6 +40,7 @@ export function DropdownSelect<T extends string>({
   align?: "start" | "center" | "end"
   variant?: React.ComponentProps<typeof Button>["variant"]
   size?: React.ComponentProps<typeof Button>["size"]
+  disabled?: boolean
   className?: string
   contentClassName?: string
   itemClassName?: string
@@ -48,7 +50,7 @@ export function DropdownSelect<T extends string>({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={<Button variant={variant} size={size} className={className} />}
+        render={<Button variant={variant} size={size} disabled={disabled} className={className} />}
         aria-label={label}
       >
         {children ?? current?.label ?? value}

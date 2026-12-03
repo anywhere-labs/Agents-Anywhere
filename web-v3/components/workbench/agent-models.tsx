@@ -7,7 +7,6 @@
 // agent's own configuration (and the agent in a terminal) keeps what CC Switch has in use. Keys never leave the device.
 
 import { useCallback, useEffect, useState } from "react"
-import { MeshCallError } from "meshcall/web"
 import { CheckIcon, LoaderCircleIcon, PencilIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -17,6 +16,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, AgentUpdate, DeviceRecord, ModelProvider, ProviderList, SubscriptionUsage } from "@/lib/types/v3"
 import { isGatewayUrl } from "@/lib/workbench/agents"
@@ -280,7 +280,7 @@ function ProvidersGroup({
     </p>
   )
 
-  if (entry.cc_switch && !entry.cc_switch.available && !list?.available) {
+  if ((list && !list.available) || (entry.cc_switch && !entry.cc_switch.available && !list?.available)) {
     return (
       <Group title={t("models.providers")}>
         <Card>
@@ -406,10 +406,14 @@ function ProvidersGroup({
 }
 
 function providerError(err: unknown, t: ReturnType<typeof useI18n>["t"]): string {
-  const reason = err instanceof MeshCallError ? err.reason : undefined
+  const { reason, message } = inspectRpcError(err)
   if (reason === "provider_in_use") return t("models.inUse")
   if (reason === "provider_current") return t("models.isCurrent")
-  return err instanceof Error ? err.message : String(err)
+  if (reason === "provider_official") return t("models.providerOfficial")
+  if (reason === "cc_switch_missing") return t("models.ccSwitchMissing")
+  if (reason === "cc_switch_unreadable") return t("models.ccSwitchUnreadable")
+  if (reason === "provider_invalid") return t("models.providerInvalid")
+  return message
 }
 
 function ProviderDialog({

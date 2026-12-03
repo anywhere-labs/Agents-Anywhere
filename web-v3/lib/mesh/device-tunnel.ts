@@ -13,12 +13,15 @@
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
 
-import { Mesh, Router, UnauthenticatedError, type RpcDuplex } from "meshcall/web"
+import { Mesh, Router, type RpcDuplex } from "meshcall/web"
 
 import {
   connectAapWeb,
   type AapSession,
+  type AgentDescriptor,
+  type CommandInvocation,
   type ContentPart,
+  type SelectionValue,
   type SessionsWatchEvent,
   type SlotSnapshot,
   type SlotWatchEvent,
@@ -30,14 +33,18 @@ import {
   mapAapTurnsToMessages,
   mapInspectContextToPrepared,
   reduceAapWatchEventToUiEvents,
+  resolveRewindAfterTurnId,
   turnSeqFromGlobalSeq,
   type AapSessionBridgeState,
 } from "@/lib/aap/timeline-adapter"
+import { isRouterRefusal } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
   type AgentsEvent,
   type AgentsListResponseAgentInfo,
   type AgentSettings as GeneratedAgentSettings,
+  type InstallAgentResponse,
+  type SignInResult,
 } from "@/lib/generated/agents"
 import {
   DeviceClient,
@@ -106,16 +113,19 @@ import type {
 } from "@/lib/types/v3"
 
 export type {
+  AgentDescriptor,
   DeviceInfo,
   FsListResponse,
   FsReadResponse,
   FsWriteResponse,
+  InstallAgentResponse,
   LogEntry,
   LogsListResponse,
   PreviewEvent,
   PreviewInfo,
   PreviewListResponse,
   ProjectRecord,
+  SignInResult,
   TerminalAttachRequest,
   TerminalInputFrame,
   TerminalOutputFrame,
@@ -205,6 +215,7 @@ function mapGeneratedAgentToEntry(
     protocol: info.protocol,
     version: info.version,
     provider_id: info.provider_id,
+    command_override: settings ? settings.command : null,
   }
 }
 
@@ -219,6 +230,7 @@ function mapGeneratedTerminalInfo(raw: GeneratedTerminalInfo): TerminalInfo {
     : null
   return {
     id: raw.id,
+    title: raw.title,
     cwd: raw.cwd,
     shell: raw.shell,
     cols: raw.cols,
@@ -276,11 +288,13 @@ function mapGeneratedTerminalFrame(frame: GeneratedTerminalOutputFrame): Termina
   }
 }
 
-function slugAgentId(name: string): string {
+export function slugAgentId(name: string): string {
   const slug = name
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/[-_.]+$/, "")
+    .slice(0, 64)
   return slug || `custom-${crypto.randomUUID().slice(0, 8)}`
 }
 
@@ -634,7 +648,7 @@ export class DeviceTunnelManager {
       const pooled = await this.openTunnelForDevice(device, false)
       return await fn(pooled.mesh)
     } catch (err) {
-      if (err instanceof UnauthenticatedError) {
+      if (isRouterRefusal(err)) {
         const pooled = await this.openTunnelForDevice(device, true)
         return await fn(pooled.mesh)
       }
@@ -655,7 +669,7 @@ export class DeviceTunnelManager {
       }
       return
     } catch (err) {
-      if (!(err instanceof UnauthenticatedError)) throw err
+      if (!isRouterRefusal(err)) throw err
       if (yielded) {
         await this.evict(device.id, pooled)
         throw err
@@ -720,12 +734,72 @@ export class DeviceTunnelManager {
     })
   }
 
+  async getAapAgents(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<AgentDescriptor[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await connectAapWeb(mesh, { instance: device.id }).getAgents()
+      return res.agents
+    })
+  }
+
   async createSession(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    payload: { agent: string; cwd?: string; title?: string; config?: Record<string, string>; prepared_id?: string }
+    payload: {
+      agent: string
+      cwd?: string
+      title?: string
+      config?: Record<string, SelectionValue>
+      prepared_id?: string
+      initial_send?: {
+        client_msg_id: string
+        content?: string
+        command?: CommandInvocation
+        delivery?: "auto" | "steer" | "queue"
+        attachments?: { path: string; name?: string; mime?: string; size?: number }[]
+        file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
+      }
+    }
   ): Promise<Session> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
+      let initialSend: {
+        client_msg_id: string
+        parts: ContentPart[]
+        command?: CommandInvocation
+        delivery?: "auto" | "steer" | "queue"
+      } | undefined
+      if (payload.initial_send) {
+        const parts: ContentPart[] = []
+        if (payload.initial_send.content) {
+          parts.push({ type: "text", text: payload.initial_send.content })
+        }
+        for (const ref of payload.initial_send.file_refs ?? []) {
+          parts.push({
+            type: "file_ref",
+            path: ref.path,
+            ...(ref.label ? { label: ref.label } : {}),
+            ...(ref.start_line != null ? { start_line: ref.start_line } : {}),
+            ...(ref.end_line != null ? { end_line: ref.end_line } : {}),
+          })
+        }
+        for (const att of payload.initial_send.attachments ?? []) {
+          parts.push({
+            type: "attachment",
+            path: att.path,
+            ...(att.mime ? { media_type: att.mime } : {}),
+            ...(att.name ? { name: att.name } : {}),
+            ...(att.size != null ? { size_bytes: att.size } : {}),
+          })
+        }
+        if (parts.length === 0) parts.push({ type: "text", text: "" })
+        initialSend = {
+          client_msg_id: payload.initial_send.client_msg_id,
+          parts,
+          ...(payload.initial_send.command ? { command: payload.initial_send.command } : {}),
+          ...(payload.initial_send.delivery ? { delivery: payload.initial_send.delivery } : {}),
+        }
+      }
       const res = await aap.createSession({
         client_request_id: `req_${crypto.randomUUID()}`,
         agent: payload.agent,
@@ -734,6 +808,7 @@ export class DeviceTunnelManager {
         ...(payload.config && Object.keys(payload.config).length > 0
           ? { selections: payload.config }
           : {}),
+        ...(initialSend ? { initial_send: initialSend } : {}),
       })
       return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
     })
@@ -823,6 +898,7 @@ export class DeviceTunnelManager {
       id: string
       client_msg_id: string
       content?: string
+      command?: CommandInvocation
       delivery?: "auto" | "steer" | "queue"
       attachments?: { path: string; name?: string; mime?: string; size?: number }[]
       file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
@@ -860,6 +936,7 @@ export class DeviceTunnelManager {
         session_id: payload.id,
         client_msg_id: payload.client_msg_id,
         parts,
+        ...(payload.command ? { command: payload.command } : {}),
         ...(payload.delivery ? { delivery: payload.delivery } : {}),
       })
       if (res.outcome === "queued") {
@@ -873,6 +950,21 @@ export class DeviceTunnelManager {
         delivered: res.outcome,
       }
     })
+  }
+
+  async runSessionCommand(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    commandId: string,
+    args?: string
+  ): Promise<{ notice?: string }> {
+    return this.withRefresh(device, (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).runCommand({
+        session_id: sessionId,
+        command_id: commandId,
+        ...(args ? { args } : {}),
+      })
+    )
   }
 
   async answerApproval(
@@ -910,11 +1002,12 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
     id: string,
     configId: string,
-    value: string
+    value: SelectionValue
   ): Promise<Session> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
-      const parsedValue = value === "true" ? true : value === "false" ? false : value
+      const parsedValue: SelectionValue =
+        typeof value === "string" ? (value === "true" ? true : value === "false" ? false : value) : value
       await aap.setSelections(id, { [configId]: parsedValue })
       const { session } = await aap.getSession(id)
       return mapAapSession(session, { id: device.id, name: device.name ?? device.id })
@@ -925,13 +1018,14 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
     messageId: string,
-    content?: string
+    content?: string,
+    mode: "conversation" | "files" | "both" = "conversation"
   ): Promise<{ message_id?: string }> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
       const bridge = this.sessionBridges.get(this.bridgeKey(device.id, id))
-      const turnId = bridge?.turnIdByMessageId.get(messageId) ?? messageId
-      await aap.rewindSession({ session_id: id, after_turn_id: turnId, mode: "conversation" })
+      const afterTurnId = resolveRewindAfterTurnId(bridge, messageId)
+      await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
       if (content) {
         const sent = await aap.send({
           session_id: id,
@@ -1245,29 +1339,21 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
     method: string
-  ): Promise<AgentEntry> {
+  ): Promise<{ result: InstallAgentResponse; entry: AgentEntry | null }> {
     return this.withRefresh(device, async (mesh) => {
       const client = new AgentsClient(mesh, device.id)
-      await client.install(
+      const result = await client.install(
         id,
         method as "script" | "npm" | "brew" | "winget" | "uv",
-        { timeoutMs: 300_000 }
+        { timeoutMs: 30 * 60_000 }
       )
-      const list = await client.refresh_scan()
+      const list = await client.refresh_scan({ timeoutMs: 30_000 })
       const found = list.agents.find((a) => a.agent_id === id)
-      if (!found) throw new Error(`Agent ${id} not found after install`)
-      return mapGeneratedAgentToEntry(found)
+      return {
+        result,
+        entry: found ? mapGeneratedAgentToEntry(found) : null,
+      }
     })
-  }
-
-  async cancelInstall(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<AgentEntry> {
-    const res = await this.listAgents(device)
-    const found = res.agents.find((a) => a.id === id)
-    if (!found) throw new Error(`Agent ${id} not found`)
-    return found
   }
 
   async addAgent(
@@ -1284,7 +1370,7 @@ export class DeviceTunnelManager {
         agent.env,
         undefined,
         undefined,
-        agent.enabled ?? true
+        agent.enabled ?? false
       )
       return mapGeneratedAgentToEntry(info)
     })
@@ -1312,16 +1398,19 @@ export class DeviceTunnelManager {
       let latestSettings: GeneratedAgentSettings | undefined
 
       if (update.reset) {
+        const existingKeys =
+          update.existing_env_keys ??
+          (await client.get_settings(update.id).then((s) => s.env_keys).catch(() => []))
         const res = await client.update_settings(
           update.id,
           undefined,
           null,
           null,
           undefined,
-          undefined,
+          existingKeys.length > 0 ? existingKeys : undefined,
           null,
           null,
-          true
+          update.restart_if_running ?? true
         )
         latestSettings = res.settings
       } else {
@@ -1337,7 +1426,6 @@ export class DeviceTunnelManager {
           update.name !== undefined ||
           update.command !== undefined ||
           update.args !== undefined ||
-          update.program !== undefined ||
           update.gateway !== undefined ||
           update.provider !== undefined ||
           Object.keys(envSet).length > 0 ||
@@ -1347,13 +1435,13 @@ export class DeviceTunnelManager {
           const res = await client.update_settings(
             update.id,
             update.name,
-            update.command ?? (update.program === "" ? null : update.program),
+            update.command,
             update.args,
             Object.keys(envSet).length > 0 ? envSet : undefined,
             envRemove.length > 0 ? envRemove : undefined,
             update.gateway ? (update.gateway.base_url || null) : undefined,
             update.provider !== undefined ? (update.provider || null) : undefined,
-            false
+            update.restart_if_running ?? false
           )
           latestSettings = res.settings
         }
@@ -1384,44 +1472,17 @@ export class DeviceTunnelManager {
     })
   }
 
-  async stopAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    force = false
-  ): Promise<{ stopped: number }> {
-    void force
-    await this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).disable(id, { timeoutMs: 30_000 })
-    )
-    return { stopped: 1 }
-  }
-
   async signInAgent(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
     method: string,
     input?: Record<string, string>
-  ): Promise<{ ok: true; url?: string; user_code?: string; instructions?: string }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).sign_in(id, method, input, {
+  ): Promise<SignInResult> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).sign_in(id, method, input, {
         timeoutMs: 120_000,
       })
-      return {
-        ok: true,
-        ...(res.url ? { url: res.url } : {}),
-        ...(res.user_code ? { user_code: res.user_code } : {}),
-        ...(res.instructions ? { instructions: res.instructions } : {}),
-      }
-    })
-  }
-
-  async cancelSignIn(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<{ ok: true }> {
-    void device
-    void id
-    return { ok: true }
+    )
   }
 
   async signInTerminal(
@@ -1578,13 +1639,17 @@ export class DeviceTunnelManager {
     options?: { offsetBytes?: number; maxBytes?: number }
   ): Promise<ReadFileResult> {
     return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_read(filePath, options?.maxBytes)
+      const res = await new DeviceClient(mesh, device.id).fs_read(
+        filePath,
+        options?.maxBytes,
+        options?.offsetBytes
+      )
       return {
         path: res.path,
         size: res.size_bytes,
-        offset: 0,
+        offset: res.offset_bytes,
         bytes_read: res.bytes_read,
-        eof: !res.truncated,
+        eof: res.eof,
         encoding: res.encoding,
         content: res.content,
         mtime: res.mtime,
@@ -1625,13 +1690,14 @@ export class DeviceTunnelManager {
 
   async saveAttachment(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { name: string; base64: string; mime?: string; session_id?: string }
+    payload: { name: string; base64: string; mime?: string; session_id?: string; cwd?: string }
   ): Promise<{ id: string; path: string; name: string; mime: string; size: number }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new DeviceClient(mesh, device.id).save_attachment(
         payload.name,
         payload.base64,
-        payload.session_id
+        payload.session_id,
+        payload.cwd
       )
       return {
         id: res.sha256.slice(0, 16),
@@ -1768,7 +1834,7 @@ export class DeviceTunnelManager {
       signal ? { signal } : undefined
     )
     const evict = (err: unknown) => {
-      if (err instanceof UnauthenticatedError) void this.evict(device.id, pooled)
+      if (isRouterRefusal(err)) void this.evict(device.id, pooled)
     }
     const wrapped: RpcDuplex<TerminalInputFrame, TerminalOutputFrame> = {
       get trailers() {

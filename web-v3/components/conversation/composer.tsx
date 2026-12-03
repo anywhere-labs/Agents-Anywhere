@@ -17,6 +17,7 @@ import {
   ArrowUpIcon,
   ChevronUpIcon,
   FileIcon,
+  FolderSearchIcon,
   ImageIcon,
   ListPlusIcon,
   PlusIcon,
@@ -43,6 +44,7 @@ import {
 } from "@/components/ui/input-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsMobile } from "@/hooks/use-mobile"
+import type { SelectionValue } from "@/lib/aap/web-client"
 import type { ConfigOption } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -87,9 +89,9 @@ export function writeDraft(key: string, text: string) {
   }
 }
 
-/** A command-like token at the start ("/comp"), not a path ("/Users/…"). */
+/** A command-like token at the start ("/comp", "/git:commit"), not a path ("/Users/…"). */
 function commandToken(text: string): string | null {
-  const m = /^\/([a-z][\w-]*)?$/i.exec(text)
+  const m = /^\/([a-z][\w:.-]*)?$/i.exec(text)
   return m ? (m[1] ?? "") : null
 }
 
@@ -110,6 +112,11 @@ export function Composer({
   draftKey,
   commands = [],
   inject,
+  canAttachImage = true,
+  canAttachFile = true,
+  canQueue = true,
+  canSetSelections = true,
+  onAttachDeviceFile,
   onSubmit,
   onStop,
 }: {
@@ -117,7 +124,7 @@ export function Composer({
   agent: string
   config?: ConfigOption[]
   configLoading?: boolean
-  onConfig: (configId: string, value: string) => void
+  onConfig: (configId: string, value: SelectionValue) => void
   /** The agent is working: Enter queues, ⌘/Ctrl+Enter steers, the empty input's button stops. */
   running?: boolean
   /** How the agent takes a message mid-turn (Control.steer); "none" offers no steering. */
@@ -137,6 +144,11 @@ export function Composer({
   inject?: { text: string; nonce: number } | null
   /** The "/" menu. */
   commands?: ComposerCommand[]
+  canAttachImage?: boolean
+  canAttachFile?: boolean
+  canQueue?: boolean
+  canSetSelections?: boolean
+  onAttachDeviceFile?: () => void
   /** Resolve true to clear the input. */
   onSubmit: (text: string, delivery: Delivery) => Promise<boolean> | boolean
   onStop?: () => void
@@ -227,8 +239,8 @@ export function Composer({
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
 
   const runCommandLine = async (line: string): Promise<boolean> => {
-    const m = /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(line.trim())
-    const cmd = m ? commands.find((c) => c.name === m[1].toLowerCase()) : undefined
+    const m = /^\/([a-z][\w:.-]*)(?:\s+([\s\S]*))?$/i.exec(line.trim())
+    const cmd = m ? commands.find((c) => c.name.toLowerCase() === m[1].toLowerCase()) : undefined
     if (!cmd) return false
     await cmd.run((m?.[2] ?? "").trim())
     return true
@@ -264,7 +276,13 @@ export function Composer({
     requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
   }
 
-  const primary: "send" | "queue" | "stop" = running ? (hasText || hasFiles ? "queue" : "stop") : "send"
+  const primary: "send" | "queue" | "stop" = running
+    ? (hasText || hasFiles) && (canQueue || canSteer)
+      ? "queue"
+      : onStop
+        ? "stop"
+        : "send"
+    : "send"
 
   return (
     <div className={cn("relative", className)}>
@@ -386,7 +404,7 @@ export function Composer({
             }}
           />
           <InputGroupAddon align="block-end" className="gap-0.5 px-2 pt-0 pb-2">
-            {drafts && (
+            {(drafts || commands.length > 0 || onAttachDeviceFile) && (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -402,15 +420,25 @@ export function Composer({
                 >
                   <PlusIcon className="size-[18px]" />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="top" className="w-48">
-                  <DropdownMenuItem onClick={() => imageInput.current?.click()}>
-                    <ImageIcon />
-                    {t("composer.uploadImage")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => fileInput.current?.click()}>
-                    <FileIcon />
-                    {t("composer.uploadFile")}
-                  </DropdownMenuItem>
+                <DropdownMenuContent align="start" side="top" className="w-52">
+                  {drafts && canAttachImage && (
+                    <DropdownMenuItem onClick={() => imageInput.current?.click()}>
+                      <ImageIcon />
+                      {t("composer.uploadImage")}
+                    </DropdownMenuItem>
+                  )}
+                  {drafts && canAttachFile && (
+                    <DropdownMenuItem onClick={() => fileInput.current?.click()}>
+                      <FileIcon />
+                      {t("composer.uploadFile")}
+                    </DropdownMenuItem>
+                  )}
+                  {onAttachDeviceFile && canAttachFile && (
+                    <DropdownMenuItem onClick={onAttachDeviceFile}>
+                      <FolderSearchIcon />
+                      {t("composer.attachDeviceFile")}
+                    </DropdownMenuItem>
+                  )}
                   {commands.length > 0 && (
                     <DropdownMenuItem
                       onClick={() => {
@@ -433,11 +461,17 @@ export function Composer({
               config={config}
               agent={agent}
               onChange={onConfig}
-              disabled={disabled}
+              disabled={disabled || !canSetSelections}
               loading={configLoading}
             />
             <span className="ml-auto" />
-            <ConfigPickers place="mode" config={config} agent={agent} onChange={onConfig} disabled={disabled} />
+            <ConfigPickers
+              place="mode"
+              config={config}
+              agent={agent}
+              onChange={onConfig}
+              disabled={disabled || !canSetSelections}
+            />
             {context}
             {primary === "stop" ? (
               <Tooltip>
