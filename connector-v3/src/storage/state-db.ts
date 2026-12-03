@@ -35,6 +35,7 @@ export interface GlobalSettings {
   idleSleepSeconds: number | null;
   sortMode: SortMode;
   defaultCwd: string | null;
+  deviceName: string | null;
 }
 
 export interface AgentConfigRecord {
@@ -387,18 +388,38 @@ export class StateDb {
       idleSleepSeconds: saved.idleSleepSeconds === undefined ? 1800 : saved.idleSleepSeconds,
       sortMode: saved.sortMode === "manual" ? "manual" : "recent",
       defaultCwd: saved.defaultCwd ?? null,
+      deviceName: typeof saved.deviceName === "string" && saved.deviceName.trim().length > 0 ? saved.deviceName.trim() : null,
     };
   }
 
   updateSettings(patch: Partial<GlobalSettings>): GlobalSettings {
     const current = this.getSettings();
+    const normalizedName =
+      patch.deviceName === undefined
+        ? current.deviceName
+        : patch.deviceName === null || patch.deviceName.trim().length === 0
+          ? null
+          : patch.deviceName.trim();
     const next: GlobalSettings = {
       idleSleepSeconds:
         patch.idleSleepSeconds === undefined ? current.idleSleepSeconds : patch.idleSleepSeconds,
       sortMode: patch.sortMode ?? current.sortMode,
       defaultCwd: patch.defaultCwd === undefined ? current.defaultCwd : patch.defaultCwd,
+      deviceName: normalizedName,
     };
     this.setKv("settings", next);
+    if (patch.deviceName !== undefined && normalizedName !== null) {
+      const activeProfileId = this.getActiveProfileId();
+      if (activeProfileId) {
+        const profile = this.getProfile(activeProfileId);
+        if (profile?.binding) {
+          this.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+            ...profile.binding,
+            deviceName: normalizedName,
+          });
+        }
+      }
+    }
     return next;
   }
 

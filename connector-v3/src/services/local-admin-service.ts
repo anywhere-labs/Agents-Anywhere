@@ -115,6 +115,12 @@ export const LocalAdminLoginStateSchema = z
   })
   .meta({ id: "LocalAdminLoginState" });
 
+export const LocalAdminLoginCancelResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+  })
+  .meta({ id: "LocalAdminLoginCancelResponse" });
+
 export const LocalAdminAccessTokenSchema = z
   .object({
     access_token: z.string(),
@@ -241,6 +247,7 @@ export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
 export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
 export type LocalAdminLoginStart = z.infer<typeof LocalAdminLoginStartSchema>;
 export type LocalAdminLoginState = z.infer<typeof LocalAdminLoginStateSchema>;
+export type LocalAdminLoginCancelResponse = z.infer<typeof LocalAdminLoginCancelResponseSchema>;
 export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
 export type LocalAdminLocalTunnel = z.infer<typeof LocalAdminLocalTunnelSchema>;
 export type LocalAdminLocalToken = z.infer<typeof LocalAdminLocalTokenSchema>;
@@ -275,6 +282,8 @@ export interface LocalAdminController {
   loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart>;
   /** One poll of the pending login (`status: "none"` when there is none). */
   loginPoll(): Promise<LocalAdminLoginState>;
+  /** Cancel any in-progress pending login and stop background polling. */
+  loginCancel(): Promise<{ cancelled: boolean }> | { cancelled: boolean };
   /** Poll until a terminal state; must end (or throw) when `signal` aborts. */
   watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState>;
   /** Auto-refreshed full user token. Only called while logged in. */
@@ -581,6 +590,17 @@ export class LocalAdminService {
   async login_poll(ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
     return this.controller.loginPoll();
+  }
+
+  @mutates({
+    description:
+      "Cancel any pending Device Flow login, clearing the pending code and ending active login_watch streams.",
+    idempotent: true,
+    output: LocalAdminLoginCancelResponseSchema,
+  })
+  async login_cancel(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.loginCancel();
   }
 
   @stream({

@@ -142,6 +142,10 @@ class FakeController implements LocalAdminController {
     if (this.loginPolls < 2) return { status: "pending", interval_seconds: 5, auth: null };
     return this.#approved();
   }
+  async loginCancel(): Promise<{ cancelled: boolean }> {
+    this.calls.push("loginCancel");
+    return { cancelled: true };
+  }
   async *watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState> {
     yield { status: "pending", interval_seconds: 5, auth: null };
     await new Promise((r) => setTimeout(r, 20));
@@ -603,6 +607,7 @@ test("LocalAdmin: refuses non-admin callers (local client, tunnel, MCP, control 
   const methods: Array<[string, object]> = [
     ["status", {}],
     ["auth_status", {}],
+    ["login_cancel", {}],
     ["get_access_token", {}],
     ["logout", {}],
     ["online", { mode: "normal" }],

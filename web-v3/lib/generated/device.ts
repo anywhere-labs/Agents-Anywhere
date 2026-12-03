@@ -9,6 +9,7 @@ export interface DeviceInfoDeviceSettings {
   idle_sleep_seconds: number | null;
   sort_mode: "recent" | "manual";
   default_cwd: string | null;
+  device_name: string | null;
 }
 
 export interface DeviceInfo {
@@ -18,6 +19,9 @@ export interface DeviceInfo {
   arch: string;
   hostname: string;
   os_release: string;
+  node_version: string;
+  uptime_seconds: number;
+  max_rpc_file_bytes: number;
   connector_version: string;
   mode: "encrypted" | "normal" | null;
   allow_mcp: boolean;
@@ -50,6 +54,17 @@ export const DeviceInfoSchema: JsonSchema = {
     "os_release": {
       "type": "string"
     },
+    "node_version": {
+      "type": "string"
+    },
+    "uptime_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_rpc_file_bytes": {
+      "type": "integer",
+      "exclusiveMinimum": 0
+    },
     "connector_version": {
       "type": "string"
     },
@@ -81,6 +96,9 @@ export const DeviceInfoSchema: JsonSchema = {
     "arch",
     "hostname",
     "os_release",
+    "node_version",
+    "uptime_seconds",
+    "max_rpc_file_bytes",
     "connector_version",
     "mode",
     "allow_mcp",
@@ -113,12 +131,19 @@ export const DeviceInfoSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "device_name": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "idle_sleep_seconds",
         "sort_mode",
-        "default_cwd"
+        "default_cwd",
+        "device_name"
       ]
     }
   }
@@ -128,12 +153,14 @@ export interface DeviceServiceUpdateSettingsRequest {
   idle_sleep_seconds?: number | null;
   sort_mode?: "recent" | "manual";
   default_cwd?: string | null;
+  device_name?: string | null;
 }
 
 export interface DeviceSettings {
   idle_sleep_seconds: number | null;
   sort_mode: "recent" | "manual";
   default_cwd: string | null;
+  device_name: string | null;
 }
 
 export const DeviceSettingsSchema: JsonSchema = {
@@ -162,12 +189,19 @@ export const DeviceSettingsSchema: JsonSchema = {
         "string",
         "null"
       ]
+    },
+    "device_name": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
     "idle_sleep_seconds",
     "sort_mode",
-    "default_cwd"
+    "default_cwd",
+    "device_name"
   ]
 };
 
@@ -533,6 +567,7 @@ export const FsListResponseSchema: JsonSchema = {
 export interface DeviceServiceFsReadRequest {
   file_path: string;
   max_bytes?: number;
+  offset_bytes?: number;
 }
 
 export interface FsReadResponse {
@@ -540,8 +575,10 @@ export interface FsReadResponse {
   encoding: "utf8" | "base64";
   content: string;
   size_bytes: number;
+  offset_bytes: number;
   bytes_read: number;
   truncated: boolean;
+  eof: boolean;
   mtime: string;
 }
 
@@ -565,11 +602,18 @@ export const FsReadResponseSchema: JsonSchema = {
       "type": "integer",
       "minimum": 0
     },
+    "offset_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
     "bytes_read": {
       "type": "integer",
       "minimum": 0
     },
     "truncated": {
+      "type": "boolean"
+    },
+    "eof": {
       "type": "boolean"
     },
     "mtime": {
@@ -581,8 +625,10 @@ export const FsReadResponseSchema: JsonSchema = {
     "encoding",
     "content",
     "size_bytes",
+    "offset_bytes",
     "bytes_read",
     "truncated",
+    "eof",
     "mtime"
   ]
 };
@@ -816,6 +862,7 @@ export interface DeviceServiceSaveAttachmentRequest {
   filename: string;
   data_base64: string;
   session_id?: string;
+  cwd?: string;
 }
 
 export interface SavedFileResponse {
@@ -986,12 +1033,13 @@ export class DeviceClient {
   }
 
   /**
-   * Update device global settings such as idle sleep duration, list sort mode, and default working directory.
+   * Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.
    */
   public update_settings(
     idle_sleep_seconds?: number | null,
     sort_mode?: "recent" | "manual",
     default_cwd?: string | null,
+    device_name?: string | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceSettings> {
     return this.rpc.unary<DeviceServiceUpdateSettingsRequest, DeviceSettings>(
@@ -1001,6 +1049,7 @@ export class DeviceClient {
         idle_sleep_seconds: idle_sleep_seconds,
         sort_mode: sort_mode,
         default_cwd: default_cwd,
+        device_name: device_name,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceSettingsSchema },
     );
@@ -1184,11 +1233,12 @@ export class DeviceClient {
   }
 
   /**
-   * Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.
+   * Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.
    */
   public fs_read(
     file_path: string,
     max_bytes?: number,
+    offset_bytes?: number,
     options?: Omit<CallOptions, "instance">,
   ): Promise<FsReadResponse> {
     return this.rpc.unary<DeviceServiceFsReadRequest, FsReadResponse>(
@@ -1197,6 +1247,7 @@ export class DeviceClient {
       {
         file_path: file_path,
         max_bytes: max_bytes,
+        offset_bytes: offset_bytes,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: FsReadResponseSchema },
     );
@@ -1262,12 +1313,13 @@ export class DeviceClient {
   }
 
   /**
-   * Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.
+   * Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.
    */
   public save_attachment(
     filename: string,
     data_base64: string,
     session_id?: string,
+    cwd?: string,
     options?: Omit<CallOptions, "instance">,
   ): Promise<SavedFileResponse> {
     return this.rpc.unary<DeviceServiceSaveAttachmentRequest, SavedFileResponse>(
@@ -1277,6 +1329,7 @@ export class DeviceClient {
         filename: filename,
         data_base64: data_base64,
         session_id: session_id,
+        cwd: cwd,
       },
       { ...options, instance: this.#instance, responseSchema: SavedFileResponseSchema },
     );

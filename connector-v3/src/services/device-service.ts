@@ -18,6 +18,7 @@ import {
   fsWrite,
   gitDiff,
   gitStatus,
+  MAX_FS_READ_BYTES,
   resolveUserPath,
   saveAttachment,
   toDeviceMeshCallError,
@@ -29,6 +30,7 @@ export const DeviceSettingsSchema = z
     idle_sleep_seconds: z.number().int().nonnegative().nullable(),
     sort_mode: SortModeSchema,
     default_cwd: z.string().nullable(),
+    device_name: z.string().nullable(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -40,6 +42,9 @@ export const DeviceInfoSchema = z
     arch: z.string(),
     hostname: z.string(),
     os_release: z.string(),
+    node_version: z.string(),
+    uptime_seconds: z.number().int().nonnegative(),
+    max_rpc_file_bytes: z.number().int().positive(),
     connector_version: z.string(),
     mode: DeviceModeSchema.nullable(),
     allow_mcp: z.boolean(),
@@ -87,8 +92,10 @@ export const FsReadResponseSchema = z
     encoding: z.enum(["utf8", "base64"]),
     content: z.string(),
     size_bytes: z.number().int().nonnegative(),
+    offset_bytes: z.number().int().nonnegative(),
     bytes_read: z.number().int().nonnegative(),
     truncated: z.boolean(),
+    eof: z.boolean(),
     mtime: z.string(),
   })
   .meta({ id: "FsReadResponse" });
@@ -182,6 +189,7 @@ export interface DeviceServiceOptions {
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   onRevokeClient?: (clientPubKey: string, profileId: string) => void | Promise<void>;
   onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  onSettingsChanged?: () => void | Promise<void>;
   fetchImpl?: typeof fetch;
 }
 
@@ -229,6 +237,7 @@ export class DeviceService {
     profileId: string,
   ) => void | Promise<void>;
   private readonly onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  private readonly onSettingsChanged?: () => void | Promise<void>;
   private readonly fetchImpl?: typeof fetch;
 
   constructor(options: DeviceServiceOptions) {
@@ -239,6 +248,7 @@ export class DeviceService {
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.onRevokeClient = options.onRevokeClient;
     this.onSessionMetaChanged = options.onSessionMetaChanged;
+    this.onSettingsChanged = options.onSettingsChanged;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -263,11 +273,14 @@ export class DeviceService {
 
     return {
       device_id: binding?.deviceId ?? this.stateDb.getMachineId(),
-      device_name: binding?.deviceName ?? this.deviceName ?? os.hostname(),
+      device_name: settings.deviceName ?? binding?.deviceName ?? this.deviceName ?? os.hostname(),
       platform: devicePlatform(),
       arch: process.arch,
       hostname: os.hostname(),
       os_release: os.release(),
+      node_version: process.version,
+      uptime_seconds: Math.max(0, Math.floor(process.uptime())),
+      max_rpc_file_bytes: MAX_FS_READ_BYTES,
       connector_version: this.connectorVersion,
       mode: binding?.mode ?? null,
       allow_mcp: binding?.allowMcp ?? false,
@@ -275,18 +288,20 @@ export class DeviceService {
         idle_sleep_seconds: settings.idleSleepSeconds,
         sort_mode: settings.sortMode,
         default_cwd: settings.defaultCwd,
+        device_name: settings.deviceName,
       },
     };
   }
 
   @mutates({
     description:
-      "Update device global settings such as idle sleep duration, list sort mode, and default working directory.",
+      "Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.",
     idempotent: true,
     input: {
       idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
       sort_mode: SortModeSchema.optional(),
       default_cwd: z.string().nullable().optional(),
+      device_name: z.string().trim().min(1).max(120).nullable().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -294,6 +309,7 @@ export class DeviceService {
     idle_sleep_seconds: number | null | undefined,
     sort_mode: SortMode | undefined,
     default_cwd: string | null | undefined,
+    device_name: string | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -308,11 +324,16 @@ export class DeviceService {
         ...(idle_sleep_seconds !== undefined ? { idleSleepSeconds: idle_sleep_seconds } : {}),
         ...(sort_mode !== undefined ? { sortMode: sort_mode } : {}),
         ...(normalizedCwd !== undefined ? { defaultCwd: normalizedCwd } : {}),
+        ...(device_name !== undefined ? { deviceName: device_name } : {}),
       });
+      if (this.onSettingsChanged) {
+        await this.onSettingsChanged();
+      }
       return {
         idle_sleep_seconds: updated.idleSleepSeconds,
         sort_mode: updated.sortMode,
         default_cwd: updated.defaultCwd,
+        device_name: updated.deviceName,
       };
     } catch (err) {
       throw toDeviceMeshCallError(err);
@@ -541,16 +562,22 @@ export class DeviceService {
 
   @query({
     description:
-      "Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.",
+      "Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.",
     input: {
       file_path: z.string().min(1),
       max_bytes: z.number().int().positive().optional(),
+      offset_bytes: z.number().int().nonnegative().optional(),
     },
     output: FsReadResponseSchema,
   })
-  async fs_read(file_path: string, max_bytes: number | undefined, _ctx: RpcContext) {
+  async fs_read(
+    file_path: string,
+    max_bytes: number | undefined,
+    offset_bytes: number | undefined,
+    _ctx: RpcContext,
+  ) {
     try {
-      return await fsRead(file_path, max_bytes);
+      return await fsRead(file_path, max_bytes, offset_bytes);
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }
@@ -622,11 +649,12 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.",
+      "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
     input: {
       filename: z.string().min(1),
       data_base64: z.string(),
       session_id: z.string().min(1).optional(),
+      cwd: z.string().min(1).optional(),
     },
     output: SavedFileResponseSchema,
   })
@@ -634,6 +662,7 @@ export class DeviceService {
     filename: string,
     data_base64: string,
     session_id: string | undefined,
+    cwd: string | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -642,6 +671,7 @@ export class DeviceService {
         filename,
         dataBase64: data_base64,
         ...(session_id !== undefined ? { sessionId: session_id } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
       });
     } catch (err) {
       throw toDeviceMeshCallError(err);

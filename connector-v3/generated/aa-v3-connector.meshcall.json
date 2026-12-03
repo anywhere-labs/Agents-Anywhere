@@ -904,6 +904,48 @@
           "duplex_reason": null
         },
         {
+          "name": "login_cancel",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLoginCancelRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLoginCancelResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "cancelled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "cancelled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Cancel any pending Device Flow login, clearing the pending code and ending active login_watch streams.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "login_watch",
           "stream": "server_stream",
           "request": {
@@ -7060,6 +7102,17 @@
                 "os_release": {
                   "type": "string"
                 },
+                "node_version": {
+                  "type": "string"
+                },
+                "uptime_seconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "max_rpc_file_bytes": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
                 "connector_version": {
                   "type": "string"
                 },
@@ -7091,6 +7144,9 @@
                 "arch",
                 "hostname",
                 "os_release",
+                "node_version",
+                "uptime_seconds",
+                "max_rpc_file_bytes",
                 "connector_version",
                 "mode",
                 "allow_mcp",
@@ -7123,12 +7179,19 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "device_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
                     "idle_sleep_seconds",
                     "sort_mode",
-                    "default_cwd"
+                    "default_cwd",
+                    "device_name"
                   ]
                 }
               }
@@ -7181,6 +7244,18 @@
                     "string",
                     "null"
                   ]
+                },
+                "device_name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }
@@ -7188,7 +7263,8 @@
           "parameters": [
             "idle_sleep_seconds",
             "sort_mode",
-            "default_cwd"
+            "default_cwd",
+            "device_name"
           ],
           "response": {
             "module": "typescript",
@@ -7219,12 +7295,19 @@
                     "string",
                     "null"
                   ]
+                },
+                "device_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "idle_sleep_seconds",
                 "sort_mode",
-                "default_cwd"
+                "default_cwd",
+                "device_name"
               ]
             }
           },
@@ -7234,7 +7317,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Update device global settings such as idle sleep duration, list sort mode, and default working directory.",
+          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -8146,6 +8229,10 @@
                 "max_bytes": {
                   "type": "integer",
                   "exclusiveMinimum": 0
+                },
+                "offset_bytes": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -8155,7 +8242,8 @@
           },
           "parameters": [
             "file_path",
-            "max_bytes"
+            "max_bytes",
+            "offset_bytes"
           ],
           "response": {
             "module": "typescript",
@@ -8180,11 +8268,18 @@
                   "type": "integer",
                   "minimum": 0
                 },
+                "offset_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
                 "bytes_read": {
                   "type": "integer",
                   "minimum": 0
                 },
                 "truncated": {
+                  "type": "boolean"
+                },
+                "eof": {
                   "type": "boolean"
                 },
                 "mtime": {
@@ -8196,8 +8291,10 @@
                 "encoding",
                 "content",
                 "size_bytes",
+                "offset_bytes",
                 "bytes_read",
                 "truncated",
+                "eof",
                 "mtime"
               ]
             }
@@ -8208,7 +8305,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.",
+          "description": "Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -8547,6 +8644,10 @@
                 "session_id": {
                   "type": "string",
                   "minLength": 1
+                },
+                "cwd": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": [
@@ -8558,7 +8659,8 @@
           "parameters": [
             "filename",
             "data_base64",
-            "session_id"
+            "session_id",
+            "cwd"
           ],
           "response": {
             "module": "typescript",
@@ -8594,7 +8696,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.",
+          "description": "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
           "annotations": {
             "idempotent": false,
             "read_only": false,

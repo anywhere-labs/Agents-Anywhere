@@ -262,6 +262,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #connection: Connection = "offline";
   #lastError: string | null = null;
   #pendingLogin: PendingLogin | null = null;
+  #loginWatchAborts = new Set<AbortController>();
   #statusListeners = new Set<(s: LocalAdminStatus) => void>();
   #adminToken = "";
   #readyPayload: ConnectorReadyPayload | null = null;
@@ -374,7 +375,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         ...(this.options.host ? { host: this.options.host } : {}),
         ...(this.options.port !== undefined ? { port: this.options.port } : {}),
         ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
-        ...(this.options.httpCorsOrigins ? { httpCorsOrigins: this.options.httpCorsOrigins } : {}),
+        httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
       });
       await this.#router.start();
       await this.#mountLocalAdmin();
@@ -492,6 +493,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#gate.revokeClient(profileId, clientPubKey);
       },
       onSessionMetaChanged: (sessionId) => this.#hub.notifySessionMetaChanged(sessionId),
+      onSettingsChanged: () => this.#emitStatus(),
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });
     const logs = new LogsService({ logStore: this.#logStore, resolveCaller });
@@ -664,7 +666,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       server_url: profile?.serverUrl ?? null,
       user: profile?.auth ? { id: profile.userId, ...(profile.auth.user.email ? { email: profile.auth.user.email } : {}), ...(profile.auth.user.name ? { name: profile.auth.user.name } : {}) } : null,
       device_id: binding?.deviceId ?? null,
-      device_name: binding?.deviceName ?? null,
+      device_name: this.#stateDb.getSettings().deviceName ?? binding?.deviceName ?? this.options.deviceName ?? null,
       allow_mcp: binding?.allowMcp ?? false,
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: this.#connection,
@@ -812,16 +814,42 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     });
   }
 
-  async *watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState> {
-    let last: string | null = null;
-    while (!signal.aborted) {
-      const state = await this.loginPoll();
-      if (state.status !== last) {
-        last = state.status;
-        yield state;
+  async loginCancel(): Promise<{ cancelled: boolean }> {
+    return this.#exclusive(async () => {
+      const hadPending = this.#pendingLogin !== null;
+      this.#pendingLogin = null;
+      this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+      for (const ac of [...this.#loginWatchAborts]) {
+        ac.abort();
       }
-      if (state.status === "approved" || state.status === "denied" || state.status === "expired" || state.status === "none") return;
-      await sleep((state.interval_seconds ?? 5) * 1000, signal);
+      this.#loginWatchAborts.clear();
+      if (hadPending) {
+        this.#emitStatus();
+      }
+      return { cancelled: hadPending };
+    });
+  }
+
+  async *watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState> {
+    const localAbort = new AbortController();
+    const onParentAbort = () => localAbort.abort();
+    signal.addEventListener("abort", onParentAbort, { once: true });
+    this.#loginWatchAborts.add(localAbort);
+    try {
+      let last: string | null = null;
+      while (!localAbort.signal.aborted) {
+        const state = await this.loginPoll();
+        if (localAbort.signal.aborted) return;
+        if (state.status !== last) {
+          last = state.status;
+          yield state;
+        }
+        if (state.status === "approved" || state.status === "denied" || state.status === "expired" || state.status === "none") return;
+        await sleep((state.interval_seconds ?? 5) * 1000, localAbort.signal);
+      }
+    } finally {
+      signal.removeEventListener("abort", onParentAbort);
+      this.#loginWatchAborts.delete(localAbort);
     }
   }
 

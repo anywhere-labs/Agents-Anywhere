@@ -632,6 +632,25 @@ export const LocalAdminLoginStateSchema: JsonSchema = {
   }
 };
 
+export interface LocalAdminServiceLoginCancelRequest {
+}
+
+export interface LocalAdminLoginCancelResponse {
+  cancelled: boolean;
+}
+
+export const LocalAdminLoginCancelResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "cancelled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "cancelled"
+  ]
+};
+
 export interface LocalAdminServiceLoginWatchRequest {
 }
 
@@ -1539,6 +1558,20 @@ export class LocalAdminClient {
       "login_poll",
       {},
       { ...options, responseSchema: LocalAdminLoginStateSchema },
+    );
+  }
+
+  /**
+   * Cancel any pending Device Flow login, clearing the pending code and ending active login_watch streams.
+   */
+  public login_cancel(
+    options?: CallOptions,
+  ): Promise<LocalAdminLoginCancelResponse> {
+    return this.rpc.unary<LocalAdminServiceLoginCancelRequest, LocalAdminLoginCancelResponse>(
+      "aa.v3.LocalAdmin",
+      "login_cancel",
+      {},
+      { idempotent: true, ...options, responseSchema: LocalAdminLoginCancelResponseSchema },
     );
   }
 

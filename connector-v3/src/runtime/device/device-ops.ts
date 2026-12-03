@@ -308,17 +308,27 @@ export interface FsReadResult {
   encoding: "utf8" | "base64";
   content: string;
   size_bytes: number;
+  offset_bytes: number;
   bytes_read: number;
   truncated: boolean;
+  eof: boolean;
   mtime: string;
 }
 
-export async function fsRead(filePath: string, maxBytes?: number): Promise<FsReadResult> {
+export async function fsRead(
+  filePath: string,
+  maxBytes?: number,
+  offsetBytes?: number,
+): Promise<FsReadResult> {
   const target = resolveUserPath(filePath);
   const effectiveCap =
     maxBytes === undefined
       ? MAX_FS_READ_BYTES
       : Math.min(requirePositiveInt(maxBytes, "max_bytes"), MAX_FS_READ_BYTES);
+  const offset = offsetBytes ?? 0;
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new DeviceOpsError("invalid_argument", "offset_bytes must be a non-negative integer");
+  }
 
   let stat: Stats;
   try {
@@ -334,7 +344,8 @@ export async function fsRead(filePath: string, maxBytes?: number): Promise<FsRea
     throw new DeviceOpsError("not_a_regular_file", `not a regular file: ${target}`);
   }
 
-  const toRead = Math.min(effectiveCap, stat.size);
+  const remaining = Math.max(0, stat.size - offset);
+  const toRead = Math.min(effectiveCap, remaining);
   const buffer = Buffer.alloc(toRead);
   let bytesRead = 0;
 
@@ -347,7 +358,7 @@ export async function fsRead(filePath: string, maxBytes?: number): Promise<FsRea
     }
     try {
       while (bytesRead < toRead) {
-        const res = await handle.read(buffer, bytesRead, toRead - bytesRead, bytesRead);
+        const res = await handle.read(buffer, bytesRead, toRead - bytesRead, offset + bytesRead);
         if (res.bytesRead === 0) break;
         bytesRead += res.bytesRead;
       }
@@ -357,14 +368,19 @@ export async function fsRead(filePath: string, maxBytes?: number): Promise<FsRea
   }
 
   const slice = buffer.subarray(0, bytesRead);
-  const utf8 = decodeUtf8Text(slice);
+  // Chunk reads after byte 0 are always encoded as base64 so binary/UTF-8 multi-byte chunk boundaries stay lossless.
+  const utf8 = offset === 0 ? decodeUtf8Text(slice) : null;
+  const endOffset = offset + bytesRead;
+  const eof = endOffset >= stat.size;
   return {
     path: target,
     encoding: utf8 === null ? "base64" : "utf8",
     content: utf8 ?? slice.toString("base64"),
     size_bytes: stat.size,
+    offset_bytes: offset,
     bytes_read: bytesRead,
-    truncated: bytesRead < stat.size,
+    truncated: !eof,
+    eof,
     mtime: stat.mtime.toISOString(),
   };
 }
@@ -820,6 +836,7 @@ export interface SaveAttachmentOptions {
   filename: string;
   dataBase64: string;
   sessionId?: string;
+  cwd?: string;
   maxBytes?: number;
 }
 
@@ -835,9 +852,10 @@ export async function saveAttachment(
 
   const safeName = sanitizeFileName(opts.filename);
   const safeSession = sanitizeSessionSegment(opts.sessionId);
-  const baseDir = safeSession
-    ? path.join(path.resolve(dataDir), "attachments", safeSession)
+  const rootDir = opts.cwd
+    ? path.join(resolveUserPath(opts.cwd), ".agents-anywhere", "attachments")
     : path.join(path.resolve(dataDir), "attachments");
+  const baseDir = safeSession ? path.join(rootDir, safeSession) : rootDir;
   const uniquePrefix = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
   const target = path.join(baseDir, `${uniquePrefix}-${safeName}`);
 
