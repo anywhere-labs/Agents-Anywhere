@@ -24,7 +24,6 @@ import {
   LoaderCircleIcon,
   LockIcon,
   LockOpenIcon,
-  LogInIcon,
   LogOutIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -36,12 +35,14 @@ import {
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { DesktopServerChoice } from "@/components/desktop/desktop-server-choice"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { APP_CONFIG } from "@/lib/config"
 import {
+  ensureDesktopAllowedOrigin,
   getDesktopBridge,
   type LocalAdminLoginStart,
   type PairedClientsListResponse,
@@ -55,6 +56,8 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
   const { desktopState, preferences, refreshDesktopState, refreshDevices } = useWorkbench()
 
   const [busy, setBusy] = useState<string | null>(null)
+  const [loginBusyTarget, setLoginBusyTarget] = useState<"cloud" | "server" | null>(null)
+  const [loginError, setLoginError] = useState<string | null>(null)
   const [serverUrl, setServerUrl] = useState(preferences.defaultServerUrl || "")
   const [loginPrompt, setLoginPrompt] = useState<LocalAdminLoginStart | null>(null)
   const [enrollChoice, setEnrollChoice] = useState<DeviceMode | null>(null)
@@ -91,12 +94,19 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
       .catch(() => undefined)
   }, [bridge])
 
+  const activeLoginPrompt = loggedIn ? null : loginPrompt
+
   // Clear pending login prompt automatically as soon as ConnectorSupervisor's `login_watch` marks us logged in.
   useEffect(() => {
-    if (loggedIn && loginPrompt) {
-      setLoginPrompt(null)
-      toast.success(t("desktop.loginComplete"))
-      void refreshDevices()
+    if (!loggedIn || !loginPrompt) return
+    let active = true
+    queueMicrotask(() => {
+      if (active) setLoginPrompt(null)
+    })
+    toast.success(t("desktop.loginComplete"))
+    void refreshDevices()
+    return () => {
+      active = false
     }
   }, [loggedIn, loginPrompt, refreshDevices, t])
 
@@ -147,25 +157,27 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
     }
   }
 
-  const startLogin = async () => {
-    const trimmed = serverUrl.trim()
-    if (!trimmed) {
-      toast.error(t("desktop.serverUrlRequired"))
-      return
-    }
+  const startLoginWithUrl = async (target: "cloud" | "server", targetUrl: string) => {
     setBusy("login")
+    setLoginBusyTarget(target)
+    setLoginError(null)
     try {
-      await bridge.settings.setControlUrl(trimmed).catch(() => undefined)
+      await bridge.settings.setControlUrl(targetUrl).catch(() => undefined)
+      await ensureDesktopAllowedOrigin(targetUrl)
+      setServerUrl(targetUrl)
       const started = await bridge.auth.loginStart({
-        serverUrl: trimmed,
+        serverUrl: targetUrl,
         openBrowser: true,
         watch: true,
       })
       setLoginPrompt(started)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setLoginError(msg)
+      toast.error(msg)
     } finally {
       setBusy(null)
+      setLoginBusyTarget(null)
     }
   }
 
@@ -363,23 +375,18 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
               </div>
             </div>
 
-            {!loginPrompt ? (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Input
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  placeholder="https://aa.example.com"
-                  aria-label={t("desktop.signInCloud")}
-                  className="h-8 min-w-48 flex-1 text-xs"
+            {!activeLoginPrompt ? (
+              <div className="pt-1">
+                <DesktopServerChoice
+                  compact
+                  busyTarget={loginBusyTarget}
+                  disabled={busy !== null && loginBusyTarget === null}
+                  initialCustomUrl={serverUrl}
+                  error={loginError}
+                  onClearError={() => setLoginError(null)}
+                  onConnectCloud={() => startLoginWithUrl("cloud", APP_CONFIG.cloudServerUrl)}
+                  onConnectCustom={(url) => startLoginWithUrl("server", url)}
                 />
-                <Button size="sm" disabled={busy !== null} onClick={() => void startLogin()}>
-                  {busy === "login" ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  ) : (
-                    <LogInIcon className="size-3.5" />
-                  )}
-                  {t("desktop.signInCloud")}
-                </Button>
               </div>
             ) : (
               <div className="space-y-3 rounded-xl bg-card p-3.5">
@@ -391,7 +398,7 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-xl bg-background px-4 py-3">
                   <span className="font-mono text-xl font-semibold tracking-widest text-foreground tabular-nums">
-                    {loginPrompt.user_code}
+                    {activeLoginPrompt.user_code}
                   </span>
                   <div className="flex items-center gap-1">
                     <Button
@@ -400,7 +407,7 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                       aria-label={t("common.copy")}
                       onClick={() =>
                         void navigator.clipboard
-                          ?.writeText(loginPrompt.user_code)
+                          ?.writeText(activeLoginPrompt.user_code)
                           .then(() => toast.success(t("common.copied")))
                           .catch(() => toast.error(t("common.copyFailed")))
                       }
@@ -412,7 +419,7 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                       size="xs"
                       onClick={() =>
                         void bridge.openExternal(
-                          loginPrompt.verification_uri_complete || loginPrompt.verification_uri
+                          activeLoginPrompt.verification_uri_complete || activeLoginPrompt.verification_uri
                         )
                       }
                     >

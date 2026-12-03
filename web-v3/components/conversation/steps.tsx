@@ -7,6 +7,8 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
 import { CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
+import { useI18n } from '@/components/i18n-provider'
+import type { Locale } from '@/lib/i18n'
 import { mapAapTurnsToMessages } from '@/lib/aap/timeline-adapter'
 import { sortTurns, upsertItemInList, upsertTurnInList, type AapSession, type AapTurn, type SlotSnapshot } from '@/lib/aap/web-client'
 import type { AssistantMessage, PendingRequest, PlanPart, SubagentPart, ThinkingPart, ToolPart } from '@/lib/types/v3'
@@ -108,7 +110,7 @@ export const StepRow = memo(function StepRow({ step, ctx }: { step: Step; ctx: S
 
 // ── Step group (Effi Cloud's StepGroup) ───────────────────────────────────────────────────────────────────────────
 
-const KIND_DONE: Record<string, [string, string]> = {
+const KIND_DONE_ZH: Record<string, [string, string]> = {
   read: ['查看了', '个文件'],
   edit: ['修改了', '处'],
   delete: ['删除了', '个文件'],
@@ -118,8 +120,18 @@ const KIND_DONE: Record<string, [string, string]> = {
   fetch: ['访问了', '次'],
 }
 
-/** Finished steps in a few words: 运行了 2 条命令，查看了 1 个文件. What did not run (failed) is not counted as done. */
-export function stepsSummary(tools: ToolPart[], thought: boolean, subagents = 0): string {
+const KIND_DONE_EN: Record<string, [string, string, string]> = {
+  read: ['Read', 'file', 'files'],
+  edit: ['Edited', 'change', 'changes'],
+  delete: ['Deleted', 'file', 'files'],
+  move: ['Moved', 'file', 'files'],
+  search: ['Searched', 'time', 'times'],
+  execute: ['Ran', 'command', 'commands'],
+  fetch: ['Fetched', 'time', 'times'],
+}
+
+/** Finished steps in a few words. Defaults to `zh-CN` when called outside React; components pass active `locale`. */
+export function stepsSummary(tools: ToolPart[], thought: boolean, subagents = 0, locale: Locale = 'zh-CN'): string {
   const counts = new Map<string, number>()
   let skipped = 0
   for (const t of tools) {
@@ -127,26 +139,37 @@ export function stepsSummary(tools: ToolPart[], thought: boolean, subagents = 0)
       skipped++
       continue
     }
-    const k = t.kind !== 'think' && KIND_DONE[t.kind] ? t.kind : 'other'
+    const k = t.kind !== 'think' && KIND_DONE_ZH[t.kind] ? t.kind : 'other'
     counts.set(k, (counts.get(k) ?? 0) + 1)
   }
+  const en = locale !== 'zh-CN'
   const phrases = [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([k, n]) => (k === 'other' ? `操作了 ${n} 次` : `${KIND_DONE[k][0]} ${n} ${KIND_DONE[k][1]}`))
-  if (subagents) phrases.unshift(`用了 ${subagents} 个子代理`)
-  if (skipped) phrases.push(`${skipped} 步没有执行`)
-  if (!phrases.length) return thought ? '想了一下' : '完成'
-  return phrases.length > 3 ? `${phrases.slice(0, 3).join('，')}…` : phrases.join('，')
+    .toSorted((a, b) => b[1] - a[1])
+    .map(([k, n]) => {
+      if (en) {
+        if (k === 'other') return `Ran ${n} ${n === 1 ? 'action' : 'actions'}`
+        const [verb, sing, plur] = KIND_DONE_EN[k]!
+        return `${verb} ${n} ${n === 1 ? sing : plur}`
+      }
+      return k === 'other' ? `操作了 ${n} 次` : `${KIND_DONE_ZH[k][0]} ${n} ${KIND_DONE_ZH[k][1]}`
+    })
+  if (subagents) phrases.unshift(en ? `Used ${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}` : `用了 ${subagents} 个子代理`)
+  if (skipped) phrases.push(en ? `${skipped} ${skipped === 1 ? 'step' : 'steps'} skipped` : `${skipped} 步没有执行`)
+  if (!phrases.length) return thought ? (en ? 'Thought' : '想了一下') : (en ? 'Done' : '完成')
+  const sep = en ? ', ' : '，'
+  return phrases.length > 3 ? `${phrases.slice(0, 3).join(sep)}…` : phrases.join(sep)
 }
 
-/** "想了 3 次，运行了 2 条命令，查看了 4 个文件": a stretch of steps in one line. */
-export function runSummary(steps: Step[]): string {
+/** A stretch of steps in one line. */
+export function runSummary(steps: Step[], locale: Locale = 'zh-CN'): string {
   const parts = steps.map((s) => s.parts[0])
   const thoughts = parts.filter((p) => p.type === 'thinking').length
   const tools = parts.filter((p): p is ToolPart => p.type === 'tool')
   const subagents = parts.filter((p) => p.type === 'subagent').length
-  const rest = tools.length || subagents ? stepsSummary(tools, false, subagents) : ''
-  return [thoughts > 0 && `想了 ${thoughts} 次`, rest].filter(Boolean).join('，') || '完成'
+  const rest = tools.length || subagents ? stepsSummary(tools, false, subagents, locale) : ''
+  const en = locale !== 'zh-CN'
+  const thoughtStr = thoughts > 0 ? (en ? `Thought ${thoughts} ${thoughts === 1 ? 'time' : 'times'}` : `想了 ${thoughts} 次`) : false
+  return [thoughtStr, rest].filter(Boolean).join(en ? ', ' : '，') || (en ? 'Done' : '完成')
 }
 
 function toolCount(steps: Step[]): number {
@@ -156,9 +179,23 @@ function toolCount(steps: Step[]): number {
   }, 0)
 }
 
-/** "1 分 12 秒 · 7 个工具 · 2 个子代理". */
-function statsText(ms: number | undefined, tools: number, subagents: number): string {
-  return [ms !== undefined && duration(ms), tools > 0 && `${tools} 个工具`, subagents > 0 && `${subagents} 个子代理`].filter(Boolean).join(' · ')
+function formatDuration(ms: number, locale: Locale): string {
+  if (locale === 'zh-CN') return duration(ms)
+  const totalSec = Math.max(0, Math.round(ms / 1000))
+  const min = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  return min > 0 ? `${min}m ${sec}s` : `${sec}s`
+}
+
+function statsText(ms: number | undefined, tools: number, subagents: number, locale: Locale): string {
+  const en = locale !== 'zh-CN'
+  return [
+    ms !== undefined && formatDuration(ms, locale),
+    tools > 0 && (en ? `${tools} ${tools === 1 ? 'tool' : 'tools'}` : `${tools} 个工具`),
+    subagents > 0 && (en ? `${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}` : `${subagents} 个子代理`),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 function useNow(live: boolean) {
@@ -184,6 +221,7 @@ export const StepGroup = memo(StepGroupImpl, (a, b) => a.live === b.live && a.tu
 
 function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: boolean; turnMs?: number; ctx: StepContext }) {
   const env = useThreadEnv()
+  const { t, locale } = useI18n()
   // Opened or folded by hand: remembered past the turn being let go off screen (virtual.tsx).
   const [open, setOpenState] = useState<boolean | undefined>(() => threadMemory.opened.get(steps[0].id))
   const setOpen = (v: boolean) => {
@@ -197,16 +235,15 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
   const subagents = steps.filter((s) => s.parts[0].type === 'subagent').length
   const started = new Date(steps[0].created_at).getTime()
   const header = live
-    ? ['运行中', statsText(Number.isFinite(started) ? Math.max(0, now - started) : undefined, toolCount(steps), subagents)].filter(Boolean).join(' · ')
+    ? [t('conv.runningNow'), statsText(Number.isFinite(started) ? Math.max(0, now - started) : undefined, toolCount(steps), subagents, locale)].filter(Boolean).join(' · ')
     : turnMs !== undefined
-      ? `用时 ${duration(turnMs)} · ${runSummary(steps)}`
-      : runSummary(steps)
+      ? locale === 'zh-CN'
+        ? `用时 ${formatDuration(turnMs, locale)} · ${runSummary(steps, locale)}`
+        : `${formatDuration(turnMs, locale)} · ${runSummary(steps, locale)}`
+      : runSummary(steps, locale)
   return (
     <>
       <TraceCollapsible
-        // Folding by itself (the steps finished) is instant; only the reader's own taps animate. A fold animating
-        // while the reply's text starts below it reads as the steps showing twice, and WKWebView can leave a panel
-        // mid-way when the transition is cut short.
         data-instant={open === undefined || undefined}
         open={shown}
         onOpenChange={(v) => {
@@ -216,7 +253,7 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
       >
         <TraceCollapsibleTrigger>
           <TraceLine status={live ? 'running' : undefined}>
-            <TraceTitle>{!live && shown ? '收起' : header}</TraceTitle>
+            <TraceTitle>{!live && shown ? t('conv.collapse') : header}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={cn(FLUSH, 'flex flex-col gap-2')}>
@@ -236,20 +273,18 @@ const FLUSH = 'ml-0 border-l-0 pl-0 pr-0'
 // ── Reasoning ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function ReasoningStep({ message, part }: { message: AssistantMessage; part: ThinkingPart }) {
+  const { t } = useI18n()
   const running = !message.done
   const state = useOpen(running)
-  // Text only, as ChatGPT's "Thought for …": while it runs the line shimmers, which says enough.
   const line = (
     <TraceLine status={running ? 'running' : undefined}>
-      <TraceTitle>{running ? '正在思考' : '想了一下'}</TraceTitle>
+      <TraceTitle>{running ? t('conv.thinkingNow') : t('conv.thoughtBrief')}</TraceTitle>
     </TraceLine>
   )
-  // Nothing to open before the model has written anything.
   if (!part.text) return line
   return (
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-      {/* AI Elements › Reasoning keeps Streamdown for the text. */}
       <TraceCollapsibleContent className={FLUSH}>
         <Markdown streaming={running} size="compact" className="text-muted-foreground">
           {part.text}
@@ -261,35 +296,63 @@ function ReasoningStep({ message, part }: { message: AssistantMessage; part: Thi
 
 // ── Tool ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The line's words: what the call did (or is doing), in Effi Cloud's wording. */
-function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiting' | 'unfinished') {
+function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiting' | 'unfinished', locale: Locale) {
   const file = fileOf(part)
-  const v = (done: string, running: string, waiting: string, failed: string) =>
-    ({ done, running, waiting, failed, unfinished: `没有${done.replace(/了$/, '')}完` })[phase]
+  const en = locale !== 'zh-CN'
+  const v = (zh: [string, string, string, string], eng: [string, string, string, string, string]) =>
+    en
+      ? { done: eng[0], running: eng[1], waiting: eng[2], failed: eng[3], unfinished: eng[4] }[phase]
+      : { done: zh[0], running: zh[1], waiting: zh[2], failed: zh[3], unfinished: `没有${zh[0].replace(/了$/, '')}完` }[phase]
+
   switch (part.kind) {
     case 'execute': {
       const cmd = commandOf(part) ?? part.title
       const code = exitCodeOf(part.output)
-      if (phase === 'failed' && code !== undefined) return { verb: '', subject: `${cmd} 以退出码 ${code} 结束`, mono: true }
-      return { verb: v('运行了', '正在运行', '请求运行', '运行失败'), subject: cmd, mono: true }
+      if (phase === 'failed' && code !== undefined) {
+        return { verb: '', subject: en ? `${cmd} exited with code ${code}` : `${cmd} 以退出码 ${code} 结束`, mono: true }
+      }
+      return { verb: v(['运行了', '正在运行', '请求运行', '运行失败'], ['Ran', 'Running', 'Requesting to run', 'Failed to run', 'Interrupted']), subject: cmd, mono: true }
     }
     case 'read':
-      return { verb: v('查看了', '正在查看', '请求查看', '没能查看'), subject: file ? `${basename(file)}${rangeOf(part)}` : part.title, mono: !!file }
+      return {
+        verb: v(['查看了', '正在查看', '请求查看', '没能查看'], ['Read', 'Reading', 'Requesting to read', 'Failed to read', 'Did not finish reading']),
+        subject: file ? `${basename(file)}${rangeOf(part)}` : part.title,
+        mono: !!file,
+      }
     case 'edit': {
       const created = !!part.diffs?.length && part.diffs.every((d) => !d.old_text)
-      const subject = file ? basename(file) + ((part.diffs?.length ?? 0) > 1 ? ` 等 ${part.diffs!.length} 个文件` : '') : part.title
+      const extraCount = (part.diffs?.length ?? 0) > 1
+      const subject = file
+        ? basename(file) + (extraCount ? (en ? ` and ${part.diffs!.length - 1} more` : ` 等 ${part.diffs!.length} 个文件`) : '')
+        : part.title
       return created
-        ? { verb: v('新建了', '正在新建', '请求新建', '没能新建'), subject, mono: !!file }
-        : { verb: v('修改了', '正在修改', '请求修改', '没能修改'), subject, mono: !!file }
+        ? { verb: v(['新建了', '正在新建', '请求新建', '没能新建'], ['Created', 'Creating', 'Requesting to create', 'Failed to create', 'Did not finish creating']), subject, mono: !!file }
+        : { verb: v(['修改了', '正在修改', '请求修改', '没能修改'], ['Edited', 'Editing', 'Requesting to edit', 'Failed to edit', 'Did not finish editing']), subject, mono: !!file }
     }
     case 'delete':
-      return { verb: v('删除了', '正在删除', '请求删除', '没能删除'), subject: file ? basename(file) : part.title, mono: !!file }
+      return {
+        verb: v(['删除了', '正在删除', '请求删除', '没能删除'], ['Deleted', 'Deleting', 'Requesting to delete', 'Failed to delete', 'Did not finish deleting']),
+        subject: file ? basename(file) : part.title,
+        mono: !!file,
+      }
     case 'move':
-      return { verb: v('移动了', '正在移动', '请求移动', '没能移动'), subject: file ? basename(file) : part.title, mono: !!file }
+      return {
+        verb: v(['移动了', '正在移动', '请求移动', '没能移动'], ['Moved', 'Moving', 'Requesting to move', 'Failed to move', 'Did not finish moving']),
+        subject: file ? basename(file) : part.title,
+        mono: !!file,
+      }
     case 'search':
-      return { verb: v('搜索了', '正在搜索', '请求搜索', '搜索失败'), subject: queryOf(part), mono: true }
+      return {
+        verb: v(['搜索了', '正在搜索', '请求搜索', '搜索失败'], ['Searched', 'Searching', 'Requesting to search', 'Search failed', 'Search interrupted']),
+        subject: queryOf(part),
+        mono: true,
+      }
     case 'fetch':
-      return { verb: v('访问了', '正在访问', '请求访问', '没能访问'), subject: queryOf(part), mono: false }
+      return {
+        verb: v(['访问了', '正在访问', '请求访问', '没能访问'], ['Fetched', 'Fetching', 'Requesting to fetch', 'Failed to fetch', 'Fetch interrupted']),
+        subject: queryOf(part),
+        mono: false,
+      }
     default:
       return { verb: '', subject: part.title, mono: false }
   }
@@ -297,10 +360,10 @@ function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiti
 
 function ToolStep({ message, part, request }: { message: AssistantMessage; part: ToolPart; request?: PendingRequest }) {
   const env = useThreadEnv()
+  const { t, locale } = useI18n()
   const live = !message.done
   const waiting = !!request
   const unfinished = part.status === 'pending' || part.status === 'in_progress'
-  // A call that a stop cut off reads "没有…完", whether the agent left it running or failed it (Pi does on cancel).
   const cutOff = !!message.interrupted && part.status === 'failed'
   const phase = waiting ? 'waiting' : cutOff ? 'unfinished' : part.status === 'failed' ? 'failed' : unfinished ? (live ? 'running' : 'unfinished') : 'done'
   const output = outputText(part.output)
@@ -312,9 +375,8 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
     },
     { additions: 0, deletions: 0 },
   )
-  const words = toolWords(part, phase)
+  const words = toolWords(part, phase, locale)
   const hasDetail = !!(output || diffs.length || part.locations?.length || (part.kind === 'execute' && commandOf(part)))
-  // Terminal pattern: open once output arrives while it runs.
   const state = useOpen(phase === 'running' && part.kind === 'execute' && output.length > 0)
   const status = phase === 'running' ? 'running' : phase === 'failed' || phase === 'unfinished' ? 'error' : phase === 'waiting' ? 'pending' : undefined
 
@@ -325,15 +387,15 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
         <span className={cn(words.mono && 'font-mono text-[0.92em]')}>{words.subject}</span>
       </TraceTitle>
       {diffs.length > 0 && phase === 'done' && (
-        <TraceDescription>
-          <span className="text-emerald-600 dark:text-emerald-400">+{counts.additions}</span> <span className="text-destructive">−{counts.deletions}</span>
+        <TraceDescription className="tabular-nums">
+          <span className="text-success">+{counts.additions}</span> <span className="text-destructive">−{counts.deletions}</span>
         </TraceDescription>
       )}
     </TraceLine>
   )
   const marker = waiting && env.approvals === 'host' && (
-    <Badge variant="outline" className="ml-6 w-fit text-amber-700 dark:text-amber-400">
-      等待你确认
+    <Badge variant="outline" className="ml-6 w-fit text-warning">
+      {t('conv.waitingConfirmBadge')}
     </Badge>
   )
   if (!hasDetail)
@@ -358,6 +420,7 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
 
 function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const diffs = part.diffs ?? []
   const command = part.kind === 'execute' ? commandOf(part) : undefined
   // A read's excerpt and a diff name their file in their header: the location line would say it again.
@@ -391,9 +454,9 @@ function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
       {command && (
         <CodeBlock size="sm">
           <CodeBlockHeader>
-            <CodeBlockTitle className="font-mono font-normal text-muted-foreground">{cwdOf(part) ?? '终端'}</CodeBlockTitle>
+            <CodeBlockTitle className="font-mono font-normal text-muted-foreground">{cwdOf(part) ?? t('conv.terminalFallback')}</CodeBlockTitle>
             <CodeBlockActions>
-              <CodeBlockCopyButton value={command} aria-label="复制命令" onClick={() => env.copy(command)} />
+              <CodeBlockCopyButton value={command} aria-label={t('conv.copyCommand')} onClick={() => env.copy(command)} />
             </CodeBlockActions>
           </CodeBlockHeader>
           <CodeBlockContent wrap className="max-h-64">
@@ -403,7 +466,7 @@ function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
               {tail.text ? `\n${tail.text}` : ''}
             </CodeBlockLine>
           </CodeBlockContent>
-          {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="前面" onMore={tail.more} />}
+          {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="before" onMore={tail.more} />}
         </CodeBlock>
       )}
       {diffs.map((d, i) => (
@@ -431,16 +494,23 @@ function useLines(text: string, keep: 'head' | 'tail') {
   }, [text, keep, limit])
 }
 
-function MoreLines({ hidden, where, onMore }: { hidden: number; where: '前面' | '后面'; onMore?: () => void }) {
+function MoreLines({ hidden, where, onMore }: { hidden: number; where: 'before' | 'after'; onMore?: () => void }) {
+  const { t } = useI18n()
   const all = hidden + PREVIEW <= FULL
   return (
     <div className="flex items-center gap-2 px-2.5 pb-2 text-xs text-muted-foreground">
-      <span>
-        {where} {hidden} 行没有显示
+      <span className="tabular-nums">
+        {where === 'before'
+          ? t('conv.linesHiddenBefore', { count: hidden })
+          : t('conv.linesHiddenAfter', { count: hidden })}
       </span>
       {onMore && (
         <button type="button" className="font-medium text-foreground underline-offset-3 hover:underline" onClick={onMore}>
-          {all ? '显示全部' : `显示${where === '前面' ? '最后' : '前'} ${FULL} 行`}
+          {all
+            ? t('conv.showAllLines')
+            : where === 'before'
+              ? t('conv.showLastLines', { count: FULL })
+              : t('conv.showFirstLines', { count: FULL })}
         </button>
       )}
     </div>
@@ -454,7 +524,7 @@ function OutputBlock({ text }: { text: string }) {
       <CodeBlockContent wrap className="max-h-64">
         {tail.text}
       </CodeBlockContent>
-      {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="前面" onMore={tail.more} />}
+      {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="before" onMore={tail.more} />}
     </CodeBlock>
   )
 }
@@ -479,27 +549,33 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
           <CodeBlockLine key={i}>{l}</CodeBlockLine>
         ))}
       </CodeBlockContent>
-      {head.hidden > 0 && <MoreLines hidden={head.hidden} where="后面" onMore={head.more} />}
+      {head.hidden > 0 && <MoreLines hidden={head.hidden} where="after" onMore={head.more} />}
     </CodeBlock>
   )
+}
+
+function computeDiffRows(oldText: string, newText: string) {
+  if (!oldText && (newText.startsWith('diff --git') || newText.startsWith('--- ') || newText.includes('\n@@ '))) {
+    const parsed = parseUnifiedDiff(newText)
+    if (parsed.length > 0) {
+      return parsed.flatMap((f) =>
+        f.lines
+          .filter((l) => l.kind !== 'hunk')
+          .map((l) => ({
+            kind: l.kind === 'add' ? ('add' as const) : l.kind === 'del' ? ('del' as const) : ('same' as const),
+            text: l.text,
+          }))
+      )
+    }
+  }
+  return lineDiff(oldText, newText)
 }
 
 /** ACP/AAP diffs: supports both (oldText, newText) pairs and unified diff patches when oldText is empty. */
 function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; newText: string }) {
   const env = useThreadEnv()
-  const rows = useMemo(() => {
-    if (!oldText && (newText.startsWith('diff --git') || newText.startsWith('--- ') || newText.includes('\n@@ '))) {
-      const parsed = parseUnifiedDiff(newText)
-      if (parsed.length > 0) {
-        return parsed.flatMap((f) =>
-          f.lines
-            .filter((l) => l.kind !== 'hunk')
-            .map((l) => ({ kind: l.kind === 'add' ? ('add' as const) : l.kind === 'del' ? ('del' as const) : ('same' as const), text: l.text }))
-        )
-      }
-    }
-    return lineDiff(oldText, newText)
-  }, [oldText, newText])
+  const { t } = useI18n()
+  const rows = useMemo(() => computeDiffRows(oldText, newText), [oldText, newText])
   const { additions, deletions } = diffCounts(rows)
   const [limit, setLimit] = useState(PREVIEW)
   const shownRows = rows.length > limit ? rows.slice(0, limit) : rows
@@ -511,11 +587,11 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
             {path}
           </button>
         </CodeBlockTitle>
-        <span className="shrink-0 font-mono text-xs">
-          <span className="text-emerald-600 dark:text-emerald-400">+{additions}</span> <span className="text-destructive">−{deletions}</span>
+        <span className="shrink-0 font-mono text-xs tabular-nums">
+          <span className="text-success">+{additions}</span> <span className="text-destructive">−{deletions}</span>
         </span>
         <CodeBlockActions>
-          <CodeBlockCopyButton value={newText} aria-label="复制新内容" onClick={() => env.copy(newText)} />
+          <CodeBlockCopyButton value={newText} aria-label={t('conv.copyNewContent')} onClick={() => env.copy(newText)} />
         </CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent className="max-h-72">
@@ -525,7 +601,7 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
           </CodeBlockLine>
         ))}
       </CodeBlockContent>
-      {rows.length > shownRows.length && <MoreLines hidden={rows.length - shownRows.length} where="后面" onMore={limit < FULL ? () => setLimit(FULL) : undefined} />}
+      {rows.length > shownRows.length && <MoreLines hidden={rows.length - shownRows.length} where="after" onMore={limit < FULL ? () => setLimit(FULL) : undefined} />}
     </CodeBlock>
   )
 }
@@ -533,6 +609,7 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
 // ── Plan ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export function PlanStep({ message, part }: { message: AssistantMessage; part: PlanPart }) {
+  const { t } = useI18n()
   const done = part.entries.filter((e) => e.status === 'completed').length
   const running = !message.done && part.entries.some((e) => e.status === 'in_progress')
   const state = useOpen(true)
@@ -540,9 +617,9 @@ export function PlanStep({ message, part }: { message: AssistantMessage; part: P
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>
         <TraceLine status={running ? 'running' : undefined}>
-          <TraceTitle>计划</TraceTitle>
-          <TraceDescription>
-            {done} / {part.entries.length} 已完成
+          <TraceTitle>{t('conv.planTitle')}</TraceTitle>
+          <TraceDescription className="tabular-nums">
+            {t('conv.planDoneCount', { done, total: part.entries.length })}
           </TraceDescription>
         </TraceLine>
       </TraceCollapsibleTrigger>
@@ -568,13 +645,14 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
   const [slotTurns, setSlotTurns] = useState<AapTurn[] | null>(null)
   const [slotSummary, setSlotSummary] = useState<string | null>(null)
   const [slotStatus, setSlotStatus] = useState<SubagentPart['status'] | null>(null)
-  const [loadingSlot, setLoadingSlot] = useState(false)
+  const [loadedSlotId, setLoadedSlotId] = useState<string | null>(null)
+  const loadingSlot =
+    state.open && Boolean(env.watchSlot || env.getSlot) && loadedSlotId !== part.id && slotTurns === null
 
   useEffect(() => {
     if (!state.open || (!env.watchSlot && !env.getSlot)) return
     const abort = new AbortController()
     let alive = true
-    setLoadingSlot(true)
     const applySnapshot = (snap: SlotSnapshot) => {
       if (snap.kind !== 'timeline') return
       setSlotTurns(sortTurns(snap.turns))
@@ -583,7 +661,7 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
       else if (snap.slot.status === 'failed') setSlotStatus('failed')
       else if (snap.slot.status === 'cancelled') setSlotStatus('cancelled')
       else setSlotStatus('running')
-      setLoadingSlot(false)
+      setLoadedSlotId(part.id)
     }
     ;(async () => {
       try {
@@ -594,14 +672,14 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
               applySnapshot(ev.snapshot)
             } else if (ev.type === 'turn_upsert') {
               setSlotTurns((prev) => upsertTurnInList(prev ?? [], ev.turn))
-              setLoadingSlot(false)
+              setLoadedSlotId(part.id)
             } else if (ev.type === 'item_upsert') {
               setSlotTurns((prev) =>
                 (prev ?? []).map((t) =>
                   t.id === ev.turn_id ? { ...t, items: upsertItemInList(t.items, ev.item) } : t
                 )
               )
-              setLoadingSlot(false)
+              setLoadedSlotId(part.id)
             }
           }
         } else if (env.getSlot) {
@@ -609,7 +687,9 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
           if (alive) applySnapshot(snap)
         }
       } catch {
-        if (alive) setLoadingSlot(false)
+        // Ignore cancelled or failed slot watches; loaded state clears below.
+      } finally {
+        if (alive) setLoadedSlotId(part.id)
       }
     })()
     return () => {
@@ -643,23 +723,41 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
   const toolCalls = liveMessages
     ? steps.filter((s) => s.parts[0].type === 'tool').length
     : part.tool_count
-  const who = part.agent_type ?? '子 Agent'
+  const { t, locale } = useI18n()
+  const who = part.agent_type ?? t('conv.subagentFallback')
   const what = slotSummary || part.description || part.title
+  const subVerb =
+    locale === 'zh-CN'
+      ? running
+        ? '正在运行'
+        : failed
+          ? '没能完成'
+          : effectiveStatus === 'cancelled'
+            ? '取消了'
+            : '运行了'
+      : running
+        ? 'Running'
+        : failed
+          ? 'Failed'
+          : effectiveStatus === 'cancelled'
+            ? 'Cancelled'
+            : 'Ran'
   return (
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>
         <TraceLine status={running ? 'running' : failed ? 'error' : undefined}>
           <TraceTitle>
-            {running ? '正在运行' : failed ? '没能完成' : effectiveStatus === 'cancelled' ? '取消了' : '运行了'} {who}：{what}
+            {subVerb} {who}
+            {locale === 'zh-CN' ? `：${what}` : `: ${what}`}
           </TraceTitle>
-          {toolCalls > 0 && <TraceDescription>{toolCalls} 次调用</TraceDescription>}
+          {toolCalls > 0 && <TraceDescription className="tabular-nums">{t('conv.subagentCalls', { count: toolCalls })}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent keepMounted className={cn(FLUSH, 'flex flex-col gap-3')}>
         {loadingSlot && steps.length === 0 && words.length === 0 && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
-            <span>Loading…</span>
+            <span>{t('aap.subagentLoading')}</span>
           </div>
         )}
         {steps.length > 0 && (

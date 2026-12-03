@@ -3,8 +3,13 @@
 import * as React from "react"
 import { ArrowDownIcon } from "lucide-react"
 
+import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+}
 
 interface ScrollerCtx {
   atEnd: boolean
@@ -58,7 +63,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     const el = viewportRef.current
     if (!el) return
     stickToEndRef.current = true
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" })
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
     setAtEnd(true)
   }, [])
 
@@ -66,7 +71,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     const el = viewportRef.current
     if (!el) return
     stickToEndRef.current = false
-    el.scrollTo({ top: 0, behavior: smooth ? "smooth" : "auto" })
+    el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
   }, [])
 
   const onContentMutated = React.useCallback(() => {
@@ -224,6 +229,7 @@ function MessageScrollerButton({
   children?: React.ReactNode
 }) {
   const ctx = React.useContext(MessageScrollerContext)
+  const { t } = useI18n()
   const active = direction === "end" ? Boolean(ctx && ctx.scrollable && !ctx.atEnd) : false
 
   return (
@@ -232,10 +238,13 @@ function MessageScrollerButton({
       data-slot="message-scroller-button"
       data-direction={direction}
       data-active={active ? "true" : "false"}
+      inert={!active || undefined}
+      tabIndex={active ? 0 : -1}
+      aria-hidden={!active || undefined}
       variant={variant}
       size={size}
       className={cn(
-        "absolute left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-popover text-foreground shadow-sm transition-all duration-200 hover:bg-muted",
+        "absolute left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-popover text-foreground shadow-sm transition-all duration-200 hover:bg-muted motion-reduce:transition-none",
         direction === "end" ? "bottom-4" : "top-4 [&_svg]:rotate-180",
         active
           ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
@@ -253,7 +262,7 @@ function MessageScrollerButton({
         <>
           <ArrowDownIcon className="size-4" />
           <span className="sr-only">
-            {direction === "end" ? "Scroll to end" : "Scroll to start"}
+            {direction === "end" ? t("ui.scrollToEnd") : t("ui.scrollToStart")}
           </span>
         </>
       )}

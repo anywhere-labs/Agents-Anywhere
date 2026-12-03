@@ -28,11 +28,11 @@ function TokensCallbackInner() {
   const staticError = !ready
     ? null
     : !activeAccount
-      ? "Please sign in to Agents Anywhere before connecting Tokens."
+      ? t("tokens.signInFirst")
       : errParam
         ? (params.get("error_description") ?? errParam)
         : !code || !state
-          ? "Missing authorization code or state from Tokens callback."
+          ? t("tokens.missingParams")
           : null
 
   useEffect(() => {
@@ -51,7 +51,7 @@ function TokensCallbackInner() {
         })
         await refreshTokens()
         toast.success(t("assistant.tokensConnected"))
-        router.replace(res.returnTo || "/assistant")
+        router.replace(res.returnTo || "/orches")
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       }
@@ -61,10 +61,10 @@ function TokensCallbackInner() {
   const visibleError = staticError ?? error
   if (visibleError) {
     return (
-      <div className="flex min-h-svh flex-col items-center justify-center gap-4 px-6 text-center">
-        <p className="text-base font-medium">Tokens connection failed</p>
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 px-6 text-center">
+        <p className="text-base font-medium">{t("tokens.connectFailed")}</p>
         <p className="max-w-md text-sm text-muted-foreground">{visibleError}</p>
-        <Button nativeButton={false} render={<Link href="/assistant?tab=config" />}>
+        <Button nativeButton={false} render={<Link href="/orches?settings=orches" />}>
           {t("common.back")}
         </Button>
       </div>

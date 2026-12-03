@@ -131,7 +131,9 @@ function AgentSettingsBody({
   const name = entry?.name ?? agent.name
 
   const [loadedSettings, setLoadedSettings] = useState<GeneratedAgentSettings | null>(null)
-  const [loadingSettings, setLoadingSettings] = useState(false)
+  const targetSettingsKey = open && managed && tunnelManager && device && online ? `${device.id}:${agent.id}` : null
+  const [loadedSettingsKey, setLoadedSettingsKey] = useState<string | null>(null)
+  const loadingSettings = targetSettingsKey !== null && loadedSettingsKey !== targetSettingsKey
   const [form, setForm] = useState(() => buildLaunchForm(entry))
   const [env, setEnv] = useState(NO_ENV_CHANGES)
   const [saving, setSaving] = useState(false)
@@ -145,9 +147,8 @@ function AgentSettingsBody({
 
   // Hydrate persisted overrides (command, args, env_keys, provider_id) from `aa.v3.Agents/get_settings`.
   useEffect(() => {
-    if (!open || !managed || !tunnelManager || !device || !online) return
+    if (!targetSettingsKey || !tunnelManager || !device) return
     let alive = true
-    setLoadingSettings(true)
     void tunnelManager
       .getAgentSettings(device, agent.id)
       .then((res) => {
@@ -157,13 +158,13 @@ function AgentSettingsBody({
       })
       .catch(() => undefined)
       .finally(() => {
-        if (alive) setLoadingSettings(false)
+        if (alive) setLoadedSettingsKey(targetSettingsKey)
       })
     return () => {
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent.id, device, managed, online, open, tunnelManager])
+  }, [agent.id, device, targetSettingsKey, tunnelManager])
 
   const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
   const savedCommandOverride =

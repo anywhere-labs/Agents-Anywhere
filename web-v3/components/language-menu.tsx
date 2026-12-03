@@ -23,7 +23,7 @@ export function LanguageItems() {
       }}
     >
       {LOCALES.map((code) => (
-        <DropdownMenuRadioItem key={code} value={code}>
+        <DropdownMenuRadioItem key={code} value={code} closeOnClick>
           {LOCALE_LABELS[code]}
         </DropdownMenuRadioItem>
       ))}

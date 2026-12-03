@@ -7,6 +7,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
 import { CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon } from 'lucide-react'
+import { useI18n } from '@/components/i18n-provider'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import type { AssistantMessage, CompactPart, Control, FilePart, ImagePart, PendingRequest, UserMessage } from '@/lib/types/v3'
 import { Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from '@/components/ui/attachment'
@@ -34,6 +35,7 @@ export type ThreadItem = React.ComponentType<{ id: string; anchor: boolean; chil
  * unhandled anchor when an item is swapped for another at the same count, which a queued bubble turning into a turn is.
  */
 export function Thread({ state, Item, showQueued = true }: { state: TimelineState; Item: ThreadItem; showQueued?: boolean }) {
+  const { t } = useI18n()
   const control = state.control
   // Turns whose items did not change keep their TurnData object, so their memoised components skip the update.
   const [cache] = useState(() => new TurnCache())
@@ -84,7 +86,7 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
         <Item key={`q-${q.client_msg_id}`} id={`q-${q.client_msg_id}`} anchor={false}>
           <Message align="end">
             <MessageContent>
-              <MessageHeader className="justify-end">排队中 · 这一轮结束后发送</MessageHeader>
+              <MessageHeader className="justify-end">{t('conv.queuedHint')}</MessageHeader>
               <Bubble align="end" variant="outline">
                 <BubbleContent className="whitespace-pre-wrap text-muted-foreground">{q.content}</BubbleContent>
               </Bubble>
@@ -133,6 +135,7 @@ const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: Turn
 
 function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: boolean }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const text = userText(message)
   const authorName = !message.author ? null : env.whoIs ? env.whoIs(message.author) : message.author !== env.me ? message.author : null
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
@@ -154,16 +157,16 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
         )}
         <MessageFooter className="gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover/user:opacity-100 pointer-fine:focus-within:opacity-100">
           {outgoing ? (
-            <span className="px-1 py-1.5">发送中…</span>
+            <span className="px-1 py-1.5">{t('conv.sending')}</span>
           ) : (
             <>
               {text && (
-                <MessageAction label="复制" onClick={() => env.copy(text)}>
+                <MessageAction label={t('conv.copy')} onClick={() => env.copy(text)}>
                   <CopyIcon />
                 </MessageAction>
               )}
               {message.rewindable && env.rewind && (
-                <MessageAction label="撤回到这条消息之前" onClick={() => env.rewind!(message.id, message.files_restorable)}>
+                <MessageAction label={t('conv.rewindBefore')} onClick={() => env.rewind!(message.id, message.files_restorable)}>
                   <Undo2Icon />
                 </MessageAction>
               )}
@@ -198,6 +201,7 @@ function DeviceImage({ part, className }: { part: ImagePart; className?: string 
 
 function UserAttachment({ part }: { part: ImagePart | FilePart }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const [zoomed, setZoomed] = useState(false)
   const open = () => {
     env.haptic?.('light')
@@ -209,7 +213,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
         <button
           type="button"
           title={part.name}
-          aria-label={`打开 ${part.name}`}
+          aria-label={t('conv.openAttachment', { name: part.name })}
           onClick={() => {
             env.haptic?.('light')
             setZoomed(true)
@@ -221,7 +225,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
         <Dialog open={zoomed} onOpenChange={setZoomed}>
           <DialogContent className="max-w-[min(92vw,64rem)] gap-2 p-2 sm:max-w-[min(92vw,64rem)]">
             <DialogTitle className="sr-only">{part.name}</DialogTitle>
-            <DeviceImage part={part} className="max-h-[80vh] w-full rounded-[calc(var(--radius-card)-0.5rem)] object-contain" />
+            <DeviceImage part={part} className="max-h-[80dvh] w-full rounded-[calc(var(--radius-card)-0.5rem)] object-contain" />
             <div className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1 truncate">
                 {part.name} · {formatBytes(part.size)}
@@ -246,7 +250,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           {(part.name.split('.').pop() ?? '').toUpperCase()} · {formatBytes(part.size)}
         </AttachmentDescription>
       </AttachmentContent>
-      <AttachmentTrigger aria-label={`打开 ${part.name}`} onClick={open} />
+      <AttachmentTrigger aria-label={t('conv.openAttachment', { name: part.name })} onClick={open} />
     </Attachment>
   )
 }
@@ -255,6 +259,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
 
 function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; live: boolean; last: boolean; control: Control | null; ctx: StepContext }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const segments = useMemo(() => segmentsOf(turn.items), [turn.items])
   const ctx = useMemo<StepContext>(() => ({ ...base, subagentSteps: turn.sub }), [base, turn.sub])
   const assistant = turn.items.filter((m): m is AssistantMessage => m.role === 'assistant')
@@ -264,9 +269,8 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
   // the running step group's own line already says so.
   const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.length && lastSegment?.kind !== 'steps'
   const text = replyText(turn.items)
-  const error = last && control?.state === 'error' ? (control.error ?? '这一轮失败了') : null
-  // How long the turn took, on its last step group once it is done (from its first item to its last). Under a second
-  // it is left out: item times only show when each item began, so a quick turn would read "0 秒".
+  const error = last && control?.state === 'error' ? (control.error ?? t('conv.turnFailed')) : null
+  // How long the turn took, on its last step group once it is done (from its first item to its last).
   const span = !live && assistant.length > 1 ? new Date(lastItem!.created_at).getTime() - new Date(assistant[0].created_at).getTime() : 0
   const turnMs = span >= 1000 ? span : undefined
   const lastGroup = segments.findLast((s) => s.kind === 'steps')
@@ -296,7 +300,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               return (
                 <Message key={s.key} align="end">
                   <MessageContent>
-                    <MessageHeader className="justify-end">插话</MessageHeader>
+                    <MessageHeader className="justify-end">{t('conv.steerLabel')}</MessageHeader>
                     <Bubble align="end" variant="muted">
                       <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{userText(s.message)}</BubbleContent>
                     </Bubble>
@@ -308,11 +312,11 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
         {idleWhileRunning && (
           <Trace>
             <TraceLine status="running">
-              <TraceTitle>正在处理</TraceTitle>
+              <TraceTitle>{t('conv.working')}</TraceTitle>
             </TraceLine>
           </Trace>
         )}
-        {lastItem?.interrupted && <p className="text-sm text-muted-foreground">已停止</p>}
+        {lastItem?.interrupted && <p className="text-sm text-muted-foreground">{t('conv.stopped')}</p>}
         {error && (
           <Bubble variant="destructive">
             <BubbleContent>{error}</BubbleContent>
@@ -321,17 +325,17 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
         {!live && (text || (last && canRegenerate)) && (
           <MessageFooter className="-ml-1.5 gap-0.5 px-0">
             {text && (
-              <MessageAction label="复制" onClick={() => env.copy(text)}>
+              <MessageAction label={t('conv.copy')} onClick={() => env.copy(text)}>
                 <CopyIcon />
               </MessageAction>
             )}
             {last && canRegenerate && (
-              <MessageAction label="重新生成" onClick={() => env.regenerate!(turn.user!.id)}>
+              <MessageAction label={t('conv.regenerate')} onClick={() => env.regenerate!(turn.user!.id)}>
                 <RefreshCwIcon />
               </MessageAction>
             )}
             {env.fork && lastItem && (
-              <MessageAction label="从这里分叉" onClick={() => env.fork!(lastItem.id)}>
+              <MessageAction label={t('conv.forkHere')} onClick={() => env.fork!(lastItem.id)}>
                 <GitForkIcon />
               </MessageAction>
             )}
@@ -348,12 +352,13 @@ function TextBlock({ message, text }: { message: AssistantMessage; text: string 
 }
 
 function Compaction({ part }: { part: CompactPart }) {
+  const { t } = useI18n()
   const running = part.status === 'running'
   const saved = part.tokens_before && part.tokens_after ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}` : ''
   return (
     <Marker variant="separator">
       <MarkerContent className={cn(running && 'shimmer')}>
-        {running ? '正在压缩上下文' : part.status === 'failed' ? '压缩上下文失败' : `已压缩上下文${saved}`}
+        {running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved })}
       </MarkerContent>
     </Marker>
   )

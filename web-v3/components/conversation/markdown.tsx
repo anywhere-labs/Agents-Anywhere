@@ -15,6 +15,7 @@ import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
 import { codeHighlighter } from '@/lib/highlighter'
 import { cn } from '@/lib/utils'
+import { useI18n } from '@/components/i18n-provider'
 import { useThreadEnv } from './env'
 
 /**
@@ -95,13 +96,14 @@ function MarkdownCodeBlock({ code, language }: { code: string; language: string 
   // True while the closing fence has not arrived yet.
   const incomplete = useIsCodeFenceIncomplete()
   const env = useThreadEnv()
+  const { t } = useI18n()
   const lines = useHighlightedCode(code, language, incomplete)
   return (
     <CodeBlock size="sm">
       <CodeBlockHeader>
         <CodeBlockTitle className="font-mono font-normal text-muted-foreground">{language || 'text'}</CodeBlockTitle>
         <CodeBlockActions>
-          <CodeBlockCopyButton value={code} disabled={incomplete} aria-label="复制代码" onClick={() => env.copy(code)} />
+          <CodeBlockCopyButton value={code} disabled={incomplete} aria-label={t('conv.copyCode')} onClick={() => env.copy(code)} />
         </CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent>
@@ -164,6 +166,7 @@ type MarkdownSize = 'reading' | 'compact'
 
 function MarkdownImpl({ children, streaming = false, className, size = 'reading' }: { children: string; streaming?: boolean; className?: string; size?: MarkdownSize }) {
   const env = useThreadEnv()
+  const { locale } = useI18n()
   const plugins = usePlugins(children)
   return (
     <Streamdown
@@ -171,7 +174,7 @@ function MarkdownImpl({ children, streaming = false, className, size = 'reading'
       plugins={plugins}
       remarkPlugins={remarkPlugins}
       components={components}
-      translations={translations}
+      translations={locale === 'zh-CN' ? translations : undefined}
       animated={!env.reduceMotion}
       isAnimating={streaming}
       lineNumbers={false}

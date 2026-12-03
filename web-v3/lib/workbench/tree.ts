@@ -1,7 +1,7 @@
 // The workbench hierarchy (spec §7): Device → Persistent Project (cwd) → Conversation (with Agent icon).
 // Framework-free so the sidebar, ⌘K and the device page agree on one shape.
 
-import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+import type { DeviceRecord, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 
 export type SortMode = "recent" | "manual"
 
@@ -236,4 +236,325 @@ export function matchesQuery(query: string, ...haystack: (string | undefined | n
   if (!words.length) return true
   const text = haystack.filter(Boolean).join(" ").toLowerCase()
   return words.every((w) => text.includes(w))
+}
+
+// ── Cross-Device AA v2-Style Sidebar Model ─────────────────────────────────────────────────────────
+
+export interface SidebarFilter {
+  deviceId: string
+  agent: string
+}
+
+export const DEFAULT_SIDEBAR_FILTER: SidebarFilter = {
+  deviceId: "all",
+  agent: "all",
+}
+
+export interface ProjectAgentSummary {
+  agent: string
+  label: string
+  count: number
+}
+
+export interface CrossDeviceProjectGroup {
+  deviceId: string
+  deviceName: string
+  deviceOnline: boolean
+  /** Persistent project record id when registered on Connector (`aa.v3.Device/list_projects`). */
+  id?: string
+  /** `${deviceId}:${cwd}` */
+  key: string
+  cwd: string
+  name: string
+  pinned: boolean
+  manuallyCreated: boolean
+  sort_key: string
+  /** Non-pinned sessions in this project matching the active filter (pinned sessions live in Pinned). */
+  sessions: SessionSummary[]
+  /** Agent counts across all sessions in this project matching the active filter. */
+  agents: ProjectAgentSummary[]
+  hasRunning: boolean
+  updated_at: string
+}
+
+export interface SidebarSectionsModel {
+  pinnedProjects: CrossDeviceProjectGroup[]
+  regularProjects: CrossDeviceProjectGroup[]
+  pinnedSessions: SessionSummary[]
+  unassignedSessions: SessionSummary[]
+  hiddenByFilter: boolean
+}
+
+function sessionIsActiveWork(s: SessionSummary): boolean {
+  return s.state === "running" || s.state === "waiting"
+}
+
+function sortSessionsByActivity(sessions: readonly SessionSummary[]): SessionSummary[] {
+  return sessions.toSorted(
+    (a, b) =>
+      Number(sessionIsActiveWork(b)) - Number(sessionIsActiveWork(a)) ||
+      b.updated_at.localeCompare(a.updated_at) ||
+      a.id.localeCompare(b.id)
+  )
+}
+
+function sortCrossDeviceProjects(
+  groups: readonly CrossDeviceProjectGroup[],
+  singleDeviceManual: boolean
+): CrossDeviceProjectGroup[] {
+  return groups.toSorted((a, b) => {
+    if (singleDeviceManual) {
+      if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+        return compareSortKey(a.sort_key, b.sort_key)
+      }
+      if (a.sort_key && !b.sort_key) return -1
+      if (!a.sort_key && b.sort_key) return 1
+    }
+    if (a.hasRunning !== b.hasRunning) return a.hasRunning ? -1 : 1
+    if (a.hasRunning) return compareSortKey(a.key, b.key)
+    const aEmptyManual = a.manuallyCreated && a.sessions.length === 0 && a.agents.length === 0
+    const bEmptyManual = b.manuallyCreated && b.sessions.length === 0 && b.agents.length === 0
+    if (aEmptyManual !== bEmptyManual) return aEmptyManual ? -1 : 1
+    return (
+      b.updated_at.localeCompare(a.updated_at) ||
+      a.name.localeCompare(b.name) ||
+      compareSortKey(a.key, b.key)
+    )
+  })
+}
+
+function buildFilteredProjectGroups(args: {
+  devices: readonly Pick<DeviceRecord, "id" | "name" | "presence">[]
+  sessions: readonly SessionSummary[]
+  deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>
+  deviceSortModes: Record<string, SortMode | undefined>
+  localPins: ReadonlySet<string>
+  filter: SidebarFilter
+  excludedDeviceIds: ReadonlySet<string>
+}): {
+  pinnedProjects: CrossDeviceProjectGroup[]
+  regularProjects: CrossDeviceProjectGroup[]
+} {
+  const { devices, sessions, deviceProjectsMap, deviceSortModes, localPins, filter, excludedDeviceIds } = args
+  const deviceById = new Map(devices.map((d) => [d.id, d]))
+  const isPinnedSession = (s: SessionSummary) => s.pinned || localPins.has(sessionKey(s))
+
+  type DraftGroup = {
+    deviceId: string
+    deviceName: string
+    deviceOnline: boolean
+    id?: string
+    key: string
+    cwd: string
+    name: string
+    pinned: boolean
+    manuallyCreated: boolean
+    sort_key: string
+    allDeviceProjectSessions: SessionSummary[]
+    updated_at: string
+  }
+
+  const byKey = new Map<string, DraftGroup>()
+  const archivedKeys = new Set<string>()
+
+  for (const dev of devices) {
+    if (excludedDeviceIds.has(dev.id)) continue
+    const records = deviceProjectsMap[dev.id] ?? []
+    for (const rec of records) {
+      const key = `${dev.id}:${rec.cwd}`
+      if (rec.archived) {
+        archivedKeys.add(key)
+        continue
+      }
+      byKey.set(key, {
+        deviceId: dev.id,
+        deviceName: dev.name,
+        deviceOnline: dev.presence === "online",
+        id: rec.id,
+        key,
+        cwd: rec.cwd,
+        name: rec.name || projectName(rec.cwd),
+        pinned: rec.pinned,
+        manuallyCreated: true,
+        sort_key: rec.sort_key,
+        allDeviceProjectSessions: [],
+        updated_at: rec.updated_at,
+      })
+    }
+  }
+
+  for (const s of sessions) {
+    if (excludedDeviceIds.has(s.device_id)) continue
+    const cwd = s.cwd?.trim()
+    if (!cwd) continue
+    const key = `${s.device_id}:${cwd}`
+    let group = byKey.get(key)
+    if (!group) {
+      if (archivedKeys.has(key) && !sessionIsActiveWork(s)) continue
+      const dev = deviceById.get(s.device_id)
+      group = {
+        deviceId: s.device_id,
+        deviceName: dev?.name ?? s.device_id,
+        deviceOnline: dev?.presence === "online",
+        key,
+        cwd,
+        name: projectName(cwd),
+        pinned: false,
+        manuallyCreated: false,
+        sort_key: "",
+        allDeviceProjectSessions: [],
+        updated_at: s.updated_at,
+      }
+      byKey.set(key, group)
+    }
+    group.allDeviceProjectSessions.push(s)
+    group.updated_at = newer(group.updated_at, s.updated_at)
+  }
+
+  const visible: CrossDeviceProjectGroup[] = []
+  for (const g of byKey.values()) {
+    if (filter.deviceId !== "all" && g.deviceId !== filter.deviceId) continue
+    const matchingAll =
+      filter.agent === "all"
+        ? g.allDeviceProjectSessions
+        : g.allDeviceProjectSessions.filter((s) => s.agent === filter.agent)
+    if (filter.agent !== "all" && matchingAll.length === 0) continue
+
+    const sortMode = deviceSortModes[g.deviceId] ?? "recent"
+    const regularSessions = sortDeviceSessions(
+      matchingAll.filter((s) => !isPinnedSession(s)),
+      sortMode,
+      localPins
+    )
+
+    const isVisible = g.manuallyCreated ? filter.agent === "all" || regularSessions.length > 0 : regularSessions.length > 0
+    if (!isVisible) continue
+
+    const agentCounts = new Map<string, number>()
+    for (const s of matchingAll) {
+      agentCounts.set(s.agent, (agentCounts.get(s.agent) ?? 0) + 1)
+    }
+    const agents: ProjectAgentSummary[] = [...agentCounts.entries()]
+      .map(([agent, count]) => ({ agent, label: agentLabel(agent), count }))
+      .toSorted((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+
+    visible.push({
+      deviceId: g.deviceId,
+      deviceName: g.deviceName,
+      deviceOnline: g.deviceOnline,
+      id: g.id,
+      key: g.key,
+      cwd: g.cwd,
+      name: g.name,
+      pinned: g.pinned,
+      manuallyCreated: g.manuallyCreated,
+      sort_key: g.sort_key,
+      sessions: regularSessions,
+      agents,
+      hasRunning: matchingAll.some(sessionIsActiveWork),
+      updated_at: matchingAll.reduce((acc, s) => newer(acc, s.updated_at), g.updated_at),
+    })
+  }
+
+  const singleDeviceManual =
+    filter.deviceId !== "all" && (deviceSortModes[filter.deviceId] ?? "recent") === "manual"
+  return {
+    pinnedProjects: sortCrossDeviceProjects(
+      visible.filter((g) => g.pinned),
+      singleDeviceManual
+    ),
+    regularProjects: sortCrossDeviceProjects(
+      visible.filter((g) => !g.pinned),
+      singleDeviceManual
+    ),
+  }
+}
+
+/**
+ * AA v2-aligned default-mode sidebar selector:
+ * - Pinned: pinned projects + pinned sessions (not duplicated inside Projects)
+ * - Projects: regular projects across paired/local devices, filterable by device/agent
+ * - Unassigned: non-pinned sessions with no working directory (`cwd`)
+ */
+export function buildSidebarSections(args: {
+  devices: readonly Pick<DeviceRecord, "id" | "name" | "presence">[]
+  sessions: readonly SessionSummary[]
+  deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>
+  deviceSortModes?: Record<string, SortMode | undefined>
+  localPins?: ReadonlySet<string>
+  filter?: SidebarFilter
+  excludedDeviceIds?: ReadonlySet<string>
+}): SidebarSectionsModel {
+  const localPins = args.localPins ?? new Set<string>()
+  const filter = args.filter ?? DEFAULT_SIDEBAR_FILTER
+  const deviceSortModes = args.deviceSortModes ?? {}
+  const excludedDeviceIds = args.excludedDeviceIds ?? new Set<string>()
+  const isPinnedSession = (s: SessionSummary) => s.pinned || localPins.has(sessionKey(s))
+
+  const { pinnedProjects, regularProjects } = buildFilteredProjectGroups({
+    devices: args.devices,
+    sessions: args.sessions,
+    deviceProjectsMap: args.deviceProjectsMap,
+    deviceSortModes,
+    localPins,
+    filter,
+    excludedDeviceIds,
+  })
+
+  const filterActive = filter.deviceId !== "all" || filter.agent !== "all"
+  const hiddenByFilter =
+    filterActive &&
+    regularProjects.length === 0 &&
+    buildFilteredProjectGroups({
+      devices: args.devices,
+      sessions: args.sessions,
+      deviceProjectsMap: args.deviceProjectsMap,
+      deviceSortModes,
+      localPins,
+      filter: DEFAULT_SIDEBAR_FILTER,
+      excludedDeviceIds,
+    }).regularProjects.length > 0
+
+  const matchesFilter = (s: SessionSummary) =>
+    !excludedDeviceIds.has(s.device_id) &&
+    (filter.deviceId === "all" || s.device_id === filter.deviceId) &&
+    (filter.agent === "all" || s.agent === filter.agent)
+
+  const pinnedSessions = sortSessionsByActivity(
+    args.sessions.filter((s) => matchesFilter(s) && isPinnedSession(s))
+  )
+  const unassignedSessions = sortSessionsByActivity(
+    args.sessions.filter((s) => matchesFilter(s) && !isPinnedSession(s) && !s.cwd?.trim())
+  )
+
+  return {
+    pinnedProjects,
+    regularProjects,
+    pinnedSessions,
+    unassignedSessions,
+    hiddenByFilter,
+  }
+}
+
+/** Cap a sidebar session list while keeping the currently open session visible. */
+export function capSidebarSessions<T extends Pick<SessionSummary, "id" | "device_id">>(
+  items: readonly T[],
+  {
+    expanded,
+    activeKey = null,
+    limit = 8,
+  }: {
+    expanded: boolean
+    activeKey?: string | null
+    limit?: number
+  }
+): { visible: T[]; hiddenCount: number } {
+  if (expanded || items.length <= limit) {
+    return { visible: [...items], hiddenCount: 0 }
+  }
+  const visible = items.slice(0, limit)
+  const hidden = items.slice(limit)
+  const active = activeKey ? hidden.find((s) => sessionKey(s) === activeKey) : undefined
+  if (active) visible.push(active)
+  return { visible, hiddenCount: hidden.length - (active ? 1 : 0) }
 }

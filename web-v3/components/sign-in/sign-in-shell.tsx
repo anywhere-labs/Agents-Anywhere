@@ -33,7 +33,7 @@ export function SignInShell({
         </Link>
         {headerEnd}
       </header>
-      <main className="flex flex-1 animate-in items-center justify-center px-6 py-8 duration-200 fade-in motion-reduce:animate-none">
+      <main className="flex flex-1 items-center justify-center px-6 py-8">
         {children}
       </main>
       {/* Balances the header height so centred content stays optically centred. */}

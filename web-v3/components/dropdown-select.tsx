@@ -2,6 +2,7 @@
 
 import { ChevronDown } from "lucide-react"
 
+import { useFieldId } from "@/components/field"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -17,6 +18,7 @@ import {
  * native Select throughout the console.
  */
 export function DropdownSelect<T extends string>({
+  id,
   value,
   options,
   onChange,
@@ -30,6 +32,7 @@ export function DropdownSelect<T extends string>({
   contentClassName,
   itemClassName,
 }: {
+  id?: string
   value: T
   options: readonly { value: T; label: React.ReactNode }[]
   onChange: (value: T) => void
@@ -45,12 +48,13 @@ export function DropdownSelect<T extends string>({
   contentClassName?: string
   itemClassName?: string
 }) {
+  const resolvedId = useFieldId(id)
   const current = options.find((option) => option.value === value)
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={<Button variant={variant} size={size} disabled={disabled} className={className} />}
+        render={<Button id={resolvedId} variant={variant} size={size} disabled={disabled} className={className} />}
         aria-label={label}
       >
         {children ?? current?.label ?? value}

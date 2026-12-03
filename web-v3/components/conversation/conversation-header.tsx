@@ -6,7 +6,7 @@
 // runs (device · project) in quieter type; then the side-panel toggle and the menu — rename, pin, fork, compact context,
 // details, copy ID, export, open device, delete.
 import Link from "next/link"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import {
   CopyIcon,
   DownloadIcon,
@@ -95,8 +95,21 @@ export function ConversationHeader({
   const { t } = useI18n()
   const { state: sidebarState, isMobile } = useSidebar()
   const [editing, setEditing] = useState<string | null>(null)
+  const doneRef = useRef(false)
+
+  const startRename = () => {
+    doneRef.current = false
+    setEditing(title)
+  }
+
+  const cancelRename = () => {
+    doneRef.current = true
+    setEditing(null)
+  }
 
   const commitRename = async () => {
+    if (doneRef.current) return
+    doneRef.current = true
     const next = editing?.trim()
     setEditing(null)
     if (next && next !== title) await actions.rename(next)
@@ -124,15 +137,15 @@ export function ConversationHeader({
             aria-label={t("conv.renameTitle")}
             placeholder={t("conv.renamePlaceholder")}
             onChange={(e) => setEditing(e.target.value)}
-            onBlur={() => setEditing(null)}
+            onBlur={() => void commitRename()}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
               if (e.key === "Enter") {
                 e.preventDefault()
                 void commitRename()
               } else if (e.key === "Escape") {
                 e.preventDefault()
-                setEditing(null)
+                cancelRename()
               }
             }}
             className="h-8 max-w-md min-w-0 flex-1 rounded-full bg-card px-3 text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
@@ -142,7 +155,7 @@ export function ConversationHeader({
             type="button"
             disabled={readOnly || !canRename}
             title={t("conv.rename")}
-            onClick={() => setEditing(title)}
+            onClick={startRename}
             className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground hover:bg-surface-hover disabled:hover:bg-transparent"
           >
             {title}
@@ -212,7 +225,7 @@ export function ConversationHeader({
           <EllipsisIcon className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuItem disabled={readOnly || !canRename} onClick={() => setEditing(title)}>
+          <DropdownMenuItem disabled={readOnly || !canRename} onClick={startRename}>
             <PencilIcon />
             {t("conv.rename")}
           </DropdownMenuItem>

@@ -20,7 +20,6 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, PreviewInfo } from "@/lib/mesh/device-tunnel"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -272,7 +271,7 @@ export function DevicePreviewsPanel({
                   <span className="truncate text-sm font-medium text-foreground">
                     {p.title || `${p.local_host}:${p.local_port}`}
                   </span>
-                  <Badge variant="secondary" className="font-mono text-[11px]">
+                  <Badge variant="secondary" className="font-mono text-xs tabular-nums">
                     {p.local_host}:{p.local_port}
                   </Badge>
                   <Badge variant={p.visibility === "public" ? "destructive" : "outline"} className="gap-1">

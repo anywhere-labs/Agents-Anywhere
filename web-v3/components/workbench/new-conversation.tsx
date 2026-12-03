@@ -64,8 +64,15 @@ function NewConversationInner() {
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const last = prefs.lastStart
 
-  // Device: ?device=, else the last one used (if still here and online), else the first online device.
-  const [pickedDevice, setPickedDevice] = useState<string | null>(search.get("device"))
+  const searchKey = search.toString()
+  const searchDevice = search.get("device")
+  const searchAgent = search.get("agent")
+  const searchCwd = search.get("cwd")
+
+  // Device: user pick for current link, else ?device=, else the last one used (if still here and online), else the first online device.
+  const [pickedDeviceState, setPickedDeviceState] = useState<{ key: string; value: string } | null>(null)
+  const pickedDevice = pickedDeviceState?.key === searchKey ? pickedDeviceState.value : searchDevice
+  const setPickedDevice = (value: string) => setPickedDeviceState({ key: searchKey, value })
   const deviceId = useMemo(() => {
     const lastOnline = devices.some((d) => d.id === last?.deviceId && d.presence === "online") ? last?.deviceId : null
     const candidates = [pickedDevice, lastOnline, devices.find((d) => d.presence === "online")?.id, devices[0]?.id]
@@ -74,11 +81,19 @@ function NewConversationInner() {
   const { device, tunnelDevice, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const runtimes = useMemo(() => info.status?.runtimes ?? [], [info.status?.runtimes])
 
-  // Agent: ?agent=, else the last one used on this device, else the device's first.
-  const [pickedAgent, setPickedAgent] = useState<{ device: string | null; agent: string } | null>(() => {
-    const a = search.get("agent")
-    return a ? { device: search.get("device"), agent: a } : null
-  })
+  // Agent: user pick for current link, else ?agent=, else the last one used on this device, else the device's first.
+  const [pickedAgentState, setPickedAgentState] = useState<{ key: string; device: string | null; agent: string } | null>(null)
+  const pickedAgent = useMemo(
+    () =>
+      pickedAgentState?.key === searchKey
+        ? pickedAgentState
+        : searchAgent
+          ? { device: searchDevice, agent: searchAgent }
+          : null,
+    [pickedAgentState, searchAgent, searchDevice, searchKey]
+  )
+  const setPickedAgent = (next: { device: string | null; agent: string }) =>
+    setPickedAgentState({ key: searchKey, ...next })
   const agent = useMemo(() => {
     const ids = runtimes.map((r) => r.id)
     const candidates = [
@@ -89,11 +104,16 @@ function NewConversationInner() {
     return candidates.find((a) => a && ids.includes(a)) ?? null
   }, [deviceId, last?.agentByDevice, pickedAgent, runtimes])
 
-  // Directory: picked, else ?cwd=, else the last one used on this device; null = home.
-  const [pickedCwd, setPickedCwd] = useState<{ device: string | null; cwd: string | null } | null>(() => {
-    const c = search.get("cwd")
-    return c ? { device: search.get("device"), cwd: c } : null
-  })
+  // Directory: user pick for current link, else ?cwd=, else the last one used on this device; null = home.
+  const [pickedCwdState, setPickedCwdState] = useState<{ key: string; device: string | null; cwd: string | null } | null>(null)
+  const pickedCwd =
+    pickedCwdState?.key === searchKey
+      ? pickedCwdState
+      : searchCwd
+        ? { device: searchDevice, cwd: searchCwd }
+        : null
+  const setPickedCwd = (next: { device: string | null; cwd: string | null }) =>
+    setPickedCwdState({ key: searchKey, ...next })
   const cwd =
     pickedCwd && (pickedCwd.device === null || pickedCwd.device === deviceId)
       ? pickedCwd.cwd
@@ -462,17 +482,11 @@ function NewConversationInner() {
   )
 }
 
-/** Another `/new?device=…&agent=…` (⌘K, a device page) is a fresh launcher: its choices come from the link. */
-function NewConversationFromLink() {
-  const search = useSearchParams()
-  return <NewConversationInner key={search.toString()} />
-}
-
 /** The launcher, with `useSearchParams` behind a Suspense boundary (static prerendering needs one). */
 export function NewConversation() {
   return (
     <Suspense fallback={<FullPageSpinner />}>
-      <NewConversationFromLink />
+      <NewConversationInner />
     </Suspense>
   )
 }

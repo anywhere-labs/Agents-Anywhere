@@ -58,6 +58,33 @@ export function normalizeServerUrl(url?: string | null): string {
   return "/api/control"
 }
 
+/**
+ * Validates and normalizes a user-entered self-hosted server URL (matching AA v2 `normalizeServerOrigin`).
+ * Bare hostnames automatically receive `https://`; credentials, query strings, and fragments are rejected.
+ */
+export function normalizeCustomServerUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error("empty_server_url")
+  const candidate = trimmed.includes("://") ? trimmed : `https://${trimmed}`
+  let parsed: URL
+  try {
+    parsed = new URL(candidate)
+  } catch {
+    throw new Error("invalid_server_url")
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error("invalid_server_url")
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "")
+  return cleanPath ? `${parsed.origin}${cleanPath}` : parsed.origin
+}
+
 async function requestJson<T>(
   serverUrl: string,
   path: string,

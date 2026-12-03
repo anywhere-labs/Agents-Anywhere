@@ -12,8 +12,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { SearchIcon } from "lucide-react"
 
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
-import { PageTransition } from "@/components/console/page-transition"
-import { useRevealInTransition } from "@/components/console/use-reveal-in-transition"
 import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
@@ -195,69 +193,64 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     []
   )
 
-  const revealed = useRevealInTransition(canRenderWorkbench)
-
-  if (!canRenderWorkbench || !revealed) {
+  if (!canRenderWorkbench) {
     return <FullPageSpinner label={t("common.loading")} />
   }
 
   return (
     <WorkbenchUiContext.Provider value={ui}>
-      <PageTransition arrival="enter">
-        <SidebarProvider
-          open={sidebarOpen}
-          onOpenChange={setSidebarOpen}
-          data-resizing={sidebarResizing ? "true" : undefined}
-          style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
-          className="relative h-dvh overflow-hidden"
-        >
-          <WorkbenchSidebar
-            resize={{
-              width: sidebarShown,
-              min: SIDEBAR_WIDTH.min,
-              max: sidebarMax,
-              preview: sidebarWidth.preview,
-              commit: sidebarWidth.commit,
-              reset: sidebarWidth.reset,
-              onResizing: setSidebarResizing,
-            }}
-          />
+      <SidebarProvider
+        open={sidebarOpen}
+        onOpenChange={setSidebarOpen}
+        data-resizing={sidebarResizing ? "true" : undefined}
+        style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
+        className="relative h-dvh overflow-hidden"
+      >
+        <WorkbenchSidebar
+          resize={{
+            width: sidebarShown,
+            min: SIDEBAR_WIDTH.min,
+            max: sidebarMax,
+            preview: sidebarWidth.preview,
+            commit: sidebarWidth.commit,
+            reset: sidebarWidth.reset,
+            onResizing: setSidebarResizing,
+          }}
+        />
 
-          <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-            {!hideMobileBar && (
-              <div className="flex shrink-0 items-center justify-between border-b md:hidden">
-                <CollapsedNavBar openLabel={t("shell.openNavigation")} className="border-b-0" />
-                <div className="flex items-center gap-1 pr-3">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("wb.search")}
-                    onClick={() => setPaletteOpen(true)}
-                  >
-                    <SearchIcon className="size-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("shell.quickAssistant")}
-                    aria-pressed={onOrchesRoute}
-                    onClick={() =>
-                      router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
-                    }
-                  >
-                    <OrchesIcon className="size-4" />
-                  </Button>
-                </div>
+        <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+          {!hideMobileBar && (
+            <div className="flex shrink-0 items-center justify-between border-b md:hidden">
+              <CollapsedNavBar openLabel={t("shell.openNavigation")} className="border-b-0" />
+              <div className="flex items-center gap-1 pr-3">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("wb.search")}
+                  onClick={() => setPaletteOpen(true)}
+                >
+                  <SearchIcon className="size-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("shell.quickAssistant")}
+                  aria-pressed={onOrchesRoute}
+                  onClick={() =>
+                    router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
+                  }
+                >
+                  <OrchesIcon className="size-4" />
+                </Button>
               </div>
-            )}
-
-            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-              {!hideMobileBar && <SidebarReopen floating />}
-              <PageTransition key={pathname} arrival="fade">
-                {children}
-              </PageTransition>
             </div>
-          </SidebarInset>
+          )}
+
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {!hideMobileBar && <SidebarReopen floating />}
+            {children}
+          </div>
+        </SidebarInset>
 
         <CommandPalette
           open={paletteOpen}
@@ -364,8 +357,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
         <PairDeviceDialog open={pairOpen} onOpenChange={setPairOpen} />
-        </SidebarProvider>
-      </PageTransition>
+      </SidebarProvider>
     </WorkbenchUiContext.Provider>
   )
 }

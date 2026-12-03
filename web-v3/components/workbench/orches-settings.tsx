@@ -477,7 +477,7 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
           ))}
           <div className="space-y-3 py-3.5">
             <p className="text-xs font-medium text-muted-foreground">{t("assistant.addExternalMcp")}</p>
-            <div className="grid gap-2.5 sm:grid-cols-3">
+            <div className="grid gap-2.5 sm:grid-cols-[1fr_2fr]">
               <Input
                 value={extMcpName}
                 onChange={(e) => setExtMcpName(e.target.value)}
@@ -488,14 +488,14 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
                 onChange={(e) => setExtMcpUrl(e.target.value)}
                 placeholder="https://mcp.example.com/mcp"
               />
-              <PasswordInput
-                value={extMcpToken}
-                onChange={(e) => setExtMcpToken(e.target.value)}
-                placeholder={t("assistant.mcpBearerPlaceholder")}
-                showLabel={t("common.showPassword")}
-                hideLabel={t("common.hidePassword")}
-              />
             </div>
+            <PasswordInput
+              value={extMcpToken}
+              onChange={(e) => setExtMcpToken(e.target.value)}
+              placeholder={t("assistant.mcpBearerPlaceholder")}
+              showLabel={t("common.showPassword")}
+              hideLabel={t("common.hidePassword")}
+            />
             <Button
               variant="outline"
               size="sm"

@@ -22,6 +22,11 @@ export interface WorkbenchLocalPrefs {
   panel: { open: boolean; tab: string }
   expandedDevices?: string[]
   collapsedProjects?: string[]
+  devicesSectionOpen?: boolean
+  pinnedSectionOpen?: boolean
+  projectsSectionOpen?: boolean
+  unassignedSectionOpen?: boolean
+  expandedProjects?: string[]
 }
 
 const DEFAULTS: WorkbenchLocalPrefs = {
@@ -30,6 +35,11 @@ const DEFAULTS: WorkbenchLocalPrefs = {
   panel: { open: false, tab: "files" },
   expandedDevices: [],
   collapsedProjects: [],
+  devicesSectionOpen: true,
+  pinnedSectionOpen: true,
+  projectsSectionOpen: true,
+  unassignedSectionOpen: true,
+  expandedProjects: [],
 }
 
 const listeners = new Set<() => void>()

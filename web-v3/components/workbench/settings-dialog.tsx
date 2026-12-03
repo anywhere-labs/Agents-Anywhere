@@ -31,6 +31,7 @@ import { fetchAuthConfig, listDriveFiles, listMcpGrants, revokeMcpGrant } from "
 import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
 import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -400,11 +401,11 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
 
       {section === "encryption" && (
         <>
-          <Group description={t("settings.vaultDesc")}>
+          <Group description={t(isDesktopApp() ? "settings.vaultDescDesktop" : "settings.vaultDesc")}>
             <Card>
               {clientIdentity && (
                 <Row
-                  label={t("settings.browserKey")}
+                  label={t(isDesktopApp() ? "settings.appKey" : "settings.browserKey")}
                   hint={fingerprints[clientIdentity.publicKey] ? `${t("settings.fingerprint")} ${fingerprints[clientIdentity.publicKey]}` : undefined}
                 >
                   <Button variant="outline" size="sm" onClick={() => copy(clientIdentity.publicKey)}>

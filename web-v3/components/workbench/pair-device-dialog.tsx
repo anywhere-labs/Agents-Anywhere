@@ -253,7 +253,7 @@ export function PairDeviceDialog({
             <div className="space-y-1.5 rounded-xl bg-background p-4 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("devices.pairDevice")}</span>
-                <span className="truncate font-mono text-foreground">
+                <span className="truncate font-medium text-foreground">
                   {target?.name ?? challenge.deviceId}
                 </span>
               </div>

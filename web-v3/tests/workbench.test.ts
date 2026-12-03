@@ -21,7 +21,16 @@ import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { changedPicks, withPicks } from "@/lib/workbench/prepared-agent"
 import { titleFromMessage } from "@/lib/workbench/title"
-import { agentLabel, buildDeviceTree, deviceProjects, matchesQuery, projectName, tildePath } from "@/lib/workbench/tree"
+import {
+  agentLabel,
+  buildDeviceTree,
+  buildSidebarSections,
+  capSidebarSessions,
+  deviceProjects,
+  matchesQuery,
+  projectName,
+  tildePath,
+} from "@/lib/workbench/tree"
 import { parseUnifiedDiff } from "@/lib/workbench/unified-diff"
 
 const MiB = 1024 * 1024
@@ -87,6 +96,85 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(matchesQuery("web pi", "Fix login", "pi", "/Users/me/web")).toBe(true)
     expect(matchesQuery("web codex", "Fix login", "pi", "/Users/me/web")).toBe(false)
     expect(matchesQuery("  ", "anything")).toBe(true)
+  })
+})
+
+describe("AA v2-aligned cross-device sidebar sections", () => {
+  const devs = [
+    { id: "d1", name: "MacBook Pro", presence: "online" as const },
+    { id: "d2", name: "Linux Box", presence: "online" as const },
+    { id: "d3", name: "Unpaired Studio", presence: "online" as const },
+  ]
+
+  it("splits pinned projects & sessions without duplicating pinned sessions inside projects, and keeps unassigned sessions separate", () => {
+    const sections = buildSidebarSections({
+      devices: devs,
+      sessions: [
+        { ...session("s1", "codex", "/code/app", "2026-12-03T10:00:00Z", "d1"), pinned: true },
+        session("s2", "claude", "/code/app", "2026-12-03T09:00:00Z", "d1"),
+        session("s3", "codex", "/srv/api", "2026-12-03T11:00:00Z", "d2"),
+        session("s4", "pi", "", "2026-12-03T08:00:00Z", "d1"),
+        session("s5", "codex", "/secret", "2026-12-03T12:00:00Z", "d3"),
+      ],
+      deviceProjectsMap: {
+        d1: [
+          {
+            id: "p-empty",
+            cwd: "/code/new-folder",
+            name: "New Folder",
+            pinned: false,
+            sort_key: "a0",
+            archived: false,
+            created_at: "2026-12-03T07:00:00Z",
+            updated_at: "2026-12-03T07:00:00Z",
+          },
+          {
+            id: "p-pinned",
+            cwd: "/code/app",
+            name: "App",
+            pinned: true,
+            sort_key: "a1",
+            archived: false,
+            created_at: "2026-12-03T06:00:00Z",
+            updated_at: "2026-12-03T06:00:00Z",
+          },
+        ],
+      },
+      excludedDeviceIds: new Set(["d3"]),
+    })
+
+    expect(sections.pinnedProjects.map((p) => p.name)).toEqual(["App"])
+    // s1 is pinned -> appears in pinnedSessions, NOT duplicated in App's sessions
+    expect(sections.pinnedProjects[0]!.sessions.map((s) => s.id)).toEqual(["s2"])
+    expect(sections.pinnedSessions.map((s) => s.id)).toEqual(["s1"])
+    // Manually created empty folder floats to top, followed by inferred /srv/api; excluded d3 omitted
+    expect(sections.regularProjects.map((p) => p.name)).toEqual(["New Folder", "api"])
+    // Empty-cwd session lands in unassignedSessions
+    expect(sections.unassignedSessions.map((s) => s.id)).toEqual(["s4"])
+    expect(sections.hiddenByFilter).toBe(false)
+  })
+
+  it("filters by device and agent and reports hiddenByFilter when filter empties regularProjects", () => {
+    const sections = buildSidebarSections({
+      devices: devs.slice(0, 2),
+      sessions: [session("s1", "codex", "/code/app", "2026-12-03T10:00:00Z", "d1")],
+      deviceProjectsMap: {},
+      filter: { deviceId: "d2", agent: "all" },
+    })
+    expect(sections.regularProjects).toEqual([])
+    expect(sections.hiddenByFilter).toBe(true)
+  })
+
+  it("caps sessions while always keeping the currently active session visible", () => {
+    const list = Array.from({ length: 12 }, (_, i) =>
+      session(`s${i}`, "codex", "/code/app", `2026-12-03T00:${String(i).padStart(2, "0")}:00Z`, "d1")
+    )
+    const capped = capSidebarSessions(list, { expanded: false, activeKey: "d1:s10", limit: 8 })
+    expect(capped.visible.map((s) => s.id)).toEqual(["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s10"])
+    expect(capped.hiddenCount).toBe(3)
+    const expanded = capSidebarSessions(list, { expanded: true, activeKey: "d1:s10", limit: 8 })
+    expect(expanded.visible).toHaveLength(12)
+    expect(expanded.hiddenCount).toBe(0)
   })
 })
 

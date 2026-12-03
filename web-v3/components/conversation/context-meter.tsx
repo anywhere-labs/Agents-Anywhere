@@ -1,5 +1,6 @@
 "use client"
 
+import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { Progress } from "@/components/ui/progress"
@@ -7,6 +8,7 @@ import { formatTokens } from "@/components/conversation/text"
 import type { Control } from "@/lib/types/v3"
 
 export function ContextMeter({ usage }: { usage: Control["usage"] }) {
+  const { t } = useI18n()
   if (!usage?.used || !usage.size) return null
   const percent = Math.min(100, Math.round((usage.used / usage.size) * 100))
   const r = 6
@@ -44,12 +46,12 @@ export function ContextMeter({ usage }: { usage: Control["usage"] }) {
       </HoverCardTrigger>
       <HoverCardContent align="end" className="flex w-64 flex-col gap-3">
         <div className="flex items-center justify-between gap-3 text-sm">
-          <span className="font-medium">Context</span>
+          <span className="font-medium">{t("conv.contextTitle")}</span>
           <span className="text-muted-foreground tabular-nums">
             {formatTokens(usage.used)} / {formatTokens(usage.size)}
           </span>
         </div>
-        <Progress value={percent} aria-label="Context usage" />
+        <Progress value={percent} aria-label={t("conv.contextUsageAria")} />
         {usage.model && <p className="text-xs text-muted-foreground">{usage.model}</p>}
       </HoverCardContent>
     </HoverCard>

@@ -62,7 +62,7 @@ export function SplitDialog<Id extends string>({
             aria-current={current ? "page" : undefined}
             onClick={() => onSection(id)}
             className={cn(
-              "flex w-full items-center gap-2.5 rounded-full text-left text-sm transition-colors",
+              "flex w-full items-center gap-2.5 rounded-full text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
               phone ? "h-12 px-3" : "h-9 px-3",
               current ? "bg-surface-hover font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground"
             )}

@@ -38,7 +38,6 @@ import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { TerminalsPanel } from "@/components/terminal/terminals-panel"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,8 +55,8 @@ import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench
 import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { FileBrowser } from "@/components/workbench/file-browser"
-import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
+import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
 import { useHeaderFit } from "@/hooks/use-header-fit"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
@@ -267,8 +266,7 @@ function DeviceWorkbenchPageInner() {
     ].join("|")
   )
   const [allProjects, setAllProjects] = useState(false)
-  const [addProjectOpen, setAddProjectOpen] = useState(false)
-  const [renamingProject, setRenamingProject] = useState<{ project: DeviceProjectGroup; name: string } | null>(null)
+  const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
   const [deletingProject, setDeletingProject] = useState<DeviceProjectGroup | null>(null)
   const [dragState, setDragState] = useState<
     | { kind: "project"; projectKey: string }
@@ -511,18 +509,6 @@ function DeviceWorkbenchPageInner() {
     await call(() => reorderDeviceSession(device.id, target.id, prevId, nextId))
   }
 
-  const submitProjectRename = async () => {
-    if (!renamingProject) return
-    const { project, name } = renamingProject
-    const next = name.trim()
-    setRenamingProject(null)
-    if (!next || next === project.name) return
-    await call(async () => {
-      const id = await ensureProjectId(project)
-      await updateDeviceProject(device.id, id, { name: next })
-    }, t("common.saved"))
-  }
-
   const changeSortMode = (nextMode: SortMode) => {
     if (!tunnelManager || !tunnelDevice || !online) return
     void call(async () => {
@@ -673,7 +659,7 @@ function DeviceWorkbenchPageInner() {
                         variant="ghost"
                         size="xs"
                         disabled={!online}
-                        onClick={() => setAddProjectOpen(true)}
+                        onClick={() => setProjectDialog({ mode: "create", deviceId: device.id })}
                       >
                         <FolderPlusIcon className="size-3.5" />
                         {t("projects.addFolder")}
@@ -774,7 +760,16 @@ function DeviceWorkbenchPageInner() {
                                 <DropdownMenuContent align="end" className="w-48">
                                   <DropdownMenuItem
                                     disabled={!online}
-                                    onClick={() => setRenamingProject({ project: p, name: pName })}
+                                    onClick={() =>
+                                      setProjectDialog({
+                                        mode: "edit",
+                                        deviceId: device.id,
+                                        projectId: p.id,
+                                        cwd: p.cwd,
+                                        originalName: p.name,
+                                        name: pName,
+                                      })
+                                    }
                                   >
                                     <SquarePenIcon />
                                     {t("projects.rename")}
@@ -914,7 +909,12 @@ function DeviceWorkbenchPageInner() {
                     onChange={(v) => changeSortMode(v === "manual" ? "manual" : "recent")}
                     align="end"
                   />
-                  <Button variant="outline" size="sm" disabled={!online} onClick={() => setAddProjectOpen(true)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!online}
+                    onClick={() => setProjectDialog({ mode: "create", deviceId: device.id })}
+                  >
                     <FolderPlusIcon className="size-3.5" />
                     {t("projects.addFolder")}
                   </Button>
@@ -1144,48 +1144,24 @@ function DeviceWorkbenchPageInner() {
         deviceId={device.id}
       />
 
-      <FolderPickerDialog
-        open={addProjectOpen}
-        onOpenChange={setAddProjectOpen}
+      <ProjectDialog
+        state={projectDialog}
+        onClose={() => setProjectDialog(null)}
+        devices={[device]}
+        isLocalDevice={isLocalDevice}
+        isUnpairedRemote={() => unpaired}
         tunnelManager={tunnelManager}
-        device={tunnelDevice}
-        start={settings?.default_cwd ?? status?.cwd ?? undefined}
-        onPick={(path) => {
-          setAddProjectOpen(false)
-          void call(() => ensureDeviceProject(device.id, path), t("common.saved"))
+        onCreate={async ({ deviceId: targetDeviceId, cwd, name }) => {
+          await ensureDeviceProject(targetDeviceId, cwd, name)
+          toast.success(t("common.saved"))
+        }}
+        onEdit={async ({ deviceId: targetDeviceId, projectId, cwd, originalName, name }) => {
+          const id =
+            projectId ?? (await ensureDeviceProject(targetDeviceId, cwd, originalName)).id
+          await updateDeviceProject(targetDeviceId, id, { name })
+          toast.success(t("common.saved"))
         }}
       />
-
-      <Dialog open={Boolean(renamingProject)} onOpenChange={(open) => !open && setRenamingProject(null)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t("projects.renameTitle")}</DialogTitle>
-          </DialogHeader>
-          <form
-            id="device-project-rename"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void submitProjectRename()
-            }}
-          >
-            <Input
-              autoFocus
-              value={renamingProject?.name ?? ""}
-              placeholder={t("projects.renamePlaceholder")}
-              aria-label={t("projects.renameTitle")}
-              onChange={(e) => setRenamingProject((r) => (r ? { ...r, name: e.target.value } : r))}
-            />
-          </form>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRenamingProject(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" form="device-project-rename">
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <ConfirmDialog
         open={Boolean(deletingProject)}

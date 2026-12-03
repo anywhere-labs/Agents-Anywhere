@@ -2,6 +2,7 @@ import "fake-indexeddb/auto"
 
 import { afterEach, describe, expect, it } from "vitest"
 
+import { normalizeCustomServerUrl } from "@/lib/api/control-http"
 import { exportPlaceholderParams } from "@/lib/platform/export-params"
 import {
   clientPlatform,
@@ -144,5 +145,27 @@ describe("desktop static export routes", () => {
 
   it("pre-renders no placeholder params outside the desktop export", () => {
     expect(exportPlaceholderParams("deviceId")).toEqual([])
+  })
+})
+
+describe("custom self-hosted server URL normalization", () => {
+  it("normalizes bare domains and explicit HTTP/HTTPS addresses", () => {
+    expect(normalizeCustomServerUrl("aa.example.com")).toBe("https://aa.example.com")
+    expect(normalizeCustomServerUrl("https://aa.example.com/")).toBe("https://aa.example.com")
+    expect(normalizeCustomServerUrl("http://127.0.0.1:8790/")).toBe("http://127.0.0.1:8790")
+    expect(normalizeCustomServerUrl("https://aa.example.com/api/control/")).toBe("https://aa.example.com/api/control")
+  })
+
+  it("rejects empty, non-HTTP, credentialed, or parameterized addresses", () => {
+    for (const bad of [
+      "",
+      "   ",
+      "ftp://aa.example.com",
+      "https://user:pass@aa.example.com",
+      "https://aa.example.com?x=1",
+      "https://aa.example.com#frag",
+    ]) {
+      expect(() => normalizeCustomServerUrl(bad), bad).toThrow()
+    }
   })
 })
