@@ -13,6 +13,8 @@ import readline from "node:readline";
 import { AapError, connectStdio, type AapClient, type AapHandler } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 import { AgyAgentAdapter } from "@anywhere-labs/aap-adapter-agy";
+import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
+import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import type { LogStore } from "../../storage/log-store.js";
@@ -86,6 +88,50 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         agentTitle: title,
         agyCommand: spec.command,
         acpArgs: spec.args,
+        defaultCwd,
+        env: childEnv(spec),
+        onStderr,
+        onExit: (reason) => {
+          exitReason = reason;
+          for (const cb of [...exitCallbacks]) cb(reason);
+        },
+      });
+      return {
+        handler: adapter,
+        protocolVersion: null,
+        close: () => adapter.close(),
+        onExit: (cb) => {
+          const reason: string | null = exitReason;
+          if (reason !== null) queueMicrotask(() => cb(reason));
+          else exitCallbacks.add(cb);
+          return () => exitCallbacks.delete(cb);
+        },
+      };
+    }
+    if (spec.native === "claude") {
+      // Claude Code runs per session inside the SDK, so there is no long-lived child to watch: onExit never fires.
+      const adapter = await ClaudeAgentAdapter.connect({
+        agentId: spec.agentId,
+        agentTitle: title,
+        ...(spec.env.CLAUDE_CODE_EXECUTABLE ? { claudeExecutable: spec.env.CLAUDE_CODE_EXECUTABLE } : {}),
+        defaultCwd,
+        env: childEnv(spec),
+        onStderr,
+      });
+      return {
+        handler: adapter,
+        protocolVersion: null,
+        close: () => adapter.close(),
+        onExit: () => () => undefined,
+      };
+    }
+    if (spec.native === "codex") {
+      const exitCallbacks = new Set<(reason: string) => void>();
+      let exitReason: string | null = null;
+      const adapter = await CodexAdapter.connect({
+        agentId: spec.agentId,
+        agentTitle: title,
+        ...(spec.env.CODEX_PATH ? { codexExecutable: spec.env.CODEX_PATH } : {}),
         defaultCwd,
         env: childEnv(spec),
         onStderr,

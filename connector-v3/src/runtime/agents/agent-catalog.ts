@@ -21,6 +21,8 @@ import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
+/** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
+export type NativeAdapterId = "agy" | "claude" | "codex";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -46,7 +48,7 @@ export interface CatalogAgent {
   args?: readonly string[];
   adapter?: string;
   /** Driven by a first-party native AAP adapter in this process instead of the generic ACP adapter. */
-  native?: "agy";
+  native?: NativeAdapterId;
   programEnv?: string;
   env?: Readonly<Record<string, string>>;
   /** What its own program is given to sign in, in a terminal. */
@@ -95,6 +97,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["claude"],
     adapter: "@agentclientprotocol/claude-agent-acp",
     programEnv: "CLAUDE_CODE_EXECUTABLE",
+    native: "claude",
     scratchDirs: ["~/Documents/Claude", "~/.claude"],
     install: [
       script("curl -fsSL https://claude.ai/install.sh | bash"),
@@ -112,6 +115,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["codex"],
     adapter: "@agentclientprotocol/codex-acp",
     programEnv: "CODEX_PATH",
+    native: "codex",
     login: ["login"],
     scratchDirs: ["~/Documents/Codex", "~/.codex"],
     install: [script("curl -fsSL https://chatgpt.com/codex/install.sh | sh"), npm("@openai/codex"), brew("--cask codex")],
@@ -493,7 +497,7 @@ export interface AgentLaunchSpec {
   name: string;
   protocol: AgentProtocol;
   /** Set when a native AAP adapter drives the agent (`protocol` is still `acp`: that is what the agent speaks). */
-  native: "agy" | null;
+  native: NativeAdapterId | null;
   command: string;
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
@@ -522,7 +526,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
 
   let name: string;
   let protocol: AgentProtocol;
-  let native: "agy" | null = null;
+  let native: NativeAdapterId | null = null;
   let command: string;
   let args: string[];
   let env: Record<string, string> = {};

@@ -1239,7 +1239,14 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   assert.ok(agy.ok && agy.spec.command === "/bin/agy" && agy.spec.args[0] === "acp");
   // antigravity is driven by the native AAP adapter; it still speaks ACP, so `protocol` stays `acp`
   assert.ok(agy.ok && agy.spec.native === "agy" && agy.spec.protocol === "acp");
-  assert.equal(base.spec.native, null);
+  // claude and codex are driven by their own native AAP adapters too, and still speak ACP
+  assert.equal(base.spec.native, "claude");
+  assert.equal(base.spec.protocol, "acp");
+  const codexSpec = resolveAgentLaunchSpec({ agentId: "codex", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/codex" });
+  assert.ok(codexSpec.ok && codexSpec.spec.native === "codex" && codexSpec.spec.protocol === "acp");
+  assert.ok(codexSpec.ok && codexSpec.spec.env.CODEX_PATH === "/bin/codex");
+  const pi2 = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: null });
+  assert.ok(pi2.ok && pi2.spec.native === null);
   const again = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
   assert.ok(again.ok && again.spec.fingerprint === base.spec.fingerprint);
   const changed = resolveAgentLaunchSpec({
