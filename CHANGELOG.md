@@ -14,6 +14,7 @@
 - Agent 运行中，Web、Desktop、Android 和 iOS 都可以继续发送消息：消息会排队，当前任务结束后按顺序自动发出，在所有设备上看到的是同一份队列；排队的消息可以编辑、删除、立即发送（打断当前任务），也可以选择「打断并发送」，Codex、Pi、Hermes 还能选择「引导当前任务」把消息直接交给正在运行的任务。上一个任务出错时队列会暂停，点「继续发送」后再发出。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 - 在工作设备安装并配置对应 CLI 后，可以在 Web、Desktop、Android 和 iOS 选择 Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code 和 MiMo Code 新建会话，并按 Agent 支持的能力发送消息、处理审批、中断和恢复 AA 会话。（[#629](https://github.com/anywhere-labs/Agents-Anywhere/pull/629)）
 - Google Antigravity 中创建后还没发过消息的空会话，不再每次刷新都排到会话列表最前，列表按会话的实际时间排序。（[89b920bc](https://github.com/anywhere-labs/Agents-Anywhere/commit/89b920bcea812f4456354b9daeb7502d2cefed3f)）
+- Google Antigravity 的会话不再把每条后台命令日志都堆在最新一轮对话的末尾；这些日志仍然可以在侧边面板里打开查看。（[95ab98ba](https://github.com/anywhere-labs/Agents-Anywhere/commit/95ab98bae6cb4554fb88be78d8c90c164dde0408)）
 - Pi 会话现在支持 `/plan`，可以从首条任务开始规划、审阅和修改计划，并在同意后按原有工具权限继续执行。（[#631](https://github.com/anywhere-labs/Agents-Anywhere/pull/631)）
 
 ### DSH 同步

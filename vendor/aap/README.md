@@ -12,18 +12,21 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | --- | --- | --- |
 | `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `9c5506dd040bdade347f6c770770063cf1e83534` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `9e25911ef201c3a7c31c6c53c8cf290e19693dde` | `adapters/agy` |
 
-`94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and nested state"; `9c5506d` is
-"fix(agy): stop piling background task logs onto the latest turn" (on top of `510c1c5`, "fix(agy): give never-used
-conversations a stable updated_at", itself on top of `4ab6536`, "feat(agy): expose onExit so hosts learn when the
-primary agy acp worker dies", which is on top of `24cbd62`, "feat(agy): add native AAP v0.1 adapter for
-Antigravity"). SHA-256 of the files:
+`94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and nested state". The agy tarball is
+`9e25911` "perf(agy): cache the custom agent list alongside the model catalog", on top of `c01b622`
+("chore(agy): ignore pack output in the source repo"), `7b2e58e` "perf(agy): keep the model catalog across
+connector restarts", `eb87f48` "fix(agy): read the model catalog from ACP sessions, not `agy models`",
+`9c5506d` "fix(agy): stop piling background task logs onto the latest turn", `510c1c5` "fix(agy): give
+never-used conversations a stable updated_at", `4ab6536` "feat(agy): expose onExit so hosts learn when the
+primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adapter for Antigravity".
+SHA-256 of the files:
 
 ```
 7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
 0b28b8600b6743581383ac4e008a5864337287191b3c7c30679bcb3612fa8c39  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-c0b4b6d0a9f7aa3cfe606be93a6e4108cdaa0d5c5dd2467daef330f39c25e78d  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+1fadc5d9923a650d17f787a141d6286347143e40fe3ae726b5c2493bfd9134ad  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
