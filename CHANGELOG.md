@@ -190,6 +190,8 @@
 
 ### Web 与 Desktop 界面
 
+- 对话右侧边栏新增「概览」页并作为默认页：Agent 的计划、任务清单、产物和命令日志按类别列出，点开即可查看内容；产物和日志默认收起，长对话也不会被大量日志淹没。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)）
+- 上下文用量悬浮窗里的进度条现在能看到未填充的部分。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)）
 - Web 对话里已经选中文字时，右键打开浏览器自带菜单；没有选中文字时仍可复制文本、item ID 和 item JSON。（[#416](https://github.com/anywhere-labs/Agents-Anywhere/pull/416)）
 - 新建 ACP 会话时，模型加载状态显示在 Agent 旁边，不再出现在输入框上方。（[#606](https://github.com/anywhere-labs/Agents-Anywhere/pull/606)）
 - Desktop 的「关机时询问是否退出」开关统一放在「设置 → 启动与通知」，不再出现在 Desktop 设备详情页；其他客户端修改的设置仍会同步，设备离线时修改，会在它下次上线时生效。（[#596](https://github.com/anywhere-labs/Agents-Anywhere/pull/596)、[#598](https://github.com/anywhere-labs/Agents-Anywhere/pull/598)）
