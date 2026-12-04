@@ -12,10 +12,11 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | --- | --- | --- |
 | `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `9e25911ef201c3a7c31c6c53c8cf290e19693dde` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `f4fbcd3f2bca95b34b04e7d90be1a1cde0e97c69` | `adapters/agy` |
 
 `94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and nested state". The agy tarball is
-`9e25911` "perf(agy): cache the custom agent list alongside the model catalog", on top of `c01b622`
+`f4fbcd3` "fix(agy): keep artifacts in the slot panel instead of the timeline", on top of `9e25911`
+("perf(agy): cache the custom agent list alongside the model catalog"), `c01b622`
 ("chore(agy): ignore pack output in the source repo"), `7b2e58e` "perf(agy): keep the model catalog across
 connector restarts", `eb87f48` "fix(agy): read the model catalog from ACP sessions, not `agy models`",
 `9c5506d` "fix(agy): stop piling background task logs onto the latest turn", `510c1c5` "fix(agy): give
@@ -26,7 +27,7 @@ SHA-256 of the files:
 ```
 7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
 0b28b8600b6743581383ac4e008a5864337287191b3c7c30679bcb3612fa8c39  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-1fadc5d9923a650d17f787a141d6286347143e40fe3ae726b5c2493bfd9134ad  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+9693e81f39a9cc64675d4b6b0c7a18d689b2dfc1f00c032c6f10eaeec8e5a876  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
