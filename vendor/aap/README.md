@@ -12,16 +12,17 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | --- | --- | --- |
 | `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `4ab6536f27bef0748dc53dc81111a70f7e410cae` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `510c1c56a9b9bec4555eeaf0f3f0f408e1d973c3` | `adapters/agy` |
 
-`94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and nested state"; `4ab6536` is
-"feat(agy): expose onExit so hosts learn when the primary agy acp worker dies" (on top of `24cbd62`, "feat(agy): add
-native AAP v0.1 adapter for Antigravity"). SHA-256 of the files:
+`94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and nested state"; `510c1c5` is
+"fix(agy): give never-used conversations a stable updated_at" (on top of `4ab6536`, "feat(agy): expose onExit so
+hosts learn when the primary agy acp worker dies", itself on top of `24cbd62`, "feat(agy): add native AAP v0.1
+adapter for Antigravity"). SHA-256 of the files:
 
 ```
 7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
 0b28b8600b6743581383ac4e008a5864337287191b3c7c30679bcb3612fa8c39  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-185fb2aec22cb368bc87b1039e3e7a2b6895a5965d72431d4049ca9db3b267db  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+44d64636747daa2a98be08682a18e56596824a574f38506cc4174fa53cde0850  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
