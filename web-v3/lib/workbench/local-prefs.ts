@@ -25,6 +25,7 @@ export interface WorkbenchLocalPrefs {
   devicesSectionOpen?: boolean
   pinnedSectionOpen?: boolean
   projectsSectionOpen?: boolean
+  recentSectionOpen?: boolean
   unassignedSectionOpen?: boolean
   expandedProjects?: string[]
 }
@@ -38,6 +39,7 @@ const DEFAULTS: WorkbenchLocalPrefs = {
   devicesSectionOpen: true,
   pinnedSectionOpen: true,
   projectsSectionOpen: true,
+  recentSectionOpen: true,
   unassignedSectionOpen: true,
   expandedProjects: [],
 }
@@ -96,18 +98,21 @@ function subscribe(listener: () => void) {
   }
 }
 
-/** The account's local workbench preferences and a setter (no-ops until an account is known). */
+const OFFLINE_PREFS_ACCOUNT_ID = "local::offline"
+
+/** The account's local workbench preferences and a setter (defaults to offline local namespace when unsigned-in). */
 export function useLocalPrefs(accountId: string | null | undefined) {
+  const key = accountId || OFFLINE_PREFS_ACCOUNT_ID
   const prefs = useSyncExternalStore(
     subscribe,
-    () => (accountId ? read(accountId) : DEFAULTS),
+    () => read(key),
     () => DEFAULTS
   )
   const update = useCallback(
     (patch: Partial<WorkbenchLocalPrefs> | ((prev: WorkbenchLocalPrefs) => Partial<WorkbenchLocalPrefs>)) => {
-      if (accountId) updateLocalPrefs(accountId, patch)
+      updateLocalPrefs(key, patch)
     },
-    [accountId]
+    [key]
   )
   return [prefs, update] as const
 }

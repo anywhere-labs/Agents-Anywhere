@@ -2,8 +2,17 @@
 
 // Picking a working directory on a device (v2 workspace-picker + file browser dialog): the home directory, the
 // device's recent project folders, a folder browser (Device/list_dirs, folders only) and a typed path.
-import { useCallback, useEffect, useState } from "react"
-import { ArrowUpIcon, CheckIcon, FolderIcon, HomeIcon, LoaderCircleIcon } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  ArrowUpIcon,
+  CheckIcon,
+  EyeIcon,
+  EyeOffIcon,
+  FolderIcon,
+  HomeIcon,
+  LoaderCircleIcon,
+  MessageSquareDashedIcon,
+} from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -36,17 +45,22 @@ export function FolderPickerDialog({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [typed, setTyped] = useState("")
+  const [showHidden, setShowHidden] = useState(false)
+  const showHiddenRef = useRef(false)
 
   const load = useCallback(
-    async (path?: string) => {
+    async (path?: string, hidden?: boolean) => {
       if (!tunnelManager || !device) return
+      const effectiveHidden = hidden ?? showHiddenRef.current
       setLoading(true)
       setError(null)
       try {
-        const res = await tunnelManager.listDirs(device, path || "~")
+        const res = await tunnelManager.listDirs(device, path || "~", effectiveHidden)
         setListing({
           ...res,
-          entries: res.entries.filter((e) => e.is_dir && !e.name.startsWith(".")).sort((a, b) => a.name.localeCompare(b.name)),
+          entries: res.entries
+            .filter((e) => e.is_dir && (effectiveHidden || !e.name.startsWith(".")))
+            .sort((a, b) => a.name.localeCompare(b.name)),
         })
         setTyped(res.path)
       } catch (err) {
@@ -99,6 +113,22 @@ export function FolderPickerDialog({
             placeholder={t("newConv.typePath")}
             className="font-mono text-xs"
           />
+          <Button
+            type="button"
+            variant={showHidden ? "secondary" : "ghost"}
+            size="icon-sm"
+            aria-label={t("panel.showHidden")}
+            aria-pressed={showHidden}
+            title={t("panel.showHidden")}
+            onClick={() => {
+              const next = !showHidden
+              showHiddenRef.current = next
+              setShowHidden(next)
+              void load(listing?.path ?? start, next)
+            }}
+          >
+            {showHidden ? <EyeIcon className="size-4" /> : <EyeOffIcon className="size-4" />}
+          </Button>
         </form>
         <div className="h-72 overflow-y-auto rounded-2xl bg-background p-1.5">
           {loading && !listing && (
@@ -147,7 +177,7 @@ export function FolderPickerDialog({
   )
 }
 
-/** The directory menu's rows: home, then recent projects. */
+/** The directory menu's rows: no project (temporary), home, recent projects, then browse. */
 export function DirectoryOptions({
   value,
   recent,
@@ -160,6 +190,7 @@ export function DirectoryOptions({
   onBrowse: () => void
 }) {
   const { t } = useI18n()
+  const isHome = value !== null && tildePath(value) === "~"
   const row = (key: string, active: boolean, icon: React.ReactNode, label: string, meta: string | null, onClick: () => void) => (
     <button
       key={key}
@@ -177,7 +208,8 @@ export function DirectoryOptions({
   )
   return (
     <div className="flex flex-col gap-0.5">
-      {row("home", value === null, <HomeIcon />, t("newConv.homeDirectory"), "~", () => onPick(null))}
+      {row("no-project", value === null, <MessageSquareDashedIcon />, t("newConv.noProject"), t("newConv.temporaryMeta"), () => onPick(null))}
+      {row("home", isHome, <HomeIcon />, t("newConv.homeDirectory"), "~", () => onPick("~"))}
       {recent.length > 0 && <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{t("newConv.recentProjects")}</p>}
       {recent.slice(0, 8).map((p) =>
         row(p.cwd, value === p.cwd, <FolderIcon />, p.name, tildePath(p.cwd), () => onPick(p.cwd))

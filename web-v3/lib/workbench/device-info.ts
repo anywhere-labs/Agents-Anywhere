@@ -10,7 +10,8 @@ import { fetchDriveQuota } from "@/lib/api/control-http"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceRecord, DeviceSettings, DeviceStatus, DriveQuotaView } from "@/lib/types/v3"
+import type { AgentEntry, DeviceRecord, DeviceSettings, DeviceStatus, DriveQuotaView } from "@/lib/types/v3"
+import { isInstalled } from "@/lib/workbench/agents"
 
 export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -31,6 +32,7 @@ class DeviceInfoCache {
   private inflight = new WeakMap<DeviceTunnelManager, Map<string, Promise<void>>>()
   private failedAt = new WeakMap<DeviceTunnelManager, Map<string, number>>()
   private listeners = new Set<() => void>()
+  private rev = 0
 
   subscribe = (l: () => void) => {
     this.listeners.add(l)
@@ -38,6 +40,8 @@ class DeviceInfoCache {
       this.listeners.delete(l)
     }
   }
+
+  version = () => this.rev
 
   get(manager: DeviceTunnelManager | null, deviceId: string | null | undefined): DeviceInfoState {
     if (!manager || !deviceId) return EMPTY
@@ -48,6 +52,7 @@ class DeviceInfoCache {
     let map = this.entries.get(manager)
     if (!map) this.entries.set(manager, (map = new Map()))
     map.set(deviceId, { ...(map.get(deviceId) ?? EMPTY), ...patch })
+    this.rev += 1
     for (const l of this.listeners) l()
   }
 
@@ -89,6 +94,48 @@ class DeviceInfoCache {
 
   patchSettings(manager: DeviceTunnelManager, deviceId: string, settings: DeviceSettings) {
     this.set(manager, deviceId, { settings })
+  }
+
+  /** Keep cached `status.runtimes` and `status.agent_scratch_dirs` synchronized with authoritative `aa.v3.Agents` entries. */
+  syncAgentEntries(manager: DeviceTunnelManager, deviceId: string, entries: readonly AgentEntry[]) {
+    const current = this.get(manager, deviceId)
+    if (!current.status) return
+    const nextRuntimes = entries
+      .filter((e) => isInstalled(e) && e.enabled)
+      .map((e) => ({ id: e.id, name: e.name }))
+    const prevKey = current.status.runtimes.map((r) => `${r.id}:${r.name}`).join("|")
+    const nextKey = nextRuntimes.map((r) => `${r.id}:${r.name}`).join("|")
+    const nextScratch: Record<string, string[]> = { ...(current.status.agent_scratch_dirs ?? {}) }
+    let scratchChanged = false
+    for (const e of entries) {
+      if (e.scratch_dirs === undefined) continue
+      const prevDirs = nextScratch[e.id]
+      if (!prevDirs || prevDirs.join("\0") !== e.scratch_dirs.join("\0")) {
+        nextScratch[e.id] = [...e.scratch_dirs]
+        scratchChanged = true
+      }
+    }
+    if (prevKey === nextKey && !scratchChanged) return
+    this.set(manager, deviceId, {
+      status: {
+        ...current.status,
+        runtimes: nextRuntimes,
+        agent_scratch_dirs: nextScratch,
+      },
+    })
+  }
+
+  /** Patch one agent's effective scratch directories immediately so sidebar & device page re-classify without waiting. */
+  patchAgentScratchDirs(manager: DeviceTunnelManager, deviceId: string, agentId: string, dirs: readonly string[]) {
+    const current = this.get(manager, deviceId)
+    if (!current.status) return
+    const nextScratch = { ...(current.status.agent_scratch_dirs ?? {}), [agentId]: [...dirs] }
+    this.set(manager, deviceId, {
+      status: {
+        ...current.status,
+        agent_scratch_dirs: nextScratch,
+      },
+    })
   }
 }
 

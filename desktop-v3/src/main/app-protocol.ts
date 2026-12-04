@@ -144,9 +144,12 @@ export function resolveStaticFile(root: string, pathname: string): StaticHit | n
   return isFile(notFound) ? { file: notFound, status: 404 } : null;
 }
 
+// Note: `'unsafe-eval'` is required on the trusted `app://aa/` origin because `meshcall@0.5.0`'s
+// `Ajv2020` compiles JSON Schema validators (`new Function(...)`) for wire frames and generated RPC clients.
+// Untrusted agent artifacts remain isolated inside the separate sandboxed `aa-render.html` iframe without `'unsafe-eval'`.
 export const APP_CSP = [
   "default-src 'self' app:",
-  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' app:",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' app:",
   "style-src 'self' 'unsafe-inline' app:",
   "img-src 'self' app: data: blob: https: http:",
   "media-src 'self' app: data: blob:",

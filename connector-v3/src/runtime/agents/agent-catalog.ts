@@ -16,6 +16,7 @@ import path from "node:path";
 
 import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
+import { resolveScratchDir } from "../../common/paths.js";
 import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
@@ -48,6 +49,12 @@ export interface CatalogAgent {
   env?: Readonly<Record<string, string>>;
   /** What its own program is given to sign in, in a terminal. */
   login?: readonly string[];
+  /**
+   * Subdirectories under the user's home folder where this agent stores temporary / no-project conversations
+   * (`~` expands to `os.homedir()`). Sessions whose `cwd` falls inside these directories are shown under Recent
+   * rather than Projects unless explicitly added as a project.
+   */
+  scratchDirs?: readonly string[];
   install: readonly AgentInstallMethod[];
 }
 
@@ -86,6 +93,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["claude"],
     adapter: "@agentclientprotocol/claude-agent-acp",
     programEnv: "CLAUDE_CODE_EXECUTABLE",
+    scratchDirs: ["~/Documents/Claude", "~/.claude"],
     install: [
       script("curl -fsSL https://claude.ai/install.sh | bash"),
       powershell("irm https://claude.ai/install.ps1 | iex"),
@@ -103,6 +111,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     adapter: "@agentclientprotocol/codex-acp",
     programEnv: "CODEX_PATH",
     login: ["login"],
+    scratchDirs: ["~/Documents/Codex", "~/.codex"],
     install: [script("curl -fsSL https://chatgpt.com/codex/install.sh | sh"), npm("@openai/codex"), brew("--cask codex")],
   },
   {
@@ -113,6 +122,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["agy"],
     folders: ["%LOCALAPPDATA%/agy/bin"],
     args: ["acp"],
+    scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
       powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
@@ -128,6 +138,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     adapter: "@openma/pi-acp",
     // Pi prints a banner as plain agent text right after session/new; it would land in the conversation as a reply.
     args: ["--quiet-startup"],
+    scratchDirs: ["~/.pi"],
     install: [
       script("curl -fsSL https://pi.dev/install.sh | sh"),
       powershell("irm https://pi.dev/install.ps1 | iex"),
@@ -141,6 +152,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["amp"],
     adapter: "amp-acp",
+    scratchDirs: ["~/.amp"],
     install: [script("curl -fsSL https://ampcode.com/install.sh | bash")],
   },
   {
@@ -152,6 +164,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     args: ["--acp"],
     env: { AUGMENT_DISABLE_AUTO_UPDATE: "1" },
     login: ["auth", "login"],
+    scratchDirs: ["~/.augment"],
     install: [npm("@augmentcode/auggie")],
   },
   {
@@ -161,6 +174,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["copilot"],
     args: ["--acp"],
+    scratchDirs: ["~/.copilot"],
     install: [
       script("curl -fsSL https://gh.io/copilot-install | bash"),
       winget("GitHub.Copilot"),
@@ -178,6 +192,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%LOCALAPPDATA%/cursor-agent"],
     args: ["acp"],
     login: ["login"],
+    scratchDirs: ["~/.cursor"],
     install: [script("curl -fsSL https://cursor.com/install | bash"), powershell("irm 'https://cursor.com/install?win32=true' | iex")],
   },
   {
@@ -188,6 +203,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["opencode"],
     folders: ["~/.opencode/bin"],
     args: ["acp"],
+    scratchDirs: ["~/.opencode"],
     install: [
       script("curl -fsSL https://opencode.ai/v2/install | bash"),
       npm("@opencode/cli"),
@@ -201,6 +217,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["qwen"],
     args: ["--acp"],
+    scratchDirs: ["~/.qwen"],
     install: [
       script("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash"),
       powershell("irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex"),
@@ -216,6 +233,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["kimi"],
     folders: ["~/.kimi-code/bin"],
     args: ["acp"],
+    scratchDirs: ["~/.kimi-code"],
     install: [
       script("curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"),
       powershell("irm https://code.kimi.com/kimi-code/install.ps1 | iex"),
@@ -230,6 +248,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["goose"],
     args: ["acp"],
     login: ["configure"],
+    scratchDirs: ["~/.config/goose"],
     install: [
       script("curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"),
       brew("block-goose-cli"),
@@ -243,12 +262,32 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["kilo"],
     args: ["acp"],
     login: ["auth", "login"],
+    scratchDirs: ["~/.kilocode"],
     install: [npm("@kilocode/cli")],
   },
 ];
 
 export function findCatalogAgent(catalog: readonly CatalogAgent[], agentId: string): CatalogAgent | undefined {
   return catalog.find((agent) => agent.id === agentId);
+}
+
+/** Resolved built-in temporary conversation subdirectories for a catalog agent (`[]` for unknown/custom). */
+export function defaultScratchDirsForAgent(
+  catalog: readonly CatalogAgent[],
+  agentId: string,
+  homeDir: string = os.homedir(),
+): string[] {
+  const dirs = findCatalogAgent(catalog, agentId)?.scratchDirs ?? [];
+  const out: string[] = [];
+  for (const raw of dirs) {
+    try {
+      const resolved = resolveScratchDir(raw, homeDir);
+      if (!out.includes(resolved)) out.push(resolved);
+    } catch {
+      // ignore invalid catalog entries
+    }
+  }
+  return out;
 }
 
 /** The ways to install it on a platform, the preferred one first. */

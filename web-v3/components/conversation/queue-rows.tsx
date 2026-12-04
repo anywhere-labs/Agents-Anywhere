@@ -44,7 +44,7 @@ export function QueueRows({
     <div className={cn("mb-2 space-y-1 rounded-card p-2", FLOATING_SURFACE)}>
       <p className="px-2 pt-0.5 pb-1 text-xs text-muted-foreground">{t("conv.queueTitle")}</p>
       {queued.map((q) => (
-        <div key={q.client_msg_id} className="flex items-center gap-2 rounded-full bg-background py-1 pr-1.5 pl-3.5">
+        <div key={q.client_msg_id} className="flex items-center gap-2 rounded-xl bg-background py-1 pr-1.5 pl-3.5">
           <span className="min-w-0 flex-1 truncate text-sm text-foreground">
             {q.content || (q.attachments?.map((a) => a.name).join(", ") ?? "")}
           </span>

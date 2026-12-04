@@ -4,7 +4,7 @@
 // settings, in one list navigated with ↑ ↓ and Enter. Agents and projects come from what the device reported
 // (Device/status runtimes) and from its conversations' directories.
 import { useRouter } from "next/navigation"
-import { useMemo, useState, type ReactNode } from "react"
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import {
   BotIcon,
   CloudIcon,
@@ -35,11 +35,13 @@ import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   deviceHref,
+  isTemporarySession,
   matchesQuery,
   projectName,
   sessionHref,
   sessionKey,
   tildePath,
+  type TemporarySessionContext,
 } from "@/lib/workbench/tree"
 
 interface PaletteItem {
@@ -68,7 +70,12 @@ export function CommandPalette({
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
-  const { activeAccount, devices, deviceTrusts, sessions, tunnelManager } = useWorkbench()
+  const { activeAccount, devices, deviceProjectsMap, deviceTrusts, sessions, tunnelManager } = useWorkbench()
+  const deviceInfoVersion = useSyncExternalStore(
+    deviceInfoCache.subscribe,
+    deviceInfoCache.version,
+    () => 0
+  )
   const { conversations, selectConversation } = useAssistant()
   const { openSettings } = useWorkbenchUi()
   const [query, setQuery] = useState("")
@@ -81,6 +88,7 @@ export function CommandPalette({
   }
 
   const items = useMemo<PaletteItem[]>(() => {
+    void deviceInfoVersion
     if (!open) return []
     const out: PaletteItem[] = []
     const deviceName = (id: string) => devices.find((d) => d.id === id)?.name ?? id
@@ -135,8 +143,38 @@ export function CommandPalette({
       }
     )
 
+    const tempContext: TemporarySessionContext = {
+      deviceScratchRoots: Object.fromEntries(
+        devices
+          .map((d) => [d.id, tunnelManager ? deviceInfoCache.get(tunnelManager, d.id).status?.scratch_root : undefined])
+          .filter((pair): pair is [string, string] => Boolean(pair[1]))
+      ),
+      deviceAgentScratchDirs: Object.fromEntries(
+        devices
+          .map((d) => [
+            d.id,
+            tunnelManager ? deviceInfoCache.get(tunnelManager, d.id).status?.agent_scratch_dirs : undefined,
+          ])
+          .filter((pair): pair is [string, Record<string, string[]>] => Boolean(pair[1]))
+      ),
+    }
+    const explicitManualByDevice = new Map<string, Set<string>>()
+    for (const d of devices) {
+      explicitManualByDevice.set(
+        d.id,
+        new Set(
+          (deviceProjectsMap[d.id] ?? [])
+            .filter((rec) => !rec.archived && (rec.pinned || rec.manual !== false) && rec.cwd)
+            .map((rec) => rec.cwd)
+        )
+      )
+    }
+
     for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-      const meta = `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(s.cwd)}`
+      const isTemp = isTemporarySession(s, tempContext, explicitManualByDevice.get(s.device_id))
+      const meta = isTemp
+        ? `${agentLabel(s.agent)} · ${deviceName(s.device_id)}`
+        : `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(s.cwd)}`
       out.push({
         key: `conv:${sessionKey(s)}`,
         group: gConv,
@@ -191,15 +229,36 @@ export function CommandPalette({
           run: () => router.push(`/new?device=${encodeURIComponent(d.id)}&agent=${encodeURIComponent(a)}`),
         })
       }
-      const cwds = new Set(sessions.filter((s) => s.device_id === d.id && s.cwd).map((s) => s.cwd))
-      for (const cwd of cwds) {
+      const explicitManual = explicitManualByDevice.get(d.id)
+      const projectRecs = (deviceProjectsMap[d.id] ?? []).filter(
+        (p) =>
+          !p.archived &&
+          (p.pinned ||
+            p.manual !== false ||
+            !isTemporarySession({ device_id: d.id, agent: "", cwd: p.cwd }, tempContext))
+      )
+      const projectMap = new Map<string, string>()
+      for (const rec of projectRecs) {
+        if (rec.cwd) projectMap.set(rec.cwd, rec.name || projectName(rec.cwd))
+      }
+      for (const s of sessions) {
+        if (
+          s.device_id === d.id &&
+          s.cwd &&
+          !projectMap.has(s.cwd) &&
+          !isTemporarySession(s, tempContext, explicitManual)
+        ) {
+          projectMap.set(s.cwd, projectName(s.cwd))
+        }
+      }
+      for (const [cwd, label] of projectMap.entries()) {
         out.push({
           key: `proj:${d.id}:${cwd}`,
           group: gProjects,
           icon: <FolderIcon />,
-          label: projectName(cwd),
+          label,
           meta: `${d.name} · ${tildePath(cwd)}`,
-          haystack: `${cwd} ${d.name} project`,
+          haystack: `${label} ${cwd} ${d.name} project`,
           run: () =>
             router.push(`${deviceHref(d.id, "conversations")}&cwd=${encodeURIComponent(cwd)}`),
         })
@@ -234,6 +293,8 @@ export function CommandPalette({
     open,
     activeAccount,
     conversations,
+    deviceInfoVersion,
+    deviceProjectsMap,
     deviceTrusts,
     devices,
     locale,

@@ -9,7 +9,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
-import { isInstalled, isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
+import { isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -34,6 +34,8 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
     version: info.version,
     protocol: info.protocol,
     provider_id: info.provider_id,
+    scratch_dirs: info.scratch_dirs,
+    default_scratch_dirs: info.default_scratch_dirs,
   }
 }
 
@@ -149,18 +151,11 @@ export function useDeviceAgents({
     return () => window.clearInterval(timer)
   }, [installing, load, online])
 
-  // New conversations offer the agents that are installed and on: read the device's list again when those change.
-  const usable = current?.managed
-    ? current.entries.filter((e) => isInstalled(e) && e.enabled).map((e) => `${e.id}=${e.name}`).join("\n")
-    : undefined
-  const usableBefore = useRef<{ deviceId: string; usable: string } | null>(null)
+  // Keep `deviceInfoCache.status.runtimes` in sync with authoritative agent entries without firing a racy pre-RPC reload.
   useEffect(() => {
-    if (usable === undefined) return
-    const was = usableBefore.current
-    usableBefore.current = { deviceId, usable }
-    if (was?.deviceId !== deviceId || was.usable === usable) return
-    if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
-  }, [device, deviceId, tunnelManager, usable])
+    if (!current?.managed || !tunnelManager) return
+    deviceInfoCache.syncAgentEntries(tunnelManager, deviceId, current.entries)
+  }, [current, deviceId, tunnelManager])
 
   const put = useCallback(
     (entry: AgentEntry) =>

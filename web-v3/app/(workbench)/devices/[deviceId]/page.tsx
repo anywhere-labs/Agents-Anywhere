@@ -8,9 +8,10 @@
 //   Recent/Manual sort toggle + drag/menu reorder), Terminals, Files, Previews, Logs.
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArchiveIcon,
+  ArchiveRestoreIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   ChevronRightIcon,
@@ -20,6 +21,7 @@ import {
   LaptopIcon,
   LockIcon,
   PinIcon,
+  PinOffIcon,
   PlusIcon,
   SearchIcon,
   Settings2Icon,
@@ -63,21 +65,25 @@ import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { SessionSummary } from "@/lib/types/v3"
+import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
+import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { formatSize, shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   buildProjectGroups,
+  isTemporarySession,
   matchesQuery,
   projectName,
   sessionHref,
+  sessionKey,
   sortDeviceSessions,
   tildePath,
   type DeviceProjectGroup,
   type SortMode,
+  type TemporarySessionContext,
 } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
@@ -108,6 +114,7 @@ const STATE_DOT: Partial<Record<SessionSummary["state"], string>> = {
 function SessionRow({
   s,
   deviceId,
+  pinned = false,
   showAgent = true,
   draggable = false,
   dropHighlight = false,
@@ -118,9 +125,12 @@ function SessionRow({
   onDragEnd,
   onMoveUp,
   onMoveDown,
+  onTogglePin,
+  onDelete,
 }: {
   s: SessionSummary
   deviceId: string
+  pinned?: boolean
   showAgent?: boolean
   draggable?: boolean
   dropHighlight?: boolean
@@ -131,6 +141,8 @@ function SessionRow({
   onDragEnd?: () => void
   onMoveUp?: () => void
   onMoveDown?: () => void
+  onTogglePin?: () => void
+  onDelete?: () => void
 }) {
   const { t, locale } = useI18n()
   const state =
@@ -160,7 +172,7 @@ function SessionRow({
       >
         {showAgent && <AgentIcon agent={s.agent} name={agentLabel(s.agent)} className="text-muted-foreground" />}
         <span className="min-w-0 flex-1 truncate text-sm text-foreground">{s.title || t("wb.untitled")}</span>
-        {s.pinned && <PinIcon className="size-3 shrink-0 text-muted-foreground" />}
+        {pinned && <PinIcon className="size-3 shrink-0 text-muted-foreground" />}
         {(STATE_DOT[s.state] || s.unread) && (
           <span title={state} className={cn("size-1.5 shrink-0 rounded-full", STATE_DOT[s.state] ?? "bg-foreground")} />
         )}
@@ -169,8 +181,19 @@ function SessionRow({
           {shortAgo(s.updated_at, locale)}
         </span>
       </Link>
-      {(onMoveUp || onMoveDown) && (
+      {(onMoveUp || onMoveDown || onTogglePin || onDelete) && (
         <div className="flex shrink-0 items-center pr-1 opacity-0 transition-opacity group-hover/srow:opacity-100 group-focus-within/srow:opacity-100">
+          {onTogglePin && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={pinned ? t("wb.unpin") : t("wb.pin")}
+              title={pinned ? t("wb.unpin") : t("wb.pin")}
+              onClick={onTogglePin}
+            >
+              {pinned ? <PinOffIcon className="size-3" /> : <PinIcon className="size-3" />}
+            </Button>
+          )}
           {onMoveUp && (
             <Button variant="ghost" size="icon-xs" aria-label={t("projects.moveUp")} onClick={onMoveUp}>
               <ArrowUpIcon className="size-3" />
@@ -179,6 +202,18 @@ function SessionRow({
           {onMoveDown && (
             <Button variant="ghost" size="icon-xs" aria-label={t("projects.moveDown")} onClick={onMoveDown}>
               <ArrowDownIcon className="size-3" />
+            </Button>
+          )}
+          {onDelete && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("common.delete")}
+              title={t("common.delete")}
+              className="text-muted-foreground hover:text-destructive"
+              onClick={onDelete}
+            >
+              <Trash2Icon className="size-3" />
             </Button>
           )}
         </div>
@@ -196,6 +231,7 @@ function DeviceWorkbenchPageInner() {
   const router = useRouter()
   const { t, locale } = useI18n()
   const {
+    activeAccount,
     sessions,
     deviceProjectsMap,
     preferences,
@@ -204,6 +240,7 @@ function DeviceWorkbenchPageInner() {
     isLocalDevice,
     refreshDesktopState,
     refreshDevices,
+    refreshSessions,
     refreshDeviceProjects,
     ensureDeviceProject,
     updateDeviceProject,
@@ -212,6 +249,12 @@ function DeviceWorkbenchPageInner() {
     reorderDeviceSession,
     removeLocalDeviceTrust,
   } = useWorkbench()
+  const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
+  const isSessionPinned = useCallback(
+    (s: SessionSummary) => s.pinned || localPins.has(sessionKey(s)),
+    [localPins]
+  )
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
@@ -226,12 +269,18 @@ function DeviceWorkbenchPageInner() {
     () =>
       sortDeviceSessions(
         sessions.filter((s) => s.device_id === deviceId),
-        sortMode
+        sortMode,
+        localPins
       ),
-    [sessions, deviceId, sortMode]
+    [sessions, deviceId, sortMode, localPins]
   )
 
-  const initialTab = searchParams.get("tab") ?? "overview"
+  const searchTabParam = searchParams.get("tab")
+  const searchCwdParam = searchParams.get("cwd")
+  const searchSettingsParam = searchParams.get("settings")
+  const searchKey = `${searchTabParam ?? ""}|${searchCwdParam ?? ""}|${searchSettingsParam ?? ""}`
+  const initialTab = searchTabParam ?? "overview"
+  const [seenSearchKey, setSeenSearchKey] = useState(searchKey)
   const [tab, setTab] = useState<Tab>(
     (TABS as readonly string[]).includes(initialTab)
       ? (initialTab as Tab)
@@ -239,12 +288,59 @@ function DeviceWorkbenchPageInner() {
         ? "conversations"
         : "overview"
   )
-  const [settingsOpen, setSettingsOpen] = useState(initialTab === "security")
+  const [settingsOpen, setSettingsOpen] = useState(initialTab === "security" || searchSettingsParam === "1")
   const [settingsSection, setSettingsSection] = useState<DeviceSection | null>(
     initialTab === "security" ? "encryption" : null
   )
   const [filter, setFilter] = useState("")
-  const [cwdFilter, setCwdFilter] = useState<string | null>(searchParams.get("cwd"))
+  const [cwdFilter, setCwdFilter] = useState<string | null>(searchCwdParam)
+  const [archivedProjects, setArchivedProjects] = useState<ProjectRecordView[]>([])
+  const [archivedOpen, setArchivedOpen] = useState(false)
+  const [deletingSession, setDeletingSession] = useState<SessionSummary | null>(null)
+  const [deletingSessionPending, setDeletingSessionPending] = useState(false)
+
+  if (seenSearchKey !== searchKey) {
+    setSeenSearchKey(searchKey)
+    if (searchTabParam) {
+      if ((TABS as readonly string[]).includes(searchTabParam)) {
+        setTab(searchTabParam as Tab)
+      } else if (searchTabParam === "sessions") {
+        setTab("conversations")
+      } else if (searchTabParam === "security") {
+        setSettingsSection("encryption")
+        setSettingsOpen(true)
+      }
+    }
+    if (searchSettingsParam === "1") {
+      setSettingsOpen(true)
+    }
+    setCwdFilter(searchCwdParam)
+  }
+
+  const projectRecords = useMemo(() => deviceProjectsMap[deviceId] ?? [], [deviceProjectsMap, deviceId])
+
+  const loadArchivedProjects = useCallback(async () => {
+    if (!tunnelManager || !tunnelDevice || tunnelDevice.presence !== "online" || unpaired) {
+      setArchivedProjects([])
+      return
+    }
+    try {
+      const res = await tunnelManager.listProjects(tunnelDevice, true)
+      setArchivedProjects(res.projects.filter((p) => p.archived))
+    } catch {
+      // Keep last known list
+    }
+  }, [tunnelDevice, tunnelManager, unpaired])
+
+  useEffect(() => {
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void loadArchivedProjects()
+    })
+    return () => {
+      alive = false
+    }
+  }, [loadArchivedProjects, projectRecords])
 
   const [editingName, setEditingName] = useState<string | null>(null)
   const cancelNameEditRef = useRef(false)
@@ -312,6 +408,7 @@ function DeviceWorkbenchPageInner() {
       }
       await refreshDesktopState()
       await refreshDevices()
+      void reload()
       return
     }
     if (!controlClient) {
@@ -319,6 +416,7 @@ function DeviceWorkbenchPageInner() {
     }
     await controlClient.renameDevice(device.id, next)
     await refreshDevices()
+    void reload()
   }
 
   const handleDelete = async () => {
@@ -348,12 +446,6 @@ function DeviceWorkbenchPageInner() {
     }
   }
 
-  const projectRecords = useMemo(() => deviceProjectsMap[deviceId] ?? [], [deviceProjectsMap, deviceId])
-  const projectGroups = useMemo(
-    () => buildProjectGroups(deviceId, deviceSessions, projectRecords, sortMode),
-    [deviceId, deviceSessions, projectRecords, sortMode]
-  )
-
   const [newTerminal, setNewTerminal] = useState(false)
   const deviceAgents = useDeviceAgents({
     tunnelManager,
@@ -365,6 +457,42 @@ function DeviceWorkbenchPageInner() {
         ? toast.success(t("install.done", { agent: entry.name }))
         : toast.error(t("install.failedToast", { agent: entry.name })),
   })
+
+  const tempContext = useMemo<TemporarySessionContext>(() => {
+    const scratchDirsByAgent: Record<string, readonly string[] | undefined> = {
+      ...(status?.agent_scratch_dirs ?? {}),
+    }
+    for (const entry of deviceAgents.entries ?? []) {
+      if (entry.scratch_dirs !== undefined) {
+        scratchDirsByAgent[entry.id] = entry.scratch_dirs
+      }
+    }
+    return {
+      deviceScratchRoots: status?.scratch_root ? { [deviceId]: status.scratch_root } : undefined,
+      deviceAgentScratchDirs:
+        Object.keys(scratchDirsByAgent).length > 0 ? { [deviceId]: scratchDirsByAgent } : undefined,
+    }
+  }, [deviceAgents.entries, deviceId, status])
+
+  const projectGroups = useMemo(
+    () => buildProjectGroups(deviceId, deviceSessions, projectRecords, sortMode, localPins, tempContext),
+    [deviceId, deviceSessions, projectRecords, sortMode, localPins, tempContext]
+  )
+
+  const temporarySessions = useMemo(() => {
+    const explicitManualCwds = new Set(
+      projectRecords
+        .filter((rec) => !rec.archived && (rec.pinned || rec.manual !== false) && rec.cwd)
+        .map((rec) => rec.cwd)
+    )
+    return deviceSessions.filter((s) => isTemporarySession(s, tempContext, explicitManualCwds))
+  }, [deviceSessions, projectRecords, tempContext])
+
+  const filteredTemporarySessions = useMemo(() => {
+    if (cwdFilter) return []
+    if (!filter.trim()) return temporarySessions
+    return temporarySessions.filter((s) => matchesQuery(filter, s.title, s.agent, agentLabel(s.agent), s.cwd))
+  }, [cwdFilter, filter, temporarySessions])
   const agents = useMemo((): ListedAgent[] => {
     const counts = new Map<string, number>()
     for (const s of deviceSessions) counts.set(s.agent, (counts.get(s.agent) ?? 0) + 1)
@@ -430,16 +558,12 @@ function DeviceWorkbenchPageInner() {
 
   if (!device) {
     return (
-      <div className="flex-1 overflow-y-auto">
-        <PageContainer>
-          <div className="rounded-card bg-card p-8 text-center">
-            <LaptopIcon className="mx-auto size-8 stroke-[1.5] text-muted-foreground" />
-            <p className="mt-3 text-sm text-muted-foreground">{t("devices.empty")}</p>
-            <Button variant="outline" size="sm" className="mt-4" render={<Link href="/" />} nativeButton={false}>
-              {t("common.back")}
-            </Button>
-          </div>
-        </PageContainer>
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
+        <LaptopIcon className="size-8 stroke-[1.5] text-muted-foreground" />
+        <p className="mt-4 text-sm text-muted-foreground">{t("devices.empty")}</p>
+        <Button variant="outline" size="sm" className="mt-5" render={<Link href="/" />} nativeButton={false}>
+          {t("common.back")}
+        </Button>
       </div>
     )
   }
@@ -484,29 +608,80 @@ function DeviceWorkbenchPageInner() {
     return created.id
   }
 
+  const toggleSessionPin = (s: SessionSummary) => {
+    const nextPinned = !isSessionPinned(s)
+    setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(s), nextPinned) }))
+    if (tunnelManager && tunnelDevice && online) {
+      void tunnelManager
+        .setSessionPinned(tunnelDevice, s.id, nextPinned)
+        .then(() => refreshSessions())
+        .catch(() => undefined)
+    }
+  }
+
+  const confirmDeleteSession = async () => {
+    if (!deletingSession || !tunnelManager || !tunnelDevice) return
+    const target = deletingSession
+    setDeletingSessionPending(true)
+    try {
+      await tunnelManager.deleteSession(tunnelDevice, target.id)
+      setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(target), false) }))
+      setDeletingSession(null)
+      await refreshSessions()
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingSessionPending(false)
+    }
+  }
+
+  const syncManualSortAfterReorder = () => {
+    if (!tunnelManager || !tunnelDevice) return
+    if (settings && settings.sort_mode !== "manual") {
+      deviceInfoCache.patchSettings(tunnelManager, device.id, { ...settings, sort_mode: "manual" })
+    }
+    void reload()
+  }
+
   const moveProject = async (list: DeviceProjectGroup[], fromIndex: number, toIndex: number) => {
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
+    if (list[toIndex]!.pinned !== target.pinned) return
+    const partition = list.filter((item) => item.pinned === target.pinned)
+    const partFrom = partition.findIndex((item) => item.key === target.key)
+    const partTo = partition.findIndex((item) => item.key === list[toIndex]!.key)
+    if (partFrom < 0 || partTo < 0 || partFrom === partTo) return
     await call(async () => {
       const targetId = await ensureProjectId(target)
-      const without = list.filter((_, i) => i !== fromIndex)
-      const insertAt = Math.min(toIndex, without.length)
+      const without = partition.filter((_, i) => i !== partFrom)
+      const insertAt = Math.min(partTo, without.length)
       const prevProj = insertAt > 0 ? without[insertAt - 1]! : null
       const nextProj = insertAt < without.length ? without[insertAt]! : null
       const prevId = prevProj ? await ensureProjectId(prevProj) : null
       const nextId = nextProj ? await ensureProjectId(nextProj) : null
       await reorderDeviceProject(device.id, targetId, prevId, nextId)
+      if (!target.pinned) syncManualSortAfterReorder()
     })
   }
 
   const moveSession = async (list: SessionSummary[], fromIndex: number, toIndex: number) => {
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
-    const without = list.filter((_, i) => i !== fromIndex)
-    const insertAt = Math.min(toIndex, without.length)
+    const targetPinned = isSessionPinned(target)
+    if (isSessionPinned(list[toIndex]!) !== targetPinned) return
+    const partition = list.filter((item) => isSessionPinned(item) === targetPinned)
+    const partFrom = partition.findIndex((item) => item.id === target.id)
+    const partTo = partition.findIndex((item) => item.id === list[toIndex]!.id)
+    if (partFrom < 0 || partTo < 0 || partFrom === partTo) return
+    const without = partition.filter((_, i) => i !== partFrom)
+    const insertAt = Math.min(partTo, without.length)
     const prevId = insertAt > 0 ? without[insertAt - 1]!.id : null
     const nextId = insertAt < without.length ? without[insertAt]!.id : null
-    await call(() => reorderDeviceSession(device.id, target.id, prevId, nextId))
+    await call(async () => {
+      await reorderDeviceSession(device.id, target.id, prevId, nextId)
+      if (!targetPinned) syncManualSortAfterReorder()
+    })
   }
 
   const changeSortMode = (nextMode: SortMode) => {
@@ -618,7 +793,7 @@ function DeviceWorkbenchPageInner() {
         ) : (
           <>
             {tunnelError && tunnelError.code !== "e2e_not_paired" && (
-              <p className="rounded-2xl bg-card px-4 py-3 text-sm text-destructive">
+              <p className="text-sm text-destructive">
                 {tunnelError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : tunnelError.message}
               </p>
             )}
@@ -786,24 +961,28 @@ function DeviceWorkbenchPageInner() {
                                     <PinIcon />
                                     {p.pinned ? t("projects.unpin") : t("projects.pin")}
                                   </DropdownMenuItem>
-                                  {online && projectGroups.length > 1 && (
-                                    <>
-                                      <DropdownMenuItem
-                                        disabled={idx === 0}
-                                        onClick={() => void moveProject(projectGroups, idx, idx - 1)}
-                                      >
-                                        <ArrowUpIcon />
-                                        {t("projects.moveUp")}
-                                      </DropdownMenuItem>
-                                      <DropdownMenuItem
-                                        disabled={idx === projectGroups.length - 1}
-                                        onClick={() => void moveProject(projectGroups, idx, idx + 1)}
-                                      >
-                                        <ArrowDownIcon />
-                                        {t("projects.moveDown")}
-                                      </DropdownMenuItem>
-                                    </>
-                                  )}
+                                  {online && projectGroups.filter((g) => g.pinned === p.pinned).length > 1 && (() => {
+                                    const samePartition = projectGroups.filter((g) => g.pinned === p.pinned)
+                                    const partIdx = samePartition.findIndex((g) => g.key === p.key)
+                                    return (
+                                      <>
+                                        <DropdownMenuItem
+                                          disabled={partIdx <= 0}
+                                          onClick={() => void moveProject(samePartition, partIdx, partIdx - 1)}
+                                        >
+                                          <ArrowUpIcon />
+                                          {t("projects.moveUp")}
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                          disabled={partIdx < 0 || partIdx >= samePartition.length - 1}
+                                          onClick={() => void moveProject(samePartition, partIdx, partIdx + 1)}
+                                        >
+                                          <ArrowDownIcon />
+                                          {t("projects.moveDown")}
+                                        </DropdownMenuItem>
+                                      </>
+                                    )
+                                  })()}
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     disabled={!online}
@@ -811,6 +990,7 @@ function DeviceWorkbenchPageInner() {
                                       void call(async () => {
                                         const id = await ensureProjectId(p)
                                         await updateDeviceProject(device.id, id, { archived: true })
+                                        await loadArchivedProjects()
                                       }, t("common.saved"))
                                     }
                                   >
@@ -846,6 +1026,55 @@ function DeviceWorkbenchPageInner() {
                       )}
                     </>
                   )}
+                  {archivedProjects.length > 0 && (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        aria-expanded={archivedOpen}
+                        onClick={() => setArchivedOpen((v) => !v)}
+                        className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                      >
+                        <ChevronRightIcon className={cn("size-3.5 transition-transform", archivedOpen && "rotate-90")} />
+                        <ArchiveIcon className="size-3.5" />
+                        <span>{t("projects.archivedSection", { count: archivedProjects.length })}</span>
+                      </button>
+                      {archivedOpen && (
+                        <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+                          {archivedProjects.map((ap) => {
+                            const apName = tildePath(ap.cwd) === "~" && ap.name === "~" ? t("newConv.homeDirectory") : ap.name
+                            return (
+                              <div
+                                key={ap.id}
+                                className="flex min-w-0 items-center gap-3 rounded-xl bg-card px-3 py-2.5 opacity-80"
+                              >
+                                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-medium text-foreground">{apName}</p>
+                                  <p className="truncate font-mono text-xs text-muted-foreground" title={ap.cwd}>
+                                    {tildePath(ap.cwd)}
+                                  </p>
+                                </div>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={!online}
+                                  onClick={() =>
+                                    void call(async () => {
+                                      await updateDeviceProject(device.id, ap.id, { archived: false })
+                                      await loadArchivedProjects()
+                                    }, t("common.saved"))
+                                  }
+                                >
+                                  <ArchiveRestoreIcon className="size-3.5" />
+                                  {t("projects.restore")}
+                                </Button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </section>
 
                 <section>
@@ -871,7 +1100,14 @@ function DeviceWorkbenchPageInner() {
                   ) : (
                     <div className="flex flex-col">
                       {deviceSessions.slice(0, RECENT_SHOWN).map((s) => (
-                        <SessionRow key={s.id} s={s} deviceId={device.id} />
+                        <SessionRow
+                          key={s.id}
+                          s={s}
+                          deviceId={device.id}
+                          pinned={isSessionPinned(s)}
+                          onTogglePin={() => toggleSessionPin(s)}
+                          onDelete={online ? () => setDeletingSession(s) : undefined}
+                        />
                       ))}
                     </div>
                   )}
@@ -920,12 +1156,13 @@ function DeviceWorkbenchPageInner() {
                   </Button>
                 </div>
 
-                {filteredGroups.length === 0 ? (
+                {filteredGroups.length === 0 && filteredTemporarySessions.length === 0 ? (
                   <p className="px-2 py-6 text-center text-sm text-muted-foreground">
                     {deviceSessions.length ? t("device.noMatches") : t("wb.deviceNoConversations")}
                   </p>
                 ) : (
-                  filteredGroups.map((p, projIdx) => {
+                  <>
+                    {filteredGroups.map((p, projIdx) => {
                     const pName = displayProjectName(p)
                     const dropProjKey = `conv:${p.key}`
                     return (
@@ -964,28 +1201,32 @@ function DeviceWorkbenchPageInner() {
                         <SectionLabel
                           action={
                             <div className="flex items-center gap-1">
-                              {online && !filter.trim() && !cwdFilter && filteredGroups.length > 1 && (
-                                <>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    disabled={projIdx === 0}
-                                    aria-label={t("projects.moveUp")}
-                                    onClick={() => void moveProject(filteredGroups, projIdx, projIdx - 1)}
-                                  >
-                                    <ArrowUpIcon className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    disabled={projIdx === filteredGroups.length - 1}
-                                    aria-label={t("projects.moveDown")}
-                                    onClick={() => void moveProject(filteredGroups, projIdx, projIdx + 1)}
-                                  >
-                                    <ArrowDownIcon className="size-3.5" />
-                                  </Button>
-                                </>
-                              )}
+                              {online && !filter.trim() && !cwdFilter && filteredGroups.filter((g) => g.pinned === p.pinned).length > 1 && (() => {
+                                const samePartition = filteredGroups.filter((g) => g.pinned === p.pinned)
+                                const partIdx = samePartition.findIndex((g) => g.key === p.key)
+                                return (
+                                  <>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      disabled={partIdx <= 0}
+                                      aria-label={t("projects.moveUp")}
+                                      onClick={() => void moveProject(samePartition, partIdx, partIdx - 1)}
+                                    >
+                                      <ArrowUpIcon className="size-3.5" />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      disabled={partIdx < 0 || partIdx >= samePartition.length - 1}
+                                      aria-label={t("projects.moveDown")}
+                                      onClick={() => void moveProject(samePartition, partIdx, partIdx + 1)}
+                                    >
+                                      <ArrowDownIcon className="size-3.5" />
+                                    </Button>
+                                  </>
+                                )
+                              })()}
                               <Button
                                 variant="ghost"
                                 size="icon-xs"
@@ -1012,13 +1253,17 @@ function DeviceWorkbenchPageInner() {
                           <p className="px-2 py-2 text-xs text-muted-foreground">{t("projects.emptySessions")}</p>
                         ) : (
                           <div className="flex flex-col">
-                            {p.sessions.map((s, sIdx) => {
+                            {p.sessions.map((s) => {
+                              const sPinned = isSessionPinned(s)
+                              const samePartition = p.sessions.filter((item) => isSessionPinned(item) === sPinned)
+                              const partIdx = samePartition.findIndex((item) => item.id === s.id)
                               const sDropKey = `csess:${p.key}:${s.id}`
                               return (
                                 <SessionRow
                                   key={s.id}
                                   s={s}
                                   deviceId={device.id}
+                                  pinned={sPinned}
                                   showAgent
                                   draggable={online && !filter.trim()}
                                   dropHighlight={dropTargetKey === sDropKey}
@@ -1040,25 +1285,27 @@ function DeviceWorkbenchPageInner() {
                                     if (dragState?.kind !== "session" || dragState.projectKey !== p.key) return
                                     e.preventDefault()
                                     e.stopPropagation()
-                                    const fromIdx = p.sessions.findIndex((item) => item.id === dragState.sessionId)
+                                    const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
                                     setDragState(null)
                                     setDropTargetKey(null)
-                                    if (fromIdx >= 0 && fromIdx !== sIdx) {
-                                      void moveSession(p.sessions, fromIdx, sIdx)
+                                    if (fromIdx >= 0 && partIdx >= 0 && fromIdx !== partIdx) {
+                                      void moveSession(samePartition, fromIdx, partIdx)
                                     }
                                   }}
                                   onDragEnd={() => {
                                     setDragState(null)
                                     setDropTargetKey(null)
                                   }}
+                                  onTogglePin={() => toggleSessionPin(s)}
+                                  onDelete={online ? () => setDeletingSession(s) : undefined}
                                   onMoveUp={
-                                    online && !filter.trim() && sIdx > 0
-                                      ? () => void moveSession(p.sessions, sIdx, sIdx - 1)
+                                    online && !filter.trim() && partIdx > 0
+                                      ? () => void moveSession(samePartition, partIdx, partIdx - 1)
                                       : undefined
                                   }
                                   onMoveDown={
-                                    online && !filter.trim() && sIdx < p.sessions.length - 1
-                                      ? () => void moveSession(p.sessions, sIdx, sIdx + 1)
+                                    online && !filter.trim() && partIdx >= 0 && partIdx < samePartition.length - 1
+                                      ? () => void moveSession(samePartition, partIdx, partIdx + 1)
                                       : undefined
                                   }
                                 />
@@ -1068,7 +1315,33 @@ function DeviceWorkbenchPageInner() {
                         )}
                       </section>
                     )
-                  })
+                  })}
+                    {filteredTemporarySessions.length > 0 && (
+                      <section className="pt-2">
+                        <SectionLabel>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{t("shell.navRecent")}</span>
+                            <span className="font-normal tabular-nums opacity-70">
+                              · {filteredTemporarySessions.length}
+                            </span>
+                          </span>
+                        </SectionLabel>
+                        <div className="flex flex-col">
+                          {filteredTemporarySessions.map((s) => (
+                            <SessionRow
+                              key={s.id}
+                              s={s}
+                              deviceId={device.id}
+                              pinned={isSessionPinned(s)}
+                              showAgent
+                              onTogglePin={() => toggleSessionPin(s)}
+                              onDelete={online ? () => setDeletingSession(s) : undefined}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </>
                 )}
               </TabsContent>
 
@@ -1088,7 +1361,7 @@ function DeviceWorkbenchPageInner() {
                 <FileBrowser
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
-                  initialPath={searchParams.get("path") ?? undefined}
+                  initialPath={searchParams.get("path") ?? settings?.default_cwd ?? status?.cwd ?? undefined}
                   layout="split"
                   className="lg:min-h-[28rem] lg:flex-1"
                 />
@@ -1179,6 +1452,20 @@ function DeviceWorkbenchPageInner() {
           setDeletingProject(null)
           await call(() => deleteDeviceProject(device.id, targetId), t("common.saved"))
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingSession)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingSession(null)
+        }}
+        title={t("conv.deleteTitle")}
+        description={t("conv.deleteDesc", { title: deletingSession?.title || t("wb.untitled") })}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={deletingSessionPending}
+        onConfirm={() => void confirmDeleteSession()}
       />
 
       <ConfirmDialog

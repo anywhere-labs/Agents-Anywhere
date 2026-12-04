@@ -45,11 +45,11 @@ export function DeviceLogsPanel({
   const [following, setFollowing] = useState(true)
   const [loading, setLoading] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [hasOlder, setHasOlder] = useState(true)
+  const [hasOlder, setHasOlder] = useState(false)
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({})
   const [error, setError] = useState<string | null>(null)
   const [nonce, setNonce] = useState(0)
-  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
 
   // Debounce source filter so typing doesn't tear down and reopen log streams on every keystroke.
   useEffect(() => {
@@ -78,6 +78,7 @@ export function DeviceLogsPanel({
 
   const loadOlder = useCallback(async () => {
     if (!tunnelManager || !device || !online || loadingOlder || entries.length === 0) return
+    setFollowing(false)
     setLoadingOlder(true)
     setError(null)
     try {
@@ -117,12 +118,31 @@ export function DeviceLogsPanel({
       setLoading(true)
       setError(null)
       setEntries([])
-      setHasOlder(true)
+      setHasOlder(false)
+      let afterSeq: number | undefined
+      try {
+        const seed = await tunnelManager.listLogs(device, {
+          limit: 150,
+          min_level: minLevel,
+          ...(sourceFilter ? { source: sourceFilter } : {}),
+        })
+        if (abort.signal.aborted) return
+        setEntries(seed.entries)
+        setHasOlder(seed.has_more)
+        setLoading(false)
+        afterSeq = seed.entries.at(-1)?.seq
+      } catch (err) {
+        if (!abort.signal.aborted) {
+          setError(inspectRpcError(err).message)
+          setLoading(false)
+        }
+        return
+      }
       try {
         for await (const entry of tunnelManager.watchLogs(
           device,
           {
-            tail: 150,
+            ...(afterSeq !== undefined ? { after_seq: afterSeq } : { tail: 0 }),
             min_level: minLevel,
             ...(sourceFilter ? { source: sourceFilter } : {}),
           },
@@ -149,14 +169,24 @@ export function DeviceLogsPanel({
   }, [device, following, loadHistory, minLevel, nonce, online, sourceFilter, tunnelManager])
 
   useEffect(() => {
-    if (following && bottomRef.current) {
-      bottomRef.current.scrollIntoView({ block: "end" })
+    const el = scrollRef.current
+    if (following && el) {
+      el.scrollTop = el.scrollHeight
     }
   }, [entries.length, following])
 
+  const handleLogScroll = () => {
+    const el = scrollRef.current
+    if (!el || !following) return
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distanceFromBottom > 40) {
+      setFollowing(false)
+    }
+  }
+
   if (!online) {
     return (
-      <div className="rounded-card bg-card p-8 text-center text-sm text-muted-foreground">
+      <div className="py-16 text-center text-sm text-muted-foreground">
         {t("newConv.offline")}
       </div>
     )
@@ -201,11 +231,13 @@ export function DeviceLogsPanel({
         </div>
       </div>
 
-      {error && (
-        <p className="rounded-2xl bg-card px-4 py-3 text-xs text-destructive">{error}</p>
-      )}
+      {error && <p className="px-1 text-xs text-destructive">{error}</p>}
 
-      <div className="max-h-[60dvh] min-h-64 overflow-y-auto rounded-card bg-card p-3 font-mono text-xs">
+      <div
+        ref={scrollRef}
+        onScroll={handleLogScroll}
+        className="max-h-[60dvh] min-h-64 overflow-y-auto rounded-card bg-card p-3 font-mono text-xs"
+      >
         {entries.length > 0 && hasOlder && (
           <div className="mb-2 flex justify-center">
             <Button
@@ -270,7 +302,6 @@ export function DeviceLogsPanel({
                 </div>
               )
             })}
-            <div ref={bottomRef} />
           </div>
         )}
       </div>

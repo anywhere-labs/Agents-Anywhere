@@ -241,6 +241,8 @@ export interface ProjectRecordView {
   pinned: boolean
   sort_key: string
   archived: boolean
+  /** True when explicitly added, edited, pinned or reordered by the user (rather than auto-discovered). */
+  manual?: boolean
   created_at: Instant
   updated_at: Instant
 }
@@ -453,6 +455,10 @@ export interface AgentEntry {
   provider_id?: string | null
   /** Explicit launch command override from `aa.v3.Agents/get_settings` (`null` = Connector default). */
   command_override?: string | null
+  /** Effective temporary conversation subdirectories configured for this agent on the device. */
+  scratch_dirs?: string[]
+  /** Built-in default temporary conversation subdirectories (`[]` for custom agents). */
+  default_scratch_dirs?: string[]
 }
 
 /** A model provider kept by CC Switch on a device. Its key never leaves the device. */
@@ -563,6 +569,8 @@ export interface AgentUpdate {
   gateway?: { base_url?: string; api_key?: string; model?: string }
   /** Answer through this CC Switch provider (its id); empty: the agent's own configuration. */
   provider?: string
+  /** Temporary conversation subdirectories (`null`: reset built-in agent to catalog defaults). */
+  scratch_dirs?: string[] | null
 }
 
 /**
@@ -806,6 +814,10 @@ export interface DeviceStatus {
   uptime_seconds: number
   mode: DeviceMode
   allow_mcp: boolean
+  /** Root directory under AA's user directory for no-project temporary conversations. */
+  scratch_root?: string
+  /** Per-agent effective temporary conversation subdirectories on this device. */
+  agent_scratch_dirs?: Record<string, string[]>
   runtimes: { id: string; name: string }[]
 }
 

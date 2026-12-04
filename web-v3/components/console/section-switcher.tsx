@@ -119,11 +119,7 @@ export function SectionSwitcher({
         id={cardId}
         aria-label={switchLabel}
         inert={!open}
-        className={
-          destinations.length === 1
-            ? "invisible absolute inset-x-0 top-full mt-1.5 flex -translate-y-1 flex-col gap-0.5 rounded-full bg-popover p-1 text-popover-foreground opacity-0 shadow-2xl ring-1 ring-foreground/5 transition-[opacity,translate,visibility] duration-150 group-data-open/switch:visible group-data-open/switch:translate-y-0 group-data-open/switch:opacity-100 motion-reduce:transition-none dark:ring-foreground/10"
-            : "invisible absolute inset-x-0 top-full mt-1.5 flex -translate-y-1 flex-col gap-0.5 rounded-3xl bg-popover p-1.5 text-popover-foreground opacity-0 shadow-2xl ring-1 ring-foreground/5 transition-[opacity,translate,visibility] duration-150 group-data-open/switch:visible group-data-open/switch:translate-y-0 group-data-open/switch:opacity-100 motion-reduce:transition-none dark:ring-foreground/10"
-        }
+        className="invisible absolute inset-x-0 top-full mt-1.5 flex -translate-y-1 flex-col gap-0.5 rounded-3xl bg-popover p-1.5 text-popover-foreground opacity-0 shadow-2xl ring-1 ring-foreground/5 transition-[opacity,translate,visibility] duration-150 group-data-open/switch:visible group-data-open/switch:translate-y-0 group-data-open/switch:opacity-100 motion-reduce:transition-none dark:ring-foreground/10"
       >
         {destinations.map((destination) => (
           <Link

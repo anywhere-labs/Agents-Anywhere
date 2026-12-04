@@ -39,6 +39,34 @@ export function createSessionMergeState(
   return { byDevice }
 }
 
+/** Drop a vanished or untrusted device's sessions/projects from mergeState. */
+export function removeDeviceSessions(
+  state: SessionMergeState,
+  deviceId: string
+): SessionMergeState {
+  if (!(deviceId in state.byDevice)) return state
+  const next = { ...state.byDevice }
+  delete next[deviceId]
+  return { byDevice: next }
+}
+
+/** Keep only devices present in `validDeviceIds`, pruning phantom cached devices. */
+export function retainDeviceSessions(
+  state: SessionMergeState,
+  validDeviceIds: ReadonlySet<string>
+): SessionMergeState {
+  let changed = false
+  const next: Record<string, DeviceMergeState> = {}
+  for (const [deviceId, slice] of Object.entries(state.byDevice)) {
+    if (validDeviceIds.has(deviceId)) {
+      next[deviceId] = slice
+    } else {
+      changed = true
+    }
+  }
+  return changed ? { byDevice: next } : state
+}
+
 /**
  * Apply one control-plane fanout result or encrypted-device client-tunnel result.
  * Pure & immutable: returns a new state snapshot.

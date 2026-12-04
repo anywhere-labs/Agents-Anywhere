@@ -25,6 +25,7 @@ export interface DeviceInfo {
   connector_version: string;
   mode: "encrypted" | "normal" | null;
   allow_mcp: boolean;
+  scratch_root: string;
   settings: DeviceInfoDeviceSettings;
 }
 
@@ -85,6 +86,9 @@ export const DeviceInfoSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "scratch_root": {
+      "type": "string"
+    },
     "settings": {
       "$ref": "#/$defs/DeviceSettings"
     }
@@ -102,6 +106,7 @@ export const DeviceInfoSchema: JsonSchema = {
     "connector_version",
     "mode",
     "allow_mcp",
+    "scratch_root",
     "settings"
   ],
   "$defs": {
@@ -217,6 +222,7 @@ export interface ProjectsListResponseProjectRecord {
   pinned: boolean;
   sort_key: string;
   archived: boolean;
+  manual: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -260,6 +266,9 @@ export const ProjectsListResponseSchema: JsonSchema = {
         "archived": {
           "type": "boolean"
         },
+        "manual": {
+          "type": "boolean"
+        },
         "created_at": {
           "type": "string"
         },
@@ -274,6 +283,7 @@ export const ProjectsListResponseSchema: JsonSchema = {
         "pinned",
         "sort_key",
         "archived",
+        "manual",
         "created_at",
         "updated_at"
       ]
@@ -293,6 +303,7 @@ export interface ProjectRecord {
   pinned: boolean;
   sort_key: string;
   archived: boolean;
+  manual: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -318,6 +329,9 @@ export const ProjectRecordSchema: JsonSchema = {
     "archived": {
       "type": "boolean"
     },
+    "manual": {
+      "type": "boolean"
+    },
     "created_at": {
       "type": "string"
     },
@@ -332,6 +346,7 @@ export const ProjectRecordSchema: JsonSchema = {
     "pinned",
     "sort_key",
     "archived",
+    "manual",
     "created_at",
     "updated_at"
   ]

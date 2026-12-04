@@ -5,7 +5,7 @@
 // edits did, and the directory's uncommitted git diff), Terminal (one in the conversation's directory) and Plan (the
 // agent's latest plan and its background tasks). The page decides where it sits: beside the thread (≥ 1280), over it
 // (768–1279) or in a bottom sheet (phones).
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   CircleCheckIcon,
   CircleDotIcon,
@@ -123,7 +123,13 @@ export function SidePanel({
           />
         )}
         {tab === "diff" && (
-          <ChangesTab tunnelManager={tunnelManager} device={device} cwd={cwd} messages={messages} />
+          <ChangesTab
+            tunnelManager={tunnelManager}
+            device={device}
+            cwd={cwd}
+            messages={messages}
+            sessionStatus={control?.state}
+          />
         )}
         {terminalSeen && (
           <div className={cn("min-h-0 flex-1 flex-col", tab === "terminal" ? "flex" : "hidden")}>
@@ -250,20 +256,101 @@ export function conversationEdits(messages: Message[]): DiffFile[] {
   return [...byPath.values()]
 }
 
+function UntrackedRow({
+  tunnelManager,
+  device,
+  cwd,
+  relPath,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  cwd: string
+  relPath: string
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const [content, setContent] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const toggle = async () => {
+    const next = !open
+    setOpen(next)
+    if (!next || content !== null || !tunnelManager || !device) return
+    setLoading(true)
+    setError(null)
+    try {
+      const fullPath = cwd.endsWith("/") || cwd.endsWith("\\") ? `${cwd}${relPath}` : `${cwd}/${relPath}`
+      const res = await tunnelManager.readFile(device, fullPath, { maxBytes: 256 * 1024 })
+      setContent(res.encoding === "base64" ? t("panel.binary") : res.content)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <li className="rounded-2xl bg-card">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => void toggle()}
+        className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
+      >
+        <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={relPath}>
+          {relPath}
+        </span>
+        <span className="shrink-0 font-mono text-xs text-success">U</span>
+      </button>
+      {open && (
+        <div className="px-2 pb-2">
+          {loading ? (
+            <p className="flex items-center gap-1.5 px-2 py-2 text-xs text-muted-foreground">
+              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              {t("common.loading")}
+            </p>
+          ) : error ? (
+            <p className="px-2 py-1 text-xs text-destructive">{error}</p>
+          ) : (
+            <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
+              <CodeBlockContent className="max-h-72 text-xs">
+                {(content ?? "").split("\n").map((line, idx) => (
+                  <CodeBlockLine key={idx} variant="added">
+                    {line}
+                  </CodeBlockLine>
+                ))}
+              </CodeBlockContent>
+            </CodeBlock>
+          )}
+        </div>
+      )}
+    </li>
+  )
+}
+
 function ChangesTab({
   tunnelManager,
   device,
   cwd,
   messages,
+  sessionStatus,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   cwd?: string
   messages: Message[]
+  sessionStatus?: Control["state"]
 }) {
   const { t } = useI18n()
   const edits = useMemo(() => conversationEdits(messages), [messages])
-  const [git, setGit] = useState<{ repo: boolean; files: DiffFile[]; truncated?: boolean } | null>(null)
+  const [git, setGit] = useState<{
+    repo: boolean
+    staged: DiffFile[]
+    unstaged: DiffFile[]
+    untracked: string[]
+    truncated: boolean
+  } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -272,8 +359,24 @@ function ChangesTab({
     setLoading(true)
     setError(null)
     try {
-      const res = await tunnelManager.gitDiff(device, cwd)
-      setGit({ repo: res.is_repo, files: parseUnifiedDiff(res.diff ?? ""), truncated: res.truncated })
+      const [statusRes, unstagedRes, stagedRes] = await Promise.all([
+        tunnelManager.gitStatus(device, cwd).catch(() => null),
+        tunnelManager.gitDiff(device, cwd, { staged: false }),
+        tunnelManager.gitDiff(device, cwd, { staged: true }).catch(() => ({
+          is_repo: false,
+          diff: "",
+          truncated: false,
+        })),
+      ])
+      const isRepo = Boolean(statusRes?.is_repo ?? unstagedRes.is_repo)
+      const untracked = Array.isArray(statusRes?.untracked) ? statusRes.untracked : []
+      setGit({
+        repo: isRepo,
+        staged: parseUnifiedDiff(stagedRes.diff ?? ""),
+        unstaged: parseUnifiedDiff(unstagedRes.diff ?? ""),
+        untracked,
+        truncated: Boolean(unstagedRes.truncated || stagedRes.truncated),
+      })
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -291,6 +394,17 @@ function ChangesTab({
     }
   }, [load])
 
+  const prevStatusRef = useRef<Control["state"] | undefined>(sessionStatus)
+  useEffect(() => {
+    const prev = prevStatusRef.current
+    prevStatusRef.current = sessionStatus
+    if (prev === "running" && sessionStatus === "idle") {
+      void load()
+    }
+  }, [load, sessionStatus])
+
+  const totalCount = (git?.staged.length ?? 0) + (git?.unstaged.length ?? 0) + (git?.untracked.length ?? 0)
+
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
       {edits.length > 0 && (
@@ -303,10 +417,10 @@ function ChangesTab({
           </ul>
         </section>
       )}
-      <section className="space-y-2">
+      <section className="space-y-3">
         <div className="flex items-center gap-2 px-1">
           <p className="flex-1 text-xs font-medium text-muted-foreground">
-            {git?.files.length ? t("panel.filesChanged", { count: git.files.length }) : t("panel.workingTree")}
+            {totalCount > 0 ? t("panel.filesChanged", { count: totalCount }) : t("panel.workingTree")}
           </p>
           <Button variant="ghost" size="icon-xs" aria-label={t("panel.loadDiff")} onClick={() => void load()}>
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
@@ -319,16 +433,54 @@ function ChangesTab({
             {t("common.loading")}
           </p>
         )}
+        {git?.truncated && (
+          <p className="rounded-xl bg-card px-3 py-2 text-xs text-warning">{t("panel.diffTruncated")}</p>
+        )}
         {git && !git.repo && <p className="px-1 text-xs text-muted-foreground">{t("panel.notRepo")}</p>}
-        {git?.repo && git.files.length === 0 && (
+        {git?.repo && totalCount === 0 && (
           <p className="px-1 text-xs text-muted-foreground">{t("panel.noChanges")}</p>
         )}
-        {git && git.files.length > 0 && (
-          <ul className="space-y-1.5">
-            {git.files.map((f) => (
-              <FileRow key={f.path} file={f} defaultOpen={git.files.length === 1} />
-            ))}
-          </ul>
+        {git && git.staged.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t("panel.stagedChanges", { count: git.staged.length })}
+            </p>
+            <ul className="space-y-1.5">
+              {git.staged.map((f) => (
+                <FileRow key={`staged:${f.path}`} file={f} defaultOpen={totalCount === 1} />
+              ))}
+            </ul>
+          </div>
+        )}
+        {git && git.unstaged.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t("panel.unstagedChanges", { count: git.unstaged.length })}
+            </p>
+            <ul className="space-y-1.5">
+              {git.unstaged.map((f) => (
+                <FileRow key={`unstaged:${f.path}`} file={f} defaultOpen={totalCount === 1} />
+              ))}
+            </ul>
+          </div>
+        )}
+        {git && git.untracked.length > 0 && cwd && (
+          <div className="space-y-1.5">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t("panel.untrackedFiles", { count: git.untracked.length })}
+            </p>
+            <ul className="space-y-1.5">
+              {git.untracked.map((relPath) => (
+                <UntrackedRow
+                  key={`untracked:${relPath}`}
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  cwd={cwd}
+                  relPath={relPath}
+                />
+              ))}
+            </ul>
+          </div>
         )}
       </section>
     </div>
@@ -354,6 +506,7 @@ function ConversationTerminal({
   const { t } = useI18n()
   const [info, setInfo] = useState<TerminalInfo | null>(null)
   const [created, setCreated] = useState(false)
+  const [exited, setExited] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [label] = useState(() => (typeof navigator === "undefined" ? "Web" : clientLabel(navigator.userAgent)))
@@ -387,6 +540,7 @@ function ConversationTerminal({
     try {
       const term = await tunnelManager.createTerminal(device, cwd ? { cwd } : undefined)
       window.sessionStorage.setItem(terminalKey(device.id, sessionId), term.id)
+      setExited(false)
       setCreated(true)
       setInfo(term)
     } catch (err) {
@@ -394,6 +548,13 @@ function ConversationTerminal({
     } finally {
       setBusy(false)
     }
+  }
+
+  const reopen = async () => {
+    if (device) window.sessionStorage.removeItem(terminalKey(device.id, sessionId))
+    setInfo(null)
+    setExited(false)
+    await create()
   }
 
   if (!device || device.presence !== "online") {
@@ -413,14 +574,29 @@ function ConversationTerminal({
     )
   }
   return (
-    <TerminalView
-      key={info.id}
-      info={info}
-      transport={transport}
-      initialMode={created ? "control" : "view"}
-      label={label}
-      className="min-h-0 flex-1 [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1"
-    />
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <TerminalView
+        key={info.id}
+        info={info}
+        transport={transport}
+        initialMode={created ? "control" : "view"}
+        label={label}
+        onExit={() => {
+          window.sessionStorage.removeItem(terminalKey(device.id, sessionId))
+          setExited(true)
+        }}
+        className="min-h-0 flex-1 [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1"
+      />
+      {exited && (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
+          <span>{t("panel.terminalExited")}</span>
+          <Button size="xs" variant="outline" disabled={busy} onClick={() => void reopen()}>
+            {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+            {t("panel.reopenTerminal")}
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }
 

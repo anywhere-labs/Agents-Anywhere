@@ -167,7 +167,7 @@ function matchesFilter(
   if (filter.min_level && LEVEL_RANK[entry.level] < LEVEL_RANK[filter.min_level]) {
     return false;
   }
-  if (filter.source && entry.source !== filter.source) {
+  if (filter.source && !entry.source.toLowerCase().includes(filter.source.toLowerCase())) {
     return false;
   }
   return true;

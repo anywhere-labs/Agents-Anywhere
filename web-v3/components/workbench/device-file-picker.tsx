@@ -1,8 +1,8 @@
 "use client"
 
 // Pick a file directly on the work device to attach as an AAP `file_ref` (no file upload/copy needed).
-import { useCallback, useEffect, useState } from "react"
-import { ArrowUpIcon, FileTextIcon, FolderIcon, ImageIcon, LoaderCircleIcon } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ArrowUpIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderIcon, ImageIcon, LoaderCircleIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -38,14 +38,17 @@ export function DeviceFilePickerDialog({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [typed, setTyped] = useState("")
+  const [showHidden, setShowHidden] = useState(false)
+  const showHiddenRef = useRef(false)
 
   const load = useCallback(
-    async (path?: string) => {
+    async (path?: string, hidden?: boolean) => {
       if (!tunnelManager || !device) return
+      const effectiveHidden = hidden ?? showHiddenRef.current
       setLoading(true)
       setError(null)
       try {
-        const res = await tunnelManager.listDirs(device, path || "~")
+        const res = await tunnelManager.listDirs(device, path || "~", effectiveHidden)
         const sorted = res.entries.toSorted(
           (a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name)
         )
@@ -102,6 +105,22 @@ export function DeviceFilePickerDialog({
             placeholder={t("newConv.typePath")}
             className="font-mono text-xs"
           />
+          <Button
+            type="button"
+            variant={showHidden ? "secondary" : "ghost"}
+            size="icon-sm"
+            aria-label={t("panel.showHidden")}
+            aria-pressed={showHidden}
+            title={t("panel.showHidden")}
+            onClick={() => {
+              const next = !showHidden
+              showHiddenRef.current = next
+              setShowHidden(next)
+              void load(listing?.path ?? start, next)
+            }}
+          >
+            {showHidden ? <EyeIcon className="size-4" /> : <EyeOffIcon className="size-4" />}
+          </Button>
         </form>
         <div className="h-72 overflow-y-auto rounded-2xl bg-background p-1.5">
           {loading && !listing && (

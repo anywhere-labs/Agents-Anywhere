@@ -546,4 +546,66 @@ describe("DeviceTunnelManager.attachTerminal UTF-8 <-> base64 transcoding", () =
 
     session.dispose()
   })
+
+  it("forwards args in createTerminal and wires cancelSignIn to aa.v3.Agents/cancel_sign_in", async () => {
+    const calls: Array<{ service: string; method: string; req: unknown }> = []
+    const fakeMesh = {
+      unary: async (service: string, method: string, req: unknown) => {
+        calls.push({ service, method, req })
+        if (service === "aa.v3.Terminals" && method === "create") {
+          return {
+            id: "term_login_1",
+            title: "Sign in: codex login",
+            cwd: "/tmp",
+            shell: "codex",
+            cols: 80,
+            rows: 24,
+            owner: "user",
+            mode: "pty",
+            running: true,
+            created_at: "2026-12-04T00:00:00Z",
+            controller_id: null,
+            controller_label: null,
+            controller_connected: false,
+            viewers: 0,
+            generation: 0,
+            exit_code: null,
+            signal: null,
+            exited_at: null,
+            pid: 1234,
+          }
+        }
+        if (service === "aa.v3.Agents" && method === "cancel_sign_in") {
+          return { agent_id: "codex", cancelled: true }
+        }
+        throw new Error(`Unexpected RPC ${service}/${method}`)
+      },
+      close: async () => undefined,
+    }
+    const manager = new DeviceTunnelManager("acct_test", null)
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set("dev_1", {
+      deviceId: "dev_1",
+      mode: "normal",
+      tunnelId: "tun_1",
+      expiresAtMs: Date.now() + 3600_000,
+      mesh: fakeMesh,
+    })
+
+    const dev = { id: "dev_1", mode_hint: "normal" as const, presence: "online" as const }
+    const term = await manager.createTerminal(dev, { shell: "codex", args: ["login", "--device-auth"] })
+    expect(term.id).toBe("term_login_1")
+    expect(calls[0]).toEqual({
+      service: "aa.v3.Terminals",
+      method: "create",
+      req: { shell: "codex", args: ["login", "--device-auth"], owner: "user" },
+    })
+
+    const cancel = await manager.cancelSignIn(dev, "codex")
+    expect(cancel).toEqual({ agent_id: "codex", cancelled: true })
+    expect(calls[1]).toEqual({
+      service: "aa.v3.Agents",
+      method: "cancel_sign_in",
+      req: { agent_id: "codex" },
+    })
+  })
 })

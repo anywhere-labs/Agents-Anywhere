@@ -69,7 +69,7 @@ export function SasApprovalDialog() {
 
   if (!awaiting) {
     return (
-      <div className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-full bg-card px-4 py-2.5 shadow-lg ring-1 ring-border">
+      <div className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-2xl bg-card px-4 py-2.5 shadow-lg ring-1 ring-border">
         <ShieldAlertIcon className="size-4 shrink-0 text-warning" />
         <span className="text-xs font-medium text-foreground">
           {t("desktop.sasPendingBanner", { count: allPending.length })}

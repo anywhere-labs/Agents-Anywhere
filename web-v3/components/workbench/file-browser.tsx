@@ -5,16 +5,20 @@
 // a source toggle), images and PDFs shown inline from the bytes; anything else gets a download. `layout="split"` puts
 // list and preview side by side (device page), `"stack"` shows one at a time (the conversation's side panel). Reads
 // are cached per device + path + mtime.
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftIcon,
   ArrowUpIcon,
+  CheckIcon,
   DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
   ImageIcon,
   LoaderCircleIcon,
+  PencilIcon,
   RefreshCwIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -125,25 +129,31 @@ export function FilePreview({
   device,
   path,
   mtime,
+  onSaved,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   path: string
   mtime?: string | null
+  onSaved?: () => void
   className?: string
 }) {
   const { t } = useI18n()
   const [state, setState] = useState<{ path: string; result?: ReadFileResult; error?: string } | null>(null)
   const [showSource, setShowSource] = useState(false)
+  const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
+  const [saving, setSaving] = useState(false)
   const binaryKind = IMAGE_EXT.test(path) ? "image" : PDF_EXT.test(path) ? "pdf" : null
   const [nonce, setNonce] = useState(0)
+  const editing = editState?.path === path
+  const draft = editing ? editState.draft : ""
 
   useEffect(() => {
     if (!tunnelManager || !device) return
     let alive = true
     const key = `${device.id}:${path}:${mtime ?? ""}`
-    const cached = readCache.get(key)
+    const cached = nonce === 0 ? readCache.get(key) : undefined
     queueMicrotask(() => {
       if (alive) setState(cached ? { path, result: cached } : { path })
     })
@@ -211,6 +221,26 @@ export function FilePreview({
 
   const name = path.split(/[\\/]/).pop() || path
   const isMarkdown = MD_EXT.test(path)
+  const canEdit = Boolean(result && result.encoding === "utf8" && result.eof && !binaryKind && device?.presence === "online")
+
+  const saveEdit = async () => {
+    if (!tunnelManager || !device) return
+    setSaving(true)
+    try {
+      await tunnelManager.writeFile(device, path, draft, "utf8")
+      for (const k of [...readCache.keys()]) {
+        if (k.startsWith(`${device.id}:${path}:`)) readCache.delete(k)
+      }
+      setEditState(null)
+      setNonce((n) => n + 1)
+      onSaved?.()
+      toast.success(t("panel.savedFile"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
     <div className={cn("flex min-h-0 flex-col gap-3", className)}>
@@ -220,22 +250,55 @@ export function FilePreview({
           {name}
         </span>
         {result && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(result.size)}</span>}
-        {isMarkdown && result?.encoding === "utf8" && (
-          <Button variant="ghost" size="xs" onClick={() => setShowSource((v) => !v)}>
-            {showSource ? t("panel.rendered") : t("panel.source")}
-          </Button>
-        )}
-        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={() => setNonce((n) => n + 1)}>
-          <RefreshCwIcon className="size-3.5" />
-        </Button>
-        {result && (
-          <Button variant="ghost" size="icon-xs" aria-label={t("attach.download")} disabled={downloading} onClick={() => void download()}>
-            {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-          </Button>
+        {editing ? (
+          <>
+            <Button variant="ghost" size="xs" disabled={saving} onClick={() => setEditState(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button size="xs" disabled={saving} onClick={() => void saveEdit()}>
+              {saving ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <CheckIcon className="size-3.5" />}
+              {t("common.save")}
+            </Button>
+          </>
+        ) : (
+          <>
+            {canEdit && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setEditState({ path, draft: result?.content ?? "" })}
+              >
+                <PencilIcon className="size-3.5" />
+                {t("panel.editFile")}
+              </Button>
+            )}
+            {isMarkdown && result?.encoding === "utf8" && (
+              <Button variant="ghost" size="xs" onClick={() => setShowSource((v) => !v)}>
+                {showSource ? t("panel.rendered") : t("panel.source")}
+              </Button>
+            )}
+            <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={() => setNonce((n) => n + 1)}>
+              <RefreshCwIcon className="size-3.5" />
+            </Button>
+            {result && (
+              <Button variant="ghost" size="icon-xs" aria-label={t("attach.download")} disabled={downloading} onClick={() => void download()}>
+                {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+              </Button>
+            )}
+          </>
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        {error ? (
+        {editing ? (
+          <textarea
+            aria-label={name}
+            value={draft}
+            disabled={saving}
+            onChange={(e) => setEditState({ path, draft: e.target.value })}
+            spellCheck={false}
+            className="h-full min-h-64 w-full resize-none rounded-2xl border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+          />
+        ) : error ? (
           <p className="rounded-2xl bg-background p-4 text-xs text-destructive">{error}</p>
         ) : !result ? (
           <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
@@ -301,6 +364,8 @@ export function FileBrowser({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [file, setFile] = useState<string | null>(null)
+  const [showHidden, setShowHidden] = useState(false)
+  const showHiddenRef = useRef(false)
   const [seenOpen, setSeenOpen] = useState<number | null>(null)
   if (openFile && openFile.nonce !== seenOpen) {
     setSeenOpen(openFile.nonce)
@@ -308,12 +373,13 @@ export function FileBrowser({
   }
 
   const load = useCallback(
-    async (dir?: string) => {
+    async (dir?: string, hidden?: boolean) => {
       if (!tunnelManager || !device || device.presence !== "online") return
+      const effectiveHidden = hidden ?? showHiddenRef.current
       setLoading(true)
       setError(null)
       try {
-        const res = await tunnelManager.listDirs(device, dir || undefined)
+        const res = await tunnelManager.listDirs(device, dir || undefined, effectiveHidden)
         const dot = (n: string) => Number(n.startsWith("."))
         res.entries.sort(
           (a, b) => Number(b.is_dir) - Number(a.is_dir) || dot(a.name) - dot(b.name) || a.name.localeCompare(b.name)
@@ -357,6 +423,21 @@ export function FileBrowser({
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={listing?.path}>
           {listing ? tildePath(listing.path) : ""}
         </span>
+        <Button
+          variant={showHidden ? "secondary" : "ghost"}
+          size="icon-xs"
+          aria-label={t("panel.showHidden")}
+          aria-pressed={showHidden}
+          title={t("panel.showHidden")}
+          onClick={() => {
+            const next = !showHidden
+            showHiddenRef.current = next
+            setShowHidden(next)
+            void load(listing?.path ?? initialPath, next)
+          }}
+        >
+          {showHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
+        </Button>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -414,7 +495,14 @@ export function FileBrowser({
                 {t("panel.back")}
               </Button>
             </div>
-            <FilePreview tunnelManager={tunnelManager} device={device} path={file} mtime={activeMtime} className="flex-1" />
+            <FilePreview
+              tunnelManager={tunnelManager}
+              device={device}
+              path={file}
+              mtime={activeMtime}
+              onSaved={() => void load(listing?.path ?? initialPath)}
+              className="flex-1"
+            />
           </div>
         ) : (
           list
@@ -442,7 +530,14 @@ export function FileBrowser({
                 {t("panel.back")}
               </Button>
             </div>
-            <FilePreview tunnelManager={tunnelManager} device={device} path={file} mtime={activeMtime} className="flex-1" />
+            <FilePreview
+              tunnelManager={tunnelManager}
+              device={device}
+              path={file}
+              mtime={activeMtime}
+              onSaved={() => void load(listing?.path ?? initialPath)}
+              className="flex-1"
+            />
           </>
         ) : (
           <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>

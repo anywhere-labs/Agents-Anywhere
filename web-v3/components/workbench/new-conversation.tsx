@@ -14,8 +14,10 @@ import {
   BotIcon,
   ChevronDownIcon,
   FolderIcon,
+  HomeIcon,
   LaptopIcon,
   LoaderCircleIcon,
+  MessageSquareDashedIcon,
   PlusIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -59,7 +61,7 @@ function NewConversationInner() {
   const { t } = useI18n()
   const router = useRouter()
   const search = useSearchParams()
-  const { activeAccount, devices, sessions, refreshSessions, meshConnected, meshError } = useWorkbench()
+  const { activeAccount, devices, deviceProjectsMap, sessions, refreshSessions, meshConnected, meshError } = useWorkbench()
   const { openRegisterDevice } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const last = prefs.lastStart
@@ -104,7 +106,7 @@ function NewConversationInner() {
     return candidates.find((a) => a && ids.includes(a)) ?? null
   }, [deviceId, last?.agentByDevice, pickedAgent, runtimes])
 
-  // Directory: user pick for current link, else ?cwd=, else the last one used on this device; null = home.
+  // Directory: user pick for current link, else ?cwd=, else the last one used on this device; null = no project (temporary chat under AA user dir).
   const [pickedCwdState, setPickedCwdState] = useState<{ key: string; device: string | null; cwd: string | null } | null>(null)
   const pickedCwd =
     pickedCwdState?.key === searchKey
@@ -120,9 +122,27 @@ function NewConversationInner() {
       : deviceId
         ? (last?.cwdByDevice?.[deviceId] ?? null)
         : null
+  const tempContext = useMemo(
+    () =>
+      deviceId
+        ? {
+            deviceScratchRoots: info.status?.scratch_root ? { [deviceId]: info.status.scratch_root } : undefined,
+            deviceAgentScratchDirs: info.status?.agent_scratch_dirs
+              ? { [deviceId]: info.status.agent_scratch_dirs }
+              : undefined,
+          }
+        : undefined,
+    [deviceId, info.status]
+  )
   const recent = useMemo(
-    () => deviceProjects(sessions.filter((s) => s.device_id === deviceId)),
-    [deviceId, sessions]
+    () =>
+      deviceProjects(
+        sessions.filter((s) => s.device_id === deviceId),
+        [],
+        deviceId ? (deviceProjectsMap[deviceId] ?? []) : [],
+        tempContext
+      ),
+    [deviceId, deviceProjectsMap, sessions, tempContext]
   )
   const [dirMenuOpen, setDirMenuOpen] = useState(false)
   const [browseOpen, setBrowseOpen] = useState(false)
@@ -382,11 +402,23 @@ function NewConversationInner() {
             <PopoverTrigger
               render={<Button variant="outline" className={CHIP} disabled={!online} aria-label={t("newConv.directory")} />}
             >
-              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate" title={cwd ?? "~"}>
-                {cwd ? projectName(cwd) : t("newConv.homeDirectory")}
+              {cwd === null ? (
+                <MessageSquareDashedIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : tildePath(cwd) === "~" ? (
+                <HomeIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="truncate" title={cwd ?? t("newConv.noProject")}>
+                {cwd === null
+                  ? t("newConv.noProject")
+                  : tildePath(cwd) === "~"
+                    ? t("newConv.homeDirectory")
+                    : projectName(cwd)}
               </span>
-              {cwd && <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>}
+              {cwd && tildePath(cwd) !== "~" && (
+                <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>
+              )}
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
             </PopoverTrigger>
             <PopoverContent align="center" className="w-80 gap-0 p-1.5">

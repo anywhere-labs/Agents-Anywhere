@@ -46,6 +46,8 @@ export interface AgentConfigRecord {
   env: Record<string, string> | null;
   gateway: string | null;
   providerId: string | null;
+  /** `null`: inherit built-in catalog defaults; `string[]`: explicit user override. */
+  scratchDirs: string[] | null;
   updatedAt: string;
 }
 
@@ -60,6 +62,7 @@ export interface CustomAgentRecord {
   env: Record<string, string>;
   gateway: string | null;
   providerId: string | null;
+  scratchDirs: string[];
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -314,6 +317,28 @@ export class StateDb {
         `state.db schema version ${currentVersion} is newer than supported version ${STATE_SCHEMA_VERSION}`,
       );
     }
+    const cols = this.db.prepare("PRAGMA table_info(sessions_meta)").all() as SqlRow[];
+    if (!cols.some((c) => String(c.name) === "custom_title")) {
+      this.db.exec("ALTER TABLE sessions_meta ADD COLUMN custom_title TEXT;");
+    }
+    const agentConfigCols = this.db.prepare("PRAGMA table_info(agent_configs)").all() as SqlRow[];
+    if (!agentConfigCols.some((c) => String(c.name) === "scratch_dirs_json")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN scratch_dirs_json TEXT;");
+    }
+    const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
+    if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
+      this.db.exec("ALTER TABLE custom_agents ADD COLUMN scratch_dirs_json TEXT;");
+    }
+    const projectCols = this.db.prepare("PRAGMA table_info(projects)").all() as SqlRow[];
+    if (!projectCols.some((c) => String(c.name) === "manual")) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;");
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS dismissed_sessions (
+        id TEXT PRIMARY KEY,
+        dismissed_at TEXT NOT NULL
+      );
+    `);
   }
 
   private ensureMachineId(): void {
@@ -453,6 +478,7 @@ export class StateDb {
       env: parseNullableJson<Record<string, string>>(row.env_json),
       gateway: row.gateway === null ? null : String(row.gateway),
       providerId: row.provider_id === null ? null : String(row.provider_id),
+      scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
       updatedAt: String(row.updated_at),
     };
   }
@@ -485,12 +511,13 @@ export class StateDb {
       env: patch.env === undefined ? (existing?.env ?? null) : patch.env,
       gateway: patch.gateway === undefined ? (existing?.gateway ?? null) : patch.gateway,
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
+      scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -498,6 +525,7 @@ export class StateDb {
            env_json = excluded.env_json,
            gateway = excluded.gateway,
            provider_id = excluded.provider_id,
+           scratch_dirs_json = excluded.scratch_dirs_json,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -508,6 +536,7 @@ export class StateDb {
         merged.env === null ? null : JSON.stringify(merged.env),
         merged.gateway,
         merged.providerId,
+        merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
         merged.updatedAt,
       );
     return merged;
@@ -523,6 +552,7 @@ export class StateDb {
       env: parseJson<Record<string, string>>(row.env_json, {}),
       gateway: row.gateway === null ? null : String(row.gateway),
       providerId: row.provider_id === null ? null : String(row.provider_id),
+      scratchDirs: parseJson<string[]>(row.scratch_dirs_json, []),
       enabled: Number(row.enabled) === 1,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
@@ -544,18 +574,20 @@ export class StateDb {
   }
 
   upsertCustomAgent(
-    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol"> & {
+    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs"> & {
       protocol?: CustomAgentProtocol;
+      scratchDirs?: string[];
     },
   ): CustomAgentRecord {
     const existing = this.getCustomAgent(input.agentId);
     const protocol: CustomAgentProtocol = input.protocol ?? existing?.protocol ?? "acp";
+    const scratchDirs = input.scratchDirs ?? existing?.scratchDirs ?? [];
     const now = nowIso();
     const createdAt = existing?.createdAt ?? now;
     this.db
       .prepare(
-        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            name = excluded.name,
            protocol = excluded.protocol,
@@ -564,6 +596,7 @@ export class StateDb {
            env_json = excluded.env_json,
            gateway = excluded.gateway,
            provider_id = excluded.provider_id,
+           scratch_dirs_json = excluded.scratch_dirs_json,
            enabled = excluded.enabled,
            updated_at = excluded.updated_at`,
       )
@@ -576,11 +609,12 @@ export class StateDb {
         JSON.stringify(input.env),
         input.gateway,
         input.providerId,
+        JSON.stringify(scratchDirs),
         input.enabled ? 1 : 0,
         createdAt,
         now,
       );
-    return { ...input, protocol, createdAt, updatedAt: now };
+    return { ...input, protocol, scratchDirs, createdAt, updatedAt: now };
   }
 
   removeCustomAgent(agentId: string): boolean {
@@ -598,6 +632,7 @@ export class StateDb {
       pinned: Number(row.pinned) === 1,
       sort_key: String(row.sort_key),
       archived: Number(row.archived) === 1,
+      manual: Number(row.manual ?? 0) === 1,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
     };
@@ -625,21 +660,39 @@ export class StateDb {
     return row ? String(row.sort_key) : null;
   }
 
-  ensureProjectForCwd(cwd: string, customName?: string): ProjectRecord {
+  ensureProjectForCwd(
+    cwd: string,
+    customName?: string,
+    opts?: { unarchive?: boolean; manual?: boolean; updatedAt?: string },
+  ): ProjectRecord {
     const normalized = normalizeProjectCwd(cwd);
     const existing = this.getProjectByCwd(normalized);
-    if (existing) return existing;
+    if (existing) {
+      const needsManual = Boolean(opts?.manual) && !existing.manual;
+      const needsUnarchive = Boolean(opts?.unarchive) && existing.archived;
+      if (needsManual || needsUnarchive) {
+        const updated = this.updateProject(existing.id, {
+          ...(needsUnarchive ? { archived: false } : {}),
+          ...(needsManual ? { manual: true } : {}),
+          ...(customName?.trim() ? { name: customName.trim() } : {}),
+        });
+        if (updated) return updated;
+      }
+      return existing;
+    }
 
     const now = nowIso();
+    const updatedAt = opts?.updatedAt?.trim() || now;
     const id = randomUUID();
     const name = customName?.trim() || path.basename(normalized) || normalized;
     const sortKey = midpoint(this.lastProjectSortKey(false), null);
+    const manual = Boolean(opts?.manual);
     this.db
       .prepare(
-        `INSERT INTO projects (id, cwd, name, pinned, sort_key, archived, created_at, updated_at)
-         VALUES (?, ?, ?, 0, ?, 0, ?, ?)`,
+        `INSERT INTO projects (id, cwd, name, pinned, sort_key, archived, manual, created_at, updated_at)
+         VALUES (?, ?, ?, 0, ?, 0, ?, ?, ?)`,
       )
-      .run(id, normalized, name, sortKey, now, now);
+      .run(id, normalized, name, sortKey, manual ? 1 : 0, now, updatedAt);
     return {
       id,
       cwd: normalized,
@@ -647,8 +700,9 @@ export class StateDb {
       pinned: false,
       sort_key: sortKey,
       archived: false,
+      manual,
       created_at: now,
-      updated_at: now,
+      updated_at: updatedAt,
     };
   }
 
@@ -668,7 +722,7 @@ export class StateDb {
 
   updateProject(
     id: string,
-    patch: { name?: string; pinned?: boolean; archived?: boolean; updatedAt?: string },
+    patch: { name?: string; pinned?: boolean; archived?: boolean; manual?: boolean; updatedAt?: string },
   ): ProjectRecord | null {
     const existing = this.getProject(id);
     if (!existing) return null;
@@ -679,20 +733,36 @@ export class StateDb {
     }
     const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name;
     const nextArchived = patch.archived ?? existing.archived;
+    const nextManual =
+      patch.manual ??
+      (existing.manual || patch.name !== undefined || patch.pinned !== undefined || patch.archived !== undefined);
     const updatedAt = patch.updatedAt ?? nowIso();
     this.db
       .prepare(
-        `UPDATE projects SET name = ?, pinned = ?, sort_key = ?, archived = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE projects SET name = ?, pinned = ?, sort_key = ?, archived = ?, manual = ?, updated_at = ? WHERE id = ?`,
       )
-      .run(nextName, nextPinned ? 1 : 0, nextSortKey, nextArchived ? 1 : 0, updatedAt, id);
+      .run(nextName, nextPinned ? 1 : 0, nextSortKey, nextArchived ? 1 : 0, nextManual ? 1 : 0, updatedAt, id);
     return {
       ...existing,
       name: nextName,
       pinned: nextPinned,
       sort_key: nextSortKey,
       archived: nextArchived,
+      manual: nextManual,
       updated_at: updatedAt,
     };
+  }
+
+  private normalizeProjectPartitionSortKeys(pinned: boolean): void {
+    const rows = this.db
+      .prepare("SELECT id FROM projects WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
+      .all(pinned ? 1 : 0) as SqlRow[];
+    const stmt = this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?");
+    let last: string | null = null;
+    for (const row of rows) {
+      last = midpoint(last, null);
+      stmt.run(last, String(row.id));
+    }
   }
 
   reorderProject(
@@ -702,8 +772,8 @@ export class StateDb {
   ): ProjectRecord | null {
     const target = this.getProject(id);
     if (!target) return null;
-    const prev = prevId ? this.getProject(prevId) : null;
-    const next = nextId ? this.getProject(nextId) : null;
+    let prev = prevId ? this.getProject(prevId) : null;
+    let next = nextId ? this.getProject(nextId) : null;
     if (prevId && !prev) throw new RangeError(`Unknown prev project: ${prevId}`);
     if (nextId && !next) throw new RangeError(`Unknown next project: ${nextId}`);
     if (prev && prev.pinned !== target.pinned) {
@@ -712,9 +782,23 @@ export class StateDb {
     if (next && next.pinned !== target.pinned) {
       throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
     }
-    const sortKey = midpoint(prev?.sort_key ?? null, next?.sort_key ?? null);
-    this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?").run(sortKey, id);
-    return { ...target, sort_key: sortKey };
+    if (
+      (prev && next && prev.sort_key >= next.sort_key) ||
+      (prev && !prev.sort_key) ||
+      (next && !next.sort_key)
+    ) {
+      this.normalizeProjectPartitionSortKeys(target.pinned);
+      prev = prevId ? this.getProject(prevId) : null;
+      next = nextId ? this.getProject(nextId) : null;
+    }
+    const prevKey = prev?.sort_key ?? null;
+    const nextKey = next?.sort_key ?? null;
+    const sortKey =
+      prevKey !== null && nextKey !== null && prevKey >= nextKey
+        ? midpoint(prevKey, null)
+        : midpoint(prevKey, nextKey);
+    this.db.prepare("UPDATE projects SET sort_key = ?, manual = 1 WHERE id = ?").run(sortKey, id);
+    return { ...target, sort_key: sortKey, manual: true };
   }
 
   deleteProject(id: string): boolean {
@@ -722,15 +806,34 @@ export class StateDb {
     return Number(res.changes) > 0;
   }
 
+  /** Remove auto-discovered (`manual = 0`, `pinned = 0`) project entries whose cwd matches a scratch directory. */
+  pruneAutoProjectsMatching(shouldPrune: (cwd: string) => boolean): number {
+    const rows = this.db
+      .prepare("SELECT id, cwd FROM projects WHERE manual = 0 AND pinned = 0")
+      .all() as SqlRow[];
+    const stmt = this.db.prepare("DELETE FROM projects WHERE id = ?");
+    let removed = 0;
+    for (const row of rows) {
+      if (shouldPrune(String(row.cwd))) {
+        removed += Number(stmt.run(String(row.id)).changes);
+      }
+    }
+    return removed;
+  }
+
   // --- Sessions meta ---
 
   private mapSessionMeta(row: SqlRow): WorkbenchSessionMeta {
+    const customTitle =
+      typeof row.custom_title === "string" && row.custom_title.trim().length > 0
+        ? row.custom_title
+        : null;
     return {
       id: String(row.id),
       native_session_id: String(row.native_session_id),
       agent_id: String(row.agent_id),
       cwd: String(row.cwd),
-      title: String(row.title),
+      title: customTitle ?? String(row.title),
       pinned: Number(row.pinned) === 1,
       sort_key: String(row.sort_key),
       unread: Number(row.unread) === 1,
@@ -739,6 +842,17 @@ export class StateDb {
       selections: parseJson<Record<string, unknown>>(row.selections_json, {}),
       ...(row.forked_from !== null ? { forked_from: String(row.forked_from) } : {}),
     };
+  }
+
+  setSessionCustomTitle(id: string, customTitle: string): WorkbenchSessionMeta | null {
+    const existing = this.getSessionMeta(id);
+    if (!existing) return null;
+    const trimmed = customTitle.trim();
+    if (!trimmed) return existing;
+    this.db
+      .prepare("UPDATE sessions_meta SET title = ?, custom_title = ? WHERE id = ?")
+      .run(trimmed, trimmed, id);
+    return { ...existing, title: trimmed };
   }
 
   private lastSessionSortKey(pinned: boolean): string | null {
@@ -934,6 +1048,24 @@ export class StateDb {
     return updated;
   }
 
+  private normalizeSessionPartitionSortKeys(pinned: boolean, cwd?: string): void {
+    const rows = (
+      cwd
+        ? this.db
+            .prepare("SELECT id FROM sessions_meta WHERE pinned = ? AND cwd = ? ORDER BY updated_at DESC, id ASC")
+            .all(pinned ? 1 : 0, cwd)
+        : this.db
+            .prepare("SELECT id FROM sessions_meta WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
+            .all(pinned ? 1 : 0)
+    ) as SqlRow[];
+    const stmt = this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?");
+    let last: string | null = null;
+    for (const row of rows) {
+      last = midpoint(last, null);
+      stmt.run(last, String(row.id));
+    }
+  }
+
   reorderSession(
     id: string,
     prevId: string | null,
@@ -941,8 +1073,8 @@ export class StateDb {
   ): WorkbenchSessionMeta | null {
     const target = this.getSessionMeta(id);
     if (!target) return null;
-    const prev = prevId ? this.getSessionMeta(prevId) : null;
-    const next = nextId ? this.getSessionMeta(nextId) : null;
+    let prev = prevId ? this.getSessionMeta(prevId) : null;
+    let next = nextId ? this.getSessionMeta(nextId) : null;
     if (prevId && !prev) throw new RangeError(`Unknown prev session: ${prevId}`);
     if (nextId && !next) throw new RangeError(`Unknown next session: ${nextId}`);
     if (prev && prev.pinned !== target.pinned) {
@@ -951,7 +1083,21 @@ export class StateDb {
     if (next && next.pinned !== target.pinned) {
       throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
     }
-    const sortKey = midpoint(prev?.sort_key ?? null, next?.sort_key ?? null);
+    if (
+      (prev && next && prev.sort_key >= next.sort_key) ||
+      (prev && !prev.sort_key) ||
+      (next && !next.sort_key)
+    ) {
+      this.normalizeSessionPartitionSortKeys(target.pinned, target.cwd);
+      prev = prevId ? this.getSessionMeta(prevId) : null;
+      next = nextId ? this.getSessionMeta(nextId) : null;
+    }
+    const prevKey = prev?.sort_key ?? null;
+    const nextKey = next?.sort_key ?? null;
+    const sortKey =
+      prevKey !== null && nextKey !== null && prevKey >= nextKey
+        ? midpoint(prevKey, null)
+        : midpoint(prevKey, nextKey);
     this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run(sortKey, id);
     return { ...target, sort_key: sortKey };
   }
@@ -959,6 +1105,26 @@ export class StateDb {
   deleteSessionMeta(id: string): boolean {
     const res = this.db.prepare("DELETE FROM sessions_meta WHERE id = ?").run(id);
     return Number(res.changes) > 0;
+  }
+
+  dismissSession(id: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO dismissed_sessions (id, dismissed_at) VALUES (?, ?)
+         ON CONFLICT(id) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+      )
+      .run(id, nowIso());
+  }
+
+  undismissSession(id: string): void {
+    this.db.prepare("DELETE FROM dismissed_sessions WHERE id = ?").run(id);
+  }
+
+  isSessionDismissed(id: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM dismissed_sessions WHERE id = ?")
+      .get(id) as SqlRow | undefined;
+    return row !== undefined;
   }
 
   // --- Session sidecar items (auxiliary attribution ONLY — zero message bodies) ---

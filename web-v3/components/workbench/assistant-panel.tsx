@@ -247,15 +247,13 @@ export function AssistantPanel({
           <MessageScrollerViewport className="px-4 py-5">
             <MessageScrollerContent className={cn("mx-auto flex flex-col gap-5", compact ? "max-w-none" : "max-w-3xl")}>
               {!hasModel ? (
-                <div className="mx-auto my-12 w-full max-w-md space-y-3 rounded-card bg-card p-6 text-center">
-                  <OrchesIcon className="mx-auto size-7 stroke-[1.5] text-muted-foreground" />
-                  <h3 className="text-base font-semibold text-foreground">{t("assistant.noModelTitle")}</h3>
-                  <p className="text-sm text-muted-foreground">{t("assistant.noModelDesc")}</p>
-                  <div className="pt-1">
-                    <Button size="sm" onClick={() => openSettings("orches")}>
-                      {t("assistant.configureModel")}
-                    </Button>
-                  </div>
+                <div className="mx-auto flex max-w-md flex-col items-center py-20 text-center">
+                  <OrchesIcon className="size-8 stroke-[1.5] text-muted-foreground" />
+                  <h3 className="mt-4 text-base font-semibold text-foreground">{t("assistant.noModelTitle")}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{t("assistant.noModelDesc")}</p>
+                  <Button size="sm" className="mt-5" onClick={() => openSettings("orches")}>
+                    {t("assistant.configureModel")}
+                  </Button>
                 </div>
               ) : entries.length === 0 && !running ? (
                 <div className="space-y-2 py-20 text-center">

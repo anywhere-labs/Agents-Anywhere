@@ -39,8 +39,10 @@ export function DevicePreviewsPanel({
   encrypted: boolean
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount } = useWorkbench()
-  const offlineDesktop = isDesktopApp() && !activeAccount
+  const { activeAccount, desktopState, isLocalDevice } = useWorkbench()
+  const isLocal = Boolean(device && isLocalDevice(device.id))
+  const offlineDesktop =
+    (isDesktopApp() && !activeAccount) || (isLocal && !desktopState?.status?.online)
   const [previews, setPreviews] = useState<PreviewInfo[]>([])
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -51,7 +53,7 @@ export function DevicePreviewsPanel({
   const [visibility, setVisibility] = useState<"private" | "public">("private")
 
   const reload = useCallback(async () => {
-    if (!tunnelManager || !device || !online) return
+    if (!tunnelManager || !device || !online || offlineDesktop) return
     setLoading(true)
     setError(null)
     try {
@@ -62,10 +64,10 @@ export function DevicePreviewsPanel({
     } finally {
       setLoading(false)
     }
-  }, [device, online, tunnelManager])
+  }, [device, offlineDesktop, online, tunnelManager])
 
   useEffect(() => {
-    if (!tunnelManager || !device || !online) return
+    if (!tunnelManager || !device || !online || offlineDesktop) return
     const abort = new AbortController()
     ;(async () => {
       try {
@@ -86,6 +88,13 @@ export function DevicePreviewsPanel({
             setPreviews((prev) => prev.filter((p) => p.preview_id !== ev.preview_id))
           } else if (ev.type === "error") {
             const msg = ev.error || "Preview tunnel error"
+            if (ev.preview_id) {
+              setPreviews((prev) =>
+                prev.map((p) =>
+                  p.preview_id === ev.preview_id ? { ...p, status: "error", error: msg } : p
+                )
+              )
+            }
             setError(msg)
             toast.error(msg)
           }
@@ -95,7 +104,7 @@ export function DevicePreviewsPanel({
       }
     })()
     return () => abort.abort()
-  }, [device, online, reload, tunnelManager])
+  }, [device, offlineDesktop, online, reload, tunnelManager])
 
   const openUrl = (url: string) => {
     const bridge = getDesktopBridge()
@@ -160,7 +169,7 @@ export function DevicePreviewsPanel({
 
   if (!online) {
     return (
-      <div className="rounded-card bg-card p-8 text-center text-sm text-muted-foreground">
+      <div className="py-16 text-center text-sm text-muted-foreground">
         {t("newConv.offline")}
       </div>
     )
@@ -168,8 +177,11 @@ export function DevicePreviewsPanel({
 
   if (offlineDesktop) {
     return (
-      <div className="rounded-card bg-card p-8 text-center text-sm text-muted-foreground">
-        {t("previews.offlineDesktopHint")}
+      <div className="flex flex-col items-center justify-center py-16 text-center">
+        <GlobeIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+        <p className="mt-3 max-w-md text-sm leading-relaxed text-muted-foreground">
+          {t("previews.offlineDesktopHint")}
+        </p>
       </div>
     )
   }
@@ -177,8 +189,8 @@ export function DevicePreviewsPanel({
   return (
     <div className="space-y-4">
       {encrypted && (
-        <div className="flex items-start gap-2.5 rounded-2xl bg-card px-4 py-3 text-xs text-muted-foreground">
-          <LockIcon className="mt-0.5 size-4 shrink-0 text-warning" />
+        <div className="flex items-start gap-2 px-1 text-xs text-muted-foreground">
+          <LockIcon className="mt-0.5 size-3.5 shrink-0 text-warning" />
           <span>{t("previews.encryptedNotice")}</span>
         </div>
       )}
@@ -251,13 +263,12 @@ export function DevicePreviewsPanel({
         </Button>
       </form>
 
-      {error && (
-        <p className="rounded-2xl bg-card px-4 py-3 text-xs text-destructive">{error}</p>
-      )}
+      {error && <p className="px-1 text-xs text-destructive">{error}</p>}
 
       {previews.length === 0 ? (
-        <div className="rounded-card bg-card p-8 text-center text-sm text-muted-foreground">
-          {t("previews.empty")}
+        <div className="flex flex-col items-center justify-center py-14 text-center">
+          <GlobeIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+          <p className="mt-3 text-sm text-muted-foreground">{t("previews.empty")}</p>
         </div>
       ) : (
         <div className="space-y-2">

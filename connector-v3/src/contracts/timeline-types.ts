@@ -24,6 +24,7 @@ export const ProjectRecordSchema = z
     pinned: z.boolean(),
     sort_key: z.string(),
     archived: z.boolean(),
+    manual: z.boolean(),
     created_at: z.string(),
     updated_at: z.string(),
   })

@@ -20,6 +20,7 @@ import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -77,6 +78,7 @@ export function DeviceAgents({
     }
     try {
       state.put(await tunnelManager.updateAgent(device, { id, enabled }))
+      void deviceInfoCache.load(tunnelManager, device, true)
     } catch (err) {
       if (before) state.put(before)
       toast.error(err instanceof Error ? err.message : String(err))
@@ -201,6 +203,7 @@ export function DeviceAgents({
           onRemoved={() => {
             state.drop(settings.id)
             setSettings(null)
+            if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
           }}
         />
       )}      <AgentInstallDialog
@@ -227,6 +230,7 @@ export function DeviceAgents({
           state.put(entry)
           setAdding(false)
           setSettings({ id: entry.id, name: entry.name, check: true })
+          if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
         }}
       />
     </section>

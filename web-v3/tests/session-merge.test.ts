@@ -10,6 +10,8 @@ import {
   createSessionMergeState,
   getMergedProjects,
   getMergedSessions,
+  removeDeviceSessions,
+  retainDeviceSessions,
   type MergeEventSource,
 } from "@/lib/mesh/session-merge"
 import { TimelineStore } from "@/lib/timeline/store"
@@ -257,5 +259,52 @@ describe("TimelineStore snapshot, message upsert, optimistic outgoing & head tri
     const latest = store.snapshot().messages[1] as AssistantMessage
     expect(latest.done).toBe(true)
     expect(latest.parts[0]).toEqual({ type: "text", text: "All done!" })
+  })
+})
+
+describe("session-merge phantom device pruning", () => {
+  it("drops vanished devices via removeDeviceSessions and retainDeviceSessions", () => {
+    const state = createSessionMergeState({
+      "dev-keep": {
+        projects: ["/work/a"],
+        sessions: [
+          {
+            id: "codex:s1",
+            title: "Keep",
+            agent: "codex",
+            device_id: "dev-keep",
+            cwd: "/work/a",
+            state: "idle",
+            unread: false,
+            pinned: false,
+            updated_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+      },
+      "dev-ghost": {
+        projects: ["/work/b"],
+        sessions: [
+          {
+            id: "codex:s2",
+            title: "Ghost",
+            agent: "codex",
+            device_id: "dev-ghost",
+            cwd: "/work/b",
+            state: "idle",
+            unread: false,
+            pinned: false,
+            updated_at: "2026-12-02T00:00:00Z",
+          },
+        ],
+      },
+    })
+
+    const removed = removeDeviceSessions(state, "dev-ghost")
+    expect(getMergedSessions(removed).map((s) => s.device_id)).toEqual(["dev-keep"])
+    expect(removeDeviceSessions(removed, "dev-missing")).toBe(removed)
+
+    const retained = retainDeviceSessions(state, new Set(["dev-keep"]))
+    expect(getMergedSessions(retained).map((s) => s.device_id)).toEqual(["dev-keep"])
+    expect(retainDeviceSessions(retained, new Set(["dev-keep"]))).toBe(retained)
   })
 })

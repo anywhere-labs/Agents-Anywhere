@@ -17,7 +17,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
-import { LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
+import { LaptopIcon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -42,8 +42,10 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { useSidebar } from "@/components/ui/sidebar"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
+import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -84,7 +86,8 @@ export default function SessionWorkspacePage() {
   const params = useRouteParams<{ deviceId: string; sessionId: string }>("/sessions/[deviceId]/[sessionId]")
   const router = useRouter()
   const { t, locale } = useI18n()
-  const { activeAccount, clientIdentity, sessions, isLocalDevice, refreshSessions } = useWorkbench()
+  const { state: sidebarState } = useSidebar()
+  const { ready: workbenchReady, activeAccount, clientIdentity, sessions, isLocalDevice, refreshSessions } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const sessionId = decodeURIComponent(params.sessionId ?? "")
@@ -240,7 +243,8 @@ export default function SessionWorkspacePage() {
 
   const handleTogglePin = useCallback(() => {
     const nextPinned = !pinned
-    setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey({ device_id: deviceId, id: sessionId })) }))
+    const key = sessionKey({ device_id: deviceId, id: sessionId })
+    setPrefs((p) => ({ pins: toggleIn(p.pins, key, nextPinned) }))
     if (tunnelManager && tunnelDevice && !offline) {
       void tunnelManager
         .setSessionPinned(tunnelDevice, sessionId, nextPinned)
@@ -253,12 +257,21 @@ export default function SessionWorkspacePage() {
   // running / waiting marks and title follow (the Connector's watch_list stream is not wired to the Web yet).
   const liveState = control?.state
   const liveTitle = session?.title
+  const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
   useEffect(() => {
     if (!liveState) return
+    const effectiveLiveState = liveBlockingCount > 0 ? "waiting" : liveState
+    if (
+      summary &&
+      effectiveLiveState === summary.state &&
+      (!liveTitle || liveTitle === summary.title)
+    ) {
+      return
+    }
     const timer = window.setTimeout(() => void refreshSessions(), 600)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveState, liveTitle, control?.pending.length])
+  }, [liveState, liveTitle, liveBlockingCount])
 
   // ── Attachments ──
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
@@ -704,6 +717,33 @@ export default function SessionWorkspacePage() {
     !connecting && noMessages && loadState === "ready" && !offline && !connectError && !timeline.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
+  if (!device && workbenchReady) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <header
+          className={cn(
+            "desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4",
+            !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+          )}
+        >
+          <SidebarReopen />
+        </header>
+        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-14 text-center">
+          <LaptopIcon className="size-8 stroke-[1.5] text-muted-foreground" />
+          <h2 className="mt-4 text-base font-semibold text-foreground">
+            {t("conv.deviceUnavailableTitle")}
+          </h2>
+          <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+            {t("conv.deviceUnavailableDesc")}
+          </p>
+          <Button size="sm" className="mt-5" onClick={() => router.push("/")}>
+            {t("conv.backToWorkbench")}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -741,53 +781,45 @@ export default function SessionWorkspacePage() {
 
           {offline && !noMessages && (
             <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
-              <p className="rounded-full bg-card px-4 py-2 text-xs text-muted-foreground">{t("conv.offlineReadOnly")}</p>
+              <p className="rounded-xl bg-card px-4 py-2 text-xs text-muted-foreground">{t("conv.offlineReadOnly")}</p>
             </div>
           )}
 
           {control?.load?.state === "failed" && !noMessages && (
             <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
-              <p className="rounded-full bg-card px-4 py-2 text-xs text-muted-foreground">
+              <p className="rounded-xl bg-card px-4 py-2 text-xs text-muted-foreground">
                 {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
               </p>
             </div>
           )}
 
           {connectError?.code === "e2e_not_paired" ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
-                <LockIcon className="mx-auto size-8 text-warning" />
-                <div className="space-y-1.5">
-                  <h2 className="font-heading text-lg font-semibold text-foreground">{t("devices.unpaired")}</h2>
-                  <p className="text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
-                </div>
-                <Button onClick={() => setPairOpen(true)}>{t("devices.pair")}</Button>
-              </div>
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <LockIcon className="size-8 stroke-[1.5] text-warning" />
+              <h2 className="mt-4 text-base font-semibold text-foreground">{t("devices.unpaired")}</h2>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
+              <Button size="sm" className="mt-5" onClick={() => setPairOpen(true)}>{t("devices.pair")}</Button>
             </div>
           ) : connectError && timeline.messages.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
-                <p className="text-sm font-medium text-foreground">
-                  {connectError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : connectError.message}
-                </p>
-                <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
-                  <RefreshCwIcon className="size-3.5" />
-                  {t("common.refresh")}
-                </Button>
-              </div>
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <p className="max-w-md text-sm font-medium text-foreground">
+                {connectError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : connectError.message}
+              </p>
+              <Button variant="outline" size="sm" className="mt-4" onClick={() => setRetryNonce((n) => n + 1)}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("common.refresh")}
+              </Button>
             </div>
-          ) : control?.load?.state === "failed" && noMessages ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
-                <p className="text-sm font-medium text-foreground">{t("conv.loadFailedTitle")}</p>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
-                </p>
-                <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
-                  <RefreshCwIcon className="size-3.5" />
-                  {t("common.refresh")}
-                </Button>
-              </div>
+          ) : !connecting && control?.load?.state === "failed" && noMessages ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <p className="text-base font-semibold text-foreground">{t("conv.loadFailedTitle")}</p>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+                {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
+              </p>
+              <Button variant="outline" size="sm" className="mt-5" onClick={() => setRetryNonce((n) => n + 1)}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("common.refresh")}
+              </Button>
             </div>
           ) : (
             <>
@@ -849,7 +881,7 @@ export default function SessionWorkspacePage() {
               >
                 <div className="mx-auto w-full max-w-3xl">
                   {connectError && (
-                    <div className="mb-2 flex items-center gap-2 rounded-full bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
+                    <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
                       <span className="min-w-0 flex-1 truncate text-muted-foreground">
                         {connectError.code === "e2e_required_locally"
                           ? t("devices.locallyLockedError")

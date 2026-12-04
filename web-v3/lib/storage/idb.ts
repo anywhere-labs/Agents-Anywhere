@@ -473,6 +473,20 @@ export const vault = {
     })
   },
 
+  async deleteDeviceSessionCache(accountId: string, deviceId: string): Promise<void> {
+    await backend.del("session_cache", `${accountId}::${deviceId}`)
+  },
+
+  async pruneDeviceSessionCaches(accountId: string, validDeviceIds: Iterable<string>): Promise<void> {
+    const keep = new Set(validDeviceIds)
+    const all = await backend.listAll<CachedDeviceSessions>("session_cache")
+    for (const item of all) {
+      if (item.accountId === accountId && !keep.has(item.deviceId)) {
+        await backend.del("session_cache", item.key)
+      }
+    }
+  },
+
   // ── Local assistant conversations (dual-fingerprint sync) ──
 
   async listAssistantConversations(accountId: string): Promise<LocalAssistantConversation[]> {

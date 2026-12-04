@@ -108,7 +108,7 @@ function ProjectDialogBody({
     !saving &&
     (state.mode === "create"
       ? Boolean(selectedDevice && selectedDevice.presence === "online" && cwd.trim())
-      : Boolean(name.trim()))
+      : Boolean(name.trim() && name.trim() !== state.name.trim()))
 
   const handleSubmit = async () => {
     if (!canSubmit) return
@@ -120,7 +120,7 @@ function ProjectDialogBody({
         await onCreate({ deviceId, cwd: cleanCwd, name: cleanName || undefined })
       } else {
         const next = name.trim()
-        if (next && next !== state.originalName) {
+        if (next && (next !== state.originalName || next !== state.name.trim())) {
           await onEdit({
             deviceId: state.deviceId,
             projectId: state.projectId,
@@ -335,7 +335,7 @@ function ProjectDialogBody({
         onPick={(path) => {
           setBrowseOpen(false)
           setCwd(path)
-          if (!nameEdited && !name.trim()) {
+          if (!nameEdited) {
             setName(projectName(path))
           }
         }}

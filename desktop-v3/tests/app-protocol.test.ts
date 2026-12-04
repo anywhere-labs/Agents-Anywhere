@@ -82,6 +82,8 @@ test("serveStatic sets security headers, immutable cache for _next/static, and f
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("cache-control"), "no-cache");
   assert.equal(page.headers.get("content-security-policy"), APP_CSP);
+  // Regression guard: meshcall's Ajv2020 schema compiler requires 'unsafe-eval' on trusted app://aa/
+  assert.match(APP_CSP, /'unsafe-eval'/);
   assert.equal(await page.text(), "<h1>Static Device Claim</h1>");
 
   // Empty dir (before web-v3 exists) serves diagnostic fallback HTML on `/`.

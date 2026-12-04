@@ -15,6 +15,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -123,10 +124,20 @@ function UsageGroup({
   if (failure) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
   else if (!usage) {
     body = (
-      <p className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
-        <LoaderCircleIcon className="size-3.5 animate-spin" />
-        {t("common.loading")}
-      </p>
+      <>
+        <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
+          <span className="sr-only">{t("common.loading")}</span>
+          <Skeleton className="h-4 w-12 rounded-full bg-foreground/10" />
+          <Skeleton className="h-4 w-10 rounded-full bg-foreground/10" />
+        </div>
+        <div aria-hidden="true" className="space-y-2 py-3">
+          <div className="flex items-baseline justify-between gap-4">
+            <Skeleton className="h-4 w-14 rounded-full bg-foreground/10" />
+            <Skeleton className="h-3.5 w-28 rounded-full bg-foreground/10" />
+          </div>
+          <Skeleton className="h-1.5 w-full rounded-full bg-foreground/10" />
+        </div>
+      </>
     )
   } else if (usage.status === "signed_out") body = <p className="py-3 text-sm text-muted-foreground">{t("models.signedOut", { agent: name })}</p>
   else if (usage.status === "expired") {
@@ -329,10 +340,20 @@ function ProvidersGroup({
         {failure ? (
           <p className="py-3 text-sm text-muted-foreground">{failure}</p>
         ) : !list ? (
-          <p className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
-            {t("common.loading")}
-          </p>
+          <div role="status" aria-busy="true" className="divide-y divide-border">
+            <span className="sr-only">{t("common.loading")}</span>
+            <div aria-hidden="true" className="space-y-1.5 py-3">
+              <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
+              <Skeleton className="h-3 w-24 rounded-full bg-foreground/10" />
+            </div>
+            <div aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
+              <div className="space-y-1.5">
+                <Skeleton className="h-4 w-24 rounded-full bg-foreground/10" />
+                <Skeleton className="h-3 w-44 rounded-full bg-foreground/10" />
+              </div>
+              <Skeleton className="size-4 rounded-full bg-foreground/10" />
+            </div>
+          </div>
         ) : (
           <div role="radiogroup" aria-label={t("models.providers")} className="divide-y divide-border">
             {option(

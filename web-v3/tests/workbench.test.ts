@@ -16,7 +16,7 @@ import {
   splitAgents,
   type ListedAgent,
 } from "@/lib/workbench/agents"
-import { rememberStart, toggleIn } from "@/lib/workbench/local-prefs"
+import { rememberStart, toggleIn, updateLocalPrefs } from "@/lib/workbench/local-prefs"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { changedPicks, withPicks } from "@/lib/workbench/prepared-agent"
@@ -24,10 +24,13 @@ import { titleFromMessage } from "@/lib/workbench/title"
 import {
   agentLabel,
   buildDeviceTree,
+  buildProjectGroups,
   buildSidebarSections,
   capSidebarSessions,
   deviceProjects,
+  isPathWithin,
   isRemoteEncryptedDevice,
+  isTemporarySession,
   matchesQuery,
   projectName,
   tildePath,
@@ -150,8 +153,8 @@ describe("AA v2-aligned cross-device sidebar sections", () => {
     expect(sections.pinnedSessions.map((s) => s.id)).toEqual(["s1"])
     // Manually created empty folder floats to top, followed by inferred /srv/api; excluded d3 omitted
     expect(sections.regularProjects.map((p) => p.name)).toEqual(["New Folder", "api"])
-    // Empty-cwd session lands in unassignedSessions
-    expect(sections.unassignedSessions.map((s) => s.id)).toEqual(["s4"])
+    // Empty-cwd session lands in recentSessions
+    expect(sections.recentSessions.map((s) => s.id)).toEqual(["s4"])
     expect(sections.hiddenByFilter).toBe(false)
   })
 
@@ -226,7 +229,7 @@ describe("AA v2-aligned cross-device sidebar sections", () => {
     expect(page1.pinnedProjects).toEqual([])
     expect(page1.pinnedSessions).toEqual([])
     expect(page1.regularProjects.map((p) => p.deviceId)).toEqual(["d-norm"])
-    expect(page1.unassignedSessions).toEqual([])
+    expect(page1.recentSessions).toEqual([])
 
     const page2 = buildSidebarSections({
       devices: [encDev],
@@ -236,7 +239,7 @@ describe("AA v2-aligned cross-device sidebar sections", () => {
     expect(page2.pinnedProjects.map((p) => p.name)).toEqual(["Secret Repo"])
     expect(page2.pinnedProjects[0]!.sessions.map((s) => s.id)).toEqual(["e2"])
     expect(page2.pinnedSessions.map((s) => s.id)).toEqual(["e1"])
-    expect(page2.unassignedSessions.map((s) => s.id)).toEqual(["e3"])
+    expect(page2.recentSessions.map((s) => s.id)).toEqual(["e3"])
   })
 })
 
@@ -555,5 +558,152 @@ describe("signing in to an agent", () => {
     const needed = signInNeeded(refused({ agent_message: "Run `mcode login` and try again.", auth_methods: [{ id: "x", name: "X" }] }))
     expect(signInText(t, "MiniMax", needed)).toBe("agentSignIn.neededSays:MiniMax|Run `mcode login` and try again.")
     expect(signInText(t, "MiniMax", signInNeeded(refused({})))).toBe("agentSignIn.needed:MiniMax")
+  })
+})
+
+describe("local-first sidebar pruning, manual sort, and offline prefs", () => {
+  it("prunes sessions belonging to unknown devices and enables singleDeviceManual when one visible device uses manual sort", () => {
+    const devices = [
+      { id: "dev-local", name: "This Computer", presence: "online" as const },
+      { id: "dev-enc", name: "Encrypted Box", presence: "online" as const },
+    ]
+    const projectsMap = {
+      "dev-local": [
+        {
+          id: "p1",
+          cwd: "/tmp/proj-1",
+          name: "First Manual",
+          pinned: false,
+          sort_key: "a0",
+          archived: false,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T01:00:00Z",
+        },
+        {
+          id: "p2",
+          cwd: "/tmp/proj-2",
+          name: "Second Manual",
+          pinned: false,
+          sort_key: "b0",
+          archived: false,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T05:00:00Z",
+        },
+      ],
+    }
+    const res = buildSidebarSections({
+      devices,
+      sessions: [
+        session("ghost-1", "codex", "/tmp/ghost", "2026-12-04T00:00:00Z", "dev-vanished"),
+        session("ghost-pin", "codex", "", "2026-12-04T00:00:00Z", "dev-vanished"),
+      ],
+      deviceProjectsMap: projectsMap,
+      deviceSortModes: { "dev-local": "manual" },
+      excludedDeviceIds: new Set(["dev-enc"]),
+    })
+
+    // Unknown device sessions never leak into projects or recent
+    expect(res.recentSessions).toEqual([])
+    expect(res.regularProjects.map((p) => p.name)).toEqual(["First Manual", "Second Manual"])
+  })
+
+  it("classifies per-agent scratch subdirectories and AA workspaces into Recent instead of Projects", () => {
+    expect(isPathWithin("/Users/alice/Documents/Codex/2026-10-09/chat", "~/Documents/Codex")).toBe(true)
+    expect(isPathWithin("/Users/alice/Documents/Codex-Pro/repo", "~/Documents/Codex")).toBe(false)
+    expect(isPathWithin("/Users/alice/code/app", "~")).toBe(false)
+    expect(isPathWithin("/Users/alice/code/app", "/")).toBe(false)
+
+    const d = { id: "d1", name: "Mac", presence: "online" as const }
+    const tempContext = {
+      deviceScratchRoots: { d1: "/Users/alice/.agents-anywhere/workspaces" },
+      deviceAgentScratchDirs: {
+        d1: {
+          codex: ["/Users/alice/Documents/Codex", "/Users/alice/.codex"],
+          antigravity: ["/Users/alice/.gemini/antigravity"],
+          custom: [],
+        },
+      },
+    }
+    const sRepo = session("s-repo", "codex", "/Users/alice/code/app", "2026-12-04T10:00:00Z", "d1")
+    const sCodexTemp = session("s-codex-temp", "codex", "/Users/alice/Documents/Codex/2026-10-09/new-chat", "2026-12-04T11:00:00Z", "d1")
+    const sAaTemp = session("s-aa-temp", "claude", "/Users/alice/.agents-anywhere/workspaces/2026-12-04/abcd1234", "2026-12-04T12:00:00Z", "d1")
+    const sAgyTemp = session("s-agy-temp", "antigravity", "/Users/alice/.gemini/antigravity/scratch/x", "2026-12-04T09:00:00Z", "d1")
+    const sExplicitKept = session("s-kept", "codex", "/Users/alice/.codex/skills/my-skill", "2026-12-04T08:00:00Z", "d1")
+    const sCustomCleared = session("s-custom", "custom", "/Users/alice/Documents/Codex/other", "2026-12-04T07:00:00Z", "d1")
+
+    const records = [
+      {
+        id: "p-auto-scratch",
+        cwd: sCodexTemp.cwd,
+        name: "new-chat",
+        pinned: false,
+        sort_key: "a0",
+        archived: false,
+        manual: false,
+        created_at: "2026-12-04T11:00:00Z",
+        updated_at: "2026-12-04T11:00:00Z",
+      },
+      {
+        id: "p-explicit",
+        cwd: sExplicitKept.cwd,
+        name: "My Skill",
+        pinned: false,
+        sort_key: "a1",
+        archived: false,
+        manual: true,
+        created_at: "2026-12-04T08:00:00Z",
+        updated_at: "2026-12-04T08:00:00Z",
+      },
+    ]
+
+    expect(isTemporarySession(sCodexTemp, tempContext)).toBe(true)
+    expect(isTemporarySession(sAaTemp, tempContext)).toBe(true)
+    expect(isTemporarySession(sAgyTemp, tempContext)).toBe(true)
+    expect(isTemporarySession(sRepo, tempContext)).toBe(false)
+    expect(isTemporarySession(sCustomCleared, tempContext)).toBe(false)
+
+    const allSessions = [sRepo, sCodexTemp, sAaTemp, sAgyTemp, sExplicitKept, sCustomCleared]
+    const sections = buildSidebarSections({
+      devices: [d],
+      sessions: allSessions,
+      deviceProjectsMap: { d1: records },
+      tempContext,
+    })
+    expect(sections.regularProjects.map((p) => p.cwd).toSorted()).toEqual(
+      [sRepo.cwd, sExplicitKept.cwd, sCustomCleared.cwd].toSorted()
+    )
+    expect(sections.recentSessions.map((s) => s.id)).toEqual(["s-aa-temp", "s-codex-temp", "s-agy-temp"])
+
+    const devGroups = buildProjectGroups("d1", allSessions, records, "recent", undefined, tempContext)
+    expect(devGroups.map((g) => g.cwd).toSorted()).toEqual(
+      [sRepo.cwd, sExplicitKept.cwd, sCustomCleared.cwd].toSorted()
+    )
+
+    const pickerRecent = deviceProjects(allSessions, [], records, tempContext)
+    expect(pickerRecent.map((p) => p.cwd).toSorted()).toEqual(
+      [sRepo.cwd, sExplicitKept.cwd, sCustomCleared.cwd].toSorted()
+    )
+  })
+
+  it("persists local workbench preferences under local::offline namespace", () => {
+    const store = new Map<string, string>()
+    const origWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    try {
+      updateLocalPrefs("local::offline", { panel: { open: true, tab: "diff" } })
+      const saved = JSON.parse(store.get("aa-v3.workbench.local::offline") ?? "{}") as {
+        panel?: { open: boolean; tab: string }
+      }
+      expect(saved.panel).toEqual({ open: true, tab: "diff" })
+    } finally {
+      ;(globalThis as { window?: unknown }).window = origWindow
+    }
   })
 })

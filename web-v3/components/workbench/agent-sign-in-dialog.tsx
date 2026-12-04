@@ -89,6 +89,7 @@ function SignInBody({
   const [opening, setOpening] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const open = useRef(true)
+  const waitingRef = useRef(false)
   const terminalRef = useRef<string | null>(null)
   const label = useMemo(() => clientLabel(navigator.userAgent), [])
   const transport = useMemo(() => createMeshTerminalTransport(tunnelManager, device), [device, tunnelManager])
@@ -132,6 +133,7 @@ function SignInBody({
   const openTerminalFromCommand = async (command: string, args: string[]) => {
     const created = await tunnelManager.createTerminal(device, {
       shell: command,
+      args,
       title: `Sign in: ${[command, ...args].join(" ")}`,
     })
     if (!open.current) {
@@ -162,10 +164,12 @@ function SignInBody({
 
   const submitAgentSignIn = async (method: SignInMethod, input?: Record<string, string>) => {
     setFailure(null)
+    waitingRef.current = true
     setWaiting(true)
     try {
       const res = await untilAnswered(() => tunnelManager.signInAgent(device, target.id, method.id, input))
       if (!open.current) return
+      waitingRef.current = false
       setWaiting(false)
       if (res.status === "authenticated") {
         done()
@@ -187,6 +191,7 @@ function SignInBody({
       }
     } catch (err) {
       if (!open.current) return
+      waitingRef.current = false
       setWaiting(false)
       const info = inspectRpcError(err)
       if (info.reason !== "sign_in_cancelled") setFailure(info.message)
@@ -258,11 +263,18 @@ function SignInBody({
     open.current = true
     return () => {
       open.current = false
+      const shouldCancel = waitingRef.current
+      waitingRef.current = false
       window.setTimeout(() => {
-        if (!open.current) closeTerminal()
+        if (!open.current) {
+          closeTerminal()
+          if (shouldCancel) {
+            void tunnelManager.cancelSignIn(device, target.id).catch(() => undefined)
+          }
+        }
       }, 0)
     }
-  }, [closeTerminal])
+  }, [closeTerminal, device, target.id, tunnelManager])
 
   const submitForm = (e: React.FormEvent) => {
     e.preventDefault()

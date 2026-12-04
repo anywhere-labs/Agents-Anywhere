@@ -430,8 +430,8 @@
 
 /*
  * Shape hierarchy (CSS Borders Level 4 `corner-shape`):
- * 1. Circles and capsules/pills (`rounded-full`, buttons, single-line inputs,
- *    badges, switches, pill tabs, sidebar & menu pills) stay strictly circular
+ * 1. Circles and capsules/pills (`rounded-full`, single-line buttons, single-line
+ *    inputs, badges, switches, pill tabs, single-line sidebar & menu pills) stay strictly circular
  *    (`corner-shape: round`) — any symmetric `superellipse(K > 1)` flattens
  *    the vertical equator when radius equals half-height, turning a pill into
  *    a rounded rectangle.
@@ -447,13 +447,13 @@
 
   :where(
     [class*="rounded-full"],
-    [data-slot="button"],
+    [data-slot="button"]:not([data-multiline]),
     [data-slot="input"],
     [data-slot="input-group"]:not(:has(textarea)),
     [data-slot="badge"],
     [data-slot="switch"],
     [data-slot="switch-thumb"],
-    [data-slot="sidebar-menu-button"],
+    [data-slot="sidebar-menu-button"]:not([data-size="lg"]):not([data-multiline]),
     [data-slot="tabs-list"]:not([data-variant="line"]),
     [data-slot="tabs-trigger"],
     [data-slot="user-avatar"],

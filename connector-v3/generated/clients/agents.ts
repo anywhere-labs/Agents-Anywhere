@@ -25,6 +25,8 @@ export interface AgentsListResponseAgentInfo {
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
 }
 
 export interface AgentInstallMethod {
@@ -163,6 +165,18 @@ export const AgentsListResponseSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/AgentInstallMethod"
           }
+        },
+        "scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -184,7 +198,9 @@ export const AgentsListResponseSchema: JsonSchema = {
         "version",
         "website",
         "login",
-        "install_methods"
+        "install_methods",
+        "scratch_dirs",
+        "default_scratch_dirs"
       ]
     },
     "AgentInstallMethod": {
@@ -364,6 +380,18 @@ export const AgentsEventSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/AgentInstallMethod"
           }
+        },
+        "scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -385,7 +413,9 @@ export const AgentsEventSchema: JsonSchema = {
         "version",
         "website",
         "login",
-        "install_methods"
+        "install_methods",
+        "scratch_dirs",
+        "default_scratch_dirs"
       ]
     },
     "AgentInstallMethod": {
@@ -472,6 +502,8 @@ export interface AgentSettings {
   env_keys: Array<string>;
   gateway: string | null;
   provider_id: string | null;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
   updated_at: string | null;
 }
 
@@ -538,6 +570,18 @@ export const AgentSettingsSchema: JsonSchema = {
         "null"
       ]
     },
+    "scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "default_scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "updated_at": {
       "type": [
         "string",
@@ -556,6 +600,8 @@ export const AgentSettingsSchema: JsonSchema = {
     "env_keys",
     "gateway",
     "provider_id",
+    "scratch_dirs",
+    "default_scratch_dirs",
     "updated_at"
   ]
 };
@@ -570,6 +616,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   gateway?: string | null;
   provider_id?: string | null;
   restart_if_running?: boolean;
+  scratch_dirs?: Array<string> | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -583,6 +630,8 @@ export interface AgentSettingsResultAgentSettings {
   env_keys: Array<string>;
   gateway: string | null;
   provider_id: string | null;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
   updated_at: string | null;
 }
 
@@ -674,6 +723,18 @@ export const AgentSettingsResultSchema: JsonSchema = {
             "null"
           ]
         },
+        "scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "updated_at": {
           "type": [
             "string",
@@ -692,6 +753,8 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "env_keys",
         "gateway",
         "provider_id",
+        "scratch_dirs",
+        "default_scratch_dirs",
         "updated_at"
       ]
     }
@@ -730,6 +793,8 @@ export interface AgentInfo {
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
 }
 
 export const AgentInfoSchema: JsonSchema = {
@@ -844,6 +909,18 @@ export const AgentInfoSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/AgentInstallMethod"
       }
+    },
+    "scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "default_scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -865,7 +942,9 @@ export const AgentInfoSchema: JsonSchema = {
     "version",
     "website",
     "login",
-    "install_methods"
+    "install_methods",
+    "scratch_dirs",
+    "default_scratch_dirs"
   ],
   "$defs": {
     "AgentInstallMethod": {
@@ -1066,6 +1145,31 @@ export const SignInResultSchema: JsonSchema = {
   },
   "required": [
     "status"
+  ]
+};
+
+export interface AgentsServiceCancelSignInRequest {
+  agent_id: string;
+}
+
+export interface CancelSignInResponse {
+  agent_id: string;
+  cancelled: boolean;
+}
+
+export const CancelSignInResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "cancelled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "cancelled"
   ]
 };
 
@@ -1486,7 +1590,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / gateway / provider_id use null to clear; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -1498,6 +1602,7 @@ export class AgentsClient {
     gateway?: string | null,
     provider_id?: string | null,
     restart_if_running?: boolean,
+    scratch_dirs?: Array<string> | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -1513,6 +1618,7 @@ export class AgentsClient {
         gateway: gateway,
         provider_id: provider_id,
         restart_if_running: restart_if_running,
+        scratch_dirs: scratch_dirs,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -1656,6 +1762,23 @@ export class AgentsClient {
         input: input,
       },
       { ...options, instance: this.#instance, responseSchema: SignInResultSchema },
+    );
+  }
+
+  /**
+   * Cancel an in-flight agent sign-in attempt on this device.
+   */
+  public cancel_sign_in(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<CancelSignInResponse> {
+    return this.rpc.unary<AgentsServiceCancelSignInRequest, CancelSignInResponse>(
+      "aa.v3.Agents",
+      "cancel_sign_in",
+      {
+        agent_id: agent_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: CancelSignInResponseSchema },
     );
   }
 

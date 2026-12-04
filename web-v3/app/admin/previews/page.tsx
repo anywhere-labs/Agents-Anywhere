@@ -260,17 +260,17 @@ export default function AdminPreviewsPage() {
         }
       />
 
-      {error && <p className="rounded-2xl bg-card px-4 py-3 text-sm text-destructive">{error}</p>}
+      {error && <p className="text-sm text-destructive">{error}</p>}
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-foreground">{t("admin.activePreviews")}</h2>
         {loading && previews.length === 0 ? (
-          <div className="flex items-center gap-2 rounded-card bg-card p-6 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
             <LoaderCircleIcon className="size-4 animate-spin" />
             {t("common.loading")}
           </div>
         ) : previews.length === 0 ? (
-          <div className="rounded-card bg-card p-6 text-sm text-muted-foreground">{t("previews.empty")}</div>
+          <p className="py-6 text-sm text-muted-foreground">{t("previews.empty")}</p>
         ) : (
           <div className="space-y-2">
             {previews.map((p) => (
@@ -324,7 +324,7 @@ export default function AdminPreviewsPage() {
         </div>
 
         {policies.length === 0 ? (
-          <div className="rounded-card bg-card p-6 text-sm text-muted-foreground">{t("admin.noPreviewPolicies")}</div>
+          <p className="py-6 text-sm text-muted-foreground">{t("admin.noPreviewPolicies")}</p>
         ) : (
           <div className="space-y-2.5">
             {policies.map((pol) => (

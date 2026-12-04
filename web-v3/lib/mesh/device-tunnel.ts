@@ -219,6 +219,8 @@ function mapGeneratedAgentToEntry(
     version: info.version,
     provider_id: info.provider_id,
     command_override: settings ? settings.command : null,
+    scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
+    default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
   }
 }
 
@@ -1210,6 +1212,10 @@ export class DeviceTunnelManager {
       const runtimes = agentsRes.agents
         .filter((a) => a.installed && a.enabled)
         .map((a) => ({ id: a.agent_id, name: a.name }))
+      const agentScratchDirs: Record<string, string[]> = {}
+      for (const a of agentsRes.agents) {
+        agentScratchDirs[a.agent_id] = a.scratch_dirs ?? []
+      }
       return {
         device_id: info.device_id,
         device_name: info.device_name,
@@ -1222,6 +1228,8 @@ export class DeviceTunnelManager {
         uptime_seconds: info.uptime_seconds ?? 0,
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
+        scratch_root: info.scratch_root,
+        agent_scratch_dirs: agentScratchDirs,
         runtimes,
       }
     })
@@ -1485,6 +1493,7 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.gateway !== undefined ||
           update.provider !== undefined ||
+          update.scratch_dirs !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -1498,7 +1507,8 @@ export class DeviceTunnelManager {
             envRemove.length > 0 ? envRemove : undefined,
             update.gateway ? (update.gateway.base_url || null) : undefined,
             update.provider !== undefined ? (update.provider || null) : undefined,
-            update.restart_if_running ?? false
+            update.restart_if_running ?? false,
+            update.scratch_dirs
           )
           latestSettings = res.settings
         }
@@ -1540,6 +1550,13 @@ export class DeviceTunnelManager {
         timeoutMs: 120_000,
       })
     )
+  }
+
+  async cancelSignIn(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    id: string
+  ): Promise<{ agent_id: string; cancelled: boolean }> {
+    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).cancel_sign_in(id))
   }
 
   async signInTerminal(
@@ -1728,10 +1745,28 @@ export class DeviceTunnelManager {
   gitStatus(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     cwd: string
-  ): Promise<{ is_repo: boolean; [k: string]: unknown }> {
+  ): Promise<{
+    is_repo: boolean
+    branch: string | null
+    clean: boolean
+    staged: string[]
+    modified: string[]
+    untracked: string[]
+    conflicted: string[]
+    [k: string]: unknown
+  }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new DeviceClient(mesh, device.id).git_status(cwd)
-      return res as unknown as { is_repo: boolean; [k: string]: unknown }
+      return res as unknown as {
+        is_repo: boolean
+        branch: string | null
+        clean: boolean
+        staged: string[]
+        modified: string[]
+        untracked: string[]
+        conflicted: string[]
+        [k: string]: unknown
+      }
     })
   }
 
@@ -1838,7 +1873,7 @@ export class DeviceTunnelManager {
 
   async createTerminal(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    options?: { cwd?: string; shell?: string; cols?: number; rows?: number; title?: string }
+    options?: { cwd?: string; shell?: string; args?: string[]; cols?: number; rows?: number; title?: string }
   ): Promise<TerminalInfo> {
     return this.withRefresh(device, async (mesh) => {
       const info = await new TerminalsClient(mesh, device.id).create(
@@ -1848,7 +1883,8 @@ export class DeviceTunnelManager {
         options?.shell,
         undefined,
         options?.title,
-        "user"
+        "user",
+        options?.args
       )
       return mapGeneratedTerminalInfo(info)
     })

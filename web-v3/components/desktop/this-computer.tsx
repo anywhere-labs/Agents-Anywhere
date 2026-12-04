@@ -6,20 +6,17 @@
 //   - `variant="banner"` (Home `/`): stays completely invisible during smooth Local-First or online operation
 //     so `/` stays focused on `<NewConversation />`. Surfaces ONLY when user action is needed: lock conflict,
 //     Connector error/stopped, or pending first-time enrollment choice (unless the user chose "Keep local-only").
-//   - `variant="full"` (Local `/devices/<localId>`): full host status, Cloud SSO login (driven solely by
-//     ConnectorSupervisor's `login_watch` with real `loginCancel`, zero `setInterval` leak), explicit no-default
-//     enrollment (`encrypted` vs `normal` vs "Keep local-only"), online toggle, MCP toggle, mode switch & unbind
-//     (all destructive changes guarded by `ConfirmDialog`), and paired clients list.
+//   - `variant="full"` (Local `/devices/<localId>`): local host status & lifecycle controls, explicit no-default
+//     enrollment (`encrypted` vs `normal` vs "Keep local-only") once signed in via the bottom-left sidebar footer,
+//     online toggle, MCP toggle, mode switch & unbind (all destructive changes guarded by `ConfirmDialog`), and
+//     paired clients list.
 
 import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
-  CheckCircle2Icon,
   CloudIcon,
   CloudOffIcon,
-  CopyIcon,
-  ExternalLinkIcon,
   LaptopIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -35,31 +32,20 @@ import {
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
-import { DesktopServerChoice } from "@/components/desktop/desktop-server-choice"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { APP_CONFIG } from "@/lib/config"
-import {
-  ensureDesktopAllowedOrigin,
-  getDesktopBridge,
-  type LocalAdminLoginStart,
-  type PairedClientsListResponse,
-} from "@/lib/platform/desktop"
+import { getDesktopBridge, type PairedClientsListResponse } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode } from "@/lib/types/v3"
 import { deviceHref } from "@/lib/workbench/tree"
 
 export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" | "full" }) {
   const { t } = useI18n()
-  const { desktopState, preferences, refreshDesktopState, refreshDevices } = useWorkbench()
+  const { desktopState, refreshDesktopState, refreshDevices } = useWorkbench()
 
   const [busy, setBusy] = useState<string | null>(null)
-  const [loginBusyTarget, setLoginBusyTarget] = useState<"cloud" | "server" | null>(null)
-  const [loginError, setLoginError] = useState<string | null>(null)
-  const [serverUrl, setServerUrl] = useState(preferences.defaultServerUrl || "")
-  const [loginPrompt, setLoginPrompt] = useState<LocalAdminLoginStart | null>(null)
   const [enrollChoice, setEnrollChoice] = useState<DeviceMode | null>(null)
   const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
   const [pairedClients, setPairedClients] = useState<PairedClientsListResponse["clients"]>([])
@@ -88,27 +74,10 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
     void bridge.settings
       .get()
       .then((s) => {
-        if (s.controlUrl) setServerUrl((prev) => prev || s.controlUrl)
         if (Array.isArray(s.localOnlyProfiles)) setLocalOnlyProfiles(s.localOnlyProfiles)
       })
       .catch(() => undefined)
   }, [bridge])
-
-  const activeLoginPrompt = loggedIn ? null : loginPrompt
-
-  // Clear pending login prompt automatically as soon as ConnectorSupervisor's `login_watch` marks us logged in.
-  useEffect(() => {
-    if (!loggedIn || !loginPrompt) return
-    let active = true
-    queueMicrotask(() => {
-      if (active) setLoginPrompt(null)
-    })
-    toast.success(t("desktop.loginComplete"))
-    void refreshDevices()
-    return () => {
-      active = false
-    }
-  }, [loggedIn, loginPrompt, refreshDevices, t])
 
   const loadClients = useCallback(async () => {
     if (!bridge) return
@@ -155,38 +124,6 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
     } finally {
       setBusy(null)
     }
-  }
-
-  const startLoginWithUrl = async (target: "cloud" | "server", targetUrl: string) => {
-    setBusy("login")
-    setLoginBusyTarget(target)
-    setLoginError(null)
-    try {
-      await bridge.settings.setControlUrl(targetUrl).catch(() => undefined)
-      await ensureDesktopAllowedOrigin(targetUrl)
-      setServerUrl(targetUrl)
-      const started = await bridge.auth.loginStart({
-        serverUrl: targetUrl,
-        openBrowser: true,
-        watch: true,
-      })
-      setLoginPrompt(started)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setLoginError(msg)
-      toast.error(msg)
-    } finally {
-      setBusy(null)
-      setLoginBusyTarget(null)
-    }
-  }
-
-  const cancelLogin = async () => {
-    setLoginPrompt(null)
-    if (bridge.auth.loginCancel) {
-      await bridge.auth.loginCancel().catch(() => undefined)
-    }
-    toast.info(t("desktop.loginCancelled"))
   }
 
   const markLocalOnly = async () => {
@@ -255,17 +192,30 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
     }
   }
 
+  const showConflict = ownership === "conflict" && Boolean(conflict)
+  const showEnroll = (ownership === "managed" || ownership === "attached") && loggedIn && !enrolled
+  const showCloudControls = variant === "full" && (ownership === "managed" || ownership === "attached") && loggedIn && enrolled
+  const showCardSurface =
+    variant === "banner" ||
+    ownership === "conflict" ||
+    ownership === "error" ||
+    ownership === "stopped" ||
+    showEnroll ||
+    showCloudControls
+
   return (
     <>
-      <section className="space-y-4 rounded-card bg-card p-5">
-        {/* Header: Local-First machine status & ownership (borderless icon per Anywhere UI SKILL.md §1) */}
+      <section className={showCardSurface ? "space-y-4 rounded-2xl bg-card p-4" : "py-1"}>
+        {/* Header: Local-First machine status & ownership (borderless inline row when healthy offline) */}
         <div className="flex flex-wrap items-center gap-3">
-          <LaptopIcon className="size-5 shrink-0 text-muted-foreground" />
+          {showCardSurface && <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-sm font-semibold text-foreground">
-                {status?.device_name || t("desktop.thisComputer")}
-              </h2>
+              {showCardSurface && (
+                <h2 className="truncate text-sm font-semibold text-foreground">
+                  {status?.device_name || t("desktop.thisComputer")}
+                </h2>
+              )}
               {ownershipBadge()}
               {online ? (
                 <Badge variant="secondary" className="gap-1">
@@ -283,7 +233,7 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                 </Badge>
               )}
             </div>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+            <p className="mt-1 truncate text-xs text-muted-foreground tabular-nums">
               {status
                 ? `${t("desktop.connectorMeta", { version: status.connector_version, pid: status.pid })} · ${desktopState?.dataDir ?? ""}`
                 : desktopState?.lastError || t("desktop.localReadyHint")}
@@ -330,8 +280,8 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
         </div>
 
         {/* Conflict Resolution Banner (incompatible version or unresponsive lock) */}
-        {ownership === "conflict" && conflict && (
-          <div className="space-y-3 rounded-2xl bg-background p-4">
+        {showConflict && conflict && (
+          <div className="space-y-3 border-t border-border pt-3">
             <div className="flex items-start gap-2.5">
               <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
               <div className="space-y-1 text-xs">
@@ -364,78 +314,9 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
           </div>
         )}
 
-        {/* Stage 1: Offline Ready + Optional Cloud SSO Sign-In (full view only) */}
-        {variant === "full" && (ownership === "managed" || ownership === "attached") && !loggedIn && (
-          <div className="space-y-3 rounded-2xl bg-background p-4">
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
-              <div className="space-y-0.5">
-                <p className="text-xs font-medium text-foreground">{t("desktop.offlineReadyTitle")}</p>
-                <p className="text-xs text-muted-foreground">{t("desktop.offlineReadyDesc")}</p>
-              </div>
-            </div>
-
-            {!activeLoginPrompt ? (
-              <div className="pt-1">
-                <DesktopServerChoice
-                  compact
-                  busyTarget={loginBusyTarget}
-                  disabled={busy !== null && loginBusyTarget === null}
-                  initialCustomUrl={serverUrl}
-                  error={loginError}
-                  onClearError={() => setLoginError(null)}
-                  onConnectCloud={() => startLoginWithUrl("cloud", APP_CONFIG.cloudServerUrl)}
-                  onConnectCustom={(url) => startLoginWithUrl("server", url)}
-                />
-              </div>
-            ) : (
-              <div className="space-y-3 rounded-xl bg-card p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">{t("desktop.loginWaiting")}</span>
-                  <Button variant="ghost" size="xs" onClick={() => void cancelLogin()}>
-                    {t("common.cancel")}
-                  </Button>
-                </div>
-                <div className="flex items-center justify-between gap-3 rounded-xl bg-background px-4 py-3">
-                  <span className="font-mono text-xl font-semibold tracking-widest text-foreground tabular-nums">
-                    {activeLoginPrompt.user_code}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("common.copy")}
-                      onClick={() =>
-                        void navigator.clipboard
-                          ?.writeText(activeLoginPrompt.user_code)
-                          .then(() => toast.success(t("common.copied")))
-                          .catch(() => toast.error(t("common.copyFailed")))
-                      }
-                    >
-                      <CopyIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() =>
-                        void bridge.openExternal(
-                          activeLoginPrompt.verification_uri_complete || activeLoginPrompt.verification_uri
-                        )
-                      }
-                    >
-                      <ExternalLinkIcon className="size-3" />
-                      {t("desktop.openClaimPage")}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Stage 2: Explicit No-Default Two-Choice Enrollment (encrypted vs normal vs keep local-only) */}
-        {(ownership === "managed" || ownership === "attached") && loggedIn && !enrolled && (
-          <div className="space-y-3 rounded-2xl bg-background p-4">
+        {showEnroll && (
+          <div className="space-y-3 border-t border-border pt-3">
             <div className="space-y-0.5">
               <p className="text-xs font-semibold text-foreground">{t("desktop.enrollTitle")}</p>
               <p className="text-xs text-muted-foreground">{t("desktop.enrollDesc")}</p>
@@ -445,10 +326,10 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                 type="button"
                 aria-pressed={enrollChoice === "encrypted"}
                 onClick={() => setEnrollChoice("encrypted")}
-                className={`rounded-card p-3.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
+                className={`rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
                   enrollChoice === "encrypted"
                     ? "bg-secondary ring-2 ring-foreground"
-                    : "bg-card hover:bg-surface-hover"
+                    : "bg-background/60 hover:bg-surface-hover"
                 }`}
               >
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
@@ -463,10 +344,10 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                 type="button"
                 aria-pressed={enrollChoice === "normal"}
                 onClick={() => setEnrollChoice("normal")}
-                className={`rounded-card p-3.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
+                className={`rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
                   enrollChoice === "normal"
                     ? "bg-secondary ring-2 ring-foreground"
-                    : "bg-card hover:bg-surface-hover"
+                    : "bg-background/60 hover:bg-surface-hover"
                 }`}
               >
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
@@ -518,8 +399,8 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
         )}
 
         {/* Stage 3: Enrolled Cloud Sync Controls (full view only) */}
-        {variant === "full" && (ownership === "managed" || ownership === "attached") && loggedIn && enrolled && (
-          <div className="space-y-3 rounded-2xl bg-background p-4 text-xs">
+        {showCloudControls && (
+          <div className="space-y-3 border-t border-border pt-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="font-medium text-foreground">{t("desktop.cloudOnlineToggle")}</p>
@@ -626,7 +507,7 @@ export function DesktopThisComputer({ variant = "full" }: { variant?: "banner" |
                   pairedClients.map((client) => (
                     <div
                       key={client.client_pub_key}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2"
+                      className="flex items-center justify-between gap-2 rounded-lg bg-background/60 px-3 py-2"
                     >
                       <div className="min-w-0">
                         <p className="truncate font-medium text-foreground">

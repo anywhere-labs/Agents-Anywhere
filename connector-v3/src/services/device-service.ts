@@ -3,6 +3,7 @@ import os from "node:os";
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
 import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { resolveScratchWorkspacesDir } from "../common/paths.js";
 import {
   DeviceModeSchema,
   ProjectRecordSchema,
@@ -48,6 +49,8 @@ export const DeviceInfoSchema = z
     connector_version: z.string(),
     mode: DeviceModeSchema.nullable(),
     allow_mcp: z.boolean(),
+    /** Root directory under AA's user directory where no-project temporary conversations get their cwd. */
+    scratch_root: z.string(),
     settings: DeviceSettingsSchema,
   })
   .meta({ id: "DeviceInfo" });
@@ -284,6 +287,7 @@ export class DeviceService {
       connector_version: this.connectorVersion,
       mode: binding?.mode ?? null,
       allow_mcp: binding?.allowMcp ?? false,
+      scratch_root: resolveScratchWorkspacesDir(this.dataDir),
       settings: {
         idle_sleep_seconds: settings.idleSleepSeconds,
         sort_mode: settings.sortMode,
@@ -375,7 +379,7 @@ export class DeviceService {
     this.assertWriteAllowed(ctx);
     try {
       const resolved = resolveUserPath(cwd);
-      return this.stateDb.ensureProjectForCwd(resolved, name);
+      return this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }
@@ -439,6 +443,9 @@ export class DeviceService {
           retryable: false,
           details: { reason: "project_not_found", id },
         });
+      }
+      if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
+        this.stateDb.updateSettings({ sortMode: "manual" });
       }
       return updated;
     } catch (err) {
@@ -509,6 +516,9 @@ export class DeviceService {
           retryable: false,
           details: { reason: "session_not_found", session_id },
         });
+      }
+      if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
+        this.stateDb.updateSettings({ sortMode: "manual" });
       }
       if (this.onSessionMetaChanged) {
         await this.onSessionMetaChanged(session_id);

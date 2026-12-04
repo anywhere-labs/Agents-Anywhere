@@ -9,14 +9,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `5970c71cfe8cef0187a2252d9687a474a684b2f0` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `5970c71cfe8cef0187a2252d9687a474a684b2f0` | `adapters/acp` |
+| `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `adapters/acp` |
 
-`5970c71` is "fix(acp): disambiguate shared messageId across item types and isolate notification errors". SHA-256 of the files:
+`94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and nested state". SHA-256 of the files:
 
 ```
-9eb1776a7f9d5a5e0eb76287b78c63881ce9e2efffb2062318f20348c8972f99  anywhere-labs-aap-0.1.0.tgz
-47272b14379fa4323e94f9bce4b46649abbfdb9b4af2c5d30f768a92aa484bba  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
+0b28b8600b6743581383ac4e008a5864337287191b3c7c30679bcb3612fa8c39  anywhere-labs-aap-adapter-acp-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

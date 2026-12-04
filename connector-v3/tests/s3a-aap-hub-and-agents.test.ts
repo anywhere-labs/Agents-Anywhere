@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { connectStdio, serveStdio, type AapHandler, type CallOptions, type Snapshot, type WatchEvent } from "@anywhere-labs/aap";
+import { AapError, connectStdio, serveStdio, type AapHandler, type CallOptions, type Snapshot, type WatchEvent } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection, JsonRpcRemoteError } from "@anywhere-labs/aap-adapter-acp";
 import { LocalRouter, Mesh, MeshCallError, contractWarnings, renderContract } from "meshcall";
 
@@ -564,11 +564,15 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   assert.deepEqual(h.instances.claude![0]!.permissionOutcome, { outcome: { outcome: "selected", optionId: "allow_once" } });
   await watchPerm.return?.();
 
-  // rename (v2 supports it) / unsupported on v1
+  // rename (v2 native rename; v1 falls back to sticky local custom_title in state.db)
   const renamed = await aap.renameSession(sessionId, "Renamed in AA");
   assert.equal(renamed.session.title, "Renamed in AA");
   assert.equal(h.stateDb.getSessionMeta(sessionId)!.title, "Renamed in AA");
-  await expectCode(aap.renameSession("codex:ext:42", "nope"), "unsupported_capability");
+  const v1Renamed = await aap.renameSession("codex:ext:42", "Renamed v1 in AA");
+  assert.equal(v1Renamed.session.title, "Renamed v1 in AA");
+  assert.equal(v1Renamed.session.capabilities.rename.available, true);
+  assert.equal(v1Renamed.session.capabilities.delete.available, true);
+  assert.equal(h.stateDb.getSessionMeta("codex:ext:42")!.title, "Renamed v1 in AA");
 
   // fork keeps composite ids and maps forked_from
   const forked = await aap.forkSession({ session_id: sessionId });
@@ -1238,7 +1242,7 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   const changed = resolveAgentLaunchSpec({
     agentId: "claude",
     catalog: AGENT_CATALOG,
-    config: { agentId: "claude", enabled: true, command: null, args: ["--x"], env: { A: "1" }, gateway: null, providerId: null, updatedAt: "" },
+    config: { agentId: "claude", enabled: true, command: null, args: ["--x"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, updatedAt: "" },
     custom: null,
     program: "/bin/claude",
   });
@@ -1247,7 +1251,7 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
     agentId: "mine",
     catalog: AGENT_CATALOG,
     config: null,
-    custom: { agentId: "mine", name: "Mine", protocol: "aap", command: "/bin/mine", args: ["serve"], env: {}, gateway: null, providerId: null, enabled: true, createdAt: "", updatedAt: "" },
+    custom: { agentId: "mine", name: "Mine", protocol: "aap", command: "/bin/mine", args: ["serve"], env: {}, gateway: null, providerId: null, scratchDirs: [], enabled: true, createdAt: "", updatedAt: "" },
   });
   assert.ok(custom.ok && custom.spec.protocol === "aap" && custom.spec.command === "/bin/mine");
   assert.equal(resolveAgentLaunchSpec({ agentId: "nope", catalog: AGENT_CATALOG, config: null, custom: null }).ok, false);
@@ -1255,7 +1259,7 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   const bad = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
-    config: { agentId: "pi", enabled: true, command: null, args: null, env: null, gateway: null, providerId: "p", updatedAt: "" },
+    config: { agentId: "pi", enabled: true, command: null, args: null, env: null, gateway: null, providerId: "p", scratchDirs: null, updatedAt: "" },
     custom: null,
   });
   assert.equal(bad.ok, false);
@@ -1321,4 +1325,179 @@ test("hub: a native AAP child (stdio NDJSON) is driven through the same composit
   await watch.return?.();
   assert.equal((await aap.deleteSession(id)).ok, true);
   assert.equal(h.stateDb.getSessionMeta(id), null);
+});
+
+test("hub & AgentsService: re-enable re-emits stored sessions, local rename/delete fallbacks persist across refresh, and cancel_sign_in aborts in-flight sign_in", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, h.caller));
+  const agentsSvc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => h.caller.current,
+    platform: "macos",
+    now: () => h.clock.now,
+  });
+  const { aap, clientMesh } = await mountMesh(t, [aaAgents, aaSessions, agentsSvc]);
+
+  // 1. Seed a stored session for codex, keep codex disabled, start watching sessions, then enable codex.
+  await h.hub.enableAgent("codex");
+  await h.hub.refreshSessions({ agentId: "codex", force: true });
+  const codexSessions = (await aap.getSessions({ agent: "codex" })).sessions;
+  assert.ok(codexSessions.length > 0);
+  const targetId = codexSessions[0]!.id;
+  await h.hub.disableAgent("codex");
+
+  const ac = new AbortController();
+  t.after(() => ac.abort());
+  const receivedUpserts: string[] = [];
+  const watchTask = (async () => {
+    for await (const ev of h.hub.watchSessions({}, { signal: ac.signal })) {
+      if (ev.type === "session_upsert") receivedUpserts.push(ev.session.id);
+    }
+  })();
+  await waitFor(() => true, "yield");
+  await h.hub.enableAgent("codex");
+  await waitFor(() => receivedUpserts.includes(targetId), "re-enabling emits stored sessions to watchers");
+  ac.abort();
+  await watchTask.catch(() => undefined);
+
+  // 2. Local rename fallback when underlying handler throws unsupported_capability, surviving refreshSessions.
+  const rtHandler = (h.hub as unknown as { runtimes: Map<string, { process: { handler: AapHandler | null } }> })
+    .runtimes.get("codex")!.process.handler!;
+  const origRename = rtHandler.renameSession.bind(rtHandler);
+  const origDelete = rtHandler.deleteSession.bind(rtHandler);
+  const origAuth = rtHandler.authenticate.bind(rtHandler);
+
+  rtHandler.renameSession = async () => {
+    throw new AapError("unsupported_capability", "no native rename");
+  };
+  const renamed = await aap.renameSession(targetId, "Sticky User Title");
+  assert.equal(renamed.session.title, "Sticky User Title");
+  await h.hub.refreshSessions({ agentId: "codex", force: true });
+  assert.equal((await aap.getSession(targetId)).session.title, "Sticky User Title");
+  rtHandler.renameSession = origRename;
+
+  // 3. Local delete fallback when handler throws unsupported_capability stays deleted across refreshSessions.
+  rtHandler.deleteSession = async () => {
+    throw new AapError("unsupported_capability", "no native delete");
+  };
+  assert.equal((await aap.deleteSession(targetId)).ok, true);
+  assert.equal(h.stateDb.getSessionMeta(targetId), null);
+  await h.hub.refreshSessions({ agentId: "codex", force: true });
+  assert.ok(!(await aap.getSessions({ agent: "codex" })).sessions.some((s) => s.id === targetId));
+  rtHandler.deleteSession = origDelete;
+
+  // 4. cancel_sign_in aborts an in-flight sign_in even if child authenticate hangs.
+  let releaseAuth: (() => void) | null = null;
+  rtHandler.authenticate = () =>
+    new Promise((resolve) => {
+      releaseAuth = () => resolve({ status: "authenticated" });
+    });
+  t.after(() => releaseAuth?.());
+
+  const signInPromise = clientMesh.unary<Record<string, unknown>, Record<string, unknown>>(
+    "aa.v3.Agents",
+    "sign_in",
+    { agent_id: "codex", method_id: "mock-login" },
+    { instance: INSTANCE },
+  );
+  await waitFor(() => releaseAuth !== null, "sign_in entered authenticate");
+  const cancelRes = await clientMesh.unary<{ agent_id: string }, { agent_id: string; cancelled: boolean }>(
+    "aa.v3.Agents",
+    "cancel_sign_in",
+    { agent_id: "codex" },
+    { instance: INSTANCE },
+  );
+  assert.deepEqual(cancelRes, { agent_id: "codex", cancelled: true });
+  const signInErr = await expectCode(signInPromise, "cancelled", "sign_in_cancelled");
+  assert.ok(signInErr instanceof MeshCallError);
+  rtHandler.authenticate = origAuth;
+});
+
+test("hub & AgentsService: scratch_dirs defaults/override/validation, no-project AA scratch cwd, and non-restarting updates", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, h.caller));
+  const agentsSvc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => h.caller.current,
+    platform: "macos",
+    now: () => h.clock.now,
+  });
+  const { aap, clientMesh } = await mountMesh(t, [aaAgents, aaSessions, agentsSvc]);
+  await h.hub.enableAgent("codex");
+
+  // 1. AgentsService exposes built-in default_scratch_dirs & effective scratch_dirs
+  const listRes = await clientMesh.unary<Record<string, never>, { agents: Array<{ agent_id: string; scratch_dirs: string[]; default_scratch_dirs: string[] }> }>(
+    "aa.v3.Agents",
+    "list",
+    {},
+    { instance: INSTANCE },
+  );
+  const codexInfo = listRes.agents.find((a) => a.agent_id === "codex")!;
+  assert.ok(codexInfo.default_scratch_dirs.some((d) => d.endsWith(path.join("Documents", "Codex"))));
+  assert.deepEqual(codexInfo.scratch_dirs, codexInfo.default_scratch_dirs);
+
+  // 2. Session inside ~/Documents/Codex is recognized as scratch and does not auto-create a persistent project
+  const codexScratchCwd = path.join(os.homedir(), "Documents", "Codex", "2026-10-09", "new-chat");
+  await aap.createSession({ agent: "codex", cwd: codexScratchCwd, title: "Codex Scratch" });
+  assert.equal(
+    h.stateDb.listProjects().some((p) => p.cwd === codexScratchCwd),
+    false,
+    "scratch session cwd must not auto-register as a persistent project",
+  );
+
+  // 3. Updating scratch_dirs persists, prunes auto-discovered scratch projects, and never marks restart_required
+  const customDir = path.join(path.dirname(h.stateDb.dbPath), "custom-scratch");
+  const autoProject = h.stateDb.ensureProjectForCwd(path.join(customDir, "temp-1"));
+  assert.equal(autoProject.manual, false);
+  const upd = await clientMesh.unary<Record<string, unknown>, { settings: { scratch_dirs: string[] }; restart_required: boolean }>(
+    "aa.v3.Agents",
+    "update_settings",
+    { agent_id: "codex", scratch_dirs: [customDir] },
+    { instance: INSTANCE },
+  );
+  assert.equal(upd.restart_required, false);
+  assert.equal(upd.settings.scratch_dirs.length, 1);
+  assert.equal(h.stateDb.getProject(autoProject.id), null, "updating scratch_dirs prunes matching auto projects");
+
+  // 4. Rejecting overly broad root or home directory
+  await expectCode(
+    clientMesh.unary("aa.v3.Agents", "update_settings", { agent_id: "codex", scratch_dirs: ["~"] }, { instance: INSTANCE }),
+    "invalid_argument",
+    "scratch_dir_too_broad",
+  );
+
+  // 5. Resetting scratch_dirs with null restores catalog defaults
+  const resetRes = await clientMesh.unary<Record<string, unknown>, { settings: { scratch_dirs: string[]; default_scratch_dirs: string[] } }>(
+    "aa.v3.Agents",
+    "update_settings",
+    { agent_id: "codex", scratch_dirs: null },
+    { instance: INSTANCE },
+  );
+  assert.deepEqual(resetRes.settings.scratch_dirs, resetRes.settings.default_scratch_dirs);
+
+  // 6. inspectContext without cwd does not allocate per-call folders; createSession without cwd allocates under AA workspaces
+  const scratchRoot = h.hub.scratchRootDir();
+  const inspected = await aap.inspectContext({ agent: "codex" });
+  assert.equal(inspected.cwd, scratchRoot);
+  const created = await aap.createSession({ agent: "codex", title: "Scratch Chat" });
+  assert.ok((created.session.cwd ?? "").startsWith(scratchRoot + path.sep), `expected ${created.session.cwd} inside ${scratchRoot}`);
+  assert.equal(
+    h.stateDb.listProjects().some((p) => p.cwd === created.session.cwd),
+    false,
+    "AA scratch session cwd must not auto-create a persistent project",
+  );
+
+  // 7. Explicit cwd "~" expands to os.homedir()
+  const homeChat = await aap.createSession({ agent: "codex", cwd: "~", title: "Home Chat" });
+  assert.equal(homeChat.session.cwd, os.homedir());
 });

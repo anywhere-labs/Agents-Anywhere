@@ -6,26 +6,40 @@
 // - Launch: hydrated from `aa.v3.Agents/get_settings`, separating read-only detected executable from optional command override, args, and write-only env vars
 import { useEffect, useRef, useState } from "react"
 import { DeadlineExceededError } from "meshcall/web"
-import { AlertTriangleIcon, CpuIcon, LoaderCircleIcon, RotateCwIcon, SlidersHorizontalIcon, SquareTerminalIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  CpuIcon,
+  FolderIcon,
+  LoaderCircleIcon,
+  RotateCwIcon,
+  SlidersHorizontalIcon,
+  SquareTerminalIcon,
+  Trash2Icon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentModels } from "@/components/workbench/agent-models"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench/env-editor"
+import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, AgentUpdate, DeviceRecord } from "@/lib/types/v3"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { signInNeeded, signInText, type SignInNeeded } from "@/lib/workbench/sign-in"
+import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -127,6 +141,7 @@ function AgentSettingsBody({
   onRemoved: () => void
 }) {
   const { t } = useI18n()
+  const { refreshDeviceProjects } = useWorkbench()
   const online = device?.presence === "online"
   const name = entry?.name ?? agent.name
 
@@ -136,6 +151,9 @@ function AgentSettingsBody({
   const loadingSettings = targetSettingsKey !== null && loadedSettingsKey !== targetSettingsKey
   const [form, setForm] = useState(() => buildLaunchForm(entry))
   const [env, setEnv] = useState(NO_ENV_CHANGES)
+  const [newScratchDir, setNewScratchDir] = useState("")
+  const [savingScratch, setSavingScratch] = useState(false)
+  const [browseScratchOpen, setBrowseScratchOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
@@ -174,6 +192,11 @@ function AgentSettingsBody({
         ? (entry.command_override ?? entry.command ?? "")
         : (entry?.command_override ?? "")
   const savedArgs = loadedSettings !== null ? (loadedSettings.args ?? []) : (entry?.args ?? [])
+  const effectiveScratchDirs = loadedSettings?.scratch_dirs ?? entry?.scratch_dirs ?? []
+  const defaultScratchDirs = loadedSettings?.default_scratch_dirs ?? entry?.default_scratch_dirs ?? []
+  const scratchCustomized =
+    effectiveScratchDirs.length !== defaultScratchDirs.length ||
+    effectiveScratchDirs.some((dir, idx) => dir !== defaultScratchDirs[idx])
   const customized = Boolean(
     loadedSettings
       ? loadedSettings.command !== null ||
@@ -209,10 +232,32 @@ function AgentSettingsBody({
               ? t("addAgent.nameTaken")
               : info.reason === "command_not_found"
                 ? t("addAgent.commandNotFound", { command: patch.command ?? "" })
-                : info.message
+                : info.reason === "scratch_dir_too_broad"
+                  ? t("agent.scratchDirsTooBroad")
+                  : info.message
       )
       return null
     }
+  }
+
+  const saveScratchDirs = async (nextDirs: string[] | null) => {
+    if (!tunnelManager || !device) return
+    setSavingScratch(true)
+    const next = await update({ scratch_dirs: nextDirs })
+    setSavingScratch(false)
+    if (!next) return
+    const resolvedDirs = next.scratch_dirs ?? []
+    deviceInfoCache.patchAgentScratchDirs(tunnelManager, device.id, agent.id, resolvedDirs)
+    void refreshDeviceProjects(device.id)
+    toast.success(t("common.saved"))
+  }
+
+  const addScratchDir = async (rawPath: string) => {
+    const trimmed = rawPath.trim()
+    if (!trimmed) return
+    const next = [...effectiveScratchDirs, trimmed]
+    setNewScratchDir("")
+    await saveScratchDirs(next)
   }
 
   const save = async () => {
@@ -406,7 +451,7 @@ function AgentSettingsBody({
 
           {shown === "general" && (
             <>
-              {!managed && <p className="rounded-2xl bg-card px-4 py-3 text-sm text-muted-foreground">{t("agent.unmanaged")}</p>}
+              {!managed && <p className="text-sm text-muted-foreground">{t("agent.unmanaged")}</p>}
               {managed && (
                 <Group>
                   <Card>
@@ -466,6 +511,96 @@ function AgentSettingsBody({
                   </Row>
                 </Card>
               </Group>
+              {managed && entry && (
+                <Group
+                  title={t("agent.scratchDirs")}
+                  description={t("agent.scratchDirsHint")}
+                  action={
+                    scratchCustomized && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="text-muted-foreground"
+                        disabled={!online || savingScratch}
+                        onClick={() => void saveScratchDirs(null)}
+                      >
+                        {t("agent.reset")}
+                      </Button>
+                    )
+                  }
+                >
+                  <Card>
+                    {loadingSettings && !loadedSettings && entry.scratch_dirs === undefined ? (
+                      <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                        <span className="sr-only">{t("common.loading")}</span>
+                        <Skeleton className="h-4 w-44 rounded-full bg-foreground/10" />
+                        <Skeleton className="size-4 rounded-full bg-foreground/10" />
+                      </div>
+                    ) : effectiveScratchDirs.length === 0 ? (
+                      <p className="py-3 text-sm text-muted-foreground">{t("agent.scratchDirsEmpty")}</p>
+                    ) : (
+                      effectiveScratchDirs.map((dir) => (
+                        <div key={dir} className="flex items-center justify-between gap-3 py-2.5">
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                            <code className="min-w-0 truncate font-mono text-xs text-foreground" title={dir}>
+                              {tildePath(dir)}
+                            </code>
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t("agent.scratchDirsRemove", { path: tildePath(dir) })}
+                            disabled={!online || savingScratch}
+                            onClick={() => void saveScratchDirs(effectiveScratchDirs.filter((d) => d !== dir))}
+                          >
+                            <Trash2Icon className="size-3.5 text-muted-foreground" />
+                          </Button>
+                        </div>
+                      ))
+                    )}
+                    <div className="flex items-center gap-2 py-2.5">
+                      <Input
+                        value={newScratchDir}
+                        onChange={(e) => setNewScratchDir(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            void addScratchDir(newScratchDir)
+                          }
+                        }}
+                        placeholder={t("agent.scratchDirsPlaceholder")}
+                        aria-label={t("agent.scratchDirs")}
+                        disabled={!online || savingScratch}
+                        className="h-8 flex-1 font-mono text-xs"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!online || savingScratch}
+                        onClick={() => setBrowseScratchOpen(true)}
+                      >
+                        <FolderIcon className="size-3.5" />
+                        {t("newConv.browse")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!online || savingScratch || !newScratchDir.trim()}
+                        onClick={() => void addScratchDir(newScratchDir)}
+                      >
+                        {t("agent.envAdd")}
+                      </Button>
+                    </div>
+                  </Card>
+                </Group>
+              )}
               {entry?.custom && (
                 <Group>
                   <Card>
@@ -511,54 +646,75 @@ function AgentSettingsBody({
               }
             >
               <Card>
-                {loadingSettings && (
-                  <p className="flex items-center gap-2 py-2.5 text-xs text-muted-foreground">
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    {t("common.loading")}
-                  </p>
+                {loadingSettings && !loadedSettings ? (
+                  <div role="status" aria-busy="true" className="divide-y divide-border">
+                    <span className="sr-only">{t("common.loading")}</span>
+                    <div aria-hidden="true" className="space-y-2 py-3">
+                      <Skeleton className="h-4 w-24 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-9 w-full rounded-full bg-foreground/10" />
+                    </div>
+                    <div aria-hidden="true" className="space-y-2 py-3">
+                      <Skeleton className="h-4 w-16 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-9 w-full rounded-full bg-foreground/10" />
+                    </div>
+                    <div aria-hidden="true" className="space-y-2 py-3">
+                      <Skeleton className="h-4 w-20 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-8 w-3/4 rounded-full bg-foreground/10" />
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {entry.builtin && entry.program && (
+                      <Row label={t("agent.detectedProgram")}>
+                        <code className="max-w-xs truncate font-mono text-xs text-muted-foreground" title={entry.program}>
+                          {entry.program}
+                        </code>
+                      </Row>
+                    )}
+                    <div className="space-y-1.5 py-3">
+                      <label className="text-sm text-foreground" htmlFor="agent-command">
+                        {entry.custom ? t("agent.command") : t("agent.commandOverride")}
+                      </label>
+                      <Input
+                        id="agent-command"
+                        value={form.commandOverride}
+                        onChange={(e) => setForm((f) => ({ ...f, commandOverride: e.target.value }))}
+                        placeholder={entry.custom ? undefined : t("agent.commandOverridePlaceholder")}
+                        className="font-mono text-sm"
+                        spellCheck={false}
+                      />
+                      {!entry.custom && (
+                        <p className="text-xs text-muted-foreground">{t("agent.commandOverrideHint")}</p>
+                      )}
+                    </div>
+                    <div className="space-y-1.5 py-3">
+                      <label className="text-sm text-foreground" htmlFor="agent-args">
+                        {t("agent.args")}
+                      </label>
+                      <Input
+                        id="agent-args"
+                        value={form.args}
+                        onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
+                        className="font-mono text-sm"
+                        spellCheck={false}
+                      />
+                    </div>
+                    <EnvEditor saved={savedEnvKeys} draft={env} onDraft={setEnv} />
+                  </>
                 )}
-                {entry.builtin && entry.program && (
-                  <Row label={t("agent.detectedProgram")}>
-                    <code className="max-w-xs truncate font-mono text-xs text-muted-foreground" title={entry.program}>
-                      {entry.program}
-                    </code>
-                  </Row>
-                )}
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="agent-command">
-                    {entry.custom ? t("agent.command") : t("agent.commandOverride")}
-                  </label>
-                  <Input
-                    id="agent-command"
-                    value={form.commandOverride}
-                    onChange={(e) => setForm((f) => ({ ...f, commandOverride: e.target.value }))}
-                    placeholder={entry.custom ? undefined : t("agent.commandOverridePlaceholder")}
-                    className="font-mono text-sm"
-                    spellCheck={false}
-                  />
-                  {!entry.custom && (
-                    <p className="text-xs text-muted-foreground">{t("agent.commandOverrideHint")}</p>
-                  )}
-                </div>
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="agent-args">
-                    {t("agent.args")}
-                  </label>
-                  <Input
-                    id="agent-args"
-                    value={form.args}
-                    onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
-                    className="font-mono text-sm"
-                    spellCheck={false}
-                  />
-                </div>
-                <EnvEditor saved={savedEnvKeys} draft={env} onDraft={setEnv} />
               </Card>
             </Group>
           )}
         </div>
       </SplitDialog>
 
+      <FolderPickerDialog
+        open={browseScratchOpen}
+        onOpenChange={setBrowseScratchOpen}
+        tunnelManager={tunnelManager}
+        device={device}
+        onPick={(pickedPath) => void addScratchDir(pickedPath)}
+      />
       <AgentSignInDialog
         target={signIn}
         onClose={() => setSignIn(null)}

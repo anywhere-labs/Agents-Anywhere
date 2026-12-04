@@ -361,6 +361,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#hub = new MultiAgentAapHub({
         stateDb: this.#stateDb,
         cacheDb: this.#cacheDb,
+        dataDir: this.dataDir,
         logStore: this.#logStore,
         ccSwitch: this.#ccSwitch,
         catalog: AGENT_CATALOG,
@@ -452,7 +453,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     // Let any in-flight state-changing operation bail out before the routers go away.
     await quiet(() => this.#mutex);
     await quiet(() => this.#disconnectRemoteInternal());
-    await quiet(() => (this.#previews as unknown as { dispose?: () => Promise<void> | void }).dispose?.());
+    await quiet(() => this.#previews?.disposeAll());
     await quiet(() => this.#terminals?.disposeAll());
     await quiet(() => this.#hub?.dispose());
     await quiet(() => this.#unmountLocalBusiness());
@@ -1258,12 +1259,21 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async renameDevice(deviceName: string): Promise<void> {
     await this.#exclusive(async () => {
-      const profile = this.#requireProfile();
-      if (!profile.binding) return;
-      this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, { ...profile.binding, deviceName });
+      const trimmed = deviceName.trim();
+      if (!trimmed) return;
+      if (this.#stateDb.getSettings().deviceName !== null) {
+        this.#stateDb.updateSettings({ deviceName: trimmed });
+      }
+      const profile = this.#activeProfile();
+      if (!profile?.binding) {
+        this.#stateDb.updateSettings({ deviceName: trimmed });
+        this.#emitStatus();
+        return;
+      }
+      this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, { ...profile.binding, deviceName: trimmed });
       if (profile.auth) {
         const fresh = await this.#freshAuth(profile).catch(() => profile);
-        await this.#cloud.updateDevice(profile.serverUrl, fresh.auth!.accessToken, profile.binding.deviceId, { name: deviceName }).catch(() => undefined);
+        await this.#cloud.updateDevice(profile.serverUrl, fresh.auth!.accessToken, profile.binding.deviceId, { name: trimmed }).catch(() => undefined);
       }
       this.#presence?.reportNow();
       this.#emitStatus();

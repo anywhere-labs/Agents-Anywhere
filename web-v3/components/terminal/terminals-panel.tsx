@@ -46,6 +46,11 @@ export function TerminalsPanel({
     try {
       const res = await tunnelManager.listTerminals(device)
       setTerminals(res.terminals)
+      setActiveId((prev) => {
+        if (prev && res.terminals.some((term) => term.id === prev)) return prev
+        const firstRunning = res.terminals.find((term) => term.running)
+        return firstRunning?.id ?? res.terminals[0]?.id ?? null
+      })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
@@ -162,8 +167,8 @@ export function TerminalsPanel({
       </div>
 
       {terminals.length === 0 ? (
-        <div className="rounded-card bg-card p-10 text-center">
-          <TerminalIcon className="mx-auto size-7 stroke-[1.5] text-muted-foreground" />
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <TerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{t("devices.noTerminals")}</p>
         </div>
       ) : (
@@ -214,6 +219,7 @@ export function TerminalsPanel({
                 initialMode={active.id === createdId ? "control" : "view"}
                 label={label}
                 onControl={(control) => handleControl(active.id, control)}
+                onExit={() => void load()}
               />
             ) : (
               <p className="py-16 text-center text-sm text-muted-foreground">{t("terminal.selectToAttach")}</p>

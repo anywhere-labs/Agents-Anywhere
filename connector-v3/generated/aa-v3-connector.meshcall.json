@@ -3586,6 +3586,18 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -3607,7 +3619,9 @@
                     "version",
                     "website",
                     "login",
-                    "install_methods"
+                    "install_methods",
+                    "scratch_dirs",
+                    "default_scratch_dirs"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -3810,6 +3824,18 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -3831,7 +3857,9 @@
                     "version",
                     "website",
                     "login",
-                    "install_methods"
+                    "install_methods",
+                    "scratch_dirs",
+                    "default_scratch_dirs"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -4020,6 +4048,18 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -4041,7 +4081,9 @@
                     "version",
                     "website",
                     "login",
-                    "install_methods"
+                    "install_methods",
+                    "scratch_dirs",
+                    "default_scratch_dirs"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -4241,6 +4283,18 @@
                     "null"
                   ]
                 },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -4259,6 +4313,8 @@
                 "env_keys",
                 "gateway",
                 "provider_id",
+                "scratch_dirs",
+                "default_scratch_dirs",
                 "updated_at"
               ]
             }
@@ -4354,6 +4410,19 @@
                 },
                 "restart_if_running": {
                   "type": "boolean"
+                },
+                "scratch_dirs": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4370,7 +4439,8 @@
             "env_remove",
             "gateway",
             "provider_id",
-            "restart_if_running"
+            "restart_if_running",
+            "scratch_dirs"
           ],
           "response": {
             "module": "typescript",
@@ -4457,6 +4527,18 @@
                         "null"
                       ]
                     },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -4475,6 +4557,8 @@
                     "env_keys",
                     "gateway",
                     "provider_id",
+                    "scratch_dirs",
+                    "default_scratch_dirs",
                     "updated_at"
                   ]
                 }
@@ -4487,7 +4571,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / gateway / provider_id use null to clear; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -4686,6 +4770,18 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "required": [
@@ -4707,7 +4803,9 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -4950,6 +5048,18 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "required": [
@@ -4971,7 +5081,9 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5158,6 +5270,18 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "required": [
@@ -5179,7 +5303,9 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5366,6 +5492,18 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "required": [
@@ -5387,7 +5525,9 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5636,6 +5776,62 @@
             "idempotent": false,
             "read_only": false,
             "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "cancel_sign_in",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceCancelSignInRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "agent_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "CancelSignInResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "cancelled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "cancelled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Cancel an in-flight agent sign-in attempt on this device.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
           },
           "deprecated": null,
           "duplex_reason": null
@@ -7181,6 +7377,9 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "scratch_root": {
+                  "type": "string"
+                },
                 "settings": {
                   "$ref": "#/$defs/DeviceSettings"
                 }
@@ -7198,6 +7397,7 @@
                 "connector_version",
                 "mode",
                 "allow_mcp",
+                "scratch_root",
                 "settings"
               ],
               "$defs": {
@@ -7438,6 +7638,9 @@
                     "archived": {
                       "type": "boolean"
                     },
+                    "manual": {
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -7452,6 +7655,7 @@
                     "pinned",
                     "sort_key",
                     "archived",
+                    "manual",
                     "created_at",
                     "updated_at"
                   ]
@@ -7524,6 +7728,9 @@
                 "archived": {
                   "type": "boolean"
                 },
+                "manual": {
+                  "type": "boolean"
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -7538,6 +7745,7 @@
                 "pinned",
                 "sort_key",
                 "archived",
+                "manual",
                 "created_at",
                 "updated_at"
               ]
@@ -7616,6 +7824,9 @@
                 "archived": {
                   "type": "boolean"
                 },
+                "manual": {
+                  "type": "boolean"
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -7630,6 +7841,7 @@
                 "pinned",
                 "sort_key",
                 "archived",
+                "manual",
                 "created_at",
                 "updated_at"
               ]
@@ -7720,6 +7932,9 @@
                 "archived": {
                   "type": "boolean"
                 },
+                "manual": {
+                  "type": "boolean"
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -7734,6 +7949,7 @@
                 "pinned",
                 "sort_key",
                 "archived",
+                "manual",
                 "created_at",
                 "updated_at"
               ]
