@@ -45,6 +45,8 @@ export interface CatalogAgent {
    */
   args?: readonly string[];
   adapter?: string;
+  /** Driven by a first-party native AAP adapter in this process instead of the generic ACP adapter. */
+  native?: "agy";
   programEnv?: string;
   env?: Readonly<Record<string, string>>;
   /** What its own program is given to sign in, in a terminal. */
@@ -122,6 +124,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["agy"],
     folders: ["%LOCALAPPDATA%/agy/bin"],
     args: ["acp"],
+    native: "agy",
     scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
@@ -489,6 +492,8 @@ export interface AgentLaunchSpec {
   agentId: string;
   name: string;
   protocol: AgentProtocol;
+  /** Set when a native AAP adapter drives the agent (`protocol` is still `acp`: that is what the agent speaks). */
+  native: "agy" | null;
   command: string;
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
@@ -517,6 +522,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
 
   let name: string;
   let protocol: AgentProtocol;
+  let native: "agy" | null = null;
   let command: string;
   let args: string[];
   let env: Record<string, string> = {};
@@ -532,6 +538,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   } else if (catalogAgent) {
     name = catalogAgent.name;
     protocol = catalogAgent.protocol;
+    native = catalogAgent.native ?? null;
     const own = options.program ?? catalogAgent.programs[0]!;
     const baseArgs = [...(catalogAgent.args ?? [])];
     if (catalogAgent.adapter !== undefined) {
@@ -572,5 +579,5 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   const fingerprint = createHash("sha256")
     .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol, providerId }))
     .digest("hex");
-  return { ok: true, spec: { agentId, name, protocol, command, args, env, providerId, fingerprint } };
+  return { ok: true, spec: { agentId, name, protocol, native, command, args, env, providerId, fingerprint } };
 }

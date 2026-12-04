@@ -1237,6 +1237,9 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   assert.ok(pi.ok && pi.spec.args.includes("--quiet-startup"));
   const agy = resolveAgentLaunchSpec({ agentId: "antigravity", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/agy" });
   assert.ok(agy.ok && agy.spec.command === "/bin/agy" && agy.spec.args[0] === "acp");
+  // antigravity is driven by the native AAP adapter; it still speaks ACP, so `protocol` stays `acp`
+  assert.ok(agy.ok && agy.spec.native === "agy" && agy.spec.protocol === "acp");
+  assert.equal(base.spec.native, null);
   const again = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
   assert.ok(again.ok && again.spec.fingerprint === base.spec.fingerprint);
   const changed = resolveAgentLaunchSpec({
@@ -1254,6 +1257,7 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
     custom: { agentId: "mine", name: "Mine", protocol: "aap", command: "/bin/mine", args: ["serve"], env: {}, gateway: null, providerId: null, scratchDirs: [], enabled: true, createdAt: "", updatedAt: "" },
   });
   assert.ok(custom.ok && custom.spec.protocol === "aap" && custom.spec.command === "/bin/mine");
+  assert.ok(custom.ok && custom.spec.native === null);
   assert.equal(resolveAgentLaunchSpec({ agentId: "nope", catalog: AGENT_CATALOG, config: null, custom: null }).ok, false);
   // a provider on an agent that cannot use one is an error, not a silent no-op
   const bad = resolveAgentLaunchSpec({

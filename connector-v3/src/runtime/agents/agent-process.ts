@@ -12,6 +12,7 @@ import readline from "node:readline";
 
 import { AapError, connectStdio, type AapClient, type AapHandler } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
+import { AgyAgentAdapter } from "@anywhere-labs/aap-adapter-agy";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import type { LogStore } from "../../storage/log-store.js";
@@ -77,6 +78,34 @@ function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
   return async ({ spec, title, defaultCwd, onStderr }) => {
+    if (spec.native === "agy") {
+      const exitCallbacks = new Set<(reason: string) => void>();
+      let exitReason: string | null = null;
+      const adapter = await AgyAgentAdapter.connect({
+        agentId: spec.agentId,
+        agentTitle: title,
+        agyCommand: spec.command,
+        acpArgs: spec.args,
+        defaultCwd,
+        env: childEnv(spec),
+        onStderr,
+        onExit: (reason) => {
+          exitReason = reason;
+          for (const cb of [...exitCallbacks]) cb(reason);
+        },
+      });
+      return {
+        handler: adapter,
+        protocolVersion: null,
+        close: () => adapter.close(),
+        onExit: (cb) => {
+          const reason: string | null = exitReason;
+          if (reason !== null) queueMicrotask(() => cb(reason));
+          else exitCallbacks.add(cb);
+          return () => exitCallbacks.delete(cb);
+        },
+      };
+    }
     if (spec.protocol === "acp") {
       const rpc = AcpJsonRpcConnection.spawn(spec.command, spec.args, {
         cwd: defaultCwd,

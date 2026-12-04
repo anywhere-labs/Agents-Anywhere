@@ -22,4 +22,5 @@ check() { # <tarball> <dist dir in the checkout>
 
 check anywhere-labs-aap-0.1.0.tgz packages/aap-ts
 check anywhere-labs-aap-adapter-acp-0.1.0.tgz adapters/acp
+check anywhere-labs-aap-adapter-agy-0.1.0.tgz adapters/agy
 echo "vendor/aap matches $(git -C "$src" rev-parse --short HEAD) of $src"
