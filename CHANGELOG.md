@@ -15,6 +15,7 @@
 - 在工作设备安装并配置对应 CLI 后，可以在 Web、Desktop、Android 和 iOS 选择 Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code 和 MiMo Code 新建会话，并按 Agent 支持的能力发送消息、处理审批、中断和恢复 AA 会话。（[#629](https://github.com/anywhere-labs/Agents-Anywhere/pull/629)）
 - Google Antigravity 中创建后还没发过消息的空会话，不再每次刷新都排到会话列表最前，列表按会话的实际时间排序。（[89b920bc](https://github.com/anywhere-labs/Agents-Anywhere/commit/89b920bcea812f4456354b9daeb7502d2cefed3f)）
 - Google Antigravity 的会话不再把每条后台命令日志都堆在最新一轮对话的末尾；这些日志仍然可以在侧边面板里打开查看。（[95ab98ba](https://github.com/anywhere-labs/Agents-Anywhere/commit/95ab98bae6cb4554fb88be78d8c90c164dde0408)）
+- Google Antigravity 的会话不再把历史产物（artifact）逐条显示在最新一轮对话里；产物仍然可以在侧边面板里打开查看。（[ed443ac2](https://github.com/anywhere-labs/Agents-Anywhere/commit/ed443ac27df22d17b201cacd1ce399c8b33685f1)）
 - 新建对话选择 Google Antigravity 时，现在可以选择模型和思考级别；模型列表直接来自 Agent 并在本机缓存，打开新对话不再等待命令行联网查询。（[f2dbd0a5](https://github.com/anywhere-labs/Agents-Anywhere/commit/f2dbd0a588fd7e2635354339b7d7d6c8b398b246)）
 - Pi 会话现在支持 `/plan`，可以从首条任务开始规划、审阅和修改计划，并在同意后按原有工具权限继续执行。（[#631](https://github.com/anywhere-labs/Agents-Anywhere/pull/631)）
 
