@@ -7,7 +7,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
     <div className="flex h-dvh flex-col overflow-y-auto bg-background">
       {/* Top nav */}
       <header className="flex shrink-0 items-center justify-between px-8 py-5">
-        <span className="aa-wordmark hidden text-xl md:inline">Agents Anywhere</span>
+        <span className="aa-wordmark hidden text-xl md:inline">AirGao</span>
         <nav className="flex items-center gap-4 text-sm text-muted-foreground">
           <a href="#" className="hidden transition-colors hover:text-foreground md:inline">GitHub</a>
           <LocaleSwitcher size="sm" variant="ghost" className="text-foreground" />

@@ -16,6 +16,11 @@ web-next/out/
 .env.local
 .env.*.local
 
+# Local deployment artifacts and secrets (never commit keys or build output).
+.local-deploy.env
+dist/
+.local-deploy/
+
 # Dependency lockfiles are intentionally not committed in this repo.
 # Cross-platform package managers rewrite them frequently, creating noise.
 uv.lock

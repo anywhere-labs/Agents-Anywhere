@@ -1196,7 +1196,7 @@ def _session_source_error_detail(session: SessionView) -> dict[str, str]:
     availability = session.sourceAvailability
     code = SESSION_SOURCE_ERROR_CODES.get(availability, "session_archived")
     if session.userArchived and session.archiveSource == "user":
-        message = "session is archived in Agents Anywhere"
+        message = "session is archived in AirGao"
     else:
         message = f"session is {availability} in the local runtime"
     return {"code": code, "message": message}

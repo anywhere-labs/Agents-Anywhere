@@ -98,10 +98,10 @@ async def send_verification_email(db: EmailSettingsStore, email: str, code: str)
                 json={
                     "from": settings["fromAddress"],
                     "to": [email],
-                    "subject": "Agents Anywhere · 邮箱验证码 / Email verification",
+                    "subject": "AirGao · 邮箱验证码 / Email verification",
                     "text": (
-                        f"你的 Agents Anywhere 邮箱验证码是：{code}\n"
-                        f"Your Agents Anywhere verification code is: {code}\n\n"
+                        f"你的 AirGao 邮箱验证码是：{code}\n"
+                        f"Your AirGao verification code is: {code}\n\n"
                         "验证码 10 分钟内有效，请勿分享。若非本人操作，请忽略此邮件。\n"
                         "This code expires in 10 minutes. Do not share it. "
                         "If you did not request this email, you can ignore it."

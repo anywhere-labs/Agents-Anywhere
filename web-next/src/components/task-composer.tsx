@@ -1027,7 +1027,7 @@ export function TaskComposer() {
             onClick={goHome}
             className="aa-wordmark text-xl leading-none text-foreground transition-colors hover:text-primary"
           >
-            Agents Anywhere
+            AirGao
           </button>
         </div>
       ) : null}

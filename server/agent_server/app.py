@@ -204,7 +204,7 @@ def create_app(
         "1", "true", "yes",
     }
     app = FastAPI(
-        title="Agent Server",
+        title="AirGao",
         version="2.2.0",
         lifespan=lifespan,
         docs_url="/api/v2/docs" if docs_enabled else None,

@@ -105,7 +105,7 @@ export function ServiceEmailCard({
             <Input
               id="email-from"
               value={fromAddress}
-              placeholder="Agents Anywhere <accounts@example.com>"
+              placeholder="AirGao <accounts@example.com>"
               disabled={!isAdmin || saving}
               onChange={(event) => setFromAddress(event.currentTarget.value)}
             />

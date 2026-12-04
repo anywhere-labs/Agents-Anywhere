@@ -21,19 +21,19 @@ class FirstPartyOAuthClient:
 
 MOBILE_OAUTH_CLIENT = FirstPartyOAuthClient(
     client_id="agents-anywhere-mobile",
-    name="Agents Anywhere Mobile",
+    name="AirGao Mobile",
     redirect_uri="agents-anywhere://oauth/callback",
 )
 
 DESKTOP_OAUTH_CLIENT = FirstPartyOAuthClient(
     client_id="agents-anywhere-desktop",
-    name="Agents Anywhere Desktop",
+    name="AirGao Desktop",
     redirect_uri="agents-anywhere-desktop://oauth/callback",
 )
 
 DSH_PLUGIN_OAUTH_CLIENT = FirstPartyOAuthClient(
     client_id="agents-anywhere-dsh-plugin",
-    name="Agents Anywhere DSH Plugin",
+    name="AirGao DSH Plugin",
     redirect_uri="http://127.0.0.1:{port}/oauth/callback",
 )
 

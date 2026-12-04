@@ -29,9 +29,9 @@ const serif = Instrument_Serif({
 });
 
 export const metadata: Metadata = {
-  title: "Agents Anywhere",
+  title: "AirGao",
   description: "Remote control plane for coding agents",
-  applicationName: "Agents Anywhere",
+  applicationName: "AirGao",
   manifest: "/site.webmanifest",
   icons: {
     icon: [
@@ -60,7 +60,7 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    title: "Agents Anywhere",
+    title: "AirGao",
     statusBarStyle: "black-translucent"
   }
 };

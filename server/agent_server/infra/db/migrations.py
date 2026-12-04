@@ -552,7 +552,7 @@ def _column_names(inspector, table: str) -> set[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Manage the Agents Anywhere database schema"
+        description="Manage the AirGao database schema"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     upgrade_parser = subparsers.add_parser(
