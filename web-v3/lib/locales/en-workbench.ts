@@ -156,12 +156,16 @@ export const enWorkbench = {
   "attach.imageUnavailable": "Image not available",
 
   // Side panel
+  "panel.overview": "Overview",
   "panel.files": "Files",
   "panel.diff": "Changes",
   "panel.terminal": "Terminal",
   "panel.plan": "Plan",
+  "panel.tasks": "Tasks",
+  "panel.artifacts": "Artifacts",
+  "panel.taskLogs": "Command logs",
   "panel.close": "Close panel",
-  "panel.noPlan": "The agent has not made a plan in this conversation.",
+  "panel.noPlan": "The agent has not made a plan, tasks, artifacts or logs in this conversation.",
   "panel.background": "Background tasks",
   "panel.noChanges": "No uncommitted changes in this directory.",
   "panel.notRepo": "This directory is not a git repository.",

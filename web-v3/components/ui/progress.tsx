@@ -28,7 +28,9 @@ function ProgressTrack({ className, ...props }: ProgressPrimitive.Track.Props) {
   return (
     <ProgressPrimitive.Track
       className={cn(
-        "relative flex h-1 w-full items-center overflow-x-hidden rounded-full bg-muted",
+        // The track must stay visible on every surface (popover, card, page): bg-muted is nearly the same shade as
+        // the popovers it is shown in, which read as a bar with no trailing half.
+        "relative flex h-1 w-full items-center overflow-x-hidden rounded-full bg-foreground/15",
         className
       )}
       data-slot="progress-track"

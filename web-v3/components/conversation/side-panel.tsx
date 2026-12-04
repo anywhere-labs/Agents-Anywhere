@@ -1,21 +1,25 @@
 "use client"
 
-// The conversation's right side panel (client-experience-proposal §2.4; Effi Cloud panel.tsx; v2 session tool
-// sidebar): Files (the conversation's directory, and files the thread points at), Changes (what this conversation's
-// edits did, and the directory's uncommitted git diff), Terminal (one in the conversation's directory) and Plan (the
-// agent's latest plan and its background tasks). The page decides where it sits: beside the thread (≥ 1280), over it
-// (768–1279) or in a bottom sheet (phones).
+// The conversation's right side panel (client-experience-proposal §2.4; Effi Cloud's tool panel; v2 session tool
+// sidebar): Overview (the agent's plan and the session's slots — task lists, artifacts, command logs, background
+// tasks — opened on demand), Files (the conversation's directory, and files the thread points at), Changes (what this
+// conversation's edits did, and the directory's uncommitted git diff) and Terminal (one in the conversation's
+// directory). The page decides where it sits: beside the thread (≥ 1280), over it (768–1279) or in a bottom sheet
+// (phones).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleDotIcon,
   CircleIcon,
   FileDiffIcon,
+  FileTextIcon,
   FilesIcon,
-  ListChecksIcon,
+  LayoutListIcon,
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
+  ScrollTextIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
@@ -37,14 +41,14 @@ import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
-export type PanelTab = "files" | "diff" | "terminal" | "plan"
-export const PANEL_TABS: PanelTab[] = ["files", "diff", "terminal", "plan"]
+export type PanelTab = "overview" | "files" | "diff" | "terminal"
+export const PANEL_TABS: PanelTab[] = ["overview", "files", "diff", "terminal"]
 
 const TAB_ICON: Record<PanelTab, typeof FilesIcon> = {
+  overview: LayoutListIcon,
   files: FilesIcon,
   diff: FileDiffIcon,
   terminal: SquareTerminalIcon,
-  plan: ListChecksIcon,
 }
 
 export function SidePanel({
@@ -74,10 +78,10 @@ export function SidePanel({
 }) {
   const { t } = useI18n()
   const label: Record<PanelTab, string> = {
+    overview: t("panel.overview"),
     files: t("panel.files"),
     diff: t("panel.diff"),
     terminal: t("panel.terminal"),
-    plan: t("panel.plan"),
   }
   // Terminals stay mounted once opened so switching tabs does not drop the attach.
   const [terminalSeen, setTerminalSeen] = useState(tab === "terminal")
@@ -136,8 +140,8 @@ export function SidePanel({
             <ConversationTerminal tunnelManager={tunnelManager} device={device} sessionId={sessionId} cwd={cwd} />
           </div>
         )}
-        {tab === "plan" && (
-          <PlanTab
+        {tab === "overview" && (
+          <OverviewTab
             tunnelManager={tunnelManager}
             device={device}
             sessionId={sessionId}
@@ -615,6 +619,9 @@ function SlotCard({
 }) {
   const { t } = useI18n()
   const [snap, setSnap] = useState<SlotSnapshot | null>(null)
+  // Documents and logs open on demand: a session may hold dozens of artifacts and hundreds of task logs, and the
+  // overview should stay a list of what exists until one is asked for.
+  const [open, setOpen] = useState(false)
 
   useEffect(() => {
     if (!tunnelManager || !device || device.presence !== "online") return
@@ -687,10 +694,22 @@ function SlotCard({
   if (snap.kind === "document") {
     return (
       <section className="space-y-2">
-        <p className="px-1 text-xs font-medium text-muted-foreground">{slot.title || t("aap.planDocument")}</p>
-        <div className="rounded-2xl bg-card px-4 py-3 text-sm">
-          <Markdown size="compact">{snap.content}</Markdown>
-        </div>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
+        >
+          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
+          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        </button>
+        {open && (
+          <div className="rounded-2xl bg-card px-4 py-3 text-sm">
+            <Markdown size="compact">{snap.content}</Markdown>
+          </div>
+        )}
       </section>
     )
   }
@@ -698,14 +717,28 @@ function SlotCard({
   if (snap.kind === "log") {
     return (
       <section className="space-y-2">
-        <div className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
-          {slot.status === "running" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-          <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.slotLogs")}</span>
-          {snap.exit_code != null && <span className="tabular-nums">exit {snap.exit_code}</span>}
-        </div>
-        <pre className="max-h-56 overflow-auto rounded-2xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-          {snap.text}
-        </pre>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
+        >
+          {slot.status === "running" ? (
+            <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+          ) : (
+            <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="min-w-0 flex-1 truncate font-mono text-xs">{slot.title || t("aap.slotLogs")}</span>
+          {snap.exit_code != null && (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {snap.exit_code}</span>
+          )}
+          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        </button>
+        {open && (
+          <pre className="max-h-56 overflow-auto rounded-2xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+            {snap.text}
+          </pre>
+        )}
       </section>
     )
   }
@@ -713,7 +746,34 @@ function SlotCard({
   return null
 }
 
-function PlanTab({
+function SlotGroup({
+  title,
+  slots,
+  tunnelManager,
+  device,
+  sessionId,
+}: {
+  title: string
+  slots: SlotSummary[]
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+}) {
+  if (slots.length === 0) return null
+  return (
+    <section className="space-y-2">
+      <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+        {title}
+        <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
+      </p>
+      {slots.map((slot) => (
+        <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+      ))}
+    </section>
+  )
+}
+
+function OverviewTab({
   tunnelManager,
   device,
   sessionId,
@@ -734,18 +794,16 @@ function PlanTab({
     }
     return null
   }, [messages])
-  const panelSlots = useMemo(
-    () => (control?.slots ?? []).filter((s) => s.kind === "checklist" || s.kind === "document" || s.kind === "log"),
-    [control?.slots]
-  )
+  const slots = control?.slots ?? []
+  const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
+  const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
+  const logs = useMemo(() => slots.filter((s) => s.kind === "log"), [slots])
   const background = control?.background ?? []
   const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
+  const empty = !plan && checklists.length + documents.length + logs.length + background.length === 0
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
-      {panelSlots.map((slot) => (
-        <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
-      ))}
-      {plan ? (
+      {plan && (
         <section className="space-y-2">
           <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
             {t("panel.planProgress", { done, total: plan.entries.length })}
@@ -772,9 +830,29 @@ function PlanTab({
             ))}
           </ul>
         </section>
-      ) : (
-        panelSlots.length === 0 && <p className="px-1 pt-2 text-xs text-muted-foreground">{t("panel.noPlan")}</p>
       )}
+      <SlotGroup
+        title={t("panel.tasks")}
+        slots={checklists}
+        tunnelManager={tunnelManager}
+        device={device}
+        sessionId={sessionId}
+      />
+      <SlotGroup
+        title={t("panel.artifacts")}
+        slots={documents}
+        tunnelManager={tunnelManager}
+        device={device}
+        sessionId={sessionId}
+      />
+      <SlotGroup
+        title={t("panel.taskLogs")}
+        slots={logs}
+        tunnelManager={tunnelManager}
+        device={device}
+        sessionId={sessionId}
+      />
+      {empty && <p className="px-1 pt-2 text-xs text-muted-foreground">{t("panel.noPlan")}</p>}
       {background.length > 0 && (
         <section className="space-y-2">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>

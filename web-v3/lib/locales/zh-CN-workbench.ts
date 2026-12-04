@@ -156,12 +156,16 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "attach.imageUnavailable": "图片暂时无法显示",
 
   // 侧边面板
+  "panel.overview": "概览",
   "panel.files": "文件",
   "panel.diff": "改动",
   "panel.terminal": "终端",
   "panel.plan": "计划",
+  "panel.tasks": "任务清单",
+  "panel.artifacts": "产物",
+  "panel.taskLogs": "命令日志",
   "panel.close": "关闭面板",
-  "panel.noPlan": "Agent 在这个对话里还没有列计划。",
+  "panel.noPlan": "Agent 在这个对话里还没有列计划，也没有产生任务、产物或日志。",
   "panel.background": "后台任务",
   "panel.noChanges": "这个目录没有未提交的改动。",
   "panel.notRepo": "这个目录不是 git 仓库。",

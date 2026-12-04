@@ -495,7 +495,9 @@ export default function SessionWorkspacePage() {
   // Wide screens remember whether the panel is open; on phones it is a sheet opened on demand only.
   const [sheetOpen, setSheetOpen] = useState(false)
   const panelOpen = isMobile ? sheetOpen : prefs.panel.open
-  const panelTab = (prefs.panel.tab as PanelTab) || "files"
+  // "plan" was the pre-overview tab id; a stored preference from then lands on 概览, which now holds the same content.
+  const savedPanelTab = prefs.panel.tab === "plan" ? "overview" : (prefs.panel.tab as PanelTab | undefined)
+  const panelTab = savedPanelTab || "overview"
   const setPanel = useCallback(
     (open: boolean, tab?: PanelTab) => {
       if (isMobile) {
