@@ -31,10 +31,12 @@ import { RegisterDeviceDialog } from "@/components/workbench/register-device-dia
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
 import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
+import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import { WorkbenchSidebar } from "@/components/workbench/workbench-sidebar"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
+import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -79,6 +81,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
+  const [signInOpen, setSignInOpen] = useState(false)
+  const [signInAddAccount, setSignInAddAccount] = useState(false)
+  const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
 
   const lastNonOrchesPathRef = useRef<string>("/")
   const onOrchesRoute = pathname === "/orches" || pathname.startsWith("/orches/") || pathname === "/assistant"
@@ -99,18 +104,31 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
   }
 
-  // Open a settings section requested via `?settings=<section>` (e.g. OAuth returnTo `/orches?settings=orches`).
+  // Open a settings section (`?settings=<section>`) or the sign-in dialog (`?sign-in=1` / `?sign-in=add`) via URL query.
   useEffect(() => {
     if (typeof window === "undefined") return
     const url = new URL(window.location.href)
-    const raw = url.searchParams.get("settings")
-    if (!raw) return
-    const sec = settingsSectionFrom(raw) ?? "general"
-    queueMicrotask(() => {
-      setSettingsSection(sec)
-      setSettingsOpen(true)
-    })
-    url.searchParams.delete("settings")
+    const rawSettings = url.searchParams.get("settings")
+    const rawSignIn = url.searchParams.get("sign-in")
+    if (!rawSettings && !rawSignIn) return
+    if (rawSettings) {
+      const sec = settingsSectionFrom(rawSettings) ?? "general"
+      queueMicrotask(() => {
+        setSettingsSection(sec)
+        setSettingsOpen(true)
+      })
+      url.searchParams.delete("settings")
+    }
+    if (rawSignIn) {
+      const next = safeNextPath(url.searchParams.get("next"))
+      queueMicrotask(() => {
+        setSignInAddAccount(rawSignIn === "add")
+        setSignInNextPath(next)
+        setSignInOpen(true)
+      })
+      url.searchParams.delete("sign-in")
+      url.searchParams.delete("next")
+    }
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
   }, [pathname])
 
@@ -185,6 +203,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       openSettings: (section?: SettingsSection) => {
         setSettingsSection(section ?? null)
         setSettingsOpen(true)
+      },
+      openSignIn: (opts) => {
+        setSignInAddAccount(Boolean(opts?.addAccount))
+        setSignInNextPath(null)
+        setSignInOpen(true)
       },
     }),
     []
@@ -264,6 +287,22 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           }}
           section={settingsSection}
           onSection={setSettingsSection}
+        />
+        <SignInDialog
+          open={signInOpen}
+          onOpenChange={(open) => {
+            setSignInOpen(open)
+            if (!open) setSignInNextPath(null)
+          }}
+          addAccount={signInAddAccount}
+          returnTo={signInNextPath ?? (pathname || "/")}
+          onSignedIn={() => {
+            if (signInNextPath) {
+              const dest = signInNextPath
+              setSignInNextPath(null)
+              router.push(dest)
+            }
+          }}
         />
 
         {/* Global Desktop SAS Pairing Approval Modal */}

@@ -4,11 +4,12 @@ import { createContext, useContext } from "react"
 
 import type { SettingsSection } from "@/components/workbench/settings-dialog"
 
-/** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, device dialogs, settings). */
+/** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, device dialogs, settings, sign-in). */
 export interface WorkbenchUi {
   openPalette: () => void
   openRegisterDevice: () => void
   openSettings: (section?: SettingsSection) => void
+  openSignIn: (opts?: { addAccount?: boolean }) => void
 }
 
 const noop = () => {}
@@ -17,6 +18,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openPalette: noop,
   openRegisterDevice: noop,
   openSettings: noop,
+  openSignIn: noop,
 })
 
 export const useWorkbenchUi = () => useContext(WorkbenchUiContext)

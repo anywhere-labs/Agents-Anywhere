@@ -167,7 +167,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const pathname = usePathname()
   const router = useRouter()
   const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
-  const { openPalette, openRegisterDevice, openSettings } = useWorkbenchUi()
+  const { openPalette, openRegisterDevice, openSettings, openSignIn } = useWorkbenchUi()
   const {
     accounts,
     activeAccount,
@@ -2128,10 +2128,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <SidebarFooter className="p-2">
           <div className="flex items-center gap-1">
             <Button
+              type="button"
               variant="ghost"
               data-multiline=""
-              render={<Link href="/sign-in" onClick={closeOnMobile} />}
-              nativeButton={false}
+              data-sidebar-signin=""
+              onClick={() => {
+                closeOnMobile()
+                openSignIn()
+              }}
               className="h-auto min-w-0 flex-1 justify-start gap-2.5 rounded-[16px] px-3 py-2 hover:bg-sidebar-accent"
             >
               <CloudIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -2226,7 +2230,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => router.push("/sign-in?add=1")}>
+              <DropdownMenuItem
+                onClick={() => {
+                  closeOnMobile()
+                  openSignIn({ addAccount: true })
+                }}
+              >
                 <UserPlusIcon />
                 <span>{t("shell.addAccount")}</span>
               </DropdownMenuItem>

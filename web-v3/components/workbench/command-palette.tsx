@@ -77,7 +77,7 @@ export function CommandPalette({
     () => 0
   )
   const { conversations, selectConversation } = useAssistant()
-  const { openSettings } = useWorkbenchUi()
+  const { openSettings, openSignIn } = useWorkbenchUi()
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
 
@@ -119,7 +119,7 @@ export function CommandPalette({
         haystack: `${t("shell.quickAssistant")} orches assistant pi`,
         run: () => router.push("/orches"),
       },
-      // Adding a remote cloud device requires an active cloud account.
+      // Adding a remote cloud device requires an active cloud account; offline Desktop offers quick sign-in.
       ...(activeAccount
         ? [
             {
@@ -131,7 +131,16 @@ export function CommandPalette({
               run: onRegisterDevice,
             },
           ]
-        : []),
+        : [
+            {
+              key: "act:signin",
+              group: gActions,
+              icon: <CloudIcon />,
+              label: t("signIn.title"),
+              haystack: `${t("signIn.title")} sign in login cloud account`,
+              run: () => openSignIn(),
+            },
+          ]),
       {
         key: "act:shortcuts",
         group: gActions,
@@ -299,6 +308,7 @@ export function CommandPalette({
     devices,
     locale,
     openSettings,
+    openSignIn,
     onRegisterDevice,
     onShortcuts,
     router,
