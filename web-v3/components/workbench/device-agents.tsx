@@ -16,6 +16,7 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentInstallDialog } from "@/components/workbench/agent-install-dialog"
 import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
+import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -134,7 +135,7 @@ export function DeviceAgents({
       {!online ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{t("newConv.offline")}</p>
       ) : loading ? (
-        <p className="px-2 py-2 text-sm text-muted-foreground">{t("newConv.loadingAgents")}</p>
+        <AgentListSkeleton />
       ) : usable.length === 0 ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{more.length > 0 ? t("device.noInstalledAgents") : t("newConv.noAgents")}</p>
       ) : (
@@ -237,9 +238,33 @@ export function DeviceAgents({
   )
 }
 
+/**
+ * Placeholder rows shaped like the agents that will replace them, while the device is asked which ones it has.
+ * The count and widths are fixed so the list does not jump between re-renders.
+ */
+function AgentListSkeleton() {
+  const { t } = useI18n()
+  return (
+    <div role="status" aria-live="polite">
+      <span className="sr-only">{t("newConv.loadingAgents")}</span>
+      <ul className="flex flex-col" aria-hidden="true">
+        {["w-20", "w-14", "w-24", "w-16"].map((width) => (
+          <li key={width} className="flex min-h-12 items-center gap-3 px-2 py-2">
+            <Skeleton className="size-5 shrink-0 rounded-md" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skeleton className={cn("h-3.5 rounded", width)} />
+              <Skeleton className="h-3 w-12 rounded" />
+            </div>
+            <Skeleton className="h-5 w-11 shrink-0 rounded-full" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /** An agent that is there: its state, settings, a restart and its switch. */
-function UsableAgent({
-  agent: a,
+function UsableAgent({  agent: a,
   online,
   restarting,
   onOpen,
