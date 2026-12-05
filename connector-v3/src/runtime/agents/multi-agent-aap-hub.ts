@@ -488,12 +488,22 @@ export class MultiAgentAapHub implements AapHandler {
     return this.defaultScratchDirs(agentId);
   }
 
-  /** True if `cwd` belongs to AA's scratch workspaces or the agent's configured temporary conversation folders. */
+  /** True if `cwd` belongs to AA's scratch workspaces, the agent's temporary folders, or a throwaway checkout. */
   isScratchCwd(agentId: string, cwd: string): boolean {
     const trimmed = cwd.trim();
     if (!trimmed) return true;
     if (isPathWithinDir(trimmed, this.scratchRootDir())) return true;
+    if (this.isThrowawayCwd(trimmed)) return true;
     return this.effectiveScratchDirs(agentId).some((dir) => isPathWithinDir(trimmed, dir));
+  }
+
+  /**
+   * Directories that only ever hold throwaway checkouts — the OS temp directory and agent worktrees such as
+   * `<repo>/.claude/worktrees/<name>` — so sessions there are temporary conversations, never projects.
+   */
+  private isThrowawayCwd(cwd: string): boolean {
+    if (isPathWithinDir(cwd, os.tmpdir())) return true;
+    return /(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(cwd.replace(/\\/g, "/"));
   }
 
   /** Prune auto-discovered (`manual = 0`, `pinned = 0`) project rows whose cwd sits inside any scratch directory. */
@@ -507,7 +517,8 @@ export class MultiAgentAapHub implements AapHandler {
     }
     const dirs = [...allAgentScratchDirs];
     return this.stateDb.pruneAutoProjectsMatching(
-      (cwd) => isPathWithinDir(cwd, scratchRoot) || dirs.some((dir) => isPathWithinDir(cwd, dir)),
+      (cwd) =>
+        isPathWithinDir(cwd, scratchRoot) || this.isThrowawayCwd(cwd) || dirs.some((dir) => isPathWithinDir(cwd, dir)),
     );
   }
 

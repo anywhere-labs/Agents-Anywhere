@@ -1466,6 +1466,21 @@ test("hub & AgentsService: scratch_dirs defaults/override/validation, no-project
     "scratch session cwd must not auto-register as a persistent project",
   );
 
+  // 2b. OS temp directories and agent worktrees are throwaway checkouts too: temporary conversations, not projects.
+  const throwaway = [
+    path.join(os.tmpdir(), "codex-e2e-abc"),
+    path.join(os.homedir(), "code", "repo", ".claude", "worktrees", "angry-ardinghelli-17cfbc"),
+  ];
+  for (const cwd of throwaway) {
+    assert.equal(h.hub.isScratchCwd("claude", cwd), true, `${cwd} must count as a temporary conversation folder`);
+    await aap.createSession({ agent: "codex", cwd, title: "Throwaway" });
+    assert.equal(h.stateDb.listProjects().some((p) => p.cwd === cwd), false, "throwaway cwd must not auto-register a project");
+    const row = h.stateDb.ensureProjectForCwd(cwd);
+    h.hub.pruneAutoScratchProjects();
+    assert.equal(h.stateDb.getProject(row.id), null, "throwaway auto projects are pruned");
+  }
+  assert.equal(h.hub.isScratchCwd("claude", path.join(os.homedir(), "code", "repo")), false);
+
   // 3. Updating scratch_dirs persists, prunes auto-discovered scratch projects, and never marks restart_required
   const customDir = path.join(path.dirname(h.stateDb.dbPath), "custom-scratch");
   const autoProject = h.stateDb.ensureProjectForCwd(path.join(customDir, "temp-1"));
