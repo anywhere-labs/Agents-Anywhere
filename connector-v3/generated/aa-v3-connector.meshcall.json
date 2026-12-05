@@ -8896,6 +8896,127 @@
           "duplex_reason": null
         },
         {
+          "name": "fs_search",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceFsSearchRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "cwd": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "query": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "max_results": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "cwd",
+                "query"
+              ]
+            }
+          },
+          "parameters": [
+            "cwd",
+            "query",
+            "max_results"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "FsSearchResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "root": {
+                  "type": "string"
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/FsEntry"
+                  }
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "root",
+                "entries",
+                "truncated"
+              ],
+              "$defs": {
+                "FsEntry": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "dir",
+                        "file",
+                        "symlink",
+                        "other"
+                      ]
+                    },
+                    "is_dir": {
+                      "type": "boolean"
+                    },
+                    "is_symlink": {
+                      "type": "boolean"
+                    },
+                    "size_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "mtime": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "path",
+                    "kind",
+                    "is_dir",
+                    "is_symlink",
+                    "size_bytes",
+                    "mtime"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Search this device for files and directories whose name contains the query, under a directory (bounded depth and result count; heavy folders such as node_modules and .git are skipped).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "fs_read",
           "stream": "unary",
           "request": {

@@ -1719,6 +1719,27 @@ export class DeviceTunnelManager {
     })
   }
 
+  /** Files and folders whose name matches `query` under `cwd` on the device (bounded on the device side). */
+  async searchFiles(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    cwd: string,
+    query: string
+  ): Promise<{ root: string; entries: { name: string; path: string; is_dir: boolean; size: number }[]; truncated: boolean }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).fs_search(cwd, query)
+      return {
+        root: res.root,
+        entries: res.entries.map((e) => ({
+          name: e.name,
+          path: e.path,
+          is_dir: e.is_dir,
+          size: e.size_bytes,
+        })),
+        truncated: res.truncated,
+      }
+    })
+  }
+
   async readFile(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     filePath: string,

@@ -30,7 +30,7 @@ import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
-import type { Control, DeviceRecord, Message, SessionSummary, TerminalInfo, ToolPart } from "@/lib/types/v3"
+import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
@@ -54,7 +54,6 @@ export function SidePanel({
   cwd,
   messages,
   control,
-  summary,
   tabs,
   activeId,
   onActivate,
@@ -72,8 +71,6 @@ export function SidePanel({
   cwd?: string
   messages: Message[]
   control: Control | null
-  /** The conversation's summary, for the new-tab page's session info. */
-  summary?: SessionSummary | null
   tabs: readonly PanelTabSpec[]
   activeId: string | null
   onActivate: (id: string) => void
@@ -107,7 +104,9 @@ export function SidePanel({
     messages,
     control,
     edits,
-    summary,
+    tabs,
+    activeTabId: activeId,
+    onActivateTab: onActivate,
     onOpen: onOpenView,
     onOpenPath,
   }
@@ -226,9 +225,9 @@ export function SidePanel({
               />
             )
           }
-          return <PanelNewTab key={tab.id} {...newTabPageProps} />
+          return <PanelNewTab key={tab.id} {...newTabPageProps} currentTabId={tab.id} />
         })}
-        {activeTab === null && <PanelNewTab {...newTabPageProps} />}
+        {activeTab === null && <PanelNewTab {...newTabPageProps} currentTabId={null} />}
       </div>
     </aside>
   )

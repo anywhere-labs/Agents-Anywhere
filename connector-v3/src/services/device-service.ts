@@ -19,6 +19,7 @@ import {
   fetchDriveFile,
   fsList,
   fsRead,
+  fsSearch,
   fsWrite,
   gitDiff,
   gitStatus,
@@ -91,6 +92,14 @@ export const FsListResponseSchema = z
     truncated: z.boolean(),
   })
   .meta({ id: "FsListResponse" });
+
+export const FsSearchResponseSchema = z
+  .object({
+    root: z.string(),
+    entries: z.array(FsEntrySchema),
+    truncated: z.boolean(),
+  })
+  .meta({ id: "FsSearchResponse" });
 
 export const FsReadResponseSchema = z
   .object({
@@ -592,6 +601,29 @@ export class DeviceService {
   async fs_list(dir_path: string, show_hidden: boolean | undefined, _ctx: RpcContext) {
     try {
       return await fsList(dir_path, { showHidden: show_hidden ?? false });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Search this device for files and directories whose name contains the query, under a directory (bounded depth and result count; heavy folders such as node_modules and .git are skipped).",
+    input: {
+      cwd: z.string().min(1),
+      query: z.string().min(1),
+      max_results: z.number().int().positive().optional(),
+    },
+    output: FsSearchResponseSchema,
+  })
+  async fs_search(
+    cwd: string,
+    query: string,
+    max_results: number | undefined,
+    _ctx: RpcContext,
+  ) {
+    try {
+      return await fsSearch(cwd, query, { maxResults: max_results });
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }

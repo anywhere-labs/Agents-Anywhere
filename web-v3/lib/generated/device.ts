@@ -662,6 +662,88 @@ export const FsListResponseSchema: JsonSchema = {
   }
 };
 
+export interface DeviceServiceFsSearchRequest {
+  cwd: string;
+  query: string;
+  max_results?: number;
+}
+
+export interface FsSearchResponse {
+  root: string;
+  entries: Array<FsEntry>;
+  truncated: boolean;
+}
+
+export const FsSearchResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "root": {
+      "type": "string"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FsEntry"
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "root",
+    "entries",
+    "truncated"
+  ],
+  "$defs": {
+    "FsEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "dir",
+            "file",
+            "symlink",
+            "other"
+          ]
+        },
+        "is_dir": {
+          "type": "boolean"
+        },
+        "is_symlink": {
+          "type": "boolean"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "kind",
+        "is_dir",
+        "is_symlink",
+        "size_bytes",
+        "mtime"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceFsReadRequest {
   file_path: string;
   max_bytes?: number;
@@ -1346,6 +1428,27 @@ export class DeviceClient {
         show_hidden: show_hidden,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: FsListResponseSchema },
+    );
+  }
+
+  /**
+   * Search this device for files and directories whose name contains the query, under a directory (bounded depth and result count; heavy folders such as node_modules and .git are skipped).
+   */
+  public fs_search(
+    cwd: string,
+    query: string,
+    max_results?: number,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<FsSearchResponse> {
+    return this.rpc.unary<DeviceServiceFsSearchRequest, FsSearchResponse>(
+      "aa.v3.Device",
+      "fs_search",
+      {
+        cwd: cwd,
+        query: query,
+        max_results: max_results,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: FsSearchResponseSchema },
     );
   }
 

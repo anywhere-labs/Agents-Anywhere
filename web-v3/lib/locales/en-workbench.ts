@@ -185,6 +185,8 @@ export const enWorkbench = {
   "panel.source": "Source",
   "panel.offline": "The device is offline.",
   "panel.conversationEdits": "Edited in this conversation",
+  "panel.openTabs": "Open tabs",
+  "panel.recentFiles": "Recently opened",
   "panel.agent": "Agent",
   "panel.updated": "Updated",
   "panel.moreChangedFiles": "{count} more files",

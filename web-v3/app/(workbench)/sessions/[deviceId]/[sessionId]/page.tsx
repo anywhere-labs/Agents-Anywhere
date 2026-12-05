@@ -57,6 +57,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
@@ -588,11 +589,12 @@ export default function SessionWorkspacePage() {
       if (!resolved.startsWith("/") && !resolved.startsWith("~") && cwd) {
         resolved = `${cwd}/${resolved.replace(/^\.\//, "")}`
       }
+      pushRecentFile(deviceId, sessionId, resolved)
       const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId)
       persistPanel({ tabs: next.tabs, active: next.active })
       setPanel(true)
     },
-    [cwd, panelActiveId, panelTabs, persistPanel, setPanel]
+    [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId, setPanel]
   )
 
   const caps = session?.capabilities
@@ -660,6 +662,7 @@ export default function SessionWorkspacePage() {
         } else {
           path = target.path
         }
+        pushRecentFile(deviceId, sessionId, path)
         const next = addFileTab(panelTabs, panelActiveId, path, newPanelTabId)
         persistPanel({ tabs: next.tabs, active: next.active })
         setPanel(true)
@@ -754,7 +757,7 @@ export default function SessionWorkspacePage() {
       list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
     }
     return list
-  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, lastAssistantId, panelActiveId, panelTabs, persistPanel, rename, running, session?.commands, sessionId, setPanel, t, tunnelDevice, tunnelManager])
+  }, [call, canCompact, canFork, canInterrupt, canRename, compact, deviceId, forkAt, handleStop, lastAssistantId, panelActiveId, panelTabs, persistPanel, rename, running, session?.commands, sessionId, setPanel, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -788,7 +791,6 @@ export default function SessionWorkspacePage() {
       cwd={cwd}
       messages={timeline.messages}
       control={control}
-      summary={summary}
       tabs={panelTabs}
       activeId={panelActiveId}
       onActivate={(id) => {

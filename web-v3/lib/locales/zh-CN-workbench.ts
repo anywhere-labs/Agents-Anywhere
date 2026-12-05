@@ -185,6 +185,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "panel.source": "源码",
   "panel.offline": "设备离线。",
   "panel.conversationEdits": "这个对话改动的文件",
+  "panel.openTabs": "打开的标签页",
+  "panel.recentFiles": "最近打开的文件",
   "panel.agent": "Agent",
   "panel.updated": "最后更新",
   "panel.moreChangedFiles": "还有 {count} 个文件",

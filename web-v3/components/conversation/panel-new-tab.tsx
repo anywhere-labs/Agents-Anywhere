@@ -13,6 +13,8 @@ import {
   FileDiffIcon,
   FileTextIcon,
   FilesIcon,
+  GitBranchIcon,
+  LayoutListIcon,
   LoaderCircleIcon,
   ScrollTextIcon,
   SearchIcon,
@@ -23,10 +25,10 @@ import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { Control, DeviceRecord, Message, PlanPart, SessionSummary } from "@/lib/types/v3"
+import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { agentLabel } from "@/lib/workbench/tree"
-import { shortAgo } from "@/lib/workbench/time"
+import { terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
+import { readRecentFiles, type RecentFile } from "@/lib/workbench/recent-files"
 import type { DiffFile } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -39,7 +41,10 @@ export function PanelNewTab({
   messages,
   control,
   edits,
-  summary,
+  tabs,
+  activeTabId,
+  currentTabId,
+  onActivateTab,
   onOpen,
   onOpenPath,
   className,
@@ -52,7 +57,12 @@ export function PanelNewTab({
   control: Control | null
   /** The files this conversation's tool calls changed. */
   edits?: readonly DiffFile[]
-  summary?: SessionSummary | null
+  /** The panel's tabs, so this page can list the others. */
+  tabs: readonly PanelTabSpec[]
+  activeTabId: string | null
+  /** This new-tab page's own tab, left out of the list. */
+  currentTabId: string | null
+  onActivateTab: (id: string) => void
   onOpen: (kind: "files" | "diff" | "terminal") => void
   onOpenPath: (path: string) => void
   className?: string
@@ -66,12 +76,99 @@ export function PanelNewTab({
     { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
     { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
   ]
+  const tabIcon = (kind: PanelViewKind) =>
+    kind === "blank"
+      ? LayoutListIcon
+      : kind === "files"
+        ? FilesIcon
+        : kind === "diff"
+          ? FileDiffIcon
+          : kind === "terminal"
+            ? SquareTerminalIcon
+            : FileTextIcon
+  const tabLabel = (tab: PanelTabSpec): string => {
+    if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "blank") return t("panel.newTab")
+    if (tab.kind === "terminal") {
+      const ordinal = terminalTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.terminal")} ${ordinal}` : t("panel.terminal")
+    }
+    return tab.kind === "files" ? t("panel.files") : t("panel.diff")
+  }
   const matching = q && !pathLike ? entries.filter((e) => e.label.toLowerCase().includes(q.toLowerCase())) : entries
 
   const submit = () => {
     if (pathLike) onOpenPath(q)
     else if (matching[0]) onOpen(matching[0].kind)
   }
+
+  // A real search over the conversation's directory: the device walks it and returns name matches (bounded there).
+  const [hits, setHits] = useState<{ entries: { name: string; path: string; is_dir: boolean }[]; truncated: boolean } | null>(null)
+  const [searching, setSearching] = useState(false)
+  useEffect(() => {
+    if (!q || pathLike) {
+      setHits(null)
+      setSearching(false)
+      return
+    }
+    if (!tunnelManager || !device || device.presence !== "online") {
+      setHits(null)
+      return
+    }
+    let alive = true
+    const timer = window.setTimeout(() => {
+      setSearching(true)
+      void tunnelManager
+        .searchFiles(device, cwd ?? "~", q)
+        .then((res) => {
+          if (alive) setHits({ entries: res.entries.filter((e) => !e.is_dir), truncated: res.truncated })
+        })
+        .catch(() => {
+          if (alive) setHits({ entries: [], truncated: false })
+        })
+        .finally(() => {
+          if (alive) setSearching(false)
+        })
+    }, 250)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [cwd, device, pathLike, q, tunnelManager])
+
+  const recent: RecentFile[] = useMemo(
+    () => (device ? readRecentFiles(device.id, sessionId) : []),
+    [device, sessionId]
+  )
+  const [git, setGit] = useState<{
+    branch: string | null
+    clean: boolean
+    staged: string[]
+    modified: string[]
+    untracked: string[]
+    conflicted: string[]
+  } | null>(null)
+  useEffect(() => {
+    if (!tunnelManager || !device || device.presence !== "online" || !cwd) return
+    let alive = true
+    void tunnelManager
+      .gitStatus(device, cwd)
+      .then((res) => {
+        if (!alive || !res.is_repo) return
+        setGit({
+          branch: res.branch,
+          clean: res.clean,
+          staged: res.staged ?? [],
+          modified: res.modified ?? [],
+          untracked: res.untracked ?? [],
+          conflicted: res.conflicted ?? [],
+        })
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [cwd, device, tunnelManager])
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pt-3 pb-2", className)}>
@@ -133,6 +230,136 @@ export function PanelNewTab({
         </section>
       )}
 
+      {q !== "" && !pathLike && (
+        <section className="shrink-0 overflow-hidden rounded-2xl bg-card">
+          <p className="flex items-center gap-1.5 px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+            {t("panel.files")}
+            {searching ? (
+              <LoaderCircleIcon className="size-3 animate-spin" />
+            ) : (
+              hits && <span className="tabular-nums text-muted-foreground/60">{hits.entries.length}{hits.truncated ? "+" : ""}</span>
+            )}
+          </p>
+          <ul className="divide-y divide-border/50">
+            {hits?.entries.map((hit) => {
+              const dir = hit.path.slice(0, Math.max(0, hit.path.lastIndexOf("/"))) || hit.path
+              return (
+                <li key={hit.path}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPath(hit.path)}
+                    title={hit.path}
+                    className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                  >
+                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="shrink-0 max-w-[55%] truncate font-mono">{hit.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/70">{dir}</span>
+                  </button>
+                </li>
+              )
+            })}
+            {!searching && hits && hits.entries.length === 0 && (
+              <li className="px-3.5 py-2.5 text-xs text-muted-foreground">{t("panel.nothingMatches")}</li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {tabs.some((tab) => tab.id !== currentTabId) && (
+        <section className="space-y-1">
+          <p className="px-2 text-xs font-medium text-muted-foreground">{t("panel.openTabs")}</p>
+          <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+            {tabs
+              .filter((tab) => tab.id !== currentTabId)
+              .slice(0, 6)
+              .map((tab) => {
+                const Icon = tabIcon(tab.kind)
+                return (
+                  <li key={tab.id}>
+                    <button
+                      type="button"
+                      data-active={tab.id === activeTabId || undefined}
+                      onClick={() => onActivateTab(tab.id)}
+                      className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none data-active:bg-secondary/30"
+                    >
+                      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{tabLabel(tab)}</span>
+                    </button>
+                  </li>
+                )
+              })}
+          </ul>
+        </section>
+      )}
+
+      {recent.length > 0 && (
+        <section className="space-y-1">
+          <p className="px-2 text-xs font-medium text-muted-foreground">{t("panel.recentFiles")}</p>
+          <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+            {recent.slice(0, 6).map((f) => {
+              const name = f.path.split("/").pop() ?? f.path
+              const dir = f.path.slice(0, Math.max(0, f.path.lastIndexOf("/"))) || f.path
+              return (
+                <li key={f.path}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPath(f.path)}
+                    title={f.path}
+                    className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                  >
+                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="shrink-0 max-w-[55%] truncate font-mono">{name}</span>
+                    <span className="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/70">{dir}</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
+      {git && (
+        <section className="space-y-1">
+          <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
+            <GitBranchIcon className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{git.branch ?? "git"}</span>
+            {!git.clean && (
+              <span className="tabular-nums text-muted-foreground/60">
+                {git.staged.length + git.modified.length + git.untracked.length + git.conflicted.length}
+              </span>
+            )}
+          </p>
+          {git.clean ? (
+            <p className="px-2 text-[11px] text-muted-foreground/70">{t("panel.noChanges")}</p>
+          ) : (
+            <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+              {[
+                ...git.conflicted.map((p) => ["!", p] as const),
+                ...git.staged.map((p) => ["S", p] as const),
+                ...git.modified.map((p) => ["M", p] as const),
+                ...git.untracked.map((p) => ["U", p] as const),
+              ]
+                .slice(0, 6)
+                .map(([flag, filePath]) => (
+                  <li key={`${flag}:${filePath}`}>
+                    <button
+                      type="button"
+                      onClick={() => onOpen("diff")}
+                      title={filePath}
+                      className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                    >
+                      <span className="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">
+                        {flag}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-mono">{filePath}</span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       <SessionOverview
         tunnelManager={tunnelManager}
         device={device}
@@ -171,23 +398,6 @@ export function PanelNewTab({
               </li>
             )}
           </ul>
-        </section>
-      )}
-
-      {summary && (
-        <section className="flex shrink-0 flex-col gap-1 px-1.5 text-[11px] text-muted-foreground">
-          <div className="flex gap-2">
-            <span className="w-14 shrink-0 opacity-70">{t("panel.agent")}</span>
-            <span className="min-w-0 flex-1 truncate">{agentLabel(summary.agent)}</span>
-          </div>
-          <div className="flex gap-2">
-            <span className="w-14 shrink-0 opacity-70">{t("conv.messages")}</span>
-            <span className="tabular-nums">{messages.length}</span>
-          </div>
-          <div className="flex gap-2">
-            <span className="w-14 shrink-0 opacity-70">{t("panel.updated")}</span>
-            <span>{shortAgo(summary.updated_at, locale)}</span>
-          </div>
         </section>
       )}
 

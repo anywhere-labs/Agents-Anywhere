@@ -50,6 +50,7 @@ export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   "list_paired_clients",
   "fs_list",
   "fs_read",
+  "fs_search",
   "git_status",
   "git_diff",
 ]);
