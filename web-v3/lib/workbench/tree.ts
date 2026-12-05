@@ -378,16 +378,20 @@ export function deviceProjects(
   const explicitManualCwds = explicitProjectCwdSet(records)
   const deviceId = sessions[0]?.device_id ?? ""
   for (const rec of records) {
-    if (rec.archived || !rec.cwd || seen.has(rec.cwd)) continue
-    if (!rec.pinned && rec.manual === false && isScratchPathForDevice(deviceId, rec.cwd, undefined, tempContext)) {
+    if (rec.archived || !rec.cwd) continue
+    const cwd = projectCwdOf(rec.cwd)
+    if (seen.has(cwd)) continue
+    if (!rec.pinned && rec.manual === false && isScratchPathForDevice(deviceId, cwd, undefined, tempContext)) {
       continue
     }
-    seen.set(rec.cwd, rec.name || projectName(rec.cwd))
+    seen.set(cwd, rec.name || projectName(cwd))
   }
   for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-    if (!s.cwd || seen.has(s.cwd)) continue
+    if (!s.cwd) continue
+    const cwd = projectCwdOf(s.cwd)
+    if (seen.has(cwd)) continue
     if (isTemporarySession(s, tempContext, explicitManualCwds)) continue
-    seen.set(s.cwd, projectName(s.cwd))
+    seen.set(cwd, projectName(cwd))
   }
   for (const cwd of extra) if (cwd && !seen.has(cwd)) seen.set(cwd, projectName(cwd))
   return [...seen.entries()].map(([cwd, name]) => ({ cwd, name }))
