@@ -1,0 +1,488 @@
+"use client"
+
+// A blank panel tab: the side panel's "new tab" page. Like a browser's, it offers a search box, the views this
+// conversation can open (files, changes, terminal) and — below them — what the session holds so far: the agent's plan,
+// checklists, artifacts, command logs and background tasks. Tab kinds are the views; this page is the overview.
+
+import { useEffect, useMemo, useState } from "react"
+import {
+  ChevronRightIcon,
+  CircleCheckIcon,
+  CircleDotIcon,
+  CircleIcon,
+  FileDiffIcon,
+  FileTextIcon,
+  FilesIcon,
+  LoaderCircleIcon,
+  ScrollTextIcon,
+  SearchIcon,
+  SquareTerminalIcon,
+} from "lucide-react"
+
+import { Markdown } from "@/components/conversation/markdown"
+import { useI18n } from "@/components/i18n-provider"
+import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import type { Control, DeviceRecord, Message, PlanPart, SessionSummary } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
+import { agentLabel } from "@/lib/workbench/tree"
+import { shortAgo } from "@/lib/workbench/time"
+import type { DiffFile } from "@/lib/workbench/unified-diff"
+
+type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+
+export function PanelNewTab({
+  tunnelManager,
+  device,
+  sessionId,
+  cwd,
+  messages,
+  control,
+  edits,
+  summary,
+  onOpen,
+  onOpenPath,
+  className,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  cwd?: string
+  messages: Message[]
+  control: Control | null
+  /** The files this conversation's tool calls changed. */
+  edits?: readonly DiffFile[]
+  summary?: SessionSummary | null
+  onOpen: (kind: "files" | "diff" | "terminal") => void
+  onOpenPath: (path: string) => void
+  className?: string
+}) {
+  const { t, locale } = useI18n()
+  const [query, setQuery] = useState("")
+  const q = query.trim()
+  const pathLike = q !== "" && (q.startsWith("/") || q.startsWith("~") || q.startsWith("./") || q.includes("/"))
+  const entries = [
+    { kind: "files" as const, label: t("panel.files"), Icon: FilesIcon },
+    { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
+    { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
+  ]
+  const matching = q && !pathLike ? entries.filter((e) => e.label.toLowerCase().includes(q.toLowerCase())) : entries
+
+  const submit = () => {
+    if (pathLike) onOpenPath(q)
+    else if (matching[0]) onOpen(matching[0].kind)
+  }
+
+  return (
+    <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pt-3 pb-2", className)}>
+      <label className="relative block shrink-0">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault()
+              submit()
+            } else if (e.key === "Escape") {
+              setQuery("")
+            }
+          }}
+          placeholder={t("panel.searchPlaceholder")}
+          aria-label={t("panel.searchPlaceholder")}
+          spellCheck={false}
+          className="h-9 w-full rounded-full bg-secondary/50 pr-3 pl-9 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
+        />
+      </label>
+
+      {q === "" ? (
+        // Shortcuts, like a browser's new-tab page: the views this panel can show, as three wide tiles.
+        <section className="grid shrink-0 grid-cols-3 gap-2 @max-[19rem]/panel:grid-cols-1 @max-[19rem]/panel:gap-1.5">
+          {entries.map(({ kind, label, Icon }) => (
+            <button
+              key={kind}
+              type="button"
+              onClick={() => onOpen(kind)}
+              className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl bg-card py-4 text-xs text-foreground transition-colors hover:bg-secondary/60 focus-visible:bg-secondary/60 focus-visible:outline-none @max-[19rem]/panel:flex-row @max-[19rem]/panel:justify-start @max-[19rem]/panel:gap-2.5 @max-[19rem]/panel:px-3.5 @max-[19rem]/panel:py-2.5"
+            >
+              <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+              <span className="max-w-full truncate">{label}</span>
+            </button>
+          ))}
+        </section>
+      ) : (
+        <section className="shrink-0 overflow-hidden rounded-2xl bg-card">
+          <p className="px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+            {t("panel.openGroup")}
+          </p>
+          <ul className="divide-y divide-border/50">
+            {pathLike && (
+              <li>
+                <EntryRow Icon={FilesIcon} label={t("panel.openPath", { path: q })} onClick={() => onOpenPath(q)} mono />
+              </li>
+            )}
+            {matching.map(({ kind, label, Icon }) => (
+              <li key={kind}>
+                <EntryRow Icon={Icon} label={label} onClick={() => onOpen(kind)} />
+              </li>
+            ))}
+            {matching.length === 0 && !pathLike && (
+              <li className="px-3.5 py-2.5 text-xs text-muted-foreground">{t("panel.nothingMatches")}</li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      <SessionOverview
+        tunnelManager={tunnelManager}
+        device={device}
+        sessionId={sessionId}
+        messages={messages}
+        control={control}
+      />
+
+      {edits && edits.length > 0 && (
+        <section className="space-y-2">
+          <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
+            {t("panel.conversationEdits")}
+            <span className="tabular-nums text-muted-foreground/60">{edits.length}</span>
+          </p>
+          <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+            {edits.slice(0, 6).map((f) => (
+              <li key={f.path}>
+                <button
+                  type="button"
+                  onClick={() => onOpen("diff")}
+                  title={f.path}
+                  className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                >
+                  <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
+                  <span className="shrink-0 font-mono tabular-nums">
+                    <span className="text-success">+{f.additions}</span>{" "}
+                    <span className="text-destructive">−{f.deletions}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+            {edits.length > 6 && (
+              <li className="px-3.5 py-1.5 text-[11px] text-muted-foreground">
+                {t("panel.moreChangedFiles", { count: edits.length - 6 })}
+              </li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {summary && (
+        <section className="flex shrink-0 flex-col gap-1 px-1.5 text-[11px] text-muted-foreground">
+          <div className="flex gap-2">
+            <span className="w-14 shrink-0 opacity-70">{t("panel.agent")}</span>
+            <span className="min-w-0 flex-1 truncate">{agentLabel(summary.agent)}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="w-14 shrink-0 opacity-70">{t("conv.messages")}</span>
+            <span className="tabular-nums">{messages.length}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="w-14 shrink-0 opacity-70">{t("panel.updated")}</span>
+            <span>{shortAgo(summary.updated_at, locale)}</span>
+          </div>
+        </section>
+      )}
+
+      {cwd && (
+        <p
+          className="mt-auto truncate px-1.5 pt-1 font-mono text-[11px] text-muted-foreground/70"
+          title={cwd}
+        >
+          {cwd}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function EntryRow({
+  Icon,
+  label,
+  onClick,
+  mono,
+}: {
+  Icon: typeof FilesIcon
+  label: string
+  onClick: () => void
+  mono?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-9 w-full min-w-0 items-center gap-2.5 px-3.5 text-left text-[13px] text-foreground transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" />
+      <span className={cn("min-w-0 flex-1 truncate", mono && "font-mono text-xs")}>{label}</span>
+    </button>
+  )
+}
+
+function SessionOverview({
+  tunnelManager,
+  device,
+  sessionId,
+  messages,
+  control,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  messages: Message[]
+  control: Control | null
+}) {
+  const { t } = useI18n()
+  const plan = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.role === "assistant" && m.parts[0].type === "plan") return m.parts[0] as PlanPart
+    }
+    return null
+  }, [messages])
+  const slots = control?.slots ?? []
+  const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
+  const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
+  const logs = useMemo(() => slots.filter((s) => s.kind === "log"), [slots])
+  const background = control?.background ?? []
+  const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
+
+  if (!plan && slots.length === 0 && background.length === 0) return null
+
+  return (
+    <>
+      {plan && (
+        <section className="space-y-2">
+          <p className="px-2 text-xs font-medium text-muted-foreground tabular-nums">
+            {t("panel.planProgress", { done, total: plan.entries.length })}
+          </p>
+          <ul className="space-y-1 rounded-2xl bg-card p-2">
+            {plan.entries.map((e, i) => (
+              <li key={i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
+                {e.status === "completed" ? (
+                  <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                ) : e.status === "in_progress" ? (
+                  <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+                ) : (
+                  <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                )}
+                <span
+                  className={cn(
+                    "min-w-0 leading-relaxed",
+                    e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+                  )}
+                >
+                  {e.content}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <SlotGroup title={t("panel.tasks")} slots={checklists} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      <SlotGroup title={t("panel.artifacts")} slots={documents} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      {background.length > 0 && (
+        <section className="space-y-2">
+          <p className="px-2 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
+          <ul className="space-y-1.5">
+            {background.map((b) => (
+              <li key={b.id} className="space-y-1 rounded-2xl bg-card px-3 py-2">
+                <div className="flex items-center gap-2 text-xs">
+                  {b.status === "running" ? (
+                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                  ) : (
+                    <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate font-mono">{b.title}</span>
+                  {b.exit_code != null && (
+                    <span className="text-xs tabular-nums text-muted-foreground">exit {b.exit_code}</span>
+                  )}
+                </div>
+                {b.output_tail && (
+                  <pre className="max-h-32 overflow-auto rounded-xl bg-background p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                    {b.output_tail}
+                  </pre>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+function SlotCard({
+  tunnelManager,
+  device,
+  sessionId,
+  slot,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  slot: SlotSummary
+}) {
+  const { t } = useI18n()
+  const [snap, setSnap] = useState<SlotSnapshot | null>(null)
+  // Documents and logs open on demand: a session may hold dozens of artifacts and hundreds of task logs, and the
+  // new-tab page should stay a list of what exists until one is asked for.
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (!tunnelManager || !device || device.presence !== "online") return
+    const abort = new AbortController()
+    let alive = true
+    ;(async () => {
+      try {
+        for await (const ev of tunnelManager.watchSlot(device, sessionId, slot.id, abort.signal)) {
+          if (!alive || abort.signal.aborted) break
+          if (ev.type === "slot_snapshot") {
+            setSnap(ev.snapshot)
+          }
+        }
+      } catch {
+        if (alive && !abort.signal.aborted) {
+          const fallback = await tunnelManager.getSlot(device, sessionId, slot.id).catch(() => null)
+          if (alive && fallback) setSnap(fallback)
+        }
+      }
+    })()
+    return () => {
+      alive = false
+      abort.abort()
+    }
+  }, [device, sessionId, slot.id, tunnelManager])
+
+  if (!snap) {
+    return (
+      <section className="space-y-2">
+        <p className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
+          <LoaderCircleIcon className="size-3.5 animate-spin" />
+          {slot.title}
+        </p>
+      </section>
+    )
+  }
+
+  if (snap.kind === "checklist") {
+    const doneCount = snap.entries.filter((e) => e.status === "completed").length
+    return (
+      <section className="space-y-2">
+        <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
+          {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
+        </p>
+        <ul className="space-y-1 rounded-2xl bg-card p-2">
+          {snap.entries.map((e, i) => (
+            <li key={e.id ?? i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
+              {e.status === "completed" ? (
+                <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              ) : e.status === "in_progress" ? (
+                <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+              ) : (
+                <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span
+                className={cn(
+                  "min-w-0 leading-relaxed",
+                  e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+                )}
+              >
+                {e.text}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+
+  if (snap.kind === "document") {
+    return (
+      <section className="space-y-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
+        >
+          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
+          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        </button>
+        {open && (
+          <div className="rounded-2xl bg-card px-4 py-3 text-sm">
+            <Markdown size="compact">{snap.content}</Markdown>
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  if (snap.kind === "log") {
+    return (
+      <section className="space-y-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
+        >
+          {slot.status === "running" ? (
+            <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+          ) : (
+            <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="min-w-0 flex-1 truncate font-mono text-xs">{slot.title || t("aap.slotLogs")}</span>
+          {snap.exit_code != null && (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {snap.exit_code}</span>
+          )}
+          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        </button>
+        {open && (
+          <pre className="max-h-56 overflow-auto rounded-2xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+            {snap.text}
+          </pre>
+        )}
+      </section>
+    )
+  }
+
+  return null
+}
+
+function SlotGroup({
+  title,
+  slots,
+  tunnelManager,
+  device,
+  sessionId,
+}: {
+  title: string
+  slots: SlotSummary[]
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+}) {
+  if (slots.length === 0) return null
+  return (
+    <section className="space-y-2">
+      <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
+        {title}
+        <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
+      </p>
+      {slots.map((slot) => (
+        <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+      ))}
+    </section>
+  )
+}

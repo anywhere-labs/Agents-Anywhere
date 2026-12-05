@@ -4,6 +4,8 @@
 // - connector-v3/src/core/timeline.ts & rpc/*.ts
 // - server-v3/aa_control/core/models.py (auth, drive, assistant, mcp)
 
+import type { SessionLayout } from "@/lib/generated/device"
+
 export type ID = string
 
 export interface CapabilityStateView {
@@ -230,6 +232,8 @@ export interface SessionSummary {
   state: SessionState
   unread: boolean
   pinned: boolean
+  /** The side panel layout saved with this conversation on the device (null when none was saved). */
+  layout?: SessionLayout | null
   sort_key?: string
   updated_at: Instant
 }

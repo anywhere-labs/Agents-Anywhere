@@ -53,6 +53,7 @@ import {
   type FsReadResponse,
   type FsWriteResponse,
   type ProjectRecord,
+  type SessionLayout,
   type WorkbenchSessionMeta,
 } from "@/lib/generated/device"
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
@@ -1324,6 +1325,17 @@ export class DeviceTunnelManager {
   ): Promise<WorkbenchSessionMeta> {
     return this.withRefresh(device, (mesh) =>
       new DeviceClient(mesh, device.id).set_session_pinned(sessionId, pinned)
+    )
+  }
+
+  /** Save the conversation's side panel tabs on the device (the client also keeps a local copy as a fallback). */
+  setSessionLayout(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    layout: SessionLayout
+  ): Promise<WorkbenchSessionMeta> {
+    return this.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).set_session_layout(sessionId, layout)
     )
   }
 

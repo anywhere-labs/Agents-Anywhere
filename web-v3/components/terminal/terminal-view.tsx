@@ -182,6 +182,15 @@ export function TerminalView({
   useEffect(() => {
     onExitRef.current = onExit
   }, [onExit])
+  // A live terminal that nobody controls becomes ours right away: having to click "take over" (or type once) on an
+  // unowned PTY is needless. Once this window releases control it stays unowned — typing claims it again.
+  const autoClaimedRef = useRef(false)
+  const unowned = live && !!state && !state.readOnly && !state.you && state.controller === null
+  useEffect(() => {
+    const session = slot.session
+    if (!unowned || !session || autoClaimedRef.current || state?.claimPending) return
+    if (session.claim({ auto: true })) autoClaimedRef.current = true
+  }, [slot, state?.claimPending, unowned])
   const exit = state?.status === "exited" ? state.exit : null
   useEffect(() => {
     if (exit) onExitRef.current?.(exit)
@@ -560,6 +569,61 @@ export function TerminalView({
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-2", className)}>
+      {info.mode !== "pty" && (
+        <p className="rounded-xl bg-banner px-3 py-2 text-xs text-banner-foreground">{t("terminal.noPty")}</p>
+      )}
+
+      {state?.takeoverPrompt && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-raised px-3 py-2 text-xs">
+          <span className="text-foreground">{t("terminal.takeOverPrompt", { name: controllerName })}</span>
+          <span className="ml-auto flex flex-wrap gap-1.5">
+            <Button size="xs" onClick={() => session?.claim({ keepSize: false })}>
+              {t("terminal.takeOver")}
+            </Button>
+            <Button size="xs" variant="outline" onClick={() => session?.claim({ keepSize: true })}>
+              {t("terminal.takeOverKeepSize")}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => session?.dismissTakeoverPrompt()}>
+              {t("common.cancel")}
+            </Button>
+          </span>
+        </div>
+      )}
+
+      {/* Terminal */}
+      <div
+        ref={hostRef}
+        className={cn(
+          "relative overflow-auto rounded-xl bg-background p-1",
+          fill ? "min-h-0 flex-1" : "min-h-40 h-[min(64dvh,560px)]",
+          status !== "live" && status !== "exited" && "opacity-80"
+        )}
+      >
+        <div
+          ref={termElRef}
+          data-layout="viewer"
+          className={cn(
+            "h-full w-full data-[layout=viewer]:h-auto data-[layout=viewer]:w-max data-[layout=viewer]:min-w-full",
+            coarse && "touch-pan-x select-none"
+          )}
+        />
+        {copyAt && (
+          <div
+            className="absolute z-10 -translate-x-1/2 -translate-y-full"
+            style={{ left: copyAt.x, top: Math.max(36, copyAt.y - 8) }}
+          >
+            <Button size="xs" onClick={() => void handleCopySelection()}>
+              <CopyIcon />
+              {t("terminal.copy")}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {elsewhere && status === "live" && !state?.readOnly && (
+        <p className="px-1 text-xs text-muted-foreground">{t("terminal.viewOnlyHint")}</p>
+      )}
+
       {/* Status / control bar */}
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-background px-3 py-1.5 text-xs">
         <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -623,61 +687,6 @@ export function TerminalView({
           )}
         </span>
       </div>
-
-      {info.mode !== "pty" && (
-        <p className="rounded-xl bg-banner px-3 py-2 text-xs text-banner-foreground">{t("terminal.noPty")}</p>
-      )}
-
-      {state?.takeoverPrompt && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-raised px-3 py-2 text-xs">
-          <span className="text-foreground">{t("terminal.takeOverPrompt", { name: controllerName })}</span>
-          <span className="ml-auto flex flex-wrap gap-1.5">
-            <Button size="xs" onClick={() => session?.claim({ keepSize: false })}>
-              {t("terminal.takeOver")}
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => session?.claim({ keepSize: true })}>
-              {t("terminal.takeOverKeepSize")}
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => session?.dismissTakeoverPrompt()}>
-              {t("common.cancel")}
-            </Button>
-          </span>
-        </div>
-      )}
-
-      {/* Terminal */}
-      <div
-        ref={hostRef}
-        className={cn(
-          "relative min-h-40 overflow-auto rounded-xl bg-background p-1",
-          fill ? "flex-1" : "h-[min(64dvh,560px)]",
-          status !== "live" && status !== "exited" && "opacity-80"
-        )}
-      >
-        <div
-          ref={termElRef}
-          data-layout="viewer"
-          className={cn(
-            "h-full w-full data-[layout=viewer]:h-auto data-[layout=viewer]:w-max data-[layout=viewer]:min-w-full",
-            coarse && "touch-pan-x select-none"
-          )}
-        />
-        {copyAt && (
-          <div
-            className="absolute z-10 -translate-x-1/2 -translate-y-full"
-            style={{ left: copyAt.x, top: Math.max(36, copyAt.y - 8) }}
-          >
-            <Button size="xs" onClick={() => void handleCopySelection()}>
-              <CopyIcon />
-              {t("terminal.copy")}
-            </Button>
-          </div>
-        )}
-      </div>
-
-      {elsewhere && status === "live" && !state?.readOnly && (
-        <p className="px-1 text-xs text-muted-foreground">{t("terminal.viewOnlyHint")}</p>
-      )}
 
       {extraKeys && coarse && status === "live" && !state?.readOnly && (
         <TerminalExtraKeys

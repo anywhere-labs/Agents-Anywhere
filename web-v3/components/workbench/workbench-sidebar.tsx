@@ -13,7 +13,7 @@
 // into that device's projects & conversations.
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -91,7 +91,7 @@ import {
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { DeviceStatusIcon } from "@/components/workbench/device-status"
+import { DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
@@ -125,7 +125,20 @@ import {
 
 const PROJECT_SESSION_PREVIEW = 8
 const RECENT_SESSION_PREVIEW = 8
+const PROJECT_PREVIEW = 10
 const OFFLINE_PREFS_KEY = "local::offline"
+
+/** Which calendar-day heading a recent conversation falls under, like a chat history list. */
+function recentDayBucket(iso: string | undefined, now: Date): "today" | "yesterday" | "week" | "older" {
+  const t = iso ? Date.parse(iso) : NaN
+  if (!Number.isFinite(t)) return "older"
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const day = 86_400_000
+  if (t >= startOfToday) return "today"
+  if (t >= startOfToday - day) return "yesterday"
+  if (t >= startOfToday - 7 * day) return "week"
+  return "older"
+}
 
 function SessionStatus({ state, unread }: { state: SessionSummary["state"]; unread: boolean }) {
   if (state === "running") return <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />
@@ -206,6 +219,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const [openProjectMenuKey, setOpenProjectMenuKey] = useState<string | null>(null)
   const [expandedSessionProjects, setExpandedSessionProjects] = useState<Record<string, boolean>>({})
   const [showAllRecent, setShowAllRecent] = useState(false)
+  const [showAllProjects, setShowAllProjects] = useState(false)
   const [dragState, setDragState] = useState<
     | { kind: "project"; deviceId: string; projectKey: string; projectId?: string; cwd: string; name: string }
     | { kind: "session"; deviceId: string; projectKey: string; sessionId: string }
@@ -759,7 +773,19 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           title={`${agentLabel(s.agent)} · ${deviceName(s.device_id)}`}
           className="pr-3! group-focus-within/menu-item:pr-8! group-hover/menu-item:pr-8! group-has-data-popup-open/menu-item:pr-8!"
         >
-          <AgentIcon agent={s.agent} name={agentLabel(s.agent)} className="text-muted-foreground" />
+          <span className="relative flex shrink-0 items-center">
+            <AgentIcon agent={s.agent} name={agentLabel(s.agent)} className="text-muted-foreground" />
+            {showAge && (
+              <span
+                aria-hidden
+                title={deviceName(s.device_id)}
+                className={cn(
+                  "absolute -right-1 -bottom-0.5 size-1.5 rounded-full ring-1 ring-sidebar",
+                  resolveDeviceColor(s.device_id, preferences.deviceColors?.[s.device_id]).dotClass
+                )}
+              />
+            )}
+          </span>
           <span className="min-w-0 flex-1 truncate">{s.title || t("wb.untitled")}</span>
           {isEncrypted(s.device_id) && <LockIcon className="size-3! shrink-0 text-muted-foreground" />}
           {hasIndicator(s) ? (
@@ -777,6 +803,36 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         {rowMenu(s, orderCtx)}
       </SidebarMenuItem>
     )
+  }
+
+  /** Recent conversations under day headings (today / yesterday / past week / older), like a chat history list. */
+  const renderRecentGroups = (visible: readonly SessionSummary[]) => {
+    const now = new Date()
+    const buckets = new Map<string, SessionSummary[]>()
+    for (const s of visible) {
+      const key = recentDayBucket(s.updated_at, now)
+      const list = buckets.get(key)
+      if (list) list.push(s)
+      else buckets.set(key, [s])
+    }
+    const headings = [
+      ["today", t("shell.dateToday")],
+      ["yesterday", t("shell.dateYesterday")],
+      ["week", t("shell.dateWeek")],
+      ["older", t("shell.dateOlder")],
+    ] as const
+    return headings.map(([key, label]) => {
+      const rows = buckets.get(key)
+      if (!rows || rows.length === 0) return null
+      return (
+        <Fragment key={key}>
+          <SidebarMenuItem>
+            <p className="px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground/70">{label}</p>
+          </SidebarMenuItem>
+          {rows.map((s) => renderRow(s, true))}
+        </Fragment>
+      )
+    })
   }
 
   /** Renders an AA v2-style collapsible project row (`Folder`/`FolderOpen` + hover `...` & `SquarePen` + indented sessions). */
@@ -815,7 +871,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       .join(", ")
 
     return (
-      <SidebarMenuItem
+      // A plain <li>, not SidebarMenuItem: that item carries `group/menu-item`, and the session rows nested inside
+      // would then all show their hover actions whenever the pointer is anywhere in the project.
+      <li
         key={project.key}
         draggable={project.deviceOnline}
         onDragStart={(e) => {
@@ -1017,7 +1075,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               ) : (
                 visibleSessions.map((s) => {
                   const fullIndex = project.sessions.findIndex((item) => item.id === s.id)
-                  return renderRow(s, false, {
+                  return renderRow(s, true, {
                     projectKey: project.key,
                     list: project.sessions,
                     index: fullIndex >= 0 ? fullIndex : 0,
@@ -1043,7 +1101,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </SidebarMenu>
           </CollapsibleContent>
         </Collapsible>
-      </SidebarMenuItem>
+      </li>
     )
   }
 
@@ -1180,7 +1238,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     project.sessions.map((s) => {
                       const samePartition = project.sessions.filter((item) => isPinned(item) === isPinned(s))
                       const partIdx = samePartition.findIndex((item) => item.id === s.id)
-                      return renderRow(s, false, {
+                      return renderRow(s, true, {
                         projectKey: project.key,
                         list: samePartition,
                         index: partIdx >= 0 ? partIdx : 0,
@@ -1377,9 +1435,18 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const active = deviceId ? pathname === "/new" : pathname === "/" || pathname === "/new"
     return (
       <SidebarMenuItem>
-        <SidebarMenuButton isActive={active} render={<Link href={href} scroll={false} onClick={closeOnMobile} />}>
+        <SidebarMenuButton
+          isActive={active}
+          render={<Link href={href} scroll={false} onClick={closeOnMobile} />}
+          className="border border-sidebar-border font-medium text-sidebar-foreground shadow-xs hover:bg-sidebar-accent"
+        >
           <PlusIcon />
           <span className="min-w-0 flex-1 truncate">{t("wb.newConversation")}</span>
+          {!deviceId && (
+            <kbd className="shrink-0 font-sans text-xs font-normal text-muted-foreground">
+              {isMacPlatform() ? "⌘⇧O" : "Ctrl+Shift+O"}
+            </kbd>
+          )}
         </SidebarMenuButton>
       </SidebarMenuItem>
     )
@@ -1456,6 +1523,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     limit: RECENT_SESSION_PREVIEW,
   })
   const recentHasUnread = recentSessions.some((s) => s.unread)
+  // Show the most recently active projects first; keep the open session's project visible beyond the cap.
+  const projectsCapped = useMemo(() => {
+    if (showAllProjects || regularProjects.length <= PROJECT_PREVIEW) {
+      return { visible: regularProjects, hiddenCount: 0 }
+    }
+    const visible = regularProjects.slice(0, PROJECT_PREVIEW)
+    const activeProject = regularProjects.find((g) => g.sessions.some((s) => sessionKey(s) === activeSessionKey))
+    if (activeProject && !visible.some((g) => g.key === activeProject.key)) visible.push(activeProject)
+    return { visible, hiddenCount: regularProjects.length - visible.length }
+  }, [activeSessionKey, regularProjects, showAllProjects])
 
   const renderAssistantDeviceDetail = (dev: DeviceRecord) => {
     const unpaired = isUnpairedRemote(dev)
@@ -1564,9 +1641,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   const created = await startNewConversation()
                   go(created ? `/orches/${encodeURIComponent(created.id)}` : "/orches")
                 }}
+                className="border border-sidebar-border font-medium text-sidebar-foreground shadow-xs hover:bg-sidebar-accent"
               >
                 <SquarePenIcon />
                 <span className="min-w-0 flex-1 truncate">{t("assistant.newChat")}</span>
+                <kbd className="shrink-0 font-sans text-xs font-normal text-muted-foreground">
+                  {isMacPlatform() ? "⌘⇧O" : "Ctrl+Shift+O"}
+                </kbd>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
@@ -1814,7 +1895,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <CollapsibleContent>
                     <SidebarGroupContent>
                       <SidebarMenu>
-                        {devRecentCapped.visible.map((s) => renderRow(s, true))}
+                        {renderRecentGroups(devRecentCapped.visible)}
                         {devRecentCapped.hiddenCount > 0 && (
                           <SidebarMenuItem>
                             <button
@@ -1849,9 +1930,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   const created = await startNewConversation()
                   go(created ? `/orches/${encodeURIComponent(created.id)}` : "/orches")
                 }}
+                className="border border-sidebar-border font-medium text-sidebar-foreground shadow-xs hover:bg-sidebar-accent"
               >
                 <SquarePenIcon />
                 <span className="min-w-0 flex-1 truncate">{t("assistant.newChat")}</span>
+                <kbd className="shrink-0 font-sans text-xs font-normal text-muted-foreground">
+                  {isMacPlatform() ? "⌘⇧O" : "Ctrl+Shift+O"}
+                </kbd>
               </SidebarMenuButton>
             </SidebarMenuItem>
             {activeAccount && driveRow}
@@ -1895,6 +1980,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </Collapsible>
         </SidebarGroup>
       )}
+
 
       <SidebarGroup>
         <Collapsible open={projectsSectionOpen} onOpenChange={(open) => setPrefs({ projectsSectionOpen: open })}>
@@ -2014,7 +2100,20 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     )}
                   </SidebarMenuItem>
                 ) : (
-                  regularProjects.map((project) => renderCrossDeviceProjectItem(project, regularProjects))
+                  <>
+                    {projectsCapped.visible.map((project) => renderCrossDeviceProjectItem(project, regularProjects))}
+                    {projectsCapped.hiddenCount > 0 && (
+                      <SidebarMenuItem>
+                        <button
+                          type="button"
+                          onClick={() => setShowAllProjects(true)}
+                          className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                        >
+                          {t("projects.showMoreProjects", { count: projectsCapped.hiddenCount })}
+                        </button>
+                      </SidebarMenuItem>
+                    )}
+                  </>
                 )}
               </SidebarMenu>
             </SidebarGroupContent>
@@ -2051,7 +2150,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <CollapsibleContent>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {recentCapped.visible.map((s) => renderRow(s, true))}
+                  {renderRecentGroups(recentCapped.visible)}
                   {recentCapped.hiddenCount > 0 && (
                     <SidebarMenuItem>
                       <button

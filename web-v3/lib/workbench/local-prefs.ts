@@ -7,6 +7,8 @@
 
 import { useCallback, useSyncExternalStore } from "react"
 
+import { DEFAULT_PANEL_TABS, normalizePanelTabs, type PanelTabSpec } from "./panel-tabs"
+
 export interface LastStart {
   deviceId: string
   agent?: string
@@ -19,7 +21,8 @@ export interface LastStart {
 export interface WorkbenchLocalPrefs {
   pins: string[]
   lastStart: LastStart | null
-  panel: { open: boolean; tab: string }
+  /** The conversation side panel: whether it is open, which tabs it holds, and the active tab's id. */
+  panel: { open: boolean; tabs: PanelTabSpec[]; active: string | null }
   expandedDevices?: string[]
   collapsedProjects?: string[]
   devicesSectionOpen?: boolean
@@ -33,7 +36,7 @@ export interface WorkbenchLocalPrefs {
 const DEFAULTS: WorkbenchLocalPrefs = {
   pins: [],
   lastStart: null,
-  panel: { open: false, tab: "files" },
+  panel: { open: false, tabs: [...DEFAULT_PANEL_TABS], active: DEFAULT_PANEL_TABS[0]!.id },
   expandedDevices: [],
   collapsedProjects: [],
   devicesSectionOpen: true,
@@ -57,9 +60,17 @@ function read(accountId: string): WorkbenchLocalPrefs {
     const raw = window.localStorage.getItem(storageKey(accountId))
     if (raw) {
       // `configByAgent` (options for new conversations, now remembered by the device) is dropped, not written back.
-      const saved = JSON.parse(raw) as Partial<WorkbenchLocalPrefs> & { configByAgent?: unknown }
+      const saved = JSON.parse(raw) as Partial<WorkbenchLocalPrefs> & {
+        configByAgent?: unknown
+        // Before tabs, the panel stored one `tab` id ("files", "plan", …).
+        panel?: { open?: unknown; tabs?: unknown; active?: unknown; tab?: unknown }
+      }
       delete saved.configByAgent
       value = { ...DEFAULTS, ...saved }
+      if (saved.panel) {
+        const panel = normalizePanelTabs(saved.panel.tabs, saved.panel.tab, saved.panel.active)
+        value = { ...value, panel: { open: Boolean(saved.panel.open), ...panel } }
+      }
     }
   } catch {
     value = DEFAULTS

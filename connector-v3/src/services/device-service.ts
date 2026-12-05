@@ -7,8 +7,11 @@ import { resolveScratchWorkspacesDir } from "../common/paths.js";
 import {
   DeviceModeSchema,
   ProjectRecordSchema,
+  sanitizeSessionLayout,
+  SessionLayoutSchema,
   SortModeSchema,
   WorkbenchSessionMetaSchema,
+  type SessionLayout,
   type SortMode,
 } from "../contracts/timeline-types.js";
 import {
@@ -550,6 +553,30 @@ export class DeviceService {
     }
     if (this.onSessionMetaChanged) {
       await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      layout: SessionLayoutSchema,
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async set_session_layout(session_id: string, layout: SessionLayout, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    // No session-meta broadcast on purpose: tabs change far more often than pins, and every client still gets the
+    // saved layout with the next session list it loads.
+    const updated = this.stateDb.updateSessionMeta(session_id, { layout: sanitizeSessionLayout(layout) });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
     }
     return updated;
   }

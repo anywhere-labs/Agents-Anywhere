@@ -365,6 +365,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "projects.nameLabel": "项目名称",
   "projects.onlineDeviceRequired": "需要至少一台在线且已配对的设备才能新建项目。",
   "projects.showMoreSessions": "展开其余 {count} 条会话",
+  "projects.showMoreProjects": "展开其余 {count} 个项目",
   "projects.showFewerSessions": "收起",
   "projects.emptyFiltered": "没有匹配当前筛选条件的项目。",
   "filters.buttonAria": "按设备或 Agent 筛选",

@@ -32,8 +32,62 @@ export const ProjectRecordSchema = z
 export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
 
 /**
+ * The conversation side panel's open tabs and the active one. Saved with the session on the device, so every client
+ * that opens the conversation sees the same panel; a terminal tab carries the device terminal it is attached to, so
+ * another client can reattach to it.
+ */
+export const SessionLayoutTabKindSchema = z.enum(["blank", "files", "diff", "terminal", "file"]);
+
+export const SessionLayoutTabSchema = z
+  .object({
+    id: z.string().min(1),
+    kind: SessionLayoutTabKindSchema,
+    terminal_id: z.string().min(1).optional(),
+    /** The file a `file` tab shows. */
+    path: z.string().min(1).optional(),
+  })
+  .meta({ id: "SessionLayoutTab" });
+
+export const SessionLayoutSchema = z
+  .object({
+    tabs: z.array(SessionLayoutTabSchema),
+    active: z.string().nullable(),
+  })
+  .meta({ id: "SessionLayout" });
+export type SessionLayout = z.infer<typeof SessionLayoutSchema>;
+
+/** Kinds that may be open at most once; a blank tab and a terminal may be opened again and again. */
+const SINGLETON_LAYOUT_KINDS: ReadonlySet<SessionLayout["tabs"][number]["kind"]> = new Set(["files", "diff"]);
+
+const SESSION_LAYOUT_MAX_TABS = 32;
+
+/**
+ * Drop duplicate ids, a second tab of a singleton kind, the `terminal_id` of a non-terminal tab and any tab past the
+ * cap; the active tab falls back to the first one.
+ */
+export function sanitizeSessionLayout(layout: SessionLayout): SessionLayout {
+  const tabs: SessionLayout["tabs"] = [];
+  for (const tab of layout.tabs) {
+    if (tabs.length >= SESSION_LAYOUT_MAX_TABS) break;
+    if (tabs.some((t) => t.id === tab.id)) continue;
+    if (tab.kind === "file" && !tab.path) continue;
+    if (SINGLETON_LAYOUT_KINDS.has(tab.kind) && tabs.some((t) => t.kind === tab.kind)) continue;
+    tabs.push(
+      tab.kind === "terminal"
+        ? tab
+        : tab.kind === "file"
+          ? { id: tab.id, kind: tab.kind, path: tab.path }
+          : { id: tab.id, kind: tab.kind }
+    );
+  }
+  const active =
+    layout.active && tabs.some((t) => t.id === layout.active) ? layout.active : (tabs[0]?.id ?? null);
+  return { tabs, active };
+}
+
+/**
  * AA workbench-level session metadata persisted in `state.db` (`sessions_meta`).
- * Overlays UI-specific fields (`pinned`, `sort_key`, `unread`) onto first-party
+ * Overlays UI-specific fields (`pinned`, `sort_key`, `unread`, `layout`) onto first-party
  * AAP `Session` objects via `Session.ext["aa/*"]` without modifying AAP core schemas.
  */
 export const WorkbenchSessionMetaSchema = z
@@ -49,6 +103,8 @@ export const WorkbenchSessionMetaSchema = z
     created_at: z.string(),
     updated_at: z.string(),
     selections: z.record(z.string(), z.unknown()),
+    /** The side panel layout saved for this conversation; null when none was saved. */
+    layout: SessionLayoutSchema.nullable(),
     forked_from: z.string().optional(),
   })
   .meta({ id: "WorkbenchSessionMeta" });

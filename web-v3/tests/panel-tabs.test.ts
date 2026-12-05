@@ -1,0 +1,233 @@
+import { describe, expect, it } from "vitest"
+
+import {
+  addFileTab,
+  addPanelTab,
+  closePanelTab,
+  DEFAULT_PANEL_TABS,
+  fromSessionLayout,
+  navigatePanelTab,
+  normalizePanelTabs,
+  setPanelTabTerminalId,
+  terminalTabOrdinal,
+  toSessionLayout,
+  type PanelTabSpec,
+} from "@/lib/workbench/panel-tabs"
+
+const makeId = (() => {
+  let n = 0
+  return () => `tab:t${++n}`
+})()
+
+describe("normalizePanelTabs", () => {
+  it("keeps stored tabs and the stored active tab", () => {
+    const tabs = [
+      { id: "files", kind: "files" },
+      { id: "tab:a", kind: "terminal", terminalId: "term-1" },
+    ]
+    expect(normalizePanelTabs(tabs, undefined, "tab:a")).toEqual({ tabs, active: "tab:a" })
+  })
+
+  it("falls back to the first tab when the active id is gone", () => {
+    const tabs = [
+      { id: "files", kind: "files" },
+      { id: "diff", kind: "diff" },
+    ]
+    expect(normalizePanelTabs(tabs, undefined, "blank:home").active).toBe("files")
+  })
+
+  it("migrates a legacy single tab, with plan and overview landing on the blank tab", () => {
+    expect(normalizePanelTabs(undefined, "plan")).toEqual({ tabs: [{ id: "blank:home", kind: "blank" }], active: "blank:home" })
+    expect(normalizePanelTabs(undefined, "overview")).toEqual({
+      tabs: [{ id: "blank:home", kind: "blank" }],
+      active: "blank:home",
+    })
+    expect(normalizePanelTabs(undefined, "terminal")).toEqual({ tabs: [{ id: "terminal", kind: "terminal" }], active: "terminal" })
+  })
+
+  it("falls back to the default set when nothing usable is stored", () => {
+    expect(normalizePanelTabs(undefined, "nonsense")).toEqual({ tabs: [...DEFAULT_PANEL_TABS], active: "blank:home" })
+    expect(normalizePanelTabs([], undefined)).toEqual({ tabs: [...DEFAULT_PANEL_TABS], active: "blank:home" })
+  })
+
+  it("drops malformed entries, duplicate ids and a repeated singleton kind", () => {
+    const raw = [
+      { id: "files", kind: "files" },
+      { id: "files", kind: "files" },
+      { id: "files-2", kind: "files" },
+      { id: "tab:a", kind: "terminal" },
+      { id: "tab:b", kind: "terminal" },
+      { id: "broken", kind: "nope" },
+      null,
+      "diff",
+    ]
+    expect(normalizePanelTabs(raw).tabs).toEqual([
+      { id: "files", kind: "files" },
+      { id: "tab:a", kind: "terminal" },
+      { id: "tab:b", kind: "terminal" },
+    ])
+  })
+})
+
+describe("addPanelTab", () => {
+  it("focuses an open singleton instead of adding it twice", () => {
+    const tabs: PanelTabSpec[] = [
+      { id: "blank:home", kind: "blank" },
+      { id: "files", kind: "files" },
+    ]
+    expect(addPanelTab(tabs, "blank:home", "files", makeId)).toEqual({ tabs, active: "files" })
+  })
+
+  it("adds a new singleton with its kind as id", () => {
+    const tabs: PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
+    expect(addPanelTab(tabs, "blank:home", "diff", makeId)).toEqual({
+      tabs: [...tabs, { id: "diff", kind: "diff" }],
+      active: "diff",
+    })
+  })
+
+  it("opens a fresh tab for every blank tab and every terminal", () => {
+    let state = { tabs: [{ id: "blank:home", kind: "blank" }] as PanelTabSpec[], active: "blank:home" as string | null }
+    state = addPanelTab(state.tabs, state.active, "terminal", makeId)
+    state = addPanelTab(state.tabs, state.active, "terminal", makeId)
+    state = addPanelTab(state.tabs, state.active, "blank", makeId)
+    expect(state.tabs.map((t) => t.id)).toEqual(["blank:home", "tab:t1", "tab:t2", "tab:t3"])
+    expect(state.active).toBe("tab:t3")
+  })
+})
+
+describe("addFileTab", () => {
+  it("opens a new tab per file and focuses the tab already showing it", () => {
+    let n = 0
+    const nextId = () => `tab:f${++n}`
+    let state: { tabs: PanelTabSpec[]; active: string | null } = {
+      tabs: [{ id: "blank:home", kind: "blank" }],
+      active: "blank:home",
+    }
+    state = addFileTab(state.tabs, state.active, "/a/one.ts", nextId)
+    expect(state).toEqual({
+      tabs: [
+        { id: "blank:home", kind: "blank" },
+        { id: "tab:f1", kind: "file", path: "/a/one.ts" },
+      ],
+      active: "tab:f1",
+    })
+    const again = addFileTab(state.tabs, "blank:home", "/a/one.ts", nextId)
+    expect(again.tabs).toEqual(state.tabs)
+    expect(again.active).toBe("tab:f1")
+  })
+
+  it("drops a file tab without a path while normalizing", () => {
+    const raw = [{ id: "tab:x", kind: "file" }, { id: "tab:y", kind: "file", path: "/a/two.ts" }]
+    expect(normalizePanelTabs(raw).tabs).toEqual([{ id: "tab:y", kind: "file", path: "/a/two.ts" }])
+  })
+})
+
+describe("navigatePanelTab", () => {
+  it("turns the tab itself into the view", () => {
+    const tabs: PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
+    expect(navigatePanelTab(tabs, "blank:home", "files")).toEqual({
+      tabs: [{ id: "blank:home", kind: "files" }],
+      active: "blank:home",
+    })
+  })
+
+  it("focuses a singleton view that another tab already shows", () => {
+    const tabs: PanelTabSpec[] = [
+      { id: "files", kind: "files" },
+      { id: "blank:home", kind: "blank" },
+    ]
+    expect(navigatePanelTab(tabs, "blank:home", "files")).toEqual({ tabs, active: "files" })
+  })
+
+  it("keeps the tab id when navigating to a terminal and drops any old terminal binding", () => {
+    const tabs: PanelTabSpec[] = [{ id: "tab:a", kind: "files", terminalId: "term-9" }]
+    expect(navigatePanelTab(tabs, "tab:a", "terminal")).toEqual({
+      tabs: [{ id: "tab:a", kind: "terminal" }],
+      active: "tab:a",
+    })
+  })
+})
+
+describe("setPanelTabTerminalId", () => {
+  it("remembers and forgets the terminal a tab shows", () => {
+    const tabs: PanelTabSpec[] = [{ id: "tab:a", kind: "terminal" }]
+    const attached = setPanelTabTerminalId(tabs, "tab:a", "term-1")
+    expect(attached).toEqual([{ id: "tab:a", kind: "terminal", terminalId: "term-1" }])
+    expect(setPanelTabTerminalId(attached, "tab:a", null)).toEqual([{ id: "tab:a", kind: "terminal" }])
+  })
+})
+
+describe("closePanelTab", () => {
+  const tabs: PanelTabSpec[] = [
+    { id: "blank:home", kind: "blank" },
+    { id: "tab:a", kind: "terminal" },
+    { id: "diff", kind: "diff" },
+  ]
+
+  it("keeps the active tab when another one closes", () => {
+    expect(closePanelTab(tabs, "blank:home", "tab:a")).toEqual({
+      tabs: [tabs[0]!, tabs[2]!],
+      active: "blank:home",
+    })
+  })
+
+  it("moves to the right neighbour, else the left, when the active tab closes", () => {
+    expect(closePanelTab(tabs, "tab:a", "tab:a").active).toBe("diff")
+    expect(closePanelTab(tabs, "diff", "diff").active).toBe("tab:a")
+  })
+
+  it("has no active tab once every tab is closed", () => {
+    expect(closePanelTab([tabs[0]!], "blank:home", "blank:home")).toEqual({ tabs: [], active: null })
+  })
+
+  it("ignores an unknown id", () => {
+    expect(closePanelTab(tabs, "blank:home", "missing")).toEqual({ tabs, active: "blank:home" })
+  })
+})
+
+describe("terminalTabOrdinal", () => {
+  it("counts terminal tabs in order", () => {
+    const tabs: PanelTabSpec[] = [
+      { id: "blank:home", kind: "blank" },
+      { id: "tab:a", kind: "terminal" },
+      { id: "diff", kind: "diff" },
+      { id: "tab:b", kind: "terminal" },
+    ]
+    expect(terminalTabOrdinal(tabs, "tab:a")).toBe(1)
+    expect(terminalTabOrdinal(tabs, "tab:b")).toBe(2)
+    expect(terminalTabOrdinal(tabs, "blank:home")).toBe(0)
+  })
+})
+
+describe("the layout saved with the conversation", () => {
+  it("round-trips tabs and the active tab, terminal binding included", () => {
+    const tabs: PanelTabSpec[] = [
+      { id: "blank:home", kind: "blank" },
+      { id: "tab:a", kind: "terminal", terminalId: "term-1" },
+    ]
+    const saved = toSessionLayout(tabs, "tab:a")
+    expect(saved).toEqual({
+      tabs: [
+        { id: "blank:home", kind: "blank" },
+        { id: "tab:a", kind: "terminal", terminal_id: "term-1" },
+      ],
+      active: "tab:a",
+    })
+    expect(fromSessionLayout(saved)).toEqual(tabs)
+  })
+
+  it("round-trips a file tab with its path", () => {
+    const tabs: PanelTabSpec[] = [{ id: "tab:f", kind: "file", path: "/a/one.ts" }]
+    const saved = toSessionLayout(tabs, "tab:f")
+    expect(saved).toEqual({ tabs: [{ id: "tab:f", kind: "file", path: "/a/one.ts" }], active: "tab:f" })
+    expect(fromSessionLayout(saved)).toEqual(tabs)
+  })
+
+  it("falls back to the first tab as active and ignores a binding on a non-terminal tab", () => {
+    expect(toSessionLayout([{ id: "files", kind: "files", terminalId: "stray" }], "gone")).toEqual({
+      tabs: [{ id: "files", kind: "files" }],
+      active: "files",
+    })
+  })
+})

@@ -363,6 +363,7 @@ export const enV3 = {
   "projects.nameLabel": "Project name",
   "projects.onlineDeviceRequired": "At least one online paired device is required to add a project.",
   "projects.showMoreSessions": "Show {count} more",
+  "projects.showMoreProjects": "Show {count} more projects",
   "projects.showFewerSessions": "Show fewer",
   "projects.emptyFiltered": "No projects match the active filter.",
   "filters.buttonAria": "Filter by device or agent",

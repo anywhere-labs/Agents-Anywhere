@@ -1,54 +1,50 @@
 "use client"
 
 // The conversation's right side panel (client-experience-proposal §2.4; Effi Cloud's tool panel; v2 session tool
-// sidebar): Overview (the agent's plan and the session's slots — task lists, artifacts, command logs, background
-// tasks — opened on demand), Files (the conversation's directory, and files the thread points at), Changes (what this
-// conversation's edits did, and the directory's uncommitted git diff) and Terminal (one in the conversation's
-// directory). The page decides where it sits: beside the thread (≥ 1280), over it (768–1279) or in a bottom sheet
-// (phones).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+// sidebar). It is organized as tabs the user adds and closes, like a browser's: a blank tab's new-tab page (files,
+// changes, terminal, and the session's plan, slots and background tasks), Files (the conversation's directory, and
+// files the thread points at), Changes (what this conversation's edits did, and the directory's uncommitted git diff)
+// and Terminal (one or more in the conversation's directory). The page decides where the panel sits: beside the
+// thread (≥ 1280), over it (768–1279) or in a bottom sheet (phones).
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronRightIcon,
-  CircleCheckIcon,
-  CircleDotIcon,
-  CircleIcon,
   FileDiffIcon,
-  FileTextIcon,
   FilesIcon,
+  FileTextIcon,
   LayoutListIcon,
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
-  ScrollTextIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
 
 import { diffCounts, lineDiff } from "@/components/conversation/diff"
-import { Markdown } from "@/components/conversation/markdown"
+import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
-import { FileBrowser } from "@/components/workbench/file-browser"
-import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
+import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
-import type { Control, DeviceRecord, Message, PlanPart, TerminalInfo, ToolPart } from "@/lib/types/v3"
+import type { Control, DeviceRecord, Message, SessionSummary, TerminalInfo, ToolPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
-export type PanelTab = "overview" | "files" | "diff" | "terminal"
-export const PANEL_TABS: PanelTab[] = ["overview", "files", "diff", "terminal"]
+export type { PanelTabSpec, PanelViewKind } from "@/lib/workbench/panel-tabs"
 
-const TAB_ICON: Record<PanelTab, typeof FilesIcon> = {
-  overview: LayoutListIcon,
+const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
+  blank: LayoutListIcon,
   files: FilesIcon,
   diff: FileDiffIcon,
   terminal: SquareTerminalIcon,
+  file: FileTextIcon,
 }
 
 export function SidePanel({
@@ -58,10 +54,16 @@ export function SidePanel({
   cwd,
   messages,
   control,
-  tab,
-  onTab,
+  summary,
+  tabs,
+  activeId,
+  onActivate,
+  onCloseTab,
+  onNewTab,
+  onOpenView,
+  onOpenPath,
+  onTerminal,
   onClose,
-  openFile,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -70,85 +72,163 @@ export function SidePanel({
   cwd?: string
   messages: Message[]
   control: Control | null
-  tab: PanelTab
-  onTab: (tab: PanelTab) => void
+  /** The conversation's summary, for the new-tab page's session info. */
+  summary?: SessionSummary | null
+  tabs: readonly PanelTabSpec[]
+  activeId: string | null
+  onActivate: (id: string) => void
+  onCloseTab: (id: string) => void
+  onNewTab: () => void
+  /** Open a view from the new-tab page: navigate the active blank tab, or focus/open that view's tab. */
+  onOpenView: (kind: PanelViewKind) => void
+  onOpenPath: (path: string) => void
+  /** A terminal tab created, attached to or lost its device terminal. */
+  onTerminal: (tabId: string, terminalId: string | null) => void
   onClose: () => void
-  openFile?: { path: string; nonce: number } | null
   className?: string
 }) {
   const { t } = useI18n()
-  const label: Record<PanelTab, string> = {
-    overview: t("panel.overview"),
-    files: t("panel.files"),
-    diff: t("panel.diff"),
-    terminal: t("panel.terminal"),
+  const tabLabel = (tab: PanelTabSpec): string => {
+    if (tab.kind === "terminal") {
+      const ordinal = terminalTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.terminal")} ${ordinal}` : t("panel.terminal")
+    }
+    if (tab.kind === "blank") return t("panel.newTab")
+    if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
-  // Terminals stay mounted once opened so switching tabs does not drop the attach.
-  const [terminalSeen, setTerminalSeen] = useState(tab === "terminal")
-  if (tab === "terminal" && !terminalSeen) setTerminalSeen(true)
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const edits = useMemo(() => conversationEdits(messages), [messages])
+  const newTabPageProps = {
+    tunnelManager,
+    device,
+    sessionId,
+    cwd,
+    messages,
+    control,
+    edits,
+    summary,
+    onOpen: onOpenView,
+    onOpenPath,
+  }
 
   return (
-    <aside className={cn("flex min-h-0 flex-col bg-background", className)}>
+    <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
       <div className="flex shrink-0 items-center gap-1 px-3 pt-3 pb-2">
-        <div role="tablist" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {PANEL_TABS.map((id) => {
-            const Icon = TAB_ICON[id]
+        <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
+          {tabs.map((tab, i) => {
+            const Icon = TAB_ICON[tab.kind]
+            const active = tab.id === activeId
+            const prev = tabs[i - 1]
+            // Chrome-style tab strip: a hairline between neighbours, none next to the active tab.
+            const divider = prev != null && prev.id !== activeId && tab.id !== activeId
             return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                onClick={() => onTab(id)}
+              <Fragment key={tab.id}>
+                {divider && <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />}
+                <div
                 className={cn(
-                  "flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted-foreground transition-colors hover:text-foreground",
-                  tab === id && "bg-secondary text-foreground"
+                  "group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
+                  active
+                    ? "bg-secondary text-foreground"
+                    : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
                 )}
               >
-                <Icon className="size-3.5" />
-                {label[id]}
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={(e) => {
+                    onActivate(tab.id)
+                    e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" })
+                  }}
+                  className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="hidden truncate @min-[22.5rem]/panel:inline">{tabLabel(tab)}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("panel.closeTab")}
+                  onClick={() => onCloseTab(tab.id)}
+                  className={cn(
+                    "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground",
+                    active ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 @max-[22.5rem]/panel:hidden"
+                  )}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </div>
+              </Fragment>
             )
           })}
         </div>
+        <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
+          <PlusIcon className="size-4" />
+        </Button>
         <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
           <XIcon className="size-4" />
         </Button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
-        {tab === "files" && (
-          <FileBrowser
-            tunnelManager={tunnelManager}
-            device={device}
-            initialPath={cwd}
-            openFile={openFile}
-            layout="stack"
-            className="min-h-0 flex-1"
-          />
-        )}
-        {tab === "diff" && (
-          <ChangesTab
-            tunnelManager={tunnelManager}
-            device={device}
-            cwd={cwd}
-            messages={messages}
-            sessionStatus={control?.state}
-          />
-        )}
-        {terminalSeen && (
-          <div className={cn("min-h-0 flex-1 flex-col", tab === "terminal" ? "flex" : "hidden")}>
-            <ConversationTerminal tunnelManager={tunnelManager} device={device} sessionId={sessionId} cwd={cwd} />
-          </div>
-        )}
-        {tab === "overview" && (
-          <OverviewTab
-            tunnelManager={tunnelManager}
-            device={device}
-            sessionId={sessionId}
-            messages={messages}
-            control={control}
-          />
-        )}
+        {tabs.map((tab) => {
+          const active = tab.id === activeId
+          if (tab.kind === "terminal") {
+            // Every open terminal stays mounted, so switching tabs does not drop its attach.
+            return (
+              <div key={tab.id} className={cn("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
+                <ConversationTerminal
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  sessionId={sessionId}
+                  cwd={cwd}
+                  tabId={tab.id}
+                  terminalId={tab.terminalId}
+                  onTerminal={(terminalId) => onTerminal(tab.id, terminalId)}
+                  storageKey={terminalStorageKey(device?.id ?? "", sessionId, tab.id)}
+                  legacyKey={terminalStorageKey(device?.id ?? "", sessionId)}
+                />
+              </div>
+            )
+          }
+          if (!active) return null
+          if (tab.kind === "files") {
+            return (
+              <FileBrowser
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                initialPath={cwd}
+                layout="stack"
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "file") {
+            return (
+              <FilePreview
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                path={tab.path ?? cwd ?? ""}
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "diff") {
+            return (
+              <ChangesTab
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                cwd={cwd}
+                messages={messages}
+                sessionStatus={control?.state}
+              />
+            )
+          }
+          return <PanelNewTab key={tab.id} {...newTabPageProps} />
+        })}
+        {activeTab === null && <PanelNewTab {...newTabPageProps} />}
       </div>
     </aside>
   )
@@ -493,19 +573,38 @@ function ChangesTab({
 
 // ── Terminal ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const terminalKey = (deviceId: string, sessionId: string) => `aa-v3.conv-terminal.${deviceId}.${sessionId}`
+/**
+ * Where a terminal tab remembers the device terminal it attached: per conversation and per tab. Without `tabId` it is
+ * the key used before tabs existed, still read by a conversation's first terminal tab.
+ */
+const terminalStorageKey = (deviceId: string, sessionId: string, tabId?: string) =>
+  tabId ? `aa-v3.conv-terminal.${deviceId}.${sessionId}.${tabId}` : `aa-v3.conv-terminal.${deviceId}.${sessionId}`
 
-/** One terminal in the conversation's directory: the one opened here before (if it still runs), or a new one. */
+/** One terminal in the conversation's directory: the one this tab used before (if it still runs), or a new one. */
 function ConversationTerminal({
   tunnelManager,
   device,
   sessionId,
   cwd,
+  tabId,
+  terminalId,
+  onTerminal,
+  storageKey,
+  legacyKey,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   sessionId: string
   cwd?: string
+  tabId: string
+  /** The terminal saved with the conversation's tab on the device, if any. */
+  terminalId?: string
+  /** Report the terminal this tab now shows (null once it exits), so it can be saved with the tab. */
+  onTerminal: (terminalId: string | null) => void
+  /** Where this tab remembers its terminal for this browser session. */
+  storageKey: string
+  /** The pre-tabs key for a conversation's first terminal, read when the tab has none yet. */
+  legacyKey?: string
 }) {
   const { t } = useI18n()
   const [info, setInfo] = useState<TerminalInfo | null>(null)
@@ -519,23 +618,30 @@ function ConversationTerminal({
     [device, tunnelManager]
   )
 
-  // Re-attach the terminal this conversation used before, if it is still there.
+  // Re-attach the terminal this tab used before, if it is still there: the one saved with the conversation on the
+  // device, else the one this browser session remembered (a tab added before tabs existed used the legacy key).
   useEffect(() => {
     if (!tunnelManager || !device || device.presence !== "online") return
     let alive = true
-    const saved = window.sessionStorage.getItem(terminalKey(device.id, sessionId))
+    const saved =
+      terminalId ??
+      window.sessionStorage.getItem(storageKey) ??
+      (legacyKey ? window.sessionStorage.getItem(legacyKey) : null)
     if (!saved) return
     void tunnelManager
       .listTerminals(device)
       .then((res) => {
         const found = res.terminals.find((x) => x.id === saved && x.running)
-        if (alive && found) setInfo(found)
+        if (alive && found) {
+          window.sessionStorage.setItem(storageKey, found.id)
+          setInfo(found)
+        }
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [device, sessionId, tunnelManager])
+  }, [device, legacyKey, storageKey, terminalId, tunnelManager])
 
   const create = async () => {
     if (!tunnelManager || !device) return
@@ -543,10 +649,11 @@ function ConversationTerminal({
     setError(null)
     try {
       const term = await tunnelManager.createTerminal(device, cwd ? { cwd } : undefined)
-      window.sessionStorage.setItem(terminalKey(device.id, sessionId), term.id)
+      window.sessionStorage.setItem(storageKey, term.id)
       setExited(false)
       setCreated(true)
       setInfo(term)
+      onTerminal(term.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -555,7 +662,11 @@ function ConversationTerminal({
   }
 
   const reopen = async () => {
-    if (device) window.sessionStorage.removeItem(terminalKey(device.id, sessionId))
+    if (device) {
+      window.sessionStorage.removeItem(storageKey)
+      if (legacyKey) window.sessionStorage.removeItem(legacyKey)
+    }
+    onTerminal(null)
     setInfo(null)
     setExited(false)
     await create()
@@ -586,10 +697,12 @@ function ConversationTerminal({
         initialMode={created ? "control" : "view"}
         label={label}
         onExit={() => {
-          window.sessionStorage.removeItem(terminalKey(device.id, sessionId))
+          window.sessionStorage.removeItem(storageKey)
+          onTerminal(null)
           setExited(true)
         }}
-        className="min-h-0 flex-1 [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1"
+        fill
+        className="min-h-0 flex-1"
       />
       {exited && (
         <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
@@ -599,286 +712,6 @@ function ConversationTerminal({
             {t("panel.reopenTerminal")}
           </Button>
         </div>
-      )}
-    </div>
-  )
-}
-
-// ── Plan ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-function SlotCard({
-  tunnelManager,
-  device,
-  sessionId,
-  slot,
-}: {
-  tunnelManager: DeviceTunnelManager | null
-  device: TunnelDevice | null
-  sessionId: string
-  slot: SlotSummary
-}) {
-  const { t } = useI18n()
-  const [snap, setSnap] = useState<SlotSnapshot | null>(null)
-  // Documents and logs open on demand: a session may hold dozens of artifacts and hundreds of task logs, and the
-  // overview should stay a list of what exists until one is asked for.
-  const [open, setOpen] = useState(false)
-
-  useEffect(() => {
-    if (!tunnelManager || !device || device.presence !== "online") return
-    const abort = new AbortController()
-    let alive = true
-    ;(async () => {
-      try {
-        for await (const ev of tunnelManager.watchSlot(device, sessionId, slot.id, abort.signal)) {
-          if (!alive || abort.signal.aborted) break
-          if (ev.type === "slot_snapshot") {
-            setSnap(ev.snapshot)
-          }
-        }
-      } catch {
-        if (alive && !abort.signal.aborted) {
-          const fallback = await tunnelManager.getSlot(device, sessionId, slot.id).catch(() => null)
-          if (alive && fallback) setSnap(fallback)
-        }
-      }
-    })()
-    return () => {
-      alive = false
-      abort.abort()
-    }
-  }, [device, sessionId, slot.id, tunnelManager])
-
-  if (!snap) {
-    return (
-      <section className="space-y-2">
-        <p className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
-          <LoaderCircleIcon className="size-3.5 animate-spin" />
-          {slot.title}
-        </p>
-      </section>
-    )
-  }
-
-  if (snap.kind === "checklist") {
-    const doneCount = snap.entries.filter((e) => e.status === "completed").length
-    return (
-      <section className="space-y-2">
-        <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
-          {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
-        </p>
-        <ul className="space-y-1 rounded-2xl bg-card p-2">
-          {snap.entries.map((e, i) => (
-            <li key={e.id ?? i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
-              {e.status === "completed" ? (
-                <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              ) : e.status === "in_progress" ? (
-                <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-              ) : (
-                <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              )}
-              <span
-                className={cn(
-                  "min-w-0 leading-relaxed",
-                  e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
-                )}
-              >
-                {e.text}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
-    )
-  }
-
-  if (snap.kind === "document") {
-    return (
-      <section className="space-y-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
-        >
-          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
-          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-        </button>
-        {open && (
-          <div className="rounded-2xl bg-card px-4 py-3 text-sm">
-            <Markdown size="compact">{snap.content}</Markdown>
-          </div>
-        )}
-      </section>
-    )
-  }
-
-  if (snap.kind === "log") {
-    return (
-      <section className="space-y-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
-        >
-          {slot.status === "running" ? (
-            <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-          ) : (
-            <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          <span className="min-w-0 flex-1 truncate font-mono text-xs">{slot.title || t("aap.slotLogs")}</span>
-          {snap.exit_code != null && (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {snap.exit_code}</span>
-          )}
-          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-        </button>
-        {open && (
-          <pre className="max-h-56 overflow-auto rounded-2xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-            {snap.text}
-          </pre>
-        )}
-      </section>
-    )
-  }
-
-  return null
-}
-
-function SlotGroup({
-  title,
-  slots,
-  tunnelManager,
-  device,
-  sessionId,
-}: {
-  title: string
-  slots: SlotSummary[]
-  tunnelManager: DeviceTunnelManager | null
-  device: TunnelDevice | null
-  sessionId: string
-}) {
-  if (slots.length === 0) return null
-  return (
-    <section className="space-y-2">
-      <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
-        {title}
-        <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
-      </p>
-      {slots.map((slot) => (
-        <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
-      ))}
-    </section>
-  )
-}
-
-function OverviewTab({
-  tunnelManager,
-  device,
-  sessionId,
-  messages,
-  control,
-}: {
-  tunnelManager: DeviceTunnelManager | null
-  device: TunnelDevice | null
-  sessionId: string
-  messages: Message[]
-  control: Control | null
-}) {
-  const { t } = useI18n()
-  const plan = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]
-      if (m.role === "assistant" && m.parts[0].type === "plan") return m.parts[0] as PlanPart
-    }
-    return null
-  }, [messages])
-  const slots = control?.slots ?? []
-  const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
-  const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
-  const logs = useMemo(() => slots.filter((s) => s.kind === "log"), [slots])
-  const background = control?.background ?? []
-  const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
-  const empty = !plan && checklists.length + documents.length + logs.length + background.length === 0
-  return (
-    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
-      {plan && (
-        <section className="space-y-2">
-          <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
-            {t("panel.planProgress", { done, total: plan.entries.length })}
-          </p>
-          <ul className="space-y-1 rounded-2xl bg-card p-2">
-            {plan.entries.map((e, i) => (
-              <li key={i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
-                {e.status === "completed" ? (
-                  <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                ) : e.status === "in_progress" ? (
-                  <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-                ) : (
-                  <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span
-                  className={cn(
-                    "min-w-0 leading-relaxed",
-                    e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
-                  )}
-                >
-                  {e.content}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <SlotGroup
-        title={t("panel.tasks")}
-        slots={checklists}
-        tunnelManager={tunnelManager}
-        device={device}
-        sessionId={sessionId}
-      />
-      <SlotGroup
-        title={t("panel.artifacts")}
-        slots={documents}
-        tunnelManager={tunnelManager}
-        device={device}
-        sessionId={sessionId}
-      />
-      <SlotGroup
-        title={t("panel.taskLogs")}
-        slots={logs}
-        tunnelManager={tunnelManager}
-        device={device}
-        sessionId={sessionId}
-      />
-      {empty && <p className="px-1 pt-2 text-xs text-muted-foreground">{t("panel.noPlan")}</p>}
-      {background.length > 0 && (
-        <section className="space-y-2">
-          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
-          <ul className="space-y-1.5">
-            {background.map((b) => (
-              <li key={b.id} className="space-y-1 rounded-2xl bg-card px-3 py-2">
-                <div className="flex items-center gap-2 text-xs">
-                  {b.status === "running" ? (
-                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                  ) : (
-                    <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate font-mono">{b.title}</span>
-                  {b.exit_code != null && (
-                    <span className="text-xs tabular-nums text-muted-foreground">exit {b.exit_code}</span>
-                  )}
-                </div>
-                {b.output_tail && (
-                  <pre className="max-h-32 overflow-auto rounded-xl bg-background p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-                    {b.output_tail}
-                  </pre>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
       )}
     </div>
   )

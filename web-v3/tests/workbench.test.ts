@@ -697,11 +697,39 @@ describe("local-first sidebar pruning, manual sort, and offline prefs", () => {
       removeEventListener: () => {},
     }
     try {
-      updateLocalPrefs("local::offline", { panel: { open: true, tab: "diff" } })
+      updateLocalPrefs("local::offline", {
+        panel: { open: true, tabs: [{ id: "diff", kind: "diff" }], active: "diff" },
+      })
       const saved = JSON.parse(store.get("aa-v3.workbench.local::offline") ?? "{}") as {
-        panel?: { open: boolean; tab: string }
+        panel?: { open: boolean; tabs: { id: string; kind: string }[]; active: string | null }
       }
-      expect(saved.panel).toEqual({ open: true, tab: "diff" })
+      expect(saved.panel).toEqual({ open: true, tabs: [{ id: "diff", kind: "diff" }], active: "diff" })
+    } finally {
+      ;(globalThis as { window?: unknown }).window = origWindow
+    }
+  })
+
+  it("migrates a panel saved before tabs (one tab id) to a tab set", () => {
+    const store = new Map<string, string>()
+    const origWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    try {
+      store.set(
+        "aa-v3.workbench.legacy-tabs",
+        JSON.stringify({ pins: [], lastStart: null, panel: { open: true, tab: "plan" } })
+      )
+      updateLocalPrefs("legacy-tabs", {})
+      const saved = JSON.parse(store.get("aa-v3.workbench.legacy-tabs") ?? "{}") as {
+        panel?: { open: boolean; tabs: { id: string; kind: string }[]; active: string | null }
+      }
+      expect(saved.panel).toEqual({ open: true, tabs: [{ id: "blank:home", kind: "blank" }], active: "blank:home" })
     } finally {
       ;(globalThis as { window?: unknown }).window = origWindow
     }

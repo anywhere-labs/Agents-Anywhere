@@ -16,6 +16,7 @@ import type {
   TimelineItem,
 } from "@/lib/aap/web-client"
 import { applyAapWatchEvent } from "@/lib/aap/web-client"
+import type { SessionLayout, SessionLayoutTab } from "@/lib/generated/device"
 import type {
   AssistantMessage,
   AssistantPart,
@@ -139,9 +140,31 @@ export function mapAapSession(
   }
 }
 
+/** `aa/layout` as the device saved it; anything malformed is ignored so it never breaks a session list. */
+function readSessionLayout(raw: unknown): SessionLayout | null {
+  if (!raw || typeof raw !== "object") return null
+  const { tabs, active } = raw as { tabs?: unknown; active?: unknown }
+  if (!Array.isArray(tabs)) return null
+  const parsed: SessionLayoutTab[] = []
+  for (const tab of tabs) {
+    if (!tab || typeof tab !== "object") return null
+    const { id, kind, terminal_id, path } = tab as { id?: unknown; kind?: unknown; terminal_id?: unknown; path?: unknown }
+    if (typeof id !== "string" || id === "") return null
+    if (kind === "file") {
+      if (typeof path !== "string" || path === "") return null
+      parsed.push({ id, kind, path })
+      continue
+    }
+    if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") return null
+    parsed.push(typeof terminal_id === "string" && terminal_id !== "" ? { id, kind, terminal_id } : { id, kind })
+  }
+  return { tabs: parsed, active: typeof active === "string" ? active : null }
+}
+
 export function mapAapSessionSummary(aap: AapSession, deviceId: string): SessionSummary {
   const ext = aap.ext ?? {}
   const sortKey = typeof ext["aa/sort_key"] === "string" ? ext["aa/sort_key"] : undefined
+  const layout = readSessionLayout(ext["aa/layout"])
   return {
     id: aap.id,
     title: aap.title,
@@ -151,6 +174,7 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     state: mapAapSessionState(aap.status),
     unread: Boolean(ext["aa/unread"]),
     pinned: Boolean(ext["aa/pinned"]),
+    ...(layout ? { layout } : {}),
     ...(sortKey ? { sort_key: sortKey } : {}),
     updated_at: aap.updated_at,
   }

@@ -28,7 +28,7 @@ import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { QueueRows } from "@/components/conversation/queue-rows"
-import { SidePanel, type PanelTab } from "@/components/conversation/side-panel"
+import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
@@ -61,9 +61,21 @@ import { TimelineStore } from "@/lib/timeline/store"
 import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
+import {
+  addFileTab,
+  addPanelTab,
+  closePanelTab,
+  fromSessionLayout,
+  navigatePanelTab,
+  setPanelTabTerminalId,
+  toSessionLayout,
+} from "@/lib/workbench/panel-tabs"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceHref, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
+
+/** A fresh panel tab id: blank tabs and terminal tabs may be opened again and again. */
+const newPanelTabId = () => `tab:${crypto.randomUUID()}`
 
 const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
   <MessageScrollerItem data-turn-id={id} scrollAnchor={anchor}>
@@ -111,7 +123,6 @@ export default function SessionWorkspacePage() {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const [openFile, setOpenFile] = useState<{ path: string; nonce: number } | null>(null)
   const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
   // Rewinding drops a message and everything after it (and the agent's context): asked first. With `content`, the
@@ -495,19 +506,93 @@ export default function SessionWorkspacePage() {
   // Wide screens remember whether the panel is open; on phones it is a sheet opened on demand only.
   const [sheetOpen, setSheetOpen] = useState(false)
   const panelOpen = isMobile ? sheetOpen : prefs.panel.open
-  // "plan" was the pre-overview tab id; a stored preference from then lands on 概览, which now holds the same content.
-  const savedPanelTab = prefs.panel.tab === "plan" ? "overview" : (prefs.panel.tab as PanelTab | undefined)
-  const panelTab = savedPanelTab || "overview"
-  const setPanel = useCallback(
-    (open: boolean, tab?: PanelTab) => {
-      if (isMobile) {
-        setSheetOpen(open)
-        if (tab) setPrefs((p) => ({ panel: { open: p.panel.open, tab } }))
-        return
-      }
-      setPrefs((p) => ({ panel: { open, tab: tab ?? p.panel.tab } }))
+  // The tab set is saved with the conversation on the device, so every client that opens it sees the same panel. A
+  // local draft covers the moment between a change and its save; local preferences keep the last set as a fallback
+  // (an older Connector, or this page offline) and hold whether the panel is open.
+  const panelSessionKey = `${deviceId}:${sessionId}`
+  const [panelDraft, setPanelDraft] = useState<{ key: string; tabs: PanelTabSpec[]; active: string | null } | null>(
+    null
+  )
+  const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
+  const savedPanel = summary?.layout ? fromSessionLayout(summary.layout) : null
+  const panelTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
+  const preferredActive = draft?.active ?? (savedPanel ? (summary?.layout?.active ?? null) : prefs.panel.active)
+  const panelActiveId =
+    preferredActive && panelTabs.some((tab) => tab.id === preferredActive)
+      ? preferredActive
+      : (panelTabs[0]?.id ?? null)
+  const savePanel = useCallback(
+    (next: { open?: boolean; tabs?: PanelTabSpec[]; active?: string | null }) => {
+      setPrefs((p) => ({ panel: { ...p.panel, ...next } }))
     },
-    [isMobile, setPrefs]
+    [setPrefs]
+  )
+  const persistPanel = useCallback(
+    (next: { tabs: PanelTabSpec[]; active: string | null }) => {
+      setPanelDraft({ key: panelSessionKey, ...next })
+      savePanel({ tabs: next.tabs, active: next.active })
+      if (tunnelManager && tunnelDevice && !offline) {
+        void tunnelManager
+          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(next.tabs, next.active))
+          .catch(() => undefined)
+      }
+    },
+    [offline, savePanel, sessionId, panelSessionKey, tunnelDevice, tunnelManager]
+  )
+  /** Open or close the panel (on phones, its sheet). */
+  const setPanel = useCallback(
+    (open: boolean) => {
+      if (isMobile) setSheetOpen(open)
+      else savePanel({ open })
+    },
+    [isMobile, savePanel]
+  )
+  /** Open a view from a new-tab page: navigate the active blank tab, else focus or open that view's tab. */
+  const openPanelView = useCallback(
+    (kind: PanelViewKind) => {
+      const active = panelTabs.find((tab) => tab.id === panelActiveId)
+      const next =
+        active && active.kind === "blank"
+          ? navigatePanelTab(panelTabs, active.id, kind)
+          : addPanelTab(panelTabs, panelActiveId, kind, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  const addBlankPanelTab = useCallback(() => {
+    const next = addPanelTab(panelTabs, panelActiveId, "blank", newPanelTabId)
+    persistPanel({ tabs: next.tabs, active: next.active })
+  }, [panelActiveId, panelTabs, persistPanel])
+  const closePanelTabFor = useCallback(
+    (id: string) => {
+      const tab = panelTabs.find((t) => t.id === id)
+      persistPanel(closePanelTab(panelTabs, panelActiveId, id))
+      // A terminal tab owns its device terminal: closing the tab ends it, the way closing the terminal did before.
+      if (tab?.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
+        void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
+      }
+    },
+    [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+  )
+  const setPanelTabTerminal = useCallback(
+    (tabId: string, terminalId: string | null) => {
+      if (terminalId === (panelTabs.find((t) => t.id === tabId)?.terminalId ?? null)) return
+      persistPanel({ tabs: setPanelTabTerminalId(panelTabs, tabId, terminalId), active: panelActiveId })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  /** Open a path from the new-tab page's search in the Files view (relative paths resolve against the conversation). */
+  const openPathInPanel = useCallback(
+    (path: string) => {
+      let resolved = path
+      if (!resolved.startsWith("/") && !resolved.startsWith("~") && cwd) {
+        resolved = `${cwd}/${resolved.replace(/^\.\//, "")}`
+      }
+      const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active })
+      setPanel(true)
+    },
+    [cwd, panelActiveId, panelTabs, persistPanel, setPanel]
   )
 
   const caps = session?.capabilities
@@ -575,8 +660,9 @@ export default function SessionWorkspacePage() {
         } else {
           path = target.path
         }
-        setOpenFile((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }))
-        setPanel(true, "files")
+        const next = addFileTab(panelTabs, panelActiveId, path, newPanelTabId)
+        persistPanel({ tabs: next.tabs, active: next.active })
+        setPanel(true)
       },
       copy,
       rewind: canRewind
@@ -668,7 +754,7 @@ export default function SessionWorkspacePage() {
       list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
     }
     return list
-  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
+  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, lastAssistantId, panelActiveId, panelTabs, persistPanel, rename, running, session?.commands, sessionId, setPanel, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -702,10 +788,19 @@ export default function SessionWorkspacePage() {
       cwd={cwd}
       messages={timeline.messages}
       control={control}
-      tab={panelTab}
-      onTab={(tab) => setPanel(true, tab)}
+      summary={summary}
+      tabs={panelTabs}
+      activeId={panelActiveId}
+      onActivate={(id) => {
+        savePanel({ open: true })
+        persistPanel({ tabs: panelTabs, active: id })
+      }}
+      onCloseTab={closePanelTabFor}
+      onNewTab={addBlankPanelTab}
+      onOpenView={openPanelView}
+      onOpenPath={openPathInPanel}
+      onTerminal={setPanelTabTerminal}
       onClose={() => setPanel(false)}
-      openFile={openFile}
       className="h-full"
     />
   )

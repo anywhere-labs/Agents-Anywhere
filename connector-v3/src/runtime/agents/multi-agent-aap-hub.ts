@@ -206,6 +206,7 @@ export const AA_EXT = {
   pinned: "aa/pinned",
   sortKey: "aa/sort_key",
   unread: "aa/unread",
+  layout: "aa/layout",
   authorDeviceId: "aa/author_device_id",
   authorLabel: "aa/author_label",
   resolvedBy: "aa/resolved_by",
@@ -1140,6 +1141,7 @@ export class MultiAgentAapHub implements AapHandler {
         [AA_EXT.pinned]: meta?.pinned ?? false,
         [AA_EXT.sortKey]: meta?.sort_key ?? "",
         [AA_EXT.unread]: meta?.unread ?? false,
+        [AA_EXT.layout]: meta?.layout ?? null,
       },
     };
   }
@@ -1165,6 +1167,7 @@ export class MultiAgentAapHub implements AapHandler {
         [AA_EXT.pinned]: meta.pinned,
         [AA_EXT.sortKey]: meta.sort_key,
         [AA_EXT.unread]: meta.unread,
+        [AA_EXT.layout]: meta.layout,
       },
     };
   }

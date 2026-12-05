@@ -10,12 +10,14 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   CheckIcon,
+  ChevronRightIcon,
   DownloadIcon,
   EyeIcon,
   EyeOffIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
+  FolderOpenIcon,
   ImageIcon,
   LoaderCircleIcon,
   PencilIcon,
@@ -36,6 +38,7 @@ import { formatSize } from "@/lib/workbench/time"
 import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+type DirEntry = ListDirsResult["entries"][number]
 
 const PREVIEW_MAX = 1024 * 1024
 const BINARY_MAX = 8 * 1024 * 1024
@@ -342,7 +345,7 @@ export function FilePreview({
   )
 }
 
-/** A directory list rooted anywhere on the device, with up / refresh, and a preview of the picked file. */
+/** A file tree rooted anywhere on the device, with up / refresh, and a preview of the picked file. */
 export function FileBrowser({
   tunnelManager,
   device,
@@ -372,6 +375,30 @@ export function FileBrowser({
     setFile(openFile.path)
   }
 
+  // The tree under the root: a folder's entries are read the first time it is opened, and kept while it stays open.
+  const [children, setChildren] = useState<Record<string, DirEntry[]>>({})
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
+  const expandedRef = useRef(expanded)
+  const rootRef = useRef<string | null>(null)
+  const setOpenDirs = (next: ReadonlySet<string>) => {
+    expandedRef.current = next
+    setExpanded(next)
+  }
+
+  const readDir = useCallback(
+    async (dir: string | undefined, hidden: boolean) => {
+      const res = await tunnelManager!.listDirs(device!, dir || undefined, hidden)
+      const dot = (n: string) => Number(n.startsWith("."))
+      res.entries.sort(
+        (a, b) => Number(b.is_dir) - Number(a.is_dir) || dot(a.name) - dot(b.name) || a.name.localeCompare(b.name)
+      )
+      return res
+    },
+    [device, tunnelManager]
+  )
+
+  /** Read the root (a new root starts collapsed; the same root re-reads every open folder too). */
   const load = useCallback(
     async (dir?: string, hidden?: boolean) => {
       if (!tunnelManager || !device || device.presence !== "online") return
@@ -379,11 +406,34 @@ export function FileBrowser({
       setLoading(true)
       setError(null)
       try {
-        const res = await tunnelManager.listDirs(device, dir || undefined, effectiveHidden)
-        const dot = (n: string) => Number(n.startsWith("."))
-        res.entries.sort(
-          (a, b) => Number(b.is_dir) - Number(a.is_dir) || dot(a.name) - dot(b.name) || a.name.localeCompare(b.name)
-        )
+        const res = await readDir(dir, effectiveHidden)
+        if (res.path !== rootRef.current) {
+          rootRef.current = res.path
+          expandedRef.current = new Set()
+          setExpanded(expandedRef.current)
+          setChildren({})
+        } else {
+          const open = [...expandedRef.current]
+          const read = await Promise.all(
+            open.map((path) =>
+              readDir(path, effectiveHidden).then(
+                (r) => [path, r.entries] as const,
+                () => [path, null] as const
+              )
+            )
+          )
+          // A folder that can no longer be read (deleted, renamed) closes.
+          const next: Record<string, DirEntry[]> = {}
+          const still = new Set<string>()
+          for (const [path, entries] of read) {
+            if (!entries) continue
+            next[path] = entries
+            still.add(path)
+          }
+          expandedRef.current = still
+          setExpanded(still)
+          setChildren(next)
+        }
         setListing(res)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
@@ -391,8 +441,35 @@ export function FileBrowser({
         setLoading(false)
       }
     },
-    [device, tunnelManager]
+    [device, readDir, tunnelManager]
   )
+
+  const toggleDir = async (path: string) => {
+    if (expandedRef.current.has(path)) {
+      const next = new Set(expandedRef.current)
+      next.delete(path)
+      setOpenDirs(next)
+      return
+    }
+    if (!tunnelManager || !device) return
+    setOpenDirs(new Set(expandedRef.current).add(path))
+    setPending((cur) => new Set(cur).add(path))
+    try {
+      const res = await readDir(path, showHiddenRef.current)
+      setChildren((cur) => ({ ...cur, [path]: res.entries }))
+    } catch (err) {
+      const next = new Set(expandedRef.current)
+      next.delete(path)
+      setOpenDirs(next)
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPending((cur) => {
+        const next = new Set(cur)
+        next.delete(path)
+        return next
+      })
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -407,6 +484,65 @@ export function FileBrowser({
   if (!device || device.presence !== "online") {
     return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
   }
+
+  const renderEntries = (entries: DirEntry[], depth: number): React.ReactNode =>
+    entries.map((entry) => {
+      const open = entry.is_dir && expanded.has(entry.path)
+      const kids = children[entry.path]
+      return (
+        <li key={entry.path}>
+          <button
+            type="button"
+            data-active={file === entry.path || undefined}
+            aria-expanded={entry.is_dir ? open : undefined}
+            className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 text-left text-sm hover:bg-surface-hover data-active:bg-surface-raised"
+            style={{ paddingLeft: 6 + depth * 14 }}
+            onClick={() => (entry.is_dir ? void toggleDir(entry.path) : setFile(entry.path))}
+          >
+            {entry.is_dir ? (
+              pending.has(entry.path) ? (
+                <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+              ) : (
+                <ChevronRightIcon
+                  className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+                />
+              )
+            ) : (
+              <span className="size-3.5 shrink-0" />
+            )}
+            {entry.is_dir ? (
+              open ? (
+                <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              )
+            ) : IMAGE_EXT.test(entry.name) ? (
+              <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+            {!entry.is_dir && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(entry.size)}</span>
+            )}
+          </button>
+          {open && kids && (
+            <ul className="flex flex-col gap-0.5 pt-0.5">
+              {kids.length === 0 ? (
+                <li
+                  className="h-7 truncate text-xs leading-7 text-muted-foreground"
+                  style={{ paddingLeft: 6 + (depth + 1) * 14 + 20 }}
+                >
+                  {t("panel.emptyDir")}
+                </li>
+              ) : (
+                renderEntries(kids, depth + 1)
+              )}
+            </ul>
+          )}
+        </li>
+      )
+    })
 
   const list = (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -452,37 +588,13 @@ export function FileBrowser({
         {listing?.entries.length === 0 && (
           <p className="px-2 py-6 text-center text-xs text-muted-foreground">{t("panel.emptyDir")}</p>
         )}
-        <ul className="flex flex-col gap-0.5">
-          {listing?.entries.map((entry) => (
-            <li key={entry.path}>
-              <button
-                type="button"
-                data-active={file === entry.path || undefined}
-                className="flex h-8 w-full min-w-0 items-center gap-2 rounded-full px-2.5 text-left text-sm hover:bg-surface-hover data-active:bg-surface-raised"
-                onClick={() => (entry.is_dir ? void load(entry.path) : setFile(entry.path))}
-              >
-                {entry.is_dir ? (
-                  <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : IMAGE_EXT.test(entry.name) ? (
-                  <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : (
-                  <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                {!entry.is_dir && (
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                    {formatSize(entry.size)}
-                  </span>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
+        <ul className="flex flex-col gap-0.5">{listing && renderEntries(listing.entries, 0)}</ul>
       </div>
     </div>
   )
 
-  const activeMtime = listing?.entries.find((e) => e.path === file)?.mtime ?? null
+  const activeMtime =
+    [listing?.entries ?? [], ...Object.values(children)].flat().find((e) => e.path === file)?.mtime ?? null
 
   if (layout === "stack") {
     return (

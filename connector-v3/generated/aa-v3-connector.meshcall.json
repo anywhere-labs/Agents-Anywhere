@@ -8096,6 +8096,16 @@
                   },
                   "additionalProperties": {}
                 },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "forked_from": {
                   "type": "string"
                 }
@@ -8111,8 +8121,63 @@
                 "unread",
                 "created_at",
                 "updated_at",
-                "selections"
-              ]
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -8219,6 +8284,16 @@
                   },
                   "additionalProperties": {}
                 },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "forked_from": {
                   "type": "string"
                 }
@@ -8234,8 +8309,63 @@
                 "unread",
                 "created_at",
                 "updated_at",
-                "selections"
-              ]
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -8322,6 +8452,16 @@
                   },
                   "additionalProperties": {}
                 },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "forked_from": {
                   "type": "string"
                 }
@@ -8337,8 +8477,63 @@
                 "unread",
                 "created_at",
                 "updated_at",
-                "selections"
-              ]
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -8348,6 +8543,229 @@
             "key": null
           },
           "description": "Mark a workbench session as read (or explicitly toggle its unread badge) in local device state.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_session_layout",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceSetSessionLayoutRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "layout": {
+                  "$ref": "#/$defs/SessionLayout"
+                }
+              },
+              "required": [
+                "session_id",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "session_id",
+            "layout"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "WorkbenchSessionMeta",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "native_session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "sort_key": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "selections": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "forked_from": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "native_session_id",
+                "agent_id",
+                "cwd",
+                "title",
+                "pinned",
+                "sort_key",
+                "unread",
+                "created_at",
+                "updated_at",
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.",
           "annotations": {
             "idempotent": true,
             "read_only": false,

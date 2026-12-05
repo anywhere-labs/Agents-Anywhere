@@ -395,6 +395,18 @@ export interface DeviceServiceSetSessionPinnedRequest {
   pinned: boolean;
 }
 
+export interface SessionLayout {
+  tabs: Array<SessionLayoutTab>;
+  active: string | null;
+}
+
+export interface SessionLayoutTab {
+  id: string;
+  kind: "blank" | "files" | "diff" | "terminal" | "file";
+  terminal_id?: string;
+  path?: string;
+}
+
 export interface WorkbenchSessionMeta {
   id: string;
   native_session_id: string;
@@ -407,6 +419,7 @@ export interface WorkbenchSessionMeta {
   created_at: string;
   updated_at: string;
   selections: Record<string, unknown>;
+  layout: SessionLayout | null;
   forked_from?: string;
 }
 
@@ -450,6 +463,16 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
       },
       "additionalProperties": {}
     },
+    "layout": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionLayout"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "forked_from": {
       "type": "string"
     }
@@ -465,8 +488,63 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
     "unread",
     "created_at",
     "updated_at",
-    "selections"
-  ]
+    "selections",
+    "layout"
+  ],
+  "$defs": {
+    "SessionLayout": {
+      "type": "object",
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionLayoutTab"
+          }
+        },
+        "active": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tabs",
+        "active"
+      ]
+    },
+    "SessionLayoutTab": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "blank",
+            "files",
+            "diff",
+            "terminal",
+            "file"
+          ]
+        },
+        "terminal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ]
+    }
+  }
 };
 
 export interface DeviceServiceReorderSessionRequest {
@@ -478,6 +556,11 @@ export interface DeviceServiceReorderSessionRequest {
 export interface DeviceServiceMarkSessionReadRequest {
   session_id: string;
   unread?: boolean;
+}
+
+export interface DeviceServiceSetSessionLayoutRequest {
+  session_id: string;
+  layout: SessionLayout;
 }
 
 export interface DeviceServiceFsListRequest {
@@ -1223,6 +1306,25 @@ export class DeviceClient {
       {
         session_id: session_id,
         unread: unread,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.
+   */
+  public set_session_layout(
+    session_id: string,
+    layout: SessionLayout,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceSetSessionLayoutRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "set_session_layout",
+      {
+        session_id: session_id,
+        layout: layout,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
     );

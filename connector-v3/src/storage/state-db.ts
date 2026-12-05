@@ -12,6 +12,7 @@ import { installSqliteWarningFilter } from "../common/warnings.js";
 import type {
   DeviceMode,
   ProjectRecord,
+  SessionLayout,
   SortMode,
   WorkbenchSessionMeta,
 } from "../contracts/timeline-types.js";
@@ -261,6 +262,7 @@ export class StateDb {
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           selections_json TEXT NOT NULL DEFAULT '{}',
+          layout_json TEXT,
           forked_from TEXT,
           UNIQUE (agent_id, native_session_id)
         );
@@ -320,6 +322,9 @@ export class StateDb {
     const cols = this.db.prepare("PRAGMA table_info(sessions_meta)").all() as SqlRow[];
     if (!cols.some((c) => String(c.name) === "custom_title")) {
       this.db.exec("ALTER TABLE sessions_meta ADD COLUMN custom_title TEXT;");
+    }
+    if (!cols.some((c) => String(c.name) === "layout_json")) {
+      this.db.exec("ALTER TABLE sessions_meta ADD COLUMN layout_json TEXT;");
     }
     const agentConfigCols = this.db.prepare("PRAGMA table_info(agent_configs)").all() as SqlRow[];
     if (!agentConfigCols.some((c) => String(c.name) === "scratch_dirs_json")) {
@@ -840,6 +845,7 @@ export class StateDb {
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
       selections: parseJson<Record<string, unknown>>(row.selections_json, {}),
+      layout: parseNullableJson<SessionLayout>(row.layout_json),
       ...(row.forked_from !== null ? { forked_from: String(row.forked_from) } : {}),
     };
   }
@@ -972,6 +978,7 @@ export class StateDb {
       pinned,
       sort_key: sortKey,
       unread,
+      layout: null,
       created_at: createdAt,
       updated_at: updatedAt,
       selections,
@@ -1014,6 +1021,7 @@ export class StateDb {
       unread?: boolean;
       updatedAt?: string;
       selections?: Record<string, unknown>;
+      layout?: SessionLayout | null;
     },
   ): WorkbenchSessionMeta | null {
     const existing = this.getSessionMeta(id);
@@ -1031,10 +1039,11 @@ export class StateDb {
       unread: patch.unread ?? existing.unread,
       updated_at: patch.updatedAt ?? existing.updated_at,
       selections: patch.selections ?? existing.selections,
+      layout: patch.layout !== undefined ? patch.layout : existing.layout,
     };
     this.db
       .prepare(
-        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ? WHERE id = ?`,
+        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ?, layout_json = ? WHERE id = ?`,
       )
       .run(
         updated.title,
@@ -1043,6 +1052,7 @@ export class StateDb {
         updated.unread ? 1 : 0,
         updated.updated_at,
         JSON.stringify(updated.selections),
+        updated.layout ? JSON.stringify(updated.layout) : null,
         id,
       );
     return updated;
