@@ -130,6 +130,18 @@ export function isPathWithin(target: string, parent: string): boolean {
   return false
 }
 
+/**
+ * A throwaway checkout, as the Connector defines one: the OS temp directory, or an agent worktree such as
+ * `<repo>/.claude/worktrees/<name>`. Sessions that ran there are temporary conversations, never projects.
+ */
+export function isThrowawayPath(cwd: string): boolean {
+  const slash = normalizeSlashPath(cwd.trim())
+  if (!slash) return false
+  if (/(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(slash)) return true
+  // os.tmpdir() on each platform: macOS hands out /var/folders/…/T, Linux /tmp, Windows %TEMP%.
+  return /^(?:\/private)?\/var\/folders\//.test(slash) || slash.startsWith("/tmp/") || /\/appdata\/local\/temp\//i.test(slash)
+}
+
 function isScratchPathForDevice(
   deviceId: string,
   cwd: string,
@@ -176,6 +188,7 @@ export function isTemporarySession(
   const cwd = session.cwd?.trim() ?? ""
   if (!cwd) return true
   if (explicitManualCwds?.has(cwd)) return false
+  if (isThrowawayPath(cwd)) return true
   return isScratchPathForDevice(session.device_id, cwd, session.agent, tempContext)
 }
 

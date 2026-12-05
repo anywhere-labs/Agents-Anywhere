@@ -662,6 +662,20 @@ describe("local-first sidebar pruning, manual sort, and offline prefs", () => {
     expect(isTemporarySession(sRepo, tempContext)).toBe(false)
     expect(isTemporarySession(sCustomCleared, tempContext)).toBe(false)
 
+    // Worktrees and the OS temp directory are throwaway checkouts, whoever the agent is and whatever the device
+    // knows: sessions there are temporary even when the Connector's project row is gone.
+    const sWorktree = session(
+      "s-worktree",
+      "claude",
+      "/Users/alice/code/swift-client/.claude/worktrees/swift-client",
+      "2026-12-04T13:00:00Z",
+      "d1"
+    )
+    const sTemp = session("s-temp", "claude", "/private/var/folders/xy/T/aa-claude-e2e", "2026-12-04T14:00:00Z", "d1")
+    expect(isTemporarySession(sWorktree)).toBe(true)
+    expect(isTemporarySession(sTemp)).toBe(true)
+    expect(isTemporarySession(session("s-repo2", "claude", "/Users/alice/code/app", "2026-12-04T15:00:00Z", "d1"))).toBe(false)
+
     const allSessions = [sRepo, sCodexTemp, sAaTemp, sAgyTemp, sExplicitKept, sCustomCleared]
     const sections = buildSidebarSections({
       devices: [d],
