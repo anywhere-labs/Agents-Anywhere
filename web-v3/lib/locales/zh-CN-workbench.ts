@@ -271,7 +271,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "agent.resetTitle": "把 {agent} 恢复为默认设置？",
   "agent.resetDesc": "命令、参数和环境变量都会回到 Connector 的默认值，开关和程序位置不变。",
   "agent.scratchDirs": "临时对话目录",
-  "agent.scratchDirsHint": "工作目录落在这些子目录里的对话会归入侧边栏「最近」，不显示在项目里。",
+  "agent.scratchDirsHint": "工作目录落在这些子目录里的对话会归入侧边栏「临时对话」，不显示在项目里。",
   "agent.scratchDirsEmpty": "没有设置临时对话子目录。",
   "agent.scratchDirsPlaceholder": "例如 ~/Documents/Codex",
   "agent.scratchDirsRemove": "移除 {path}",

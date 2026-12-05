@@ -134,6 +134,17 @@ function ModePicker({
 
 const modelName = (c: Choice) => c.name.replace(/\s*\((recommended|latest)\)\s*$/i, "")
 
+/**
+ * Claude Code's model list starts with "Default", which means "keep following the CLI's configured default" rather
+ * than pinning a model — the option's description names what that default currently resolves to ("currently Opus
+ * 5.5"). Return that name so the menu and the chip can say which model "Default" is running.
+ */
+function defaultModelName(c: Choice): string | null {
+  if (modelName(c).trim().toLowerCase() !== "default") return null
+  const m = /\(currently\s+([^)]+)\)/i.exec(c.description ?? "")
+  return m?.[1]?.trim() || null
+}
+
 function Radio({
   option,
   onChange,
@@ -162,17 +173,23 @@ function Radio({
             {g.name && groups.length > 1 && (
               <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
             )}
-            {g.items.map((o) => (
-              <DropdownMenuRadioItem
-                key={o.value}
-                value={o.value}
-                disabled={option.disabled}
-                closeOnClick
-                title={option.disabled_reason ?? o.description}
-              >
-                <span className="min-w-0 truncate">{modelName(o)}</span>
-              </DropdownMenuRadioItem>
-            ))}
+            {g.items.map((o) => {
+              const resolved = defaultModelName(o)
+              return (
+                <DropdownMenuRadioItem
+                  key={o.value}
+                  value={o.value}
+                  disabled={option.disabled}
+                  closeOnClick
+                  title={option.disabled_reason ?? o.description}
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate">{modelName(o)}</span>
+                    {resolved && <span className="truncate text-xs text-muted-foreground">{resolved}</span>}
+                  </span>
+                </DropdownMenuRadioItem>
+              )
+            })}
           </div>
         ))}
       </DropdownMenuRadioGroup>
@@ -220,7 +237,12 @@ export function ConfigPickers({
     return <span className="flex h-8 items-center px-2 text-sm text-muted-foreground">{agent}</span>
   }
   const cur = model?.options.find((x) => x.value === model.current)
-  const name = model ? (cur ? modelName(cur) : model.current || t("composer.defaultModel")) : agent
+  const curDefault = cur ? defaultModelName(cur) : null
+  const name = model
+    ? cur
+      ? `${modelName(cur)}${curDefault ? ` · ${curDefault}` : ""}`
+      : model.current || t("composer.defaultModel")
+    : agent
   const level = thought?.options.find((x) => x.value === thought.current)
   const levelText = level && level.value !== "default" ? level.name : null
   return (

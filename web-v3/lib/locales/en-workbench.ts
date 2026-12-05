@@ -271,7 +271,7 @@ export const enWorkbench = {
   "agent.resetTitle": "Reset {agent} to its defaults?",
   "agent.resetDesc": "Its command, arguments and environment variables go back to the Connector's defaults; the switch and the program stay as they are.",
   "agent.scratchDirs": "Temporary chat folders",
-  "agent.scratchDirsHint": "Conversations whose working directory is inside these subfolders appear under Recent instead of Projects.",
+  "agent.scratchDirsHint": "Conversations whose working directory is inside these subfolders appear under Temporary instead of Projects.",
   "agent.scratchDirsEmpty": "No temporary chat subfolders configured.",
   "agent.scratchDirsPlaceholder": "e.g. ~/Documents/Codex",
   "agent.scratchDirsRemove": "Remove {path}",
