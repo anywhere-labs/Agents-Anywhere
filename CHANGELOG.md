@@ -20,6 +20,7 @@
 - Pi 会话现在支持 `/plan`，可以从首条任务开始规划、审阅和修改计划，并在同意后按原有工具权限继续执行。（[#631](https://github.com/anywhere-labs/Agents-Anywhere/pull/631)）
 - worktree（例如 `meshcall/.claude/worktrees/swift-client`）里的会话归到它所在的仓库项目下，不再单独成项目，也不再收进「临时对话」；系统临时目录（`/tmp`、macOS 的 `/private/tmp` 和 `/private/var/folders`、Windows 的 Temp）里的会话统一收在「临时对话」下，不再显示成项目。（[8df1c502](https://github.com/anywhere-labs/Agents-Anywhere/commit/8df1c5023287e3bec333d8e47207e367ed75772d)、[80de7a7a](https://github.com/anywhere-labs/Agents-Anywhere/commit/80de7a7aaf85cf22e0df4d90ca9439a7a8ed4c72)、[3de4e425](https://github.com/anywhere-labs/Agents-Anywhere/commit/3de4e425)、[fdab980a](https://github.com/anywhere-labs/Agents-Anywhere/commit/fdab980a)、[22fead2c](https://github.com/anywhere-labs/Agents-Anywhere/commit/22fead2c)）
 - 向上滚动查看历史、或更早的内容插入到上方时，对话不再被拽走。（[a88da21d](https://github.com/anywhere-labs/Agents-Anywhere/commit/a88da21d998d2863848ca07090da572059946c7c)）
+- 修复一轮对话失败后错误提示被吞掉、发送后看起来毫无响应的问题；原 worktree 或工作目录已被删除的 Claude Code 历史会话在发消息时会立刻提示目录不存在并保留输入草稿。（[a95fd362](https://github.com/anywhere-labs/Agents-Anywhere/commit/a95fd36213c923f0abb72573f4033bd836bdcca0)、[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
 
 ### Codex 与 Claude
 
@@ -52,6 +53,7 @@
 - 消息上方不再显示 `local_client:desktop`、`cli_web_…` 这类连接标识，改显示「桌面端」「网页端」等名称，其他客户端统一显示「另一个客户端」；自己当前客户端发出的消息不显示署名。（[858e95d7](https://github.com/anywhere-labs/Agents-Anywhere/commit/858e95d7)、[94501b69](https://github.com/anywhere-labs/Agents-Anywhere/commit/94501b69)）
 - 侧栏里 Google Antigravity 的会话标题不再在服务端名称和第一条消息之间来回变化。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
 - 设备状态没有变化时不再重复拉取全部会话和项目；同时发生的刷新会合并成一次，后台请求明显减少。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
+- 原 worktree 目录已删除的会话在侧边面板的「文件」「改动」和「终端」中不再直接报底层错误，改显示目录已删除的说明，并可一键切到对应主仓库查看文件、改动或打开终端。（[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
 
 ### Android
 
