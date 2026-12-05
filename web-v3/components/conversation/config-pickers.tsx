@@ -5,6 +5,7 @@
 // chip — an icon for how much the agent may do unasked (amber when it asks nothing) and the mode's name. Each choice
 // goes through set_config (before the conversation exists: kept and passed to create).
 import type * as React from "react"
+import { useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ClipboardListIcon,
@@ -37,7 +38,7 @@ type Choice = ConfigOption["options"][number]
 export const isModeOption = (o: ConfigOption) => o.category === "mode" || (!o.category && o.id === "mode")
 export const isModelOption = (o: ConfigOption) => o.category === "model" || (!o.category && o.id === "model")
 export const isThoughtOption = (o: ConfigOption) =>
-  o.category === "thought_level" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
+  o.category === "thought_level" || o.category === "effort" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
 
 const ON = /^(true|on|enabled?)$/i
 const OFF = /^(false|off|disabled?)$/i
@@ -50,6 +51,17 @@ function switchValues(o: ConfigOption) {
 
 const TRIGGER =
   "h-8 min-w-0 gap-1 rounded-full px-2.5 text-sm font-normal text-muted-foreground hover:text-foreground aria-expanded:bg-surface-hover aria-expanded:text-foreground"
+
+/**
+ * Geometry of the effort slider, in px: an h-5 track with an h-4 × w-6 thumb, inset 2px on every side — the same
+ * nesting as the app's switch, so at either end the two pills' end caps are concentric.
+ */
+const TRACK_H = 20
+const THUMB_H = 16
+const THUMB_W = 24
+const INSET = (TRACK_H - THUMB_H) / 2
+/** Thumb centre at either end of its travel; the caps then share a centre with the track's. */
+const EDGE = THUMB_W / 2 + INSET
 
 type Level = "read" | "plan" | "ask" | "auto" | "all"
 const LEVEL_ICON: Record<Level, React.ReactNode> = {
@@ -181,6 +193,112 @@ function Radio({
 }
 
 /**
+ * Thinking effort as the app's switch, stretched into a slider: a white capsule fill follows the selected stop, a
+ * dark thumb pill sits inset 2px so the caps stay concentric, and a dot marks every level. It does not drag: hovering
+ * previews the name of the nearest level, and a click selects it — the fill and thumb land on the nearest dot.
+ */
+function EffortSlider({
+  option,
+  label,
+  onChange,
+}: {
+  option: ConfigOption
+  label: string
+  onChange: (id: string, value: SelectionValue) => void
+}) {
+  const levels = option.options
+  const trackRef = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const last = Math.max(0, levels.length - 1)
+  const index = Math.max(
+    0,
+    levels.findIndex((o) => o.value === option.current)
+  )
+  const ratio = last === 0 ? 0 : index / last
+  const shown = Math.min(last, Math.max(0, hover ?? index))
+  // The thumb's centre travels between the two concentric end positions.
+  const position = `calc(${EDGE}px + ${ratio} * (100% - ${EDGE * 2}px))`
+
+  const nearest = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= EDGE * 2) return 0
+    const ratio = (clientX - rect.left - EDGE) / (rect.width - EDGE * 2)
+    return Math.min(last, Math.max(0, Math.round(ratio * last)))
+  }
+  const select = (value: number) => {
+    const next = levels[Math.min(last, Math.max(0, value))]
+    if (next && next.value !== option.current) onChange(option.id, next.value)
+  }
+  const step = (delta: number) => select(index + delta)
+
+  if (!levels.length) return null
+  return (
+    <div className="px-2 pt-1 pb-2">
+      <div className="relative flex h-6 items-center justify-between gap-2 text-xs">
+        <span className="text-muted-foreground">{label}</span>
+        <span
+          className={cn(
+            "absolute left-1/2 -translate-x-1/2",
+            shown === index ? "font-medium text-foreground" : "text-muted-foreground"
+          )}
+        >
+          {levels[shown]?.name ?? option.current}
+        </span>
+        <span className="max-w-24 truncate text-muted-foreground">{levels[last]?.name}</span>
+      </div>
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={option.disabled ? -1 : 0}
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={last}
+        aria-valuenow={index}
+        aria-valuetext={levels[index]?.name}
+        aria-disabled={option.disabled || undefined}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowRight" || event.key === "ArrowUp") step(1)
+          else if (event.key === "ArrowLeft" || event.key === "ArrowDown") step(-1)
+          else if (event.key === "Home") select(0)
+          else if (event.key === "End") select(last)
+          else return
+          event.preventDefault()
+        }}
+        onMouseMove={(event) => setHover(nearest(event.clientX))}
+        onMouseLeave={() => setHover(null)}
+        onClick={(event) => select(nearest(event.clientX))}
+        className={cn(
+          "relative h-5 select-none rounded-full bg-secondary focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none",
+          option.disabled ? "opacity-40" : "cursor-pointer"
+        )}
+      >
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-foreground transition-[width]"
+          style={{ width: `calc(${EDGE * 2}px + ${ratio} * (100% - ${EDGE * 2}px))` }}
+        />
+        {levels.map((level, i) => (
+          <span
+            key={level.value}
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full",
+              i <= index ? "bg-secondary" : "bg-foreground/25"
+            )}
+            style={{ left: `calc(${EDGE}px + ${last === 0 ? 0 : i / last} * (100% - ${EDGE * 2}px))` }}
+          />
+        ))}
+        <span
+          aria-hidden
+          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-background shadow-sm transition-[left] dark:bg-secondary"
+          style={{ left: position, width: THUMB_W, height: THUMB_H }}
+        />
+      </div>
+    </div>
+  )
+}
+
+/**
  * `place="model"`: the model / thinking / other options chip on the left; `place="mode"`: the permission chip on the
  * right. `loading`: the agent has not reported its options yet.
  */
@@ -245,7 +363,7 @@ export function ConfigPickers({
         {thought && (
           <>
             {model && <DropdownMenuSeparator />}
-            <Radio option={thought} onChange={onChange} label={t("composer.thinking")} />
+            <EffortSlider option={thought} label={t("composer.thinking")} onChange={onChange} />
           </>
         )}
         {rest.length > 0 && (model || thought) && <DropdownMenuSeparator />}
