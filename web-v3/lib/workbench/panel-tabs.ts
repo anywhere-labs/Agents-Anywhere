@@ -139,7 +139,10 @@ export function setPanelTabTerminalId(
   })
 }
 
-/** Close one tab; when it was the active one, its neighbour (right, else left) takes over. */
+/**
+ * Close one tab; when it was the active one, its neighbour (right, else left) takes over. The panel always keeps a
+ * tab: closing the last one leaves a fresh blank tab in its place.
+ */
 export function closePanelTab(
   tabs: readonly PanelTabSpec[],
   active: string | null,
@@ -148,6 +151,10 @@ export function closePanelTab(
   const index = tabs.findIndex((t) => t.id === id)
   if (index < 0) return { tabs: [...tabs], active }
   const rest = tabs.filter((t) => t.id !== id)
+  if (rest.length === 0) {
+    const blank: PanelTabSpec = { id: `blank:${Date.now().toString(36)}`, kind: 'blank' }
+    return { tabs: [blank], active: blank.id }
+  }
   if (active !== id) return { tabs: rest, active }
   const next = rest[Math.min(index, rest.length - 1)]
   return { tabs: rest, active: next?.id ?? null }
@@ -169,7 +176,8 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
     if (tab.kind !== "blank" && tab.kind !== "files" && tab.kind !== "diff" && tab.kind !== "terminal") continue
     tabs.push(tab.terminal_id ? { id: tab.id, kind: tab.kind, terminalId: tab.terminal_id } : { id: tab.id, kind: tab.kind })
   }
-  return tabs
+  // The panel always shows a tab: a conversation saved without one opens on a new blank tab.
+  return tabs.length > 0 ? tabs : [...DEFAULT_PANEL_TABS]
 }
 
 /** A panel tab set as the layout saved with the conversation. */

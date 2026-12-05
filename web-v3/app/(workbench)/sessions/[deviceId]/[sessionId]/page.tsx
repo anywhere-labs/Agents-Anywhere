@@ -66,6 +66,7 @@ import {
   addFileTab,
   addPanelTab,
   closePanelTab,
+  DEFAULT_PANEL_TABS,
   fromSessionLayout,
   navigatePanelTab,
   setPanelTabTerminalId,
@@ -516,7 +517,9 @@ export default function SessionWorkspacePage() {
   )
   const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
   const savedPanel = summary?.layout ? fromSessionLayout(summary.layout) : null
-  const panelTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
+  // No tab set, whoever dropped it, still gets a blank tab: the panel never shows a page without a tab above it.
+  const storedTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
+  const panelTabs = storedTabs.length > 0 ? storedTabs : [...DEFAULT_PANEL_TABS]
   const preferredActive = draft?.active ?? (savedPanel ? (summary?.layout?.active ?? null) : prefs.panel.active)
   const panelActiveId =
     preferredActive && panelTabs.some((tab) => tab.id === preferredActive)
@@ -530,8 +533,10 @@ export default function SessionWorkspacePage() {
   )
   const persistPanel = useCallback(
     (next: { tabs: PanelTabSpec[]; active: string | null }) => {
-      setPanelDraft({ key: panelSessionKey, ...next })
-      savePanel({ tabs: next.tabs, active: next.active })
+      const tabs = next.tabs.length > 0 ? next.tabs : [...DEFAULT_PANEL_TABS]
+      const active = next.active && tabs.some((tab) => tab.id === next.active) ? next.active : (tabs[0]?.id ?? null)
+      setPanelDraft({ key: panelSessionKey, tabs, active })
+      savePanel({ tabs, active })
       if (tunnelManager && tunnelDevice && !offline) {
         void tunnelManager
           .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(next.tabs, next.active))
@@ -959,7 +964,7 @@ export default function SessionWorkspacePage() {
                             {offline ? t("conv.offlineEmpty") : t("common.loading")}
                           </p>
                         ) : (
-                          <Thread state={timeline} Item={WebThreadItem} showQueued={false} />
+                          <Thread state={timeline} Item={WebThreadItem} showQueued={false} detail={prefs.detail ?? "normal"} />
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>

@@ -177,8 +177,11 @@ describe("closePanelTab", () => {
     expect(closePanelTab(tabs, "diff", "diff").active).toBe("tab:a")
   })
 
-  it("has no active tab once every tab is closed", () => {
-    expect(closePanelTab([tabs[0]!], "blank:home", "blank:home")).toEqual({ tabs: [], active: null })
+  it("leaves a fresh blank tab when the last tab closes", () => {
+    const { tabs: left, active } = closePanelTab([tabs[0]!], "blank:home", "blank:home")
+    expect(left).toHaveLength(1)
+    expect(left[0]!.kind).toBe("blank")
+    expect(active).toBe(left[0]!.id)
   })
 
   it("ignores an unknown id", () => {
@@ -222,6 +225,12 @@ describe("the layout saved with the conversation", () => {
     const saved = toSessionLayout(tabs, "tab:f")
     expect(saved).toEqual({ tabs: [{ id: "tab:f", kind: "file", path: "/a/one.ts" }], active: "tab:f" })
     expect(fromSessionLayout(saved)).toEqual(tabs)
+  })
+
+  it("opens a blank tab for a conversation saved without any", () => {
+    const tabs = fromSessionLayout({ tabs: [], active: null })
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0]!.kind).toBe("blank")
   })
 
   it("falls back to the first tab as active and ignores a binding on a non-terminal tab", () => {

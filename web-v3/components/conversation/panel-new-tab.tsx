@@ -19,6 +19,7 @@ import {
   ScrollTextIcon,
   SearchIcon,
   SquareTerminalIcon,
+  XIcon,
 } from "lucide-react"
 
 import { Markdown } from "@/components/conversation/markdown"
@@ -45,6 +46,7 @@ export function PanelNewTab({
   activeTabId,
   currentTabId,
   onActivateTab,
+  onCloseTab,
   onOpen,
   onOpenPath,
   className,
@@ -63,6 +65,7 @@ export function PanelNewTab({
   /** This new-tab page's own tab, left out of the list. */
   currentTabId: string | null
   onActivateTab: (id: string) => void
+  onCloseTab: (id: string) => void
   onOpen: (kind: "files" | "diff" | "terminal") => void
   onOpenPath: (path: string) => void
   className?: string
@@ -208,11 +211,11 @@ export function PanelNewTab({
           ))}
         </section>
       ) : (
-        <section className="shrink-0 overflow-hidden rounded-2xl bg-card">
+        <section className="shrink-0">
           <p className="px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
             {t("panel.openGroup")}
           </p>
-          <ul className="divide-y divide-border/50">
+          <ul className="divide-y divide-border/60">
             {pathLike && (
               <li>
                 <EntryRow Icon={FilesIcon} label={t("panel.openPath", { path: q })} onClick={() => onOpenPath(q)} mono />
@@ -231,7 +234,7 @@ export function PanelNewTab({
       )}
 
       {q !== "" && !pathLike && (
-        <section className="shrink-0 overflow-hidden rounded-2xl bg-card">
+        <section className="shrink-0">
           <p className="flex items-center gap-1.5 px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
             {t("panel.files")}
             {searching ? (
@@ -240,7 +243,7 @@ export function PanelNewTab({
               hits && <span className="tabular-nums text-muted-foreground/60">{hits.entries.length}{hits.truncated ? "+" : ""}</span>
             )}
           </p>
-          <ul className="divide-y divide-border/50">
+          <ul className="divide-y divide-border/60">
             {hits?.entries.map((hit) => {
               const dir = hit.path.slice(0, Math.max(0, hit.path.lastIndexOf("/"))) || hit.path
               return (
@@ -249,7 +252,7 @@ export function PanelNewTab({
                     type="button"
                     onClick={() => onOpenPath(hit.path)}
                     title={hit.path}
-                    className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                   >
                     <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="shrink-0 max-w-[55%] truncate font-mono">{hit.name}</span>
@@ -267,24 +270,46 @@ export function PanelNewTab({
 
       {tabs.some((tab) => tab.id !== currentTabId) && (
         <section className="space-y-1">
-          <p className="px-2 text-xs font-medium text-muted-foreground">{t("panel.openTabs")}</p>
-          <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.openTabs")}</p>
+          <ul className="flex flex-col divide-y divide-border/60">
             {tabs
               .filter((tab) => tab.id !== currentTabId)
               .slice(0, 6)
               .map((tab) => {
                 const Icon = tabIcon(tab.kind)
                 return (
-                  <li key={tab.id}>
-                    <button
-                      type="button"
+                  <li key={tab.id} className="group/row">
+                    <div
                       data-active={tab.id === activeTabId || undefined}
-                      onClick={() => onActivateTab(tab.id)}
-                      className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none data-active:bg-secondary/30"
+                      className="flex h-8 items-center rounded-lg transition-colors hover:bg-secondary/50 data-active:bg-secondary/30"
                     >
-                      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate">{tabLabel(tab)}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => onActivateTab(tab.id)}
+                        onAuxClick={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault()
+                            onCloseTab(tab.id)
+                          }
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) e.preventDefault()
+                        }}
+                        className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
+                      >
+                        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1 truncate">{tabLabel(tab)}</span>
+                        {tab.id === activeTabId && <span aria-hidden className="size-1 shrink-0 rounded-full bg-foreground/50" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t("panel.closeTab")}
+                        onClick={() => onCloseTab(tab.id)}
+                        className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-background/70 hover:text-foreground focus-visible:opacity-100"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </div>
                   </li>
                 )
               })}
@@ -294,8 +319,8 @@ export function PanelNewTab({
 
       {recent.length > 0 && (
         <section className="space-y-1">
-          <p className="px-2 text-xs font-medium text-muted-foreground">{t("panel.recentFiles")}</p>
-          <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.recentFiles")}</p>
+          <ul className="flex flex-col divide-y divide-border/60">
             {recent.slice(0, 6).map((f) => {
               const name = f.path.split("/").pop() ?? f.path
               const dir = f.path.slice(0, Math.max(0, f.path.lastIndexOf("/"))) || f.path
@@ -305,7 +330,7 @@ export function PanelNewTab({
                     type="button"
                     onClick={() => onOpenPath(f.path)}
                     title={f.path}
-                    className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                   >
                     <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="shrink-0 max-w-[55%] truncate font-mono">{name}</span>
@@ -320,7 +345,7 @@ export function PanelNewTab({
 
       {git && (
         <section className="space-y-1">
-          <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
+          <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
             <GitBranchIcon className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate">{git.branch ?? "git"}</span>
             {!git.clean && (
@@ -332,7 +357,7 @@ export function PanelNewTab({
           {git.clean ? (
             <p className="px-2 text-[11px] text-muted-foreground/70">{t("panel.noChanges")}</p>
           ) : (
-            <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+            <ul className="flex flex-col divide-y divide-border/60">
               {[
                 ...git.conflicted.map((p) => ["!", p] as const),
                 ...git.staged.map((p) => ["S", p] as const),
@@ -346,7 +371,7 @@ export function PanelNewTab({
                       type="button"
                       onClick={() => onOpen("diff")}
                       title={filePath}
-                      className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                     >
                       <span className="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">
                         {flag}
@@ -369,19 +394,19 @@ export function PanelNewTab({
       />
 
       {edits && edits.length > 0 && (
-        <section className="space-y-2">
-          <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
+        <section className="space-y-1.5">
+          <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
             {t("panel.conversationEdits")}
             <span className="tabular-nums text-muted-foreground/60">{edits.length}</span>
           </p>
-          <ul className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card">
+          <ul className="flex flex-col divide-y divide-border/60">
             {edits.slice(0, 6).map((f) => (
               <li key={f.path}>
                 <button
                   type="button"
                   onClick={() => onOpen("diff")}
                   title={f.path}
-                  className="flex h-8 w-full min-w-0 items-center gap-2 px-3.5 text-left text-xs transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+                  className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                 >
                   <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
@@ -428,7 +453,7 @@ function EntryRow({
     <button
       type="button"
       onClick={onClick}
-      className="flex h-9 w-full min-w-0 items-center gap-2.5 px-3.5 text-left text-[13px] text-foreground transition-colors hover:bg-secondary/40 focus-visible:bg-secondary/40 focus-visible:outline-none"
+      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] text-foreground transition-colors hover:bg-secondary/50 focus-visible:bg-secondary/50 focus-visible:outline-none"
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className={cn("min-w-0 flex-1 truncate", mono && "font-mono text-xs")}>{label}</span>
@@ -469,13 +494,13 @@ function SessionOverview({
   return (
     <>
       {plan && (
-        <section className="space-y-2">
-          <p className="px-2 text-xs font-medium text-muted-foreground tabular-nums">
+        <section className="space-y-1.5">
+          <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
             {t("panel.planProgress", { done, total: plan.entries.length })}
           </p>
-          <ul className="space-y-1 rounded-2xl bg-card p-2">
+          <ul className="flex flex-col divide-y divide-border/60">
             {plan.entries.map((e, i) => (
-              <li key={i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
+              <li key={i} className="flex items-start gap-2 px-1 py-2 text-[13px]">
                 {e.status === "completed" ? (
                   <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                 ) : e.status === "in_progress" ? (
@@ -500,11 +525,11 @@ function SessionOverview({
       <SlotGroup title={t("panel.artifacts")} slots={documents} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
       <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
       {background.length > 0 && (
-        <section className="space-y-2">
-          <p className="px-2 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
+        <section className="space-y-1.5">
+          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
           <ul className="space-y-1.5">
             {background.map((b) => (
-              <li key={b.id} className="space-y-1 rounded-2xl bg-card px-3 py-2">
+              <li key={b.id} className="space-y-1 border-b border-border/60 px-1 py-2 last:border-0">
                 <div className="flex items-center gap-2 text-xs">
                   {b.status === "running" ? (
                     <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -574,7 +599,7 @@ function SlotCard({
 
   if (!snap) {
     return (
-      <section className="space-y-2">
+      <section className="space-y-1.5">
         <p className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
           <LoaderCircleIcon className="size-3.5 animate-spin" />
           {slot.title}
@@ -586,13 +611,13 @@ function SlotCard({
   if (snap.kind === "checklist") {
     const doneCount = snap.entries.filter((e) => e.status === "completed").length
     return (
-      <section className="space-y-2">
+      <section className="space-y-1.5">
         <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
           {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
         </p>
-        <ul className="space-y-1 rounded-2xl bg-card p-2">
+        <ul className="flex flex-col divide-y divide-border/60">
           {snap.entries.map((e, i) => (
-            <li key={e.id ?? i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
+            <li key={e.id ?? i} className="flex items-start gap-2 px-1 py-2 text-[13px]">
               {e.status === "completed" ? (
                 <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
               ) : e.status === "in_progress" ? (
@@ -617,12 +642,12 @@ function SlotCard({
 
   if (snap.kind === "document") {
     return (
-      <section className="space-y-2">
+      <section className="space-y-1.5">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
+          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-[13px] transition-colors hover:bg-surface-hover/60"
         >
           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
@@ -630,7 +655,7 @@ function SlotCard({
           <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         </button>
         {open && (
-          <div className="rounded-2xl bg-card px-4 py-3 text-sm">
+          <div className="rounded-lg bg-card/60 px-2.5 py-2 text-xs">
             <Markdown size="compact">{snap.content}</Markdown>
           </div>
         )}
@@ -640,12 +665,12 @@ function SlotCard({
 
   if (snap.kind === "log") {
     return (
-      <section className="space-y-2">
+      <section className="space-y-1.5">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-2xl bg-card px-3 text-left text-sm"
+          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-[13px] transition-colors hover:bg-surface-hover/60"
         >
           {slot.status === "running" ? (
             <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -659,7 +684,7 @@ function SlotCard({
           <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         </button>
         {open && (
-          <pre className="max-h-56 overflow-auto rounded-2xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+          <pre className="max-h-56 overflow-auto rounded-xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
             {snap.text}
           </pre>
         )}
@@ -685,8 +710,8 @@ function SlotGroup({
 }) {
   if (slots.length === 0) return null
   return (
-    <section className="space-y-2">
-      <p className="flex items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
+    <section className="space-y-1.5">
+      <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
         {title}
         <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
       </p>

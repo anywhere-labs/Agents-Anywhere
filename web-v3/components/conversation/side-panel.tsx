@@ -107,6 +107,7 @@ export function SidePanel({
     tabs,
     activeTabId: activeId,
     onActivateTab: onActivate,
+    onCloseTab,
     onOpen: onOpenView,
     onOpenPath,
   }
@@ -125,6 +126,16 @@ export function SidePanel({
               <Fragment key={tab.id}>
                 {divider && <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />}
                 <div
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault()
+                    onCloseTab(tab.id)
+                  }
+                }}
+                onMouseDown={(e) => {
+                  // A middle press would otherwise start the browser's auto-scroll.
+                  if (e.button === 1) e.preventDefault()
+                }}
                 className={cn(
                   "group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
                   active
