@@ -26,6 +26,28 @@ export function fileRefOfUrl(url: string): FileRef | null {
   return Number.isFinite(line) ? { path, line } : { path }
 }
 
+/**
+ * A relative or absolute path written as a link target (`docs/x.md`, `./a.ts#L4`, `/abs/z.md`). Streamdown's
+ * sanitizer blocks these too — a chapter in a preview would show `[blocked]` after every cross-reference — so they
+ * open like `file:` links, resolved against the conversation's directory.
+ */
+function pathRefOfUrl(url: string): FileRef | null {
+  // Anything with a scheme (http:, mailto:, data:), an in-page anchor or a protocol-relative host is left alone.
+  if (!url || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(url)) return null
+  const hash = url.indexOf("#")
+  const target = (hash >= 0 ? url.slice(0, hash) : url).split("?")[0] ?? ""
+  if (!target) return null
+  let path: string
+  try {
+    path = decodeURIComponent(target)
+  } catch {
+    path = target
+  }
+  const line = hash >= 0 ? Number(LINE.exec(url.slice(hash + 1))?.[1]) : NaN
+  const normalized = path.startsWith("./") ? path.slice(2) : path
+  return Number.isFinite(line) ? { path: normalized, line } : { path: normalized }
+}
+
 /** The app's own link for a file: the thread's link handler turns it back into a side-panel tab. */
 export function fileRefHref(path: string, line?: number): string {
   return `/file?path=${encodeURIComponent(path)}${line ? `&line=${line}` : ""}`
@@ -57,7 +79,7 @@ export function remarkFileRefs() {
 
 function rewrite(node: MdNode): void {
   if (node.type === "link" || node.type === "definition") {
-    const ref = node.url ? fileRefOfUrl(node.url) : null
+    const ref = node.url ? (fileRefOfUrl(node.url) ?? pathRefOfUrl(node.url)) : null
     if (ref) node.url = fileRefHref(ref.path, ref.line)
   }
   for (const child of node.children ?? []) rewrite(child)

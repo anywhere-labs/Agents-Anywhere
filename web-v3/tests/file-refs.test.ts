@@ -23,6 +23,30 @@ describe("file:// references in replies", () => {
     expect(fileRefOfHref("/drive?ref=drive%3A%2Fa.md")).toBeNull()
   })
 
+  it("sends relative and absolute paths to the panel too, but never web, mail or in-page links", () => {
+    const tree: any = {
+      type: "root",
+      children: [
+        { type: "link", url: "docs/README.md", children: [{ type: "text", value: "docs" }] },
+        { type: "link", url: "./x/y.ts#L4", children: [{ type: "text", value: "y" }] },
+        { type: "link", url: "/abs/z.md", children: [{ type: "text", value: "z" }] },
+        { type: "link", url: "#section", children: [{ type: "text", value: "s" }] },
+        { type: "link", url: "https://example.com", children: [{ type: "text", value: "w" }] },
+        { type: "link", url: "mailto:a@b.c", children: [{ type: "text", value: "m" }] },
+      ],
+    }
+    remarkFileRefs()(tree)
+    const urls = tree.children.map((n: any) => n.url)
+    expect(urls).toEqual([
+      "/file?path=docs%2FREADME.md",
+      "/file?path=x%2Fy.ts&line=4",
+      "/file?path=%2Fabs%2Fz.md",
+      "#section",
+      "https://example.com",
+      "mailto:a@b.c",
+    ])
+  })
+
   it("rewrites file links in a Markdown tree, and only links", () => {
     const tree: any = {
       type: "root",
