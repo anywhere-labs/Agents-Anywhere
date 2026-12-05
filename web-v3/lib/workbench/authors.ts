@@ -17,7 +17,15 @@ const LOCAL_CLIENT = /^local_client(?::([A-Za-z0-9._-]{1,64}))?$/
  * local tunnel, `local_client` for the local CLI. Those are not names; map the ones we know, drop the rest to their
  * readable label, and flag a client that is this window (a message you wrote here shows no author at all).
  */
-export function clientAuthorOf(author: string, surface: ClientSurface): ClientAuthor | null {
+export function clientAuthorOf(
+  author: string,
+  surface: ClientSurface,
+  ownClientId?: string | null
+): ClientAuthor | null {
+  if (ownClientId && author === ownClientId) return { name: { key: "conv.authorOtherClient" }, own: true }
+  // A remote client names itself by its generated id (`cli_web_…`): the same Web/Desktop client code on another
+  // window or device. The id itself tells the user nothing.
+  if (/^cli_[a-z0-9]+_[0-9a-f]+$/i.test(author)) return { name: { key: "conv.authorOtherClient" }, own: false }
   const local = LOCAL_CLIENT.exec(author)
   if (local) {
     const who = local[1]

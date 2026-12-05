@@ -132,6 +132,14 @@ describe("message author labels", () => {
     expect(clientAuthorOf("local_admin", "desktop")).toEqual({ name: { key: "conv.authorLocalAdmin" }, own: true })
   })
 
+  it("treats this window's client id as me and names other client ids generally", () => {
+    expect(clientAuthorOf("cli_web_61b4a77b", "web", "cli_web_61b4a77b")?.own).toBe(true)
+    expect(clientAuthorOf("cli_web_61b4a77b", "web", "cli_web_other")).toEqual({
+      name: { key: "conv.authorOtherClient" },
+      own: false,
+    })
+  })
+
   it("drops the principal prefix from an unknown client and leaves other authors alone", () => {
     expect(clientAuthorOf("local_client:foo", "desktop")).toEqual({ name: { text: "foo" }, own: false })
     expect(clientAuthorOf("user:42", "desktop")).toBeNull()

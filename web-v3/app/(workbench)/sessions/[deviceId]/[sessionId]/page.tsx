@@ -625,7 +625,7 @@ export default function SessionWorkspacePage() {
       whoIs: (author) => {
         if (myId && author.includes(`user:${myId}`)) return null
         if (author.startsWith("e2e:")) return myPub && author.includes(myPub) ? null : pairedClientLabel
-        const client = clientAuthorOf(author, isDesktopApp() ? "desktop" : "web")
+        const client = clientAuthorOf(author, isDesktopApp() ? "desktop" : "web", clientIdentity?.clientId)
         if (client) {
           if (client.own) return null
           return "key" in client.name ? t(client.name.key) : client.name.text
