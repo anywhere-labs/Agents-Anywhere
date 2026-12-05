@@ -9,7 +9,6 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
-
 - ACP Agent 的思考内容会与助手正文分开展示，并支持折叠查看；Pi 已导入的会话也会按同样方式显示，只发图片不带文字的消息不再从时间线里消失。（[#736](https://github.com/anywhere-labs/Agents-Anywhere/pull/736)）
 - Agent 运行中，Web、Desktop、Android 和 iOS 都可以继续发送消息：消息会排队，当前任务结束后按顺序自动发出，在所有设备上看到的是同一份队列；排队的消息可以编辑、删除、立即发送（打断当前任务），也可以选择「打断并发送」，Codex、Pi、Hermes 还能选择「引导当前任务」把消息直接交给正在运行的任务。上一个任务出错时队列会暂停，点「继续发送」后再发出。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 - 在工作设备安装并配置对应 CLI 后，可以在 Web、Desktop、Android 和 iOS 选择 Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code 和 MiMo Code 新建会话，并按 Agent 支持的能力发送消息、处理审批、中断和恢复 AA 会话。（[#629](https://github.com/anywhere-labs/Agents-Anywhere/pull/629)）
@@ -18,6 +17,13 @@
 - Google Antigravity 的会话不再把历史产物（artifact）逐条显示在最新一轮对话里；产物仍然可以在侧边面板里打开查看。（[ed443ac2](https://github.com/anywhere-labs/Agents-Anywhere/commit/ed443ac27df22d17b201cacd1ce399c8b33685f1)）
 - 新建对话选择 Google Antigravity 时，现在可以选择模型和思考级别；模型列表直接来自 Agent 并在本机缓存，打开新对话不再等待命令行联网查询。（[f2dbd0a5](https://github.com/anywhere-labs/Agents-Anywhere/commit/f2dbd0a588fd7e2635354339b7d7d6c8b398b246)）
 - Pi 会话现在支持 `/plan`，可以从首条任务开始规划、审阅和修改计划，并在同意后按原有工具权限继续执行。（[#631](https://github.com/anywhere-labs/Agents-Anywhere/pull/631)）
+- 在系统临时目录或 Agent 的 worktree 里创建的会话按临时对话处理，不再登记成项目。（[8df1c502](https://github.com/anywhere-labs/Agents-Anywhere/commit/8df1c5023287e3bec333d8e47207e367ed75772d)）
+- 向上滚动查看历史、或更早的内容插入到上方时，对话不再被拽走。（[a88da21d](https://github.com/anywhere-labs/Agents-Anywhere/commit/a88da21d998d2863848ca07090da572059946c7c)）
+
+### Codex 与 Claude
+
+- 打开 Claude Code 的历史会话时可以直接选择模型，并显示这条会话已用的上下文。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
+- Codex 的权限档位改为 Codex 应用自己的三档「Ask for approval」「Approve for me」「Full access」，并从本机配置的档位开始。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
 
 ### DSH 同步
 
@@ -32,6 +38,16 @@
 
 - AA 插件退出登录前会弹窗确认，并提示退出后本机连接将停止。（[#789](https://github.com/anywhere-labs/Agents-Anywhere/pull/789)）
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
+
+### Web 与 Desktop 界面
+
+- 回复里的 `file://` 文件链接不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
+- 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
+- 侧边面板的新标签页改用细分割线列表，行距和字号更紧凑；面板始终保留一个标签页，关闭最后一个会自动新建空标签页，标签页可以中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)）
+- 菜单里的选项不再被圆角胶囊包裹，选中状态只由勾选标记表示。（[cb6ce99e](https://github.com/anywhere-labs/Agents-Anywhere/commit/cb6ce99e502ed360beae00aacfcf9abb83fe722e)）
+- 思考强度改成像开关一样可点击的滑条，悬浮可预览档位名称。（[e5cc0fba](https://github.com/anywhere-labs/Agents-Anywhere/commit/e5cc0fba6dd6afd54a75eef1f91671783e72b389)）
+- 上下文用量只显示一个圆环，悬浮查看具体数字。（[83420527](https://github.com/anywhere-labs/Agents-Anywhere/commit/834205270a86dc204dac1a861fc57bbdb923ccd4)）
+- 新对话页在读取设备的 Agent 列表时显示占位行，不再先闪一行文字。（[95a5b798](https://github.com/anywhere-labs/Agents-Anywhere/commit/95a5b7986c40636c2c615912071f1f797c028f3f)）
 
 ### Android
 
