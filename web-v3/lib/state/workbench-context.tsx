@@ -182,6 +182,21 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const encryptedMeshStatesRef = useRef<Record<string, EncryptedMeshState>>({})
   const connectingEncryptedRef = useRef<Set<string>>(new Set())
   const directRefreshSeqRef = useRef<Map<string, number>>(new Map())
+  /** One session refresh at a time; a refresh asked for while one runs is folded into a single rerun. */
+  const refreshSessionsRef = useRef<{
+    running: Promise<void> | null
+    rerun: boolean
+    params: {
+      accountId: string
+      control: ControlPlaneClient | null
+      tunnels: DeviceTunnelManager
+      devices: DeviceRecord[]
+      trusts: Record<string, ClientDeviceTrustRecord>
+    } | null
+  }>({ running: null, rerun: false, params: null })
+  /** The device list a `watch_devices` snapshot last carried; identical snapshots do not refresh sessions. */
+  const deviceSnapshotKeyRef = useRef("")
+  const projectsRefreshRef = useRef<Set<string>>(new Set())
 
   const updateEncryptedMeshState = useCallback((deviceId: string, next: EncryptedMeshState | null) => {
     if (next === null) {
@@ -473,7 +488,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
   }, [expireSession])
 
-  const refreshSessionsInternal = useCallback(
+  const refreshSessionsOnce = useCallback(
     async (
       accountId: string,
       control: ControlPlaneClient | null,
@@ -581,6 +596,41 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     []
   )
 
+  /**
+   * Session refresh entry point. Device snapshots arrive often (and can overlap), so calls are coalesced: while one
+   * refresh runs, further calls only mark one rerun — with the latest device list — instead of piling up requests.
+   */
+  const refreshSessionsInternal = useCallback(
+    async (
+      accountId: string,
+      control: ControlPlaneClient | null,
+      tunnels: DeviceTunnelManager,
+      deviceList: DeviceRecord[],
+      trusts: Record<string, ClientDeviceTrustRecord>
+    ) => {
+      const gate = refreshSessionsRef.current
+      gate.params = { accountId, control, tunnels, devices: deviceList, trusts }
+      if (gate.running) {
+        gate.rerun = true
+        return gate.running
+      }
+      const run = (async () => {
+        do {
+          gate.rerun = false
+          const next = gate.params!
+          await refreshSessionsOnce(next.accountId, next.control, next.tunnels, next.devices, next.trusts)
+        } while (gate.rerun)
+      })()
+      gate.running = run
+      try {
+        await run
+      } finally {
+        if (gate.running === run) gate.running = null
+      }
+    },
+    [refreshSessionsOnce]
+  )
+
   const currentAccountId = activeAccount?.accountId ?? null
   const desktopMode = isDesktopApp()
 
@@ -599,6 +649,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setEncryptedMeshStates({})
         connectingEncryptedRef.current.clear()
         directRefreshSeqRef.current.clear()
+        deviceSnapshotKeyRef.current = ""
         setMeshConnected(false)
         setMeshError(null)
         void controlRef.current?.close()
@@ -755,13 +806,19 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 return changed ? next : prev
               })
               void vault.pruneDeviceSessionCaches(acct.accountId, validIds)
-              void refreshSessionsInternal(
-                acct.accountId,
-                control,
-                tunnels,
-                combined,
-                deviceTrustsRef.current
-              )
+              const snapshotKey = combined
+                .map((d) => `${d.id}:${d.presence}:${d.mode_hint ?? ""}:${d.is_local ? 1 : 0}`)
+                .join("|")
+              if (snapshotKey !== deviceSnapshotKeyRef.current) {
+                deviceSnapshotKeyRef.current = snapshotKey
+                void refreshSessionsInternal(
+                  acct.accountId,
+                  control,
+                  tunnels,
+                  combined,
+                  deviceTrustsRef.current
+                )
+              }
             } else if (ev.type === "upsert") {
               setCloudDevices((prev) => {
                 const idx = prev.findIndex((d) => d.id === ev.device.id)
@@ -828,30 +885,37 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const refreshDeviceProjects = useCallback(async (deviceId?: string) => {
     const tunnels = tunnelsRef.current
     if (!tunnels) return
-    const trusts = deviceTrustsRef.current
-    const targets = devicesRef.current.filter((d) => {
-      if (deviceId && d.id !== deviceId) return false
-      if (d.presence !== "online") return false
-      const remoteEnc = isRemoteEncryptedDevice(d, {
-        isLocalDevice: (id) => tunnels.isLocalDevice(id),
-        hasTrust: Boolean(trusts[d.id]),
-      })
-      if (remoteEnc) {
-        if (!trusts[d.id]) return false
-        if (!deviceId && !activatedEncryptedRef.current.has(d.id)) return false
-      }
-      return true
-    })
-    await Promise.all(
-      targets.map(async (dev) => {
-        try {
-          const res = await tunnels.listProjects(dev, false)
-          setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: res.projects }))
-        } catch {
-          // Keep last known projects for this device
+    const key = deviceId ?? "*"
+    if (projectsRefreshRef.current.has(key)) return
+    projectsRefreshRef.current.add(key)
+    try {
+      const trusts = deviceTrustsRef.current
+      const targets = devicesRef.current.filter((d) => {
+        if (deviceId && d.id !== deviceId) return false
+        if (d.presence !== "online") return false
+        const remoteEnc = isRemoteEncryptedDevice(d, {
+          isLocalDevice: (id) => tunnels.isLocalDevice(id),
+          hasTrust: Boolean(trusts[d.id]),
+        })
+        if (remoteEnc) {
+          if (!trusts[d.id]) return false
+          if (!deviceId && !activatedEncryptedRef.current.has(d.id)) return false
         }
+        return true
       })
-    )
+      await Promise.all(
+        targets.map(async (dev) => {
+          try {
+            const res = await tunnels.listProjects(dev, false)
+            setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: res.projects }))
+          } catch {
+            // Keep last known projects for this device
+          }
+        })
+      )
+    } finally {
+      projectsRefreshRef.current.delete(key)
+    }
   }, [])
 
   // Follow every reachable non-encrypted device and every user-activated paired encrypted device:
