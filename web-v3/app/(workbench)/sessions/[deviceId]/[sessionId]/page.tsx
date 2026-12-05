@@ -55,7 +55,7 @@ import type { PanelWidthSpec } from "@/hooks/use-panel-width"
 import type { SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
-import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -76,7 +76,7 @@ import {
 } from "@/lib/workbench/panel-tabs"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
-import { agentLabel, deviceHref, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
+import { agentLabel, deviceHref, isWorktreePath, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
 
 /** A fresh panel tab id: blank tabs and terminal tabs may be opened again and again. */
 const newPanelTabId = () => `tab:${crypto.randomUUID()}`
@@ -133,6 +133,14 @@ export default function SessionWorkspacePage() {
   // prompt is sent again (regenerate).
   const [rewindTarget, setRewindTarget] = useState<{ id: string; content?: string; filesRestorable?: boolean } | null>(null)
   const [rewindFiles, setRewindFiles] = useState(false)
+  const [missingCwdNotice, setMissingCwdNotice] = useState<{ sessionId: string; cwd: string } | null>(null)
+  const reportMissingCwd = useCallback(
+    (path: string) => {
+      if (!path) return
+      setMissingCwdNotice((prev) => (prev?.sessionId === sessionId && prev.cwd === path ? prev : { sessionId, cwd: path }))
+    },
+    [sessionId]
+  )
 
   const getScrollRoot = useCallback(() => viewportRef.current, [])
   useWindowTrimmer(store, getScrollRoot)
@@ -304,6 +312,18 @@ export default function SessionWorkspacePage() {
   const showError = useCallback(
     (err: unknown) => {
       const infoErr = inspectRpcError(err)
+      if (isMissingCwdRpcError(err)) {
+        const target =
+          typeof infoErr.details?.cwd === "string" && infoErr.details.cwd ? infoErr.details.cwd : (cwd ?? "")
+        if (target) reportMissingCwd(target)
+        const shown = target ? tildePath(target) : "—"
+        toast.error(
+          target && isWorktreePath(target)
+            ? t("conv.worktreeMissing", { cwd: shown })
+            : t("conv.cwdMissing", { cwd: shown })
+        )
+        return
+      }
       const reason = infoErr.reason
       const text =
         reason === "agent_disabled"
@@ -318,7 +338,7 @@ export default function SessionWorkspacePage() {
       if (text) toast.error(text, { action: { label: t("conv.openDevice"), onClick: () => router.push(deviceHref(deviceId)) } })
       else toast.error(infoErr.message)
     },
-    [agentName, deviceId, router, t]
+    [agentName, cwd, deviceId, reportMissingCwd, router, t]
   )
 
   // ── Sending ──
@@ -814,6 +834,7 @@ export default function SessionWorkspacePage() {
       onOpenView={openPanelView}
       onOpenPath={openPathInPanel}
       onTerminal={setPanelTabTerminal}
+      onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}
       className="h-full"
     />
@@ -893,6 +914,16 @@ export default function SessionWorkspacePage() {
           {offline && !noMessages && (
             <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
               <p className="rounded-xl bg-card px-4 py-2 text-xs text-muted-foreground">{t("conv.offlineReadOnly")}</p>
+            </div>
+          )}
+
+          {!offline && missingCwdNotice?.sessionId === sessionId && (
+            <div role="status" className="mx-auto w-full max-w-3xl shrink-0 px-4 sm:px-6">
+              <p className="rounded-xl bg-card px-4 py-2 text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                {isWorktreePath(missingCwdNotice.cwd)
+                  ? t("conv.worktreeMissing", { cwd: tildePath(missingCwdNotice.cwd) })
+                  : t("conv.cwdMissing", { cwd: tildePath(missingCwdNotice.cwd) })}
+              </p>
             </div>
           )}
 

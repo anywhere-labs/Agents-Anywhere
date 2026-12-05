@@ -18,6 +18,7 @@ import {
   FileTextIcon,
   FolderIcon,
   FolderOpenIcon,
+  FolderXIcon,
   ImageIcon,
   LoaderCircleIcon,
   PencilIcon,
@@ -31,11 +32,12 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { formatSize } from "@/lib/workbench/time"
-import { tildePath } from "@/lib/workbench/tree"
+import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 type DirEntry = ListDirsResult["entries"][number]
@@ -351,6 +353,7 @@ export function FileBrowser({
   device,
   initialPath,
   openFile,
+  onMissingInitialPath,
   layout = "split",
   className,
 }: {
@@ -359,6 +362,8 @@ export function FileBrowser({
   initialPath?: string
   /** Open this file (a path the conversation pointed at); `nonce` reopens it after the user went back. */
   openFile?: { path: string; nonce: number } | null
+  /** Fired when `initialPath` itself no longer exists on the device (e.g. a deleted git worktree). */
+  onMissingInitialPath?: (path: string) => void
   layout?: "split" | "stack"
   className?: string
 }) {
@@ -366,6 +371,7 @@ export function FileBrowser({
   const [listing, setListing] = useState<ListDirsResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [missingPath, setMissingPath] = useState<string | null>(null)
   const [file, setFile] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(false)
   const showHiddenRef = useRef(false)
@@ -381,6 +387,7 @@ export function FileBrowser({
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
   const expandedRef = useRef(expanded)
   const rootRef = useRef<string | null>(null)
+  const loadSeqRef = useRef(0)
   const setOpenDirs = (next: ReadonlySet<string>) => {
     expandedRef.current = next
     setExpanded(next)
@@ -402,11 +409,14 @@ export function FileBrowser({
   const load = useCallback(
     async (dir?: string, hidden?: boolean) => {
       if (!tunnelManager || !device || device.presence !== "online") return
+      const seq = ++loadSeqRef.current
       const effectiveHidden = hidden ?? showHiddenRef.current
       setLoading(true)
       setError(null)
+      setMissingPath(null)
       try {
         const res = await readDir(dir, effectiveHidden)
+        if (seq !== loadSeqRef.current) return
         if (res.path !== rootRef.current) {
           rootRef.current = res.path
           expandedRef.current = new Set()
@@ -422,6 +432,7 @@ export function FileBrowser({
               )
             )
           )
+          if (seq !== loadSeqRef.current) return
           // A folder that can no longer be read (deleted, renamed) closes.
           const next: Record<string, DirEntry[]> = {}
           const still = new Set<string>()
@@ -436,12 +447,19 @@ export function FileBrowser({
         }
         setListing(res)
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (seq !== loadSeqRef.current) return
+        if (dir && isMissingPathRpcError(err)) {
+          setListing(null)
+          setMissingPath(dir)
+          if (dir === initialPath) onMissingInitialPath?.(dir)
+        } else {
+          setError(err instanceof Error ? err.message : String(err))
+        }
       } finally {
-        setLoading(false)
+        if (seq === loadSeqRef.current) setLoading(false)
       }
     },
-    [device, readDir, tunnelManager]
+    [device, initialPath, onMissingInitialPath, readDir, tunnelManager]
   )
 
   const toggleDir = async (path: string) => {
@@ -556,8 +574,11 @@ export function FileBrowser({
         >
           <ArrowUpIcon className="size-3.5" />
         </Button>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={listing?.path}>
-          {listing ? tildePath(listing.path) : ""}
+        <span
+          className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+          title={listing?.path ?? missingPath ?? initialPath}
+        >
+          {listing ? tildePath(listing.path) : missingPath ? tildePath(missingPath) : ""}
         </span>
         <Button
           variant={showHidden ? "secondary" : "ghost"}
@@ -569,7 +590,7 @@ export function FileBrowser({
             const next = !showHidden
             showHiddenRef.current = next
             setShowHidden(next)
-            void load(listing?.path ?? initialPath, next)
+            void load(listing?.path ?? missingPath ?? initialPath, next)
           }}
         >
           {showHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
@@ -578,12 +599,42 @@ export function FileBrowser({
           variant="ghost"
           size="icon-xs"
           aria-label={t("common.refresh")}
-          onClick={() => void load(listing?.path ?? initialPath)}
+          onClick={() => void load(listing?.path ?? missingPath ?? initialPath)}
         >
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
       </div>
-      {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="px-1 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {missingPath && !listing && (
+        <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">
+          <div className="flex items-start gap-2.5">
+            <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                {isWorktreePath(missingPath) ? t("panel.worktreeMissingTitle") : t("panel.cwdMissingTitle")}
+              </p>
+              <p className="text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                {isWorktreePath(missingPath)
+                  ? t("panel.worktreeMissingDesc", { cwd: tildePath(missingPath) })
+                  : t("panel.cwdMissingDesc", { cwd: tildePath(missingPath) })}
+              </p>
+            </div>
+          </div>
+          {isWorktreePath(missingPath) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void load(projectCwdOf(missingPath))}
+            >
+              {t("panel.openMainRepo", { name: projectName(projectCwdOf(missingPath)) })}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {listing?.entries.length === 0 && (
           <p className="px-2 py-6 text-center text-xs text-muted-foreground">{t("panel.emptyDir")}</p>

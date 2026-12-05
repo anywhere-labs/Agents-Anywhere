@@ -350,9 +350,11 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
         )}
         {lastItem?.interrupted && <p className="text-sm text-muted-foreground">{t('conv.stopped')}</p>}
         {error && (
-          <Bubble variant="destructive">
-            <BubbleContent>{error}</BubbleContent>
-          </Bubble>
+          <div role="alert">
+            <Bubble variant="destructive">
+              <BubbleContent>{error}</BubbleContent>
+            </Bubble>
+          </div>
         )}
         {!live && (text || (last && canRegenerate)) && (
           <MessageFooter className="-ml-1.5 gap-0.5 px-0">

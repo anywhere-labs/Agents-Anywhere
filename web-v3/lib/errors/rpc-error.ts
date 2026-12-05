@@ -68,3 +68,24 @@ export function inspectRpcError(err: unknown): InspectedRpcError {
     retryable: false,
   }
 }
+
+const MISSING_CWD_RE =
+  /(?:cwd|working directory)\s+(?:does not exist|is not a directory)|because its working directory does not exist/i
+
+const MISSING_PATH_RE = /\bENOENT\b|no such file or directory/i
+
+/** True when an RPC failed specifically because the session or terminal working directory is gone. */
+export function isMissingCwdRpcError(err: unknown): boolean {
+  const info = inspectRpcError(err)
+  if (info.reason === "cwd_not_found") return true
+  return MISSING_CWD_RE.test(info.message)
+}
+
+/** True when a directory-scoped device RPC (files / git / terminal) failed because the path no longer exists. */
+export function isMissingPathRpcError(err: unknown): boolean {
+  if (isMissingCwdRpcError(err)) return true
+  const info = inspectRpcError(err)
+  if (info.reason === "not_found" || info.reason === "not_a_directory") return true
+  if (info.code === "not_found" && !info.reason) return true
+  return MISSING_PATH_RE.test(info.message)
+}

@@ -200,4 +200,63 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     expect(control?.state).toBe("error")
     expect(control?.error).toBe("Permission denied")
   })
+
+  it("surfaces a failed last turn as control.state === 'error' even when session.status resets to idle", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const snap = makeSnapshot()
+    snap.session.status = "idle"
+    snap.turns = [
+      {
+        id: "turn_0",
+        seq: 0,
+        status: "error",
+        started_at: "2026-12-01T00:01:00Z",
+        ended_at: "2026-12-01T00:01:01Z",
+        error: { code: "process_exited", message: "Working directory does not exist", retryable: false },
+        items: [
+          {
+            id: "item_u0",
+            seq: 0,
+            type: "user",
+            client_msg_id: "cmsg_1",
+            parts: [{ type: "text", text: "Hello?" }],
+          },
+        ],
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    const control = store.snapshot().control
+    expect(control?.state).toBe("error")
+    expect(control?.error).toBe("Working directory does not exist")
+
+    // Starting a new turn clears the previous turn error while running.
+    const nextTurn: AapWatchEvent = {
+      type: "turn_upsert",
+      epoch: "ep_1",
+      turn: {
+        id: "turn_1",
+        seq: 1,
+        status: "running",
+        started_at: "2026-12-01T00:02:00Z",
+        items: [{ id: "item_u1", seq: 0, type: "user", parts: [{ type: "text", text: "Retry" }] }],
+      },
+    }
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, nextTurn, dev)) store.apply(ev)
+    for (const ev of reduceAapWatchEventToUiEvents(
+      bridge,
+      { type: "session_upsert", session: { ...snap.session, status: "running" } },
+      dev
+    )) {
+      store.apply(ev)
+    }
+    expect(store.snapshot().control?.state).toBe("running")
+    expect(store.snapshot().control?.error).toBeUndefined()
+  })
 })

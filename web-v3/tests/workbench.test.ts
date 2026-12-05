@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { MeshCallError } from "meshcall/web"
+import { ErrorCode, MeshCallError } from "meshcall/web"
 
 import { outputText } from "@/components/conversation/text"
+import { AapClientError } from "@/lib/aap/web-client"
 import { bytesToBase64Url, isUnimplemented, planTransfer, rpcCap } from "@/lib/attachments/transfer"
+import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { AgentEntry, AgentInstallJob, ConfigOption, DriveQuotaView, SessionSummary } from "@/lib/types/v3"
 import { AGENT_MARKS } from "@/components/workbench/agent-marks"
 import {
@@ -32,6 +34,7 @@ import {
   isPathWithin,
   isRemoteEncryptedDevice,
   isTemporarySession,
+  isWorktreePath,
   matchesQuery,
   projectCwdOf,
   projectName,
@@ -80,6 +83,8 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(projectCwdOf("/Users/me/code/meshcall/.claude/worktrees/swift-client")).toBe("/Users/me/code/meshcall")
     expect(projectCwdOf("/Users/me/code/meshcall/.codex/worktrees/x/pkg")).toBe("/Users/me/code/meshcall")
     expect(projectCwdOf("/Users/me/code/meshcall")).toBe("/Users/me/code/meshcall")
+    expect(isWorktreePath("/Users/me/code/meshcall/.claude/worktrees/swift-client")).toBe(true)
+    expect(isWorktreePath("/Users/me/code/meshcall")).toBe(false)
 
     const tree = buildDeviceTree([
       session("a", "claude", "/Users/me/code/meshcall", "2026-11-20T10:00:00Z"),
@@ -91,6 +96,36 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(tree[0].projects[0].cwd).toBe("/Users/me/code/meshcall")
     expect(tree[0].projects[0].name).toBe("meshcall")
     expect(tree[0].projects[0].sessions.map((s) => s.id)).toEqual(["c", "b", "a"])
+  })
+
+  it("classifies missing-cwd and missing-path RPC errors without confusing agent_disabled", () => {
+    const cwdMissing = new AapClientError("invalid_argument", "Working directory does not exist: /repo/.claude/worktrees/gone", {
+      details: { reason: "cwd_not_found", cwd: "/repo/.claude/worktrees/gone" },
+    })
+    expect(isMissingCwdRpcError(cwdMissing)).toBe(true)
+    expect(isMissingPathRpcError(cwdMissing)).toBe(true)
+
+    const disabled = new AapClientError("not_found", "Agent claude is not enabled on this device", {
+      details: { reason: "agent_disabled" },
+    })
+    expect(isMissingCwdRpcError(disabled)).toBe(false)
+    expect(isMissingPathRpcError(disabled)).toBe(false)
+
+    const terminalGone = new MeshCallError("not_found", "terminal not found: term_1", {
+      details: { reason: "terminal_not_found" },
+    })
+    expect(isMissingCwdRpcError(terminalGone)).toBe(false)
+    expect(isMissingPathRpcError(terminalGone)).toBe(false)
+
+    const fsMissing = new MeshCallError("not_found", "no such file or directory: /repo/.claude/worktrees/gone", {
+      details: { reason: "not_found" },
+    })
+    expect(isMissingCwdRpcError(fsMissing)).toBe(false)
+    expect(isMissingPathRpcError(fsMissing)).toBe(true)
+
+    const termMissing = new MeshCallError(ErrorCode.INVALID_ARGUMENT, "cwd does not exist: /repo/.claude/worktrees/gone")
+    expect(isMissingCwdRpcError(termMissing)).toBe(true)
+    expect(isMissingPathRpcError(termMissing)).toBe(true)
   })
 
   it("names projects by their last segment and home as ~", () => {

@@ -12,6 +12,7 @@ import {
   FileDiffIcon,
   FilesIcon,
   FileTextIcon,
+  FolderXIcon,
   LayoutListIcon,
   LoaderCircleIcon,
   PlusIcon,
@@ -27,12 +28,14 @@ import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
 import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
+import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
+import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -62,6 +65,7 @@ export function SidePanel({
   onOpenView,
   onOpenPath,
   onTerminal,
+  onMissingCwd,
   onClose,
   className,
 }: {
@@ -81,6 +85,8 @@ export function SidePanel({
   onOpenPath: (path: string) => void
   /** A terminal tab created, attached to or lost its device terminal. */
   onTerminal: (tabId: string, terminalId: string | null) => void
+  /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
+  onMissingCwd?: (cwd: string) => void
   onClose: () => void
   className?: string
 }) {
@@ -194,6 +200,7 @@ export function SidePanel({
                   tabId={tab.id}
                   terminalId={tab.terminalId}
                   onTerminal={(terminalId) => onTerminal(tab.id, terminalId)}
+                  onMissingCwd={onMissingCwd}
                   storageKey={terminalStorageKey(device?.id ?? "", sessionId, tab.id)}
                   legacyKey={terminalStorageKey(device?.id ?? "", sessionId)}
                 />
@@ -208,6 +215,7 @@ export function SidePanel({
                 tunnelManager={tunnelManager}
                 device={device}
                 initialPath={cwd}
+                onMissingInitialPath={onMissingCwd}
                 layout="stack"
                 className="min-h-0 flex-1"
               />
@@ -233,6 +241,7 @@ export function SidePanel({
                 cwd={cwd}
                 messages={messages}
                 sessionStatus={control?.state}
+                onMissingCwd={onMissingCwd}
               />
             )
           }
@@ -429,15 +438,20 @@ function ChangesTab({
   cwd,
   messages,
   sessionStatus,
+  onMissingCwd,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   cwd?: string
   messages: Message[]
   sessionStatus?: Control["state"]
+  onMissingCwd?: (cwd: string) => void
 }) {
   const { t } = useI18n()
   const edits = useMemo(() => conversationEdits(messages), [messages])
+  const [overrideCwd, setOverrideCwd] = useState<{ base: string; target: string } | null>(null)
+  const activeCwd = overrideCwd && overrideCwd.base === (cwd ?? "") ? overrideCwd.target : cwd
+  const viewingMainRepo = Boolean(overrideCwd && overrideCwd.base === (cwd ?? ""))
   const [git, setGit] = useState<{
     repo: boolean
     staged: DiffFile[]
@@ -447,21 +461,26 @@ function ChangesTab({
   } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [missingPath, setMissingPath] = useState<string | null>(null)
+  const loadSeqRef = useRef(0)
 
   const load = useCallback(async () => {
-    if (!tunnelManager || !device || !cwd || device.presence !== "online") return
+    if (!tunnelManager || !device || !activeCwd || device.presence !== "online") return
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setError(null)
+    setMissingPath(null)
     try {
       const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-        tunnelManager.gitStatus(device, cwd).catch(() => null),
-        tunnelManager.gitDiff(device, cwd, { staged: false }),
-        tunnelManager.gitDiff(device, cwd, { staged: true }).catch(() => ({
+        tunnelManager.gitStatus(device, activeCwd).catch(() => null),
+        tunnelManager.gitDiff(device, activeCwd, { staged: false }),
+        tunnelManager.gitDiff(device, activeCwd, { staged: true }).catch(() => ({
           is_repo: false,
           diff: "",
           truncated: false,
         })),
       ])
+      if (seq !== loadSeqRef.current) return
       const isRepo = Boolean(statusRes?.is_repo ?? unstagedRes.is_repo)
       const untracked = Array.isArray(statusRes?.untracked) ? statusRes.untracked : []
       setGit({
@@ -472,11 +491,18 @@ function ChangesTab({
         truncated: Boolean(unstagedRes.truncated || stagedRes.truncated),
       })
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (seq !== loadSeqRef.current) return
+      if (isMissingPathRpcError(err)) {
+        setGit(null)
+        setMissingPath(activeCwd)
+        if (!viewingMainRepo) onMissingCwd?.(activeCwd)
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
-  }, [cwd, device, tunnelManager])
+  }, [activeCwd, device, onMissingCwd, tunnelManager, viewingMainRepo])
 
   useEffect(() => {
     let alive = true
@@ -520,7 +546,42 @@ function ChangesTab({
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>
-        {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+        {viewingMainRepo && activeCwd && (
+          <p className="truncate px-1 font-mono text-xs text-muted-foreground" title={activeCwd}>
+            {t("panel.viewingMainRepo", { path: tildePath(activeCwd) })}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="px-1 text-xs text-destructive">
+            {error}
+          </p>
+        )}
+        {missingPath && (
+          <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">
+            <div className="flex items-start gap-2.5">
+              <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {isWorktreePath(missingPath) ? t("panel.worktreeMissingTitle") : t("panel.cwdMissingTitle")}
+                </p>
+                <p className="text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                  {isWorktreePath(missingPath)
+                    ? t("panel.worktreeMissingDesc", { cwd: tildePath(missingPath) })
+                    : t("panel.cwdMissingDesc", { cwd: tildePath(missingPath) })}
+                </p>
+              </div>
+            </div>
+            {isWorktreePath(missingPath) && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setOverrideCwd({ base: cwd ?? "", target: projectCwdOf(missingPath) })}
+              >
+                {t("panel.openMainRepo", { name: projectName(projectCwdOf(missingPath)) })}
+              </Button>
+            )}
+          </div>
+        )}
         {!git && loading && (
           <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -558,7 +619,7 @@ function ChangesTab({
             </ul>
           </div>
         )}
-        {git && git.untracked.length > 0 && cwd && (
+        {git && git.untracked.length > 0 && activeCwd && (
           <div className="space-y-1.5">
             <p className="px-1 text-xs text-muted-foreground">
               {t("panel.untrackedFiles", { count: git.untracked.length })}
@@ -569,7 +630,7 @@ function ChangesTab({
                   key={`untracked:${relPath}`}
                   tunnelManager={tunnelManager}
                   device={device}
-                  cwd={cwd}
+                  cwd={activeCwd}
                   relPath={relPath}
                 />
               ))}
@@ -599,6 +660,7 @@ function ConversationTerminal({
   tabId,
   terminalId,
   onTerminal,
+  onMissingCwd,
   storageKey,
   legacyKey,
 }: {
@@ -611,6 +673,7 @@ function ConversationTerminal({
   terminalId?: string
   /** Report the terminal this tab now shows (null once it exits), so it can be saved with the tab. */
   onTerminal: (terminalId: string | null) => void
+  onMissingCwd?: (cwd: string) => void
   /** Where this tab remembers its terminal for this browser session. */
   storageKey: string
   /** The pre-tabs key for a conversation's first terminal, read when the tab has none yet. */
@@ -622,6 +685,7 @@ function ConversationTerminal({
   const [exited, setExited] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [missingPath, setMissingPath] = useState<string | null>(null)
   const [label] = useState(() => (typeof navigator === "undefined" ? "Web" : clientLabel(navigator.userAgent)))
   const transport = useMemo(
     () => (tunnelManager && device ? createMeshTerminalTransport(tunnelManager, device) : null),
@@ -653,19 +717,25 @@ function ConversationTerminal({
     }
   }, [device, legacyKey, storageKey, terminalId, tunnelManager])
 
-  const create = async () => {
+  const create = async (targetCwd = cwd) => {
     if (!tunnelManager || !device) return
     setBusy(true)
     setError(null)
+    setMissingPath(null)
     try {
-      const term = await tunnelManager.createTerminal(device, cwd ? { cwd } : undefined)
+      const term = await tunnelManager.createTerminal(device, targetCwd ? { cwd: targetCwd } : undefined)
       window.sessionStorage.setItem(storageKey, term.id)
       setExited(false)
       setCreated(true)
       setInfo(term)
       onTerminal(term.id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (targetCwd && (isMissingCwdRpcError(err) || isMissingPathRpcError(err))) {
+        setMissingPath(targetCwd)
+        if (targetCwd === cwd) onMissingCwd?.(targetCwd)
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
       setBusy(false)
     }
@@ -688,13 +758,48 @@ function ConversationTerminal({
   if (!info || !transport) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-        <SquareTerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
-        <p className="text-xs text-muted-foreground">{t("panel.terminalHint")}</p>
-        <Button size="sm" disabled={busy} onClick={() => void create()}>
-          {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
-          {t("devices.createTerminal")}
-        </Button>
-        {error && <p className="text-xs text-destructive">{error}</p>}
+        {missingPath ? (
+          <div role="alert" className="w-full max-w-xs space-y-3 rounded-2xl bg-card p-4 text-left">
+            <div className="flex items-start gap-2.5">
+              <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {isWorktreePath(missingPath) ? t("panel.worktreeMissingTitle") : t("panel.cwdMissingTitle")}
+                </p>
+                <p className="text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                  {isWorktreePath(missingPath)
+                    ? t("panel.worktreeMissingDesc", { cwd: tildePath(missingPath) })
+                    : t("panel.cwdMissingDesc", { cwd: tildePath(missingPath) })}
+                </p>
+              </div>
+            </div>
+            {isWorktreePath(missingPath) && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void create(projectCwdOf(missingPath))}
+              >
+                {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+                {t("panel.openTerminalInRepo", { name: projectName(projectCwdOf(missingPath)) })}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <>
+            <SquareTerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+            <p className="text-xs text-muted-foreground">{t("panel.terminalHint")}</p>
+            <Button size="sm" disabled={busy} onClick={() => void create()}>
+              {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+              {t("devices.createTerminal")}
+            </Button>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
       </div>
     )
   }

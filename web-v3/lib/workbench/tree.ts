@@ -159,6 +159,12 @@ export function projectCwdOf(cwd: string): string {
   return match?.[1] ? match[1] : trimmed
 }
 
+/** True when `cwd` sits inside an agent git worktree such as `<repo>/.claude/worktrees/<name>`. */
+export function isWorktreePath(cwd: string): boolean {
+  const trimmed = cwd.trim()
+  return Boolean(trimmed) && projectCwdOf(trimmed) !== trimmed
+}
+
 function isScratchPathForDevice(
   deviceId: string,
   cwd: string,

@@ -443,6 +443,9 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
     snapshot.session.status === "waiting_interaction"
   ) {
     state = "running"
+  } else if (lastTurn?.status === "error") {
+    // Adapters reset `session.status` to `idle` once a turn stops, recording turn failures on `lastTurn`.
+    state = "error"
   }
   const errorMessage =
     snapshot.load.state === "failed"

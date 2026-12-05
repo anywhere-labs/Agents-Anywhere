@@ -65,6 +65,8 @@ export const enWorkbench = {
   "conv.agentDisabled": "This conversation's agent is turned off on the device; turn it on from the device page to continue.",
   "conv.agentNotInstalled": "This conversation's agent is no longer found on the device; install it again from the device page to continue.",
   "conv.agentRemoved": "This conversation's agent was removed from the device; it cannot send messages any more.",
+  "conv.worktreeMissing": "This conversation's worktree folder no longer exists ({cwd}). You can still read the history, but cannot send new messages.",
+  "conv.cwdMissing": "This conversation's working directory no longer exists ({cwd}). You can still read the history, but cannot send new messages.",
   "conv.rename": "Rename",
   "conv.renameTitle": "Rename conversation",
   "conv.fork": "Fork",
@@ -198,6 +200,13 @@ export const enWorkbench = {
   "panel.workingTree": "Uncommitted changes",
   "panel.terminalHint": "Open a terminal in this conversation's directory.",
   "panel.planProgress": "{done} of {total} done",
+  "panel.worktreeMissingTitle": "Worktree folder no longer exists",
+  "panel.cwdMissingTitle": "Folder no longer exists",
+  "panel.worktreeMissingDesc": "{cwd} was removed from the device. You can still read this conversation's history, or browse the main repository instead.",
+  "panel.cwdMissingDesc": "{cwd} was removed from the device.",
+  "panel.openMainRepo": "Open repository ({name})",
+  "panel.viewingMainRepo": "Viewing repository: {path}",
+  "panel.openTerminalInRepo": "Open terminal in {name}",
 
   // Device page
   "device.tabConversations": "Conversations",

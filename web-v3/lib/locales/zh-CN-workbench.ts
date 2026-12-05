@@ -65,6 +65,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "conv.agentDisabled": "这个对话的 Agent 已在设备上关闭，到设备页打开后才能继续。",
   "conv.agentNotInstalled": "设备上找不到这个对话的 Agent 了，到设备页重新安装后才能继续。",
   "conv.agentRemoved": "这个对话的 Agent 已经从设备上移除，不能再发消息。",
+  "conv.worktreeMissing": "这个对话原本的工作树目录已不存在（{cwd}），可以继续查看历史，但无法再发送消息。",
+  "conv.cwdMissing": "这个对话的工作目录已不存在（{cwd}），可以继续查看历史，但无法再发送消息。",
   "conv.rename": "重命名",
   "conv.renameTitle": "重命名对话",
   "conv.fork": "分叉",
@@ -198,6 +200,13 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "panel.workingTree": "未提交的改动",
   "panel.terminalHint": "在这个对话的目录里打开一个终端。",
   "panel.planProgress": "已完成 {done} / {total}",
+  "panel.worktreeMissingTitle": "原工作树目录已不存在",
+  "panel.cwdMissingTitle": "目录已不存在",
+  "panel.worktreeMissingDesc": "{cwd} 已从设备上删除。你可以继续查看这段对话的历史，或切到主仓库查看文件与改动。",
+  "panel.cwdMissingDesc": "{cwd} 已从设备上删除。",
+  "panel.openMainRepo": "打开主仓库（{name}）",
+  "panel.viewingMainRepo": "当前查看主仓库：{path}",
+  "panel.openTerminalInRepo": "在主仓库打开终端（{name}）",
 
   // 设备页
   "device.tabConversations": "对话",
