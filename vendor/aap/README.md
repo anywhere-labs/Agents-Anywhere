@@ -14,11 +14,15 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `adapters/acp` |
 | `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `f4fbcd3f2bca95b34b04e7d90be1a1cde0e97c69` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `c2718e1fe51c8745dac75d689b21988b44f421d5` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `4084f4362d3dfa659c5ac15eb742fe7f540358ae` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `8839fef5dfc64309e478a11687217240ec9c4674` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `fdb4664103fc36daf683ffdf8b128cf586931d13` | `adapters/codex` |
 
-`c2718e1` is "feat(claude,codex): add first-party native AAP adapters for Claude Code and Codex" (the claude
-tarball). `4084f43` is "feat(codex): add onExit so hosts learn when the codex app-server dies" (the codex tarball). `94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and
+`8839fef` is "fix(claude): model picker on early-listed sessions, context of stored conversations",
+on top of `3984e23` "feat(claude): name models with their version, from the wire id",
+on top of `937adbb` "fix(claude): keep a compacted conversation whole: full history, summary notice, no duplicate copies",
+which is on top of `c267311` "feat(claude): name a concrete model and fold compacted sessions" (the claude tarball,
+on top of `c2718e1` "feat(claude,codex): add first-party native AAP adapters for Claude Code and Codex"). `fdb4664` is "fix(codex): offer the Codex app's permission levels, starting from the user's config", on top of
+`4084f43` "feat(codex): add onExit so hosts learn when the codex app-server dies" (the codex tarball). `94448e7` is "fix(acp): support ACP v2 subagent_update sessionId and
 nested state". The agy tarball is
 `f4fbcd3` "fix(agy): keep artifacts in the slot panel instead of the timeline", on top of `9e25911`
 ("perf(agy): cache the custom agent list alongside the model catalog"), `c01b622`
@@ -33,8 +37,8 @@ SHA-256 of the files:
 7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
 0b28b8600b6743581383ac4e008a5864337287191b3c7c30679bcb3612fa8c39  anywhere-labs-aap-adapter-acp-0.1.0.tgz
 9693e81f39a9cc64675d4b6b0c7a18d689b2dfc1f00c032c6f10eaeec8e5a876  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-19a93be3b85a7fe7b6cd4afed333fe6147ad44ad2103d995ddfc77f35e35e1fc  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-2da2bc1cb5da8c96d7c3d459240f6819dbd2ce9103189faf24ad00f844d8b551  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+9448e39c73ecb970b2c91f6ce457fce9c35a48ca10ef4402621d2c21a7e15419  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+e531f044606aad1b48b82318eaa2bf787495f7b9bf42abc772ae67ba3dc5f6fd  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
