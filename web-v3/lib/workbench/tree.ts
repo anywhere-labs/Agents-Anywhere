@@ -137,9 +137,26 @@ export function isPathWithin(target: string, parent: string): boolean {
 export function isThrowawayPath(cwd: string): boolean {
   const slash = normalizeSlashPath(cwd.trim())
   if (!slash) return false
-  if (/(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(slash)) return true
-  // os.tmpdir() on each platform: macOS hands out /var/folders/…/T, Linux /tmp, Windows %TEMP%.
-  return /^(?:\/private)?\/var\/folders\//.test(slash) || slash.startsWith("/tmp/") || /\/appdata\/local\/temp\//i.test(slash)
+  // os.tmpdir() on each platform: macOS hands out /private/var/folders/…/T and symlinks /tmp there, Linux uses
+  // /tmp and /var/tmp, Windows %TEMP% under AppData\Local\Temp. A path inside one of them is never a project.
+  return (
+    /^(?:\/private)?\/tmp(?:\/|$)/.test(slash) ||
+    /^(?:\/private)?\/var\/tmp(?:\/|$)/.test(slash) ||
+    /^(?:\/private)?\/var\/folders(?:\/|$)/.test(slash) ||
+    /\/appdata\/local\/temp(?:\/|$)/i.test(slash)
+  )
+}
+
+/**
+ * The directory a conversation is grouped under: a worktree (`<repo>/.claude/worktrees/<name>`, or another agent's
+ * dot dir) is a checkout of its repository, so its sessions belong to `<repo>` — not to a project of their own, and
+ * not to temporary conversations.
+ */
+export function projectCwdOf(cwd: string): string {
+  const trimmed = cwd.trim()
+  const slash = normalizeSlashPath(trimmed)
+  const match = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i.exec(slash)
+  return match?.[1] ? match[1] : trimmed
 }
 
 function isScratchPathForDevice(
@@ -187,9 +204,13 @@ export function isTemporarySession(
 ): boolean {
   const cwd = session.cwd?.trim() ?? ""
   if (!cwd) return true
-  if (explicitManualCwds?.has(cwd)) return false
-  if (isThrowawayPath(cwd)) return true
-  return isScratchPathForDevice(session.device_id, cwd, session.agent, tempContext)
+  const project = projectCwdOf(cwd)
+  if (explicitManualCwds?.has(cwd) || explicitManualCwds?.has(project)) return false
+  if (isThrowawayPath(cwd) || isThrowawayPath(project)) return true
+  return (
+    isScratchPathForDevice(session.device_id, cwd, session.agent, tempContext) ||
+    isScratchPathForDevice(session.device_id, project, session.agent, tempContext)
+  )
 }
 
 function explicitProjectCwdSet(records: readonly ProjectRecordView[] | undefined): Set<string> {
@@ -213,10 +234,11 @@ export function buildDeviceTree(sessions: SessionSummary[]): AgentNode[] {
   for (const s of sessions) {
     let projects = agents.get(s.agent)
     if (!projects) agents.set(s.agent, (projects = new Map()))
-    const key = `${s.device_id}:${s.cwd}`
+    const cwd = projectCwdOf(s.cwd)
+    const key = `${s.device_id}:${cwd}`
     let project = projects.get(key)
     if (!project) {
-      project = { key, cwd: s.cwd, name: projectName(s.cwd), sessions: [], updated_at: s.updated_at }
+      project = { key, cwd, name: projectName(cwd), sessions: [], updated_at: s.updated_at }
       projects.set(key, project)
     }
     project.sessions.push(s)
@@ -513,7 +535,7 @@ function buildFilteredProjectGroups(args: {
     const records = deviceProjectsMap[dev.id] ?? []
     explicitManualByDevice.set(dev.id, explicitProjectCwdSet(records))
     for (const rec of records) {
-      const key = `${dev.id}:${rec.cwd}`
+      const key = `${dev.id}:${projectCwdOf(rec.cwd)}`
       if (rec.archived) {
         archivedKeys.add(key)
         continue
@@ -545,7 +567,8 @@ function buildFilteredProjectGroups(args: {
     if (isTemporarySession(s, tempContext, explicitManualByDevice.get(s.device_id))) continue
     const cwd = s.cwd?.trim()
     if (!cwd) continue
-    const key = `${s.device_id}:${cwd}`
+    const project = projectCwdOf(cwd)
+    const key = `${s.device_id}:${project}`
     let group = byKey.get(key)
     if (!group) {
       if (archivedKeys.has(key) && !sessionIsActiveWork(s)) continue
@@ -554,8 +577,8 @@ function buildFilteredProjectGroups(args: {
         deviceName: dev.name,
         deviceOnline: dev.presence === "online",
         key,
-        cwd,
-        name: projectName(cwd),
+        cwd: project,
+        name: projectName(project),
         pinned: false,
         manuallyCreated: false,
         sort_key: "",

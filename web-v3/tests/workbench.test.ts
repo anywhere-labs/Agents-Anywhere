@@ -32,6 +32,7 @@ import {
   isRemoteEncryptedDevice,
   isTemporarySession,
   matchesQuery,
+  projectCwdOf,
   projectName,
   tildePath,
 } from "@/lib/workbench/tree"
@@ -72,6 +73,23 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(tree[0].projects.map((p) => p.name)).toEqual(["web", "api"])
     expect(tree[0].projects[0].sessions.map((s) => s.id)).toEqual(["d", "a"])
     expect(tree[0].count).toBe(3)
+  })
+
+  it("groups worktree sessions under the repository they check out", () => {
+    expect(projectCwdOf("/Users/me/code/meshcall/.claude/worktrees/swift-client")).toBe("/Users/me/code/meshcall")
+    expect(projectCwdOf("/Users/me/code/meshcall/.codex/worktrees/x/pkg")).toBe("/Users/me/code/meshcall")
+    expect(projectCwdOf("/Users/me/code/meshcall")).toBe("/Users/me/code/meshcall")
+
+    const tree = buildDeviceTree([
+      session("a", "claude", "/Users/me/code/meshcall", "2026-11-20T10:00:00Z"),
+      session("b", "claude", "/Users/me/code/meshcall/.claude/worktrees/swift-client", "2026-11-21T10:00:00Z"),
+      session("c", "claude", "/Users/me/code/meshcall/.claude/worktrees/other/src", "2026-11-22T10:00:00Z"),
+    ])
+    expect(tree).toHaveLength(1)
+    expect(tree[0].projects).toHaveLength(1)
+    expect(tree[0].projects[0].cwd).toBe("/Users/me/code/meshcall")
+    expect(tree[0].projects[0].name).toBe("meshcall")
+    expect(tree[0].projects[0].sessions.map((s) => s.id)).toEqual(["c", "b", "a"])
   })
 
   it("names projects by their last segment and home as ~", () => {
@@ -662,18 +680,21 @@ describe("local-first sidebar pruning, manual sort, and offline prefs", () => {
     expect(isTemporarySession(sRepo, tempContext)).toBe(false)
     expect(isTemporarySession(sCustomCleared, tempContext)).toBe(false)
 
-    // Worktrees and the OS temp directory are throwaway checkouts, whoever the agent is and whatever the device
-    // knows: sessions there are temporary even when the Connector's project row is gone.
+    // A worktree is a checkout of its repository: its sessions belong to the repository, never to temporary
+    // conversations. The OS temp directory is throwaway, whoever the agent is and whatever the device knows.
     const sWorktree = session(
       "s-worktree",
       "claude",
-      "/Users/alice/code/swift-client/.claude/worktrees/swift-client",
+      "/Users/alice/code/meshcall/.claude/worktrees/swift-client",
       "2026-12-04T13:00:00Z",
       "d1"
     )
+    expect(isTemporarySession(sWorktree)).toBe(false)
+    expect(isTemporarySession(session("s-worktree-tmp", "claude", "/private/tmp/x/.codex/worktrees/w", "2026-12-04T13:00:00Z", "d1"))).toBe(true)
     const sTemp = session("s-temp", "claude", "/private/var/folders/xy/T/aa-claude-e2e", "2026-12-04T14:00:00Z", "d1")
-    expect(isTemporarySession(sWorktree)).toBe(true)
+    const sPrivateTmp = session("s-private-tmp", "claude", "/private/tmp/aa-live-web-connector", "2026-12-04T14:30:00Z", "d1")
     expect(isTemporarySession(sTemp)).toBe(true)
+    expect(isTemporarySession(sPrivateTmp)).toBe(true)
     expect(isTemporarySession(session("s-repo2", "claude", "/Users/alice/code/app", "2026-12-04T15:00:00Z", "d1"))).toBe(false)
 
     const allSessions = [sRepo, sCodexTemp, sAaTemp, sAgyTemp, sExplicitKept, sCustomCleared]
