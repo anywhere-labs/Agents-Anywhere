@@ -109,6 +109,10 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "conv.forked": "已分叉为新对话。",
   "conv.deleted": "对话已删除。",
   "conv.pairedClient": "另一个已配对的客户端",
+  "conv.authorDesktop": "桌面端",
+  "conv.authorWeb": "网页端",
+  "conv.authorLocal": "本机",
+  "conv.authorLocalAdmin": "本机管理",
 
   // 输入框
   "composer.placeholder": "给 {agent} 发消息…",

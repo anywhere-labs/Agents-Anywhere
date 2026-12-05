@@ -32,6 +32,8 @@ import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/c
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
+import { isDesktopApp } from "@/lib/platform/desktop"
+import { clientAuthorOf } from "@/lib/workbench/authors"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
@@ -623,6 +625,11 @@ export default function SessionWorkspacePage() {
       whoIs: (author) => {
         if (myId && author.includes(`user:${myId}`)) return null
         if (author.startsWith("e2e:")) return myPub && author.includes(myPub) ? null : pairedClientLabel
+        const client = clientAuthorOf(author, isDesktopApp() ? "desktop" : "web")
+        if (client) {
+          if (client.own) return null
+          return "key" in client.name ? t(client.name.key) : client.name.text
+        }
         return author
       },
       // Approvals are answered in the dock above the composer; the thread marks the waiting tool call.

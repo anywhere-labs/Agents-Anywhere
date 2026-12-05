@@ -109,6 +109,10 @@ export const enWorkbench = {
   "conv.forked": "Forked into a new conversation.",
   "conv.deleted": "Conversation deleted.",
   "conv.pairedClient": "Another paired client",
+  "conv.authorDesktop": "Desktop",
+  "conv.authorWeb": "Web",
+  "conv.authorLocal": "This machine",
+  "conv.authorLocalAdmin": "Local admin",
 
   // Composer
   "composer.placeholder": "Message {agent}…",

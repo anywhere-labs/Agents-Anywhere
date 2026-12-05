@@ -21,6 +21,7 @@ import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { changedPicks, withPicks } from "@/lib/workbench/prepared-agent"
 import { titleFromMessage } from "@/lib/workbench/title"
+import { clientAuthorOf } from "@/lib/workbench/authors"
 import {
   agentLabel,
   buildDeviceTree,
@@ -118,6 +119,23 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(matchesQuery("web pi", "Fix login", "pi", "/Users/me/web")).toBe(true)
     expect(matchesQuery("web codex", "Fix login", "pi", "/Users/me/web")).toBe(false)
     expect(matchesQuery("  ", "anything")).toBe(true)
+  })
+})
+
+describe("message author labels", () => {
+  it("names the clients we know and hides this window's own", () => {
+    expect(clientAuthorOf("local_client:desktop", "desktop")).toEqual({ name: { key: "conv.authorDesktop" }, own: true })
+    expect(clientAuthorOf("local_client:desktop", "web")).toEqual({ name: { key: "conv.authorDesktop" }, own: false })
+    expect(clientAuthorOf("local_client:web", "web")).toEqual({ name: { key: "conv.authorWeb" }, own: true })
+    expect(clientAuthorOf("local_client:cli", "desktop")).toEqual({ name: { key: "conv.authorLocal" }, own: false })
+    expect(clientAuthorOf("local_client", "web")).toEqual({ name: { key: "conv.authorLocal" }, own: false })
+    expect(clientAuthorOf("local_admin", "desktop")).toEqual({ name: { key: "conv.authorLocalAdmin" }, own: true })
+  })
+
+  it("drops the principal prefix from an unknown client and leaves other authors alone", () => {
+    expect(clientAuthorOf("local_client:foo", "desktop")).toEqual({ name: { text: "foo" }, own: false })
+    expect(clientAuthorOf("user:42", "desktop")).toBeNull()
+    expect(clientAuthorOf("e2e:abc", "web")).toBeNull()
   })
 })
 
