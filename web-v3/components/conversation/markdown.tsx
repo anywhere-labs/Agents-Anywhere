@@ -158,8 +158,9 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
 }
 
 const components = { code: MarkdownCode, a: MarkdownLink }
-// Streamdown's own (GFM, code fence meta), then drive references and `file://` links.
-const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkDriveRefs, remarkFileRefs]
+// Streamdown's own (GFM, code fence meta), then file and drive references. Files run first: they turn a bare path
+// into `/file?…`, and must not see the `/drive?…` links they would otherwise take for paths.
+const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkFileRefs, remarkDriveRefs]
 
 /**
  * `reading` is the size of a conversation (15px, line height 1.7, headings only a step above the text);

@@ -41,7 +41,7 @@
 
 ### Web 与 Desktop 界面
 
-- 回复里的 `file://` 文件链接不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
+- 回复和文件预览里的文件链接（`file://`、相对路径或绝对路径）不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
 - 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
 - 侧边面板的新标签页改用细分割线列表，行距和字号更紧凑；面板始终保留一个标签页，关闭最后一个会自动新建空标签页，标签页可以中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)）
 - 菜单里的选项不再被圆角胶囊包裹，选中状态只由勾选标记表示。（[cb6ce99e](https://github.com/anywhere-labs/Agents-Anywhere/commit/cb6ce99e502ed360beae00aacfcf9abb83fe722e)）
