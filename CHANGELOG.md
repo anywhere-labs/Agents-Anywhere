@@ -49,6 +49,8 @@
 - 思考强度改成像开关一样可点击的滑条，悬浮可预览档位名称。（[e5cc0fba](https://github.com/anywhere-labs/Agents-Anywhere/commit/e5cc0fba6dd6afd54a75eef1f91671783e72b389)）
 - 上下文用量只显示一个圆环，悬浮查看具体数字。（[83420527](https://github.com/anywhere-labs/Agents-Anywhere/commit/834205270a86dc204dac1a861fc57bbdb923ccd4)）
 - 新对话页在读取设备的 Agent 列表时显示占位行，不再先闪一行文字。（[95a5b798](https://github.com/anywhere-labs/Agents-Anywhere/commit/95a5b7986c40636c2c615912071f1f797c028f3f)）
+- 侧栏里 Google Antigravity 的会话标题不再在服务端名称和第一条消息之间来回变化。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
+- 设备状态没有变化时不再重复拉取全部会话和项目；同时发生的刷新会合并成一次，后台请求明显减少。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
 
 ### Android
 
