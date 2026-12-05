@@ -194,7 +194,8 @@
 - 对话右侧的面板改成标签页，可以像浏览器一样新开、关闭和切换：空白标签页提供搜索框和打开文件、改动、终端的快捷入口，下面列出这个对话的计划、任务清单、产物、命令日志、后台任务和改动过的文件，点开即可查看；产物和日志默认收起，长对话也不会被大量日志淹没。打开文件会在新的标签页里显示，不再替换当前的文件标签，文件面板也改成可以逐层展开的文件树。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)、[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
 - 终端的控制栏移到了终端下方；没有人在控制的终端打开后会自动接管，不用再点「接管」或先敲一下键盘。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
 - 面板开着的标签、当前标签以及终端和文件的绑定会随对话保存在工作设备上，换一个浏览器或客户端打开同一个对话，看到的是同一套面板；面板变窄时标签页只显示图标，快捷入口改为竖排。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
-- 侧边栏的「最近」分组改名为「临时对话」，仍显示在项目下方；修复鼠标移到项目区域时，项目下所有对话都显示「更多」按钮的问题。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
+- 侧边栏的「最近」分组改名为「临时对话」，仍显示在项目下方，设备设置里临时对话目录的说明也一起改了；修复鼠标移到项目区域时，项目下所有对话都显示「更多」按钮的问题。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)、[6c172077](https://github.com/anywhere-labs/Agents-Anywhere/commit/6c172077185b233b84d6fda6f43ec61ad358754a)）
+- Claude Code 的模型列表里，「Default」表示跟随 Claude Code 当前的默认模型；现在菜单里会在它下面显示当前指向的模型（如 Opus 5.5），选中后输入框旁也会带上这个名称。（[6c172077](https://github.com/anywhere-labs/Agents-Anywhere/commit/6c172077185b233b84d6fda6f43ec61ad358754a)）
 - 上下文用量悬浮窗里的进度条现在能看到未填充的部分。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)）
 - Web 对话里已经选中文字时，右键打开浏览器自带菜单；没有选中文字时仍可复制文本、item ID 和 item JSON。（[#416](https://github.com/anywhere-labs/Agents-Anywhere/pull/416)）
 - 新建 ACP 会话时，模型加载状态显示在 Agent 旁边，不再出现在输入框上方。（[#606](https://github.com/anywhere-labs/Agents-Anywhere/pull/606)）
