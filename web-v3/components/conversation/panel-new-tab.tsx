@@ -97,13 +97,13 @@ export function PanelNewTab({
 
       {q === "" ? (
         // Shortcuts, like a browser's new-tab page: the views this panel can show, as three wide tiles.
-        <section className="grid shrink-0 grid-cols-3 gap-2 @max-[19rem]/panel:grid-cols-1 @max-[19rem]/panel:gap-1.5">
+        <section className="grid shrink-0 grid-cols-3 gap-2 @max-[23rem]/panel:grid-cols-1 @max-[23rem]/panel:gap-1.5">
           {entries.map(({ kind, label, Icon }) => (
             <button
               key={kind}
               type="button"
               onClick={() => onOpen(kind)}
-              className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl bg-card py-4 text-xs text-foreground transition-colors hover:bg-secondary/60 focus-visible:bg-secondary/60 focus-visible:outline-none @max-[19rem]/panel:flex-row @max-[19rem]/panel:justify-start @max-[19rem]/panel:gap-2.5 @max-[19rem]/panel:px-3.5 @max-[19rem]/panel:py-2.5"
+              className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl bg-card py-4 text-xs text-foreground transition-colors hover:bg-secondary/60 focus-visible:bg-secondary/60 focus-visible:outline-none @max-[23rem]/panel:flex-row @max-[23rem]/panel:justify-start @max-[23rem]/panel:gap-2.5 @max-[23rem]/panel:px-3.5 @max-[23rem]/panel:py-2.5"
             >
               <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
               <span className="max-w-full truncate">{label}</span>
