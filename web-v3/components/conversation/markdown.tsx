@@ -13,6 +13,7 @@ import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceInco
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
+import { fileRefOfHref, remarkFileRefs } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
@@ -145,6 +146,8 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
       onClick={(e) => {
         e.preventDefault()
         if (!href) return
+        const file = fileRefOfHref(href)
+        if (file) return env.open({ kind: 'file', ...file })
         const ref = driveRefOfHref(href)
         env.open(ref !== null ? { kind: 'drive', ref } : { kind: 'url', url: href })
       }}
@@ -155,8 +158,8 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
 }
 
 const components = { code: MarkdownCode, a: MarkdownLink }
-// Streamdown's own (GFM, code fence meta), then drive references.
-const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkDriveRefs]
+// Streamdown's own (GFM, code fence meta), then drive references and `file://` links.
+const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkDriveRefs, remarkFileRefs]
 
 /**
  * `reading` is the size of a conversation (15px, line height 1.7, headings only a step above the text);
