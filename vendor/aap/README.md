@@ -14,10 +14,11 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `adapters/acp` |
 | `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `238e7d2` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `8839fef5dfc64309e478a11687217240ec9c4674` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `03e572c4509ce8dd82c0b73dc38e8aba0b44e079` | `adapters/claude` |
 | `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `fdb4664103fc36daf683ffdf8b128cf586931d13` | `adapters/codex` |
 
-`8839fef` is "fix(claude): model picker on early-listed sessions, context of stored conversations",
+`03e572c` is "fix(claude): reject missing cwd before starting a turn and log query failures", on top of
+`8839fef` ("fix(claude): model picker on early-listed sessions, context of stored conversations"),
 on top of `3984e23` "feat(claude): name models with their version, from the wire id",
 on top of `937adbb` "fix(claude): keep a compacted conversation whole: full history, summary notice, no duplicate copies",
 which is on top of `c267311` "feat(claude): name a concrete model and fold compacted sessions" (the claude tarball,
@@ -39,7 +40,7 @@ SHA-256 of the files:
 7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
 0b28b8600b6743581383ac4e008a5864337287191b3c7c30679bcb3612fa8c39  anywhere-labs-aap-adapter-acp-0.1.0.tgz
 a264fc6ff111ec7851f9426f2a34a03b4e8341877af3da41ccc2fe57ebdc7191  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-9448e39c73ecb970b2c91f6ce457fce9c35a48ca10ef4402621d2c21a7e15419  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+5d2b463e0c26d34fa2c2bd1a6e31c1bcee19f0ea20b4e93260928d9da5ae1ce6  anywhere-labs-aap-adapter-claude-0.1.0.tgz
 e531f044606aad1b48b82318eaa2bf787495f7b9bf42abc772ae67ba3dc5f6fd  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
