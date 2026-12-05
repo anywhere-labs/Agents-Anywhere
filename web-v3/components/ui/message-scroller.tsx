@@ -47,17 +47,61 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const stickToEndRef = React.useRef(true)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
+  // The first item in view and where it sits; content that changes size above it must not move it (see settle).
+  const anchorRef = React.useRef<{ key?: string; node: HTMLElement; top: number } | null>(null)
+
+  const captureAnchor = React.useCallback(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const top = el.getBoundingClientRect().top
+    anchorRef.current = null
+    for (const node of el.querySelectorAll<HTMLElement>('[data-slot="message-scroller-item"]')) {
+      const r = node.getBoundingClientRect()
+      if (r.bottom <= top + 1) continue
+      anchorRef.current = { key: node.dataset.turnId, node, top: r.top - top }
+      return
+    }
+  }, [])
+
+  /**
+   * After the content changed size: stay at the end, or hold the reader's place. The browser anchors on its own, but
+   * not while a fling is running — scrolling fast up is exactly when it lets go — so the item in view is put back
+   * where it was on every resize (an older page inserted above, a lazily drawn turn taking its real height, a trim).
+   */
+  const settle = React.useCallback(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const isScrollable = el.scrollHeight - el.clientHeight > 24
+    setScrollable(isScrollable)
+    if (stickToEndRef.current) {
+      el.scrollTop = el.scrollHeight
+      setAtEnd(true)
+    } else {
+      const a = anchorRef.current
+      const node = a ? (a.key ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`) : a.node.isConnected ? a.node : null) : null
+      if (a && node) {
+        const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top
+        if (Math.abs(delta) > 0.5) el.scrollTop += delta
+      }
+      setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
+    }
+    captureAnchor()
+  }, [captureAnchor])
 
   const registerViewport = React.useCallback((node: HTMLDivElement | null) => {
     viewportRef.current = node
   }, [])
 
-  const onViewportScroll = React.useCallback((el: HTMLDivElement) => {
-    const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-    stickToEndRef.current = nearEnd
-    setAtEnd(nearEnd)
-    setScrollable(el.scrollHeight - el.clientHeight > 24)
-  }, [])
+  const onViewportScroll = React.useCallback(
+    (el: HTMLDivElement) => {
+      const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+      stickToEndRef.current = nearEnd
+      setAtEnd(nearEnd)
+      setScrollable(el.scrollHeight - el.clientHeight > 24)
+      captureAnchor()
+    },
+    [captureAnchor]
+  )
 
   const scrollToEnd = React.useCallback((smooth = true) => {
     const el = viewportRef.current
@@ -65,6 +109,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     stickToEndRef.current = true
     el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
     setAtEnd(true)
+    anchorRef.current = null
   }, [])
 
   const scrollToStart = React.useCallback((smooth = true) => {
@@ -74,31 +119,17 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
   }, [])
 
-  const onContentMutated = React.useCallback(() => {
-    const el = viewportRef.current
-    if (!el) return
-    const isScrollable = el.scrollHeight - el.clientHeight > 24
-    setScrollable(isScrollable)
-    if (stickToEndRef.current) {
-      el.scrollTop = el.scrollHeight
-      setAtEnd(true)
-    } else {
-      const near = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-      setAtEnd(near)
-    }
-  }, [])
-
   const value = React.useMemo<ScrollerCtx>(
     () => ({
       atEnd,
       scrollable,
       scrollToEnd,
       scrollToStart,
-      onContentMutated,
+      onContentMutated: settle,
       registerViewport,
       onViewportScroll,
     }),
-    [atEnd, scrollable, scrollToEnd, scrollToStart, onContentMutated, registerViewport, onViewportScroll]
+    [atEnd, scrollable, scrollToEnd, scrollToStart, settle, registerViewport, onViewportScroll]
   )
 
   return (
