@@ -6,7 +6,7 @@
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
-import { CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon } from 'lucide-react'
+import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import type { AssistantMessage, CompactPart, Control, FilePart, ImagePart, PendingRequest, UserMessage } from '@/lib/types/v3'
@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
 import { Markdown } from './markdown'
-import { StepGroup, type StepContext } from './steps'
+import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type TurnData } from './turns'
 import { LazyTurn } from './virtual'
@@ -34,7 +34,18 @@ export type ThreadItem = React.ComponentType<{ id: string; anchor: boolean; chil
  * view yet). The web shows them in a Queue above the composer instead — Message Scroller re-anchors to the first
  * unhandled anchor when an item is swapped for another at the same count, which a queued bubble turning into a turn is.
  */
-export function Thread({ state, Item, showQueued = true }: { state: TimelineState; Item: ThreadItem; showQueued?: boolean }) {
+export function Thread({
+  state,
+  Item,
+  showQueued = true,
+  detail = 'normal',
+}: {
+  state: TimelineState
+  Item: ThreadItem
+  showQueued?: boolean
+  /** 展开程度: how much of a turn's steps starts unfolded. */
+  detail?: DetailMode
+}) {
   const { t } = useI18n()
   const control = state.control
   // Turns whose items did not change keep their TurnData object, so their memoised components skip the update.
@@ -63,6 +74,7 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
   )
   const waiting = new Set((control?.pending ?? []).map((p) => p.message_id))
   return (
+    <DetailProvider detail={detail}>
     <>
       {turns.map((t, i) => {
         const last = i === turns.length - 1
@@ -95,6 +107,7 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
         </Item>
       ))}
     </>
+    </DetailProvider>
   )
 }
 
@@ -137,6 +150,9 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
+  // A pasted log or a long brief folds to a readable block; the whole thing stays one tap away.
+  const long = text.length > 900 || text.split('\n').length > 14
+  const [expanded, setExpanded] = useState(false)
   const authorName = !message.author ? null : env.whoIs ? env.whoIs(message.author) : message.author !== env.me ? message.author : null
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
   return (
@@ -152,8 +168,24 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
         )}
         {text && (
           <Bubble align="end" variant="muted" className={cn(outgoing && 'opacity-70')}>
-            <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{text}</BubbleContent>
+            <BubbleContent
+              className={cn(
+                'px-4 py-2.5 text-reading whitespace-pre-wrap',
+                !expanded && long && 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]'
+              )}
+            >
+              {text}
+            </BubbleContent>
           </Bubble>
+        )}
+        {long && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="self-end px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {expanded ? t('conv.collapse') : t('conv.expandUser', { count: text.length })}
+          </button>
         )}
         <MessageFooter className="gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover/user:opacity-100 pointer-fine:focus-within:opacity-100">
           {outgoing ? (
@@ -353,14 +385,37 @@ function TextBlock({ message, text }: { message: AssistantMessage; text: string 
 
 function Compaction({ part }: { part: CompactPart }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(false)
   const running = part.status === 'running'
   const saved = part.tokens_before && part.tokens_after ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}` : ''
+  if (running || part.status === 'failed' || !part.summary) {
+    return (
+      <Marker variant="separator">
+        <MarkerContent className={cn(running && 'shimmer')}>
+          {running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved })}
+        </MarkerContent>
+      </Marker>
+    )
+  }
+  // The summary Claude wrote for the compacted part, folded away until asked for: one line, not a wall of text.
   return (
-    <Marker variant="separator">
-      <MarkerContent className={cn(running && 'shimmer')}>
-        {running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved })}
-      </MarkerContent>
-    </Marker>
+    <div className="rounded-card border border-border">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-9 w-full items-center gap-2 rounded-card px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-hover"
+      >
+        <ChevronRightIcon className={cn('size-4 shrink-0 transition-transform', open && 'rotate-90')} />
+        <span className="min-w-0 flex-1 truncate">{t('conv.compacted', { saved })}</span>
+        <span className="shrink-0 text-xs">{t(open ? 'conv.compactionHide' : 'conv.compactionShow')}</span>
+      </button>
+      {open && (
+        <div className="max-h-80 overflow-y-auto border-t border-border px-3 py-2 text-muted-foreground">
+          <Markdown>{part.summary}</Markdown>
+        </div>
+      )}
+    </div>
   )
 }
 

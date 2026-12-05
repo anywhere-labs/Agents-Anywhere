@@ -33,6 +33,7 @@ import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
@@ -71,6 +72,14 @@ export function settingsSectionFrom(raw: string | null | undefined): SettingsSec
 const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
   { value: "zh-CN", label: "简体中文" },
   { value: "en", label: "English" },
+]
+
+/** 展开程度, Effi Cloud's four levels for how much of a turn's steps starts unfolded. */
+const DETAIL_OPTIONS: readonly { id: NonNullable<WorkbenchLocalPrefs["detail"]>; label: MessageKey }[] = [
+  { id: "minimal", label: "settings.chatDetail.minimal" },
+  { id: "compact", label: "settings.chatDetail.compact" },
+  { id: "normal", label: "settings.chatDetail.normal" },
+  { id: "verbose", label: "settings.chatDetail.verbose" },
 ]
 
 /** A size limit, or "unlimited" when there is none. */
@@ -150,6 +159,8 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
   const setExperimental = (patch: Partial<typeof experimental>) =>
     void updatePreferences({ assistantExperimental: { ...experimental, ...patch } })
   const controlledMode = getControlledModeSupport()
+  const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const detail = localPrefs.detail ?? "normal"
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
   const [driveQuota, setDriveQuota] = useState<DriveQuotaView | null>(null)
@@ -267,6 +278,24 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
             </Row>
             <Row label={t("common.language")}>
               <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
+            </Row>
+            <Row label={t("settings.chatDetail")} hint={t("settings.chatDetailDesc")}>
+              <div className="flex gap-1 rounded-full bg-background p-1">
+                {DETAIL_OPTIONS.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={detail === id}
+                    onClick={() => setLocalPrefs({ detail: id })}
+                    className={cn(
+                      "flex h-7 items-center rounded-full px-3 text-sm transition-colors",
+                      detail === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
             </Row>
             <Row label={t("settings.assistantPrimary")} hint={t("settings.assistantPrimaryDesc")}>
               <Switch checked={preferences.assistantPrimary} onCheckedChange={(checked) => void setAssistantPrimary(Boolean(checked))} />

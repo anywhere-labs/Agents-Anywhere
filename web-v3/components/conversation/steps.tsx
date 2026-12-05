@@ -6,6 +6,7 @@
 // once output arrives and a reasoning while it is written; whatever the reader opens or closes by hand wins.
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
+import { createContext, useContext } from 'react'
 import { CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
 import type { Locale } from '@/lib/i18n'
@@ -35,14 +36,26 @@ import { Answered, Confirmation } from './confirmation'
 import { basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
 import type { Step } from './turns'
 
+/** How much of a turn's steps starts unfolded (设置 › 展开程度), as Effi Cloud has it. */
+export type DetailMode = "minimal" | "compact" | "normal" | "verbose"
+
+const DetailContext = createContext<DetailMode>("normal")
+
+/** Sets the 展开程度 for the turns below it; a step or group the reader toggled by hand keeps their choice. */
+export function DetailProvider({ detail, children }: { detail: DetailMode; children: React.ReactNode }) {
+  return <DetailContext.Provider value={detail}>{children}</DetailContext.Provider>
+}
+
 /** The stock open-state rule: `auto` until the reader toggles it; a tap is a light haptic on mobile. */
 function useOpen(auto: boolean) {
+  const detail = useContext(DetailContext)
   const env = useThreadEnv()
   const [open, setOpen] = useState<boolean>()
+  const initial = detail === "verbose" ? true : detail === "minimal" || detail === "compact" ? false : auto
   return {
-    open: open ?? auto,
+    open: open ?? initial,
     onOpenChange: (v: boolean) => {
-      env.haptic?.('light')
+      env.haptic?.("light")
       setOpen(v)
     },
   }
@@ -229,7 +242,10 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
     setOpenState(v)
   }
   const asking = steps.some((s) => s.parts[0].type === 'tool' && ctx.requestsFor(s.parts[0], s.id).pending)
-  const shown = asking || (open ?? live)
+  // 展开程度: 详细 opens every group, 标准 opens the running one, 精简/紧凑 keep them all folded (a hand toggle wins).
+  const detail = useContext(DetailContext)
+  const auto = detail === 'verbose' ? true : detail === 'normal' ? live : false
+  const shown = asking || (open ?? auto)
   const now = useNow(live)
   if (!live && steps.length === 1) return <StepRow step={steps[0]} ctx={ctx} />
   const subagents = steps.filter((s) => s.parts[0].type === 'subagent').length

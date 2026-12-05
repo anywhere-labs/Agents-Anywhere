@@ -23,6 +23,8 @@ export interface WorkbenchLocalPrefs {
   lastStart: LastStart | null
   /** The conversation side panel: whether it is open, which tabs it holds, and the active tab's id. */
   panel: { open: boolean; tabs: PanelTabSpec[]; active: string | null }
+  /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded. */
+  detail?: "minimal" | "compact" | "normal" | "verbose"
   expandedDevices?: string[]
   collapsedProjects?: string[]
   devicesSectionOpen?: boolean
