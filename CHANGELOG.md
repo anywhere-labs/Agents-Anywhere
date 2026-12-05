@@ -190,6 +190,7 @@
 
 ### Web 与 Desktop 界面
 
+- 新标签页的搜索框现在会在工作设备上按文件名搜索这个对话的目录（跳过 `node_modules`、`.git` 等重目录），点结果直接在新标签页打开；新标签页还会列出其他打开的标签页、最近打开过的文件，以及 Git 分支和未提交的改动文件。（[0f41db2b](https://github.com/anywhere-labs/Agents-Anywhere/commit/0f41db2b1ad328a56dda984c7cd6105d654fb083)）
 - 对话右侧的面板改成标签页，可以像浏览器一样新开、关闭和切换：空白标签页提供搜索框和打开文件、改动、终端的快捷入口，下面列出这个对话的计划、任务清单、产物、命令日志、后台任务和改动过的文件，点开即可查看；产物和日志默认收起，长对话也不会被大量日志淹没。打开文件会在新的标签页里显示，不再替换当前的文件标签，文件面板也改成可以逐层展开的文件树。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)、[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
 - 终端的控制栏移到了终端下方；没有人在控制的终端打开后会自动接管，不用再点「接管」或先敲一下键盘。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
 - 面板开着的标签、当前标签以及终端和文件的绑定会随对话保存在工作设备上，换一个浏览器或客户端打开同一个对话，看到的是同一套面板；面板变窄时标签页只显示图标，快捷入口改为竖排。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
