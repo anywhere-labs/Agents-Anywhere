@@ -136,7 +136,7 @@ export function isPathWithin(target: string, parent: string): boolean {
  */
 export function isThrowawayPath(cwd: string): boolean {
   const slash = normalizeSlashPath(cwd.trim())
-  if (!slash) return false
+  if (!slash || slash === "/") return true
   // os.tmpdir() on each platform: macOS hands out /private/var/folders/…/T and symlinks /tmp there, Linux uses
   // /tmp and /var/tmp, Windows %TEMP% under AppData\Local\Temp. A path inside one of them is never a project.
   return (
