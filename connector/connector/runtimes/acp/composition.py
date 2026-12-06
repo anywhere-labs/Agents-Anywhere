@@ -29,7 +29,13 @@ def build_services(config, host, profile, launch, *, preparation_driver=None, cl
         root,
         max_workers=config.values.get("maxWorkers", 8),
         max_runs=config.values.get("maxConcurrentRuns", 4),
-        max_run_seconds=config.values.get("maxRunMs", 600000) / 1000,
+        # Long turns are legitimate (watched shells, scheduled wakes): the
+        # threshold only logs a warning and never stops the turn. 0 disables it.
+        max_run_seconds=(
+            config.values.get("maxRunMs", 600000) / 1000
+            if config.values.get("maxRunMs", 600000)
+            else None
+        ),
         preparation_driver=preparation_driver,
         runtime_type=config.runtime,
     )

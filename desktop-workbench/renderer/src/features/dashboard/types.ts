@@ -93,6 +93,19 @@ export type DeviceRuntimeView = {
   updatedAt: string;
 };
 
+/** Progress of an Agent's own sign-in command running on the device. */
+export type RuntimeAuthenticationView = {
+  state: "waiting" | "done" | "failed";
+  startedAt: string | null;
+  finishedAt: string | null;
+  message: string | null;
+};
+
+export type RuntimeAuthenticationResponse = {
+  authentication: RuntimeAuthenticationView | null;
+  serverTime: string;
+};
+
 export type RuntimeMaturity = "experimental" | "beta" | "stable";
 export type ModelProtocol = "openai_responses" | "openai_chat" | "anthropic";
 export type ModelConnectionScope = "instance" | "session" | "native_global";

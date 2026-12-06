@@ -544,6 +544,12 @@ class RuntimeInstance(AgentRuntime):
     async def execute_workflow(self, request: RuntimeWorkflowRequest) -> RuntimeWorkflowResult:
         return await self.native_runtime.execute_workflow(request)
 
+    async def authenticate(self) -> dict[str, Any]:
+        return await self.native_runtime.authenticate()
+
+    def authentication_state(self) -> dict[str, Any] | None:
+        return self.native_runtime.authentication_state()
+
     async def get_session_configuration(self, session_id: str) -> dict[str, Any]:
         return await self.native_runtime.get_session_configuration(session_id)
 

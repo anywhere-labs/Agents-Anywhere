@@ -127,6 +127,16 @@ class AcpDialect:
         """Handle an AA operation the engine does not implement; ``None`` passes it on."""
         return None
 
+    async def extension_request(
+        self, client: Any, method: str, params: dict
+    ) -> dict | None:
+        """Answer a private request the Agent sends to the client.
+
+        ``None`` keeps the method unsupported, so the Agent can fall back on its
+        own. Only agents with private request methods override this.
+        """
+        return None
+
     def classify_error(self, error: Exception, phase: str) -> AcpError | None:
         """Map an Agent error during ``open`` or ``resume`` to a stable AA error."""
         return None

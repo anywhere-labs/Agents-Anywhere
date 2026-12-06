@@ -115,6 +115,14 @@ class AgentRuntime(ABC):
     ) -> RuntimePermissionCatalog:
         raise RuntimeUnsupportedError("list_permission_catalog")
 
+    async def authenticate(self) -> dict[str, Any]:
+        """Sign this runtime's Agent in on the device; unsupported without a login command."""
+        raise RuntimeUnsupportedError("authenticate")
+
+    def authentication_state(self) -> dict[str, Any] | None:
+        """Progress of the last sign-in attempt, or ``None`` when never started."""
+        return None
+
     async def list_sessions(
         self,
         limit: int = 100,

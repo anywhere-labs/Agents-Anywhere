@@ -19,6 +19,7 @@ import type {
   FsReadFileResult,
   FsReadTextResult,
   FsWriteResult,
+  RuntimeAuthenticationResponse,
   MessageSendOptions,
   SessionQueueState,
   Notice,
@@ -935,11 +936,33 @@ export class DashboardApi {
     );
   }
 
+  startConnectorRuntimeAuthentication(
+    token: string,
+    connectorId: string,
+    runtimeId: string,
+  ): Promise<RuntimeAuthenticationResponse> {
+    return this.client.post<RuntimeAuthenticationResponse>(
+      `/connectors/${encodeURIComponent(connectorId)}/runtimes/${encodeURIComponent(runtimeId)}/authenticate`,
+      {},
+      { token },
+    );
+  }
+
+  getConnectorRuntimeAuthentication(
+    token: string,
+    connectorId: string,
+    runtimeId: string,
+  ): Promise<RuntimeAuthenticationResponse> {
+    return this.client.get<RuntimeAuthenticationResponse>(
+      `/connectors/${encodeURIComponent(connectorId)}/runtimes/${encodeURIComponent(runtimeId)}/authenticate`,
+      { token },
+    );
+  }
+
   getConnectorRuntimes(
     token: string,
     connectorId: string,
-  ): Promise<DeviceRuntimeListResponse> {
-    return this.client.get<DeviceRuntimeListResponse>(
+  ): Promise<DeviceRuntimeListResponse> {    return this.client.get<DeviceRuntimeListResponse>(
       `/connectors/${encodeURIComponent(connectorId)}/runtimes`,
       { token },
     );

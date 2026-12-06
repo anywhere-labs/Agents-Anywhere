@@ -652,6 +652,10 @@
         "agentCliPath": {
           "label": "Agent executable path (optional)"
         },
+        "cursorPermissionMode": {
+          "label": "Command permissions",
+          "description": "\"Run commands automatically\" skips the agent's command approvals and falls back to Cursor's own deny list; restart the runtime after changing it."
+        },
         "claudeExecutablePath": {
           "label": "Claude executable path (optional)",
           "description": "Optional. Fill this only when Claude Code is not available on the default PATH."
@@ -1062,6 +1066,7 @@
       "loadFailed": "Failed to load session.",
       "loadRuntimeSettingsFailed": "Failed to load runtime settings.",
       "sendFailed": "Failed to send message.",
+      "sendPendingConfirmation": "Message sent. Waiting for the agent to confirm.",
       "sourceUnavailablePlaceholder": "This session can no longer continue",
       "sourceArchivedTitle": "Session archived in {client}",
       "sourceArchivedDescription": "This session was archived in the local {client} client and cannot continue. Unarchive it to resume the conversation.",
@@ -2639,6 +2644,12 @@
     "commandDescription": "Enter native planning: /plan '<task>' drafts a plan to confirm before executing; /plan off exits",
     "commandHint": "[task | off]"
   },
+  "runtimeAuth": {
+    "signIn": "Sign in to {agent}",
+    "waiting": "Opened the browser on that device. Finish signing in there…",
+    "failed": "Sign-in failed: {message}",
+    "signedIn": "Signed in. Retrying…"
+  },
   "runtimeErrors": {
     "agent_acp_unavailable": "The agent's ACP entry point is unavailable. Make sure the agent is fully installed and its ACP check runs on this device.",
     "agent_authentication_required": "Sign in to the agent or configure its model on this device first.",
@@ -2669,6 +2680,7 @@
     "configuration_changed": "The configuration option is no longer available.",
     "configuration_conflict": "The selections conflict. Choose the model and reasoning effort again.",
     "configuration_mapping_unavailable": "This earlier selection has no exact agent configuration mapping.",
+    "cursor_authentication_required": "Sign in to Cursor before continuing.",
     "image_input_unsupported": "The current model does not declare image input. Remove the image or switch to a model that supports images.",
     "initialization_interrupted": "The initializing agent exited before the first message was submitted. Prepare again.",
     "interaction_capacity": "Too many requests are waiting for an answer.",

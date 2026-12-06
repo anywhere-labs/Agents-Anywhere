@@ -303,6 +303,67 @@ async def get_connector_runtime_capabilities(
     )
 
 
+@router.post("/{connector_id}/runtimes/{runtime_id}/authenticate")
+async def start_runtime_authentication(
+    connector_id: str,
+    runtime_id: str,
+    service: DeviceRuntimeService = Depends(get_device_runtime_service),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+    user_id: str = Depends(current_user_id),
+) -> dict[str, Any]:
+    """Ask the device to run the Agent's own sign-in command.
+
+    The command opens the browser on that device and waits for the user, so the
+    call returns immediately and the client polls the GET endpoint for progress.
+    """
+    try:
+        runtime = await service.ensure_active_running(
+            connector_id, runtime_id, user_id=user_id
+        )
+        result = await request_runtime_rpc(
+            manager,
+            connector_id,
+            "runtime.authenticate",
+            runtime=runtime.runtimeType,
+            runtime_id=runtime.runtimeId,
+            limit=None,
+        )
+    except DeviceRuntimeError as exc:
+        _raise_device_runtime_error(exc)
+    return {
+        "authentication": _authentication_payload(result),
+        "serverTime": utc_now(),
+    }
+
+
+@router.get("/{connector_id}/runtimes/{runtime_id}/authenticate")
+async def read_runtime_authentication(
+    connector_id: str,
+    runtime_id: str,
+    service: DeviceRuntimeService = Depends(get_device_runtime_service),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+    user_id: str = Depends(current_user_id),
+) -> dict[str, Any]:
+    try:
+        runtime = await service.ensure_active_running(
+            connector_id, runtime_id, user_id=user_id
+        )
+        result = await request_runtime_rpc(
+            manager,
+            connector_id,
+            "runtime.authenticateStatus",
+            runtime=runtime.runtimeType,
+            runtime_id=runtime.runtimeId,
+            limit=None,
+        )
+    except DeviceRuntimeError as exc:
+        _raise_device_runtime_error(exc)
+    return {
+        "authentication": _authentication_payload(result),
+        "serverTime": utc_now(),
+    }
+
+
 @router.get(
     "/{connector_id}/runtimes/{runtime_id}/catalogs/model",
     response_model=ProtocolModelCatalogResponse,
@@ -477,6 +538,22 @@ def parse_runtime_commands_response(result: Any) -> list[RuntimeCommandView]:
             status_code=502,
             detail={"code": "invalid_runtime_commands", "message": str(exc)},
         ) from exc
+
+
+def _authentication_payload(result: Any) -> dict[str, Any] | None:
+    """Normalize the connector's sign-in progress; ``None`` means never started."""
+    raw = result.get("authentication") if isinstance(result, dict) else None
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.get("state") not in {"waiting", "done", "failed"}:
+        raise_invalid_runtime_response("invalid_runtime_authentication")
+    message = raw.get("message")
+    return {
+        "state": raw["state"],
+        "startedAt": raw.get("startedAt"),
+        "finishedAt": raw.get("finishedAt"),
+        "message": message if isinstance(message, str) else None,
+    }
 
 
 def raise_invalid_runtime_response(code: str) -> None:

@@ -15,9 +15,10 @@ from .v1 import wire
 
 
 class Callbacks:
-    def __init__(self, on_update, on_interaction):
+    def __init__(self, on_update, on_interaction, on_extension=None):
         self.on_update = on_update
         self.on_interaction = on_interaction
+        self.on_extension = on_extension
         self.failure = None
         self.guarantees = frozenset()
 
@@ -76,6 +77,13 @@ class Callbacks:
         return None
 
     async def ext_method(self, method, params):
+        # Agents with private request methods (Cursor) answer through the
+        # dialect; ``None`` keeps the method unsupported so the Agent can fall
+        # back on its own.
+        if self.on_extension is not None:
+            answer = await self.on_extension(method, params)
+            if answer is not None:
+                return answer
         raise RequestError.method_not_found(method)
 
     async def ext_notification(self, method, params):

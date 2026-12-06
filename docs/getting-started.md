@@ -57,6 +57,7 @@
 | MiniMax Code | `mcode acp` |
 | CodeBuddy Code | `codebuddy --acp` |
 | MiMo Code | `mimo acp` |
+| Cursor | `cursor-agent acp`，首次使用前在该设备运行 `agent login`；实例配置里可以选择「运行权限」 |
 
 模型和认证沿用工作设备上的 CLI 配置。审批、模型选择、附件及恢复入口取决于 Agent 实际返回的能力。上述 Agent 的会话列表同步由 AA 创建的会话，原来在 CLI 或桌面应用里创建的会话保留在其原客户端。
 

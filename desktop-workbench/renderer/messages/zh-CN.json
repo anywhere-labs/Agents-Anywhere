@@ -652,6 +652,10 @@
         "agentCliPath": {
           "label": "Agent 可执行文件路径（可选）"
         },
+        "cursorPermissionMode": {
+          "label": "运行权限",
+          "description": "「自动执行命令」会跳过 Agent 的命令审批，由 Cursor 自己的拒绝列表兜底；修改后需要重启 Runtime。"
+        },
         "claudeExecutablePath": {
           "label": "Claude 可执行文件路径（可选）",
           "description": "可选。只有 Claude Code 不在默认 PATH 时才需要填写。"
@@ -1062,6 +1066,7 @@
       "loadFailed": "无法加载会话。",
       "loadRuntimeSettingsFailed": "无法加载运行时设置。",
       "sendFailed": "无法发送消息。",
+      "sendPendingConfirmation": "消息已发出，正在等待 Agent 确认。",
       "sourceUnavailablePlaceholder": "当前会话已无法继续对话",
       "sourceArchivedTitle": "会话已在 {client} 中归档",
       "sourceArchivedDescription": "当前会话已在本地 {client} 客户端中归档，无法继续对话。请在该客户端取消归档后继续。",
@@ -2639,6 +2644,12 @@
     "commandDescription": "进入原生规划：/plan '<任务>' 先出计划、确认后执行；/plan off 退出",
     "commandHint": "[任务 | off]"
   },
+  "runtimeAuth": {
+    "signIn": "登录 {agent}",
+    "waiting": "已在该设备打开浏览器，请完成登录授权…",
+    "failed": "登录失败：{message}",
+    "signedIn": "登录成功，正在重试…"
+  },
   "runtimeErrors": {
     "agent_acp_unavailable": "Agent 的 ACP 入口不可用，请确认它安装完整，并能在本机运行它的 ACP 检查命令。",
     "agent_authentication_required": "Agent 需要先在本机完成登录或模型配置。",
@@ -2669,6 +2680,7 @@
     "configuration_changed": "配置选项已不可用。",
     "configuration_conflict": "选择之间不一致，请重新选择模型和推理强度。",
     "configuration_mapping_unavailable": "该旧选择没有唯一且无损的 Agent 配置映射。",
+    "cursor_authentication_required": "Cursor 需要先登录，然后才能继续。",
     "image_input_unsupported": "当前模型声明不支持图片输入，请移除图片或切换支持图片的模型。",
     "initialization_interrupted": "初始化执行者已退出，首条消息尚未提交，请重新准备。",
     "interaction_capacity": "待回答请求已达到上限。",

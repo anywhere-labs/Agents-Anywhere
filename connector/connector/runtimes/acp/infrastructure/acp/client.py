@@ -104,13 +104,18 @@ class AgentClient:
         self.process = AgentProcess()
         self.emit = on_update
         self.ask = on_interaction
-        self.callbacks = Callbacks(self.receive_update, self.request_interaction)
+        self.callbacks = Callbacks(
+            self.receive_update, self.request_interaction, self.answer_extension
+        )
         self.connection = None
         self.capabilities = {}
         self.turns: dict[str, Turn] = {}
         self.commands: dict[str, list] = {}
         self.configuration: dict[str, list] = {}
         self.session_modes: dict[str, dict] = {}
+        #: Session whose prompt is in flight; private Agent requests (Cursor's
+        #: plan/ask requests carry no session id) are attributed to it.
+        self.current_session: str | None = None
 
     # Agent → AA
 
@@ -238,6 +243,7 @@ class AgentClient:
         self.connection = connect_to_agent(
             self.callbacks, proc.stdin, proc.stdout, use_unstable_protocol=True
         )
+        self._accept_agent_extensions(self.connection)
         for observer in self.stream_observers:
             self.connection._conn.add_observer(observer)
         try:
@@ -313,6 +319,8 @@ class AgentClient:
         self.check_input(session_id, blocks)
         await self.dialect.before_prompt(self, session_id, text, blocks, "prompt")
         self.turns[session_id] = Turn(operation_id, text, attachments_of(blocks))
+        previous_session = self.current_session
+        self.current_session = session_id
         try:
             try:
                 result = await self.send_prompt(session_id, text, operation_id, blocks)
@@ -324,6 +332,7 @@ class AgentClient:
             return result
         finally:
             self.turns.pop(session_id, None)
+            self.current_session = previous_session
 
     async def send_prompt(self, session_id: str, text: str, operation_id: str, blocks=None) -> dict:
         """One ``session/prompt`` without turn bookkeeping (commands and steering)."""
@@ -445,6 +454,35 @@ class AgentClient:
         if method == "aa/execute_command":
             return await self.execute_command(session_id, values)
         return await self.connection.ext_method(method.removeprefix("_"), values)
+
+    async def answer_extension(self, method: str, params: dict):
+        """Answer a private request the Agent sends to the client.
+
+        Only agents with private request methods (Cursor) return a value; for
+        every other agent the request stays unsupported.
+        """
+        return await self.dialect.extension_request(self, method, params)
+
+    def _accept_agent_extensions(self, connection) -> None:
+        """Let the dialect answer Agent-private methods before the SDK router.
+
+        The SDK router only forwards methods that start with ``_`` to the
+        extension handler; Cursor's ``cursor/create_plan`` has no prefix, so it
+        would be rejected as unknown before reaching the dialect.
+        """
+        inner = getattr(connection, "_conn", None)
+        router = getattr(inner, "_handler", None)
+        if router is None:
+            return
+
+        async def handle(method, params, is_notification):
+            if not is_notification and not str(method).startswith("_"):
+                answer = await self.dialect.extension_request(self, method, params)
+                if answer is not None:
+                    return answer
+            return await router(method, params, is_notification)
+
+        inner._handler = handle
 
     async def close(self):
         try:

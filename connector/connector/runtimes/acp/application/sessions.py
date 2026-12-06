@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import asdict, replace
 from functools import partial
@@ -21,6 +22,51 @@ from .interactions import InteractionService
 from .preparations import SessionPreparation
 from .prompts import PromptService, prompt_digest
 
+logger = logging.getLogger(__name__)
+
+
+async def _warn_long_turn(
+    session_id: str,
+    operation_id: str,
+    seconds: float,
+    warn=logger.warning,
+) -> None:
+    """Report a turn that outlives the expected duration; never stop it.
+
+    ACP turns can legitimately wait for a watched shell or a scheduled wake,
+    so the threshold is observability only. Failing the turn here used to close
+    the runtime context and kill the very process the Agent was waiting on.
+    """
+    await asyncio.sleep(seconds)
+    warn(
+        "acp turn is still running session_id=%s operation_id=%s seconds=%s",
+        session_id,
+        operation_id,
+        seconds,
+    )
+
+
+async def _await_prompt(
+    prompt,
+    *,
+    session_id: str,
+    operation_id: str,
+    seconds: float | None,
+    warn=logger.warning,
+):
+    """Await the Agent's prompt without a kill-switch timeout."""
+    task = asyncio.ensure_future(prompt)
+    watchdog = None
+    if seconds and seconds > 0:
+        watchdog = asyncio.ensure_future(
+            _warn_long_turn(session_id, operation_id, seconds, warn)
+        )
+    try:
+        return await task
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+
 
 class SessionService:
     """Application coordinator. SDK callbacks never wait inside a transaction."""
@@ -36,7 +82,7 @@ class SessionService:
         *,
         max_workers=8,
         max_runs=4,
-        max_run_seconds=600,
+        max_run_seconds: float | None = None,
         preparation_driver=None,
         runtime_type=None,
     ):
@@ -792,14 +838,16 @@ class SessionService:
                 operation = operation.reject_before_dispatch()
                 stop_reason = "cancelled"
                 return
-            result = await asyncio.wait_for(
+            result = await _await_prompt(
                 context["client"].prompt(
                     context["agentSessionId"],
                     content,
                     operation.operation_id,
                     **({"blocks": blocks} if blocks else {}),
                 ),
-                self.max_run_seconds,
+                session_id=operation.session_id,
+                operation_id=operation.operation_id,
+                seconds=self.max_run_seconds,
             )
             stop_reason = result["stopReason"]
             operation = operation.accept("v1_prompt_completed")
@@ -881,6 +929,46 @@ class SessionService:
                 # later turns must not keep reporting into the creation operation.
                 context["scopeId"] = session_id
             self.active_runs.discard(session_id)
+            if not failed and stop_reason != "cancelled" and not context["closing"]:
+                plan = self._take_plan_continuation(context)
+                if plan is not None:
+                    await self._continue_after_plan(context, session_id, plan)
+
+    def _take_plan_continuation(self, context: dict) -> dict | None:
+        # The dialect records the plan under the Agent's native session id,
+        # because that is what the client passes to ``prompt``.
+        dialect = getattr(context.get("client"), "dialect", None)
+        take = getattr(dialect, "take_plan_continuation", None)
+        agent_session_id = context.get("agentSessionId")
+        if take is None or not agent_session_id:
+            return None
+        return take(agent_session_id)
+
+    async def _continue_after_plan(
+        self, context: dict, session_id: str, plan: dict
+    ) -> None:
+        """Continue a turn the agent ended after writing a plan.
+
+        Cursor ends the turn once its plan is accepted and leaves ``mode=plan``;
+        the IDE answers with a regular turn, so the accepted plan becomes one
+        automatic message instead of waiting for the user to type it.
+        """
+        config = plan.get("config") or {}
+        agent_session_id = context.get("agentSessionId")
+        if config.get("id") and agent_session_id:
+            try:
+                await context["client"].configure(
+                    agent_session_id, config["id"], config["value"]
+                )
+            except Exception:  # noqa: BLE001, S110 -- a finished turn must not fail here
+                pass
+        if not plan.get("text"):
+            return
+        message_id = f"plan-continuation-{plan.get('toolCallId') or session_id}"
+        try:
+            await self.submit(session_id, message_id, plan["text"])
+        except Exception:  # noqa: BLE001, S110 -- a finished turn must not fail here
+            pass
 
     async def _update(self, context: dict, agent_id: str, update: dict):
         self._project_update(context, agent_id, update)
