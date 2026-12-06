@@ -24,6 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
@@ -240,35 +241,39 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         />
 
         <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-          {!hideMobileBar && (
-            <div className="flex shrink-0 items-center justify-between border-b md:hidden">
-              <CollapsedNavBar openLabel={t("shell.openNavigation")} className="border-b-0" />
-              <div className="flex items-center gap-1 pr-3">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("wb.search")}
-                  onClick={() => setPaletteOpen(true)}
-                >
-                  <SearchIcon className="size-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("shell.quickAssistant")}
-                  aria-pressed={onOrchesRoute}
-                  onClick={() =>
-                    router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
-                  }
-                >
-                  <OrchesIcon className="size-4" />
-                </Button>
-              </div>
-            </div>
-          )}
-
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            {!hideMobileBar && <SidebarReopen floating />}
+            {!hideMobileBar && (
+              <>
+                <CollapsedNavBar
+                  overlay
+                  openLabel={t("shell.openNavigation")}
+                  actions={
+                    <GlassPillGroup aria-label={t("wb.search")}>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("wb.search")}
+                        onClick={() => setPaletteOpen(true)}
+                      >
+                        <SearchIcon className="size-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("shell.quickAssistant")}
+                        aria-pressed={onOrchesRoute}
+                        onClick={() =>
+                          router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
+                        }
+                      >
+                        <OrchesIcon className="size-4" />
+                      </Button>
+                    </GlassPillGroup>
+                  }
+                />
+                <SidebarReopen floating />
+              </>
+            )}
             {children}
           </div>
         </SidebarInset>

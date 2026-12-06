@@ -48,6 +48,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceAgents } from "@/components/workbench/device-agents"
@@ -754,8 +755,10 @@ function DeviceWorkbenchPageInner() {
     tildePath(p.cwd) === "~" && p.name === "~" ? t("newConv.homeDirectory") : p.name
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto">
-      <PageContainer className="max-w-4xl flex-1 gap-6 py-8">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-pt-18">
+        <PageContainer className="max-w-4xl flex-1 gap-6 pt-20 pb-8">
         {/* Header: device name (click to rename), semantic color dot when online / amber degraded / grey offline, E2EE badge */}
         <div ref={headerRef} className="flex min-w-0 items-center gap-3">
           <div ref={headerTitleRef} className={cn("flex min-w-0 items-center gap-3", editingName !== null && "flex-1")}>
@@ -1742,6 +1745,7 @@ function DeviceWorkbenchPageInner() {
         pending={deleting}
         onConfirm={() => void handleDelete()}
       />
+      </div>
     </div>
   )
 }

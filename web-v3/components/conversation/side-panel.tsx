@@ -189,7 +189,7 @@ export function SidePanel({
 
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
-      <div className="desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-1 px-3">
+      <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
         <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]

@@ -1,42 +1,65 @@
 "use client"
 
+import type * as React from "react"
 import { PanelLeftIcon } from "lucide-react"
 
 import { BrandWordmark } from "@/components/brand-wordmark"
 import { Button } from "@/components/ui/button"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
+import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 
 /**
  * The top bar shown on narrow screens while the sidebar is folded away.
- * The sidebar trigger is its own standalone ghost icon button; the brand
- * wordmark sits beside it with no hover or selected highlight.
+ * The sidebar trigger sits in its own frosted glass pill; the brand wordmark
+ * sits beside it with no hover or selected highlight.
  */
 export function CollapsedNavBar({
   brand,
   brandName,
   openLabel = "Open navigation",
+  actions,
+  overlay = false,
   className,
 }: {
   brand?: React.ReactNode
   brandName?: string
   openLabel?: string
+  actions?: React.ReactNode
+  /** Float over scrolling content with a progressive gradient blur behind the bar. */
+  overlay?: boolean
   className?: string
 }) {
   const { toggleSidebar } = useSidebar()
 
   return (
-    <header className={cn("flex h-14 items-center gap-2 border-b px-4 md:hidden", className)}>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        data-sidebar="trigger"
-        aria-label={openLabel}
-        onClick={toggleSidebar}
-      >
-        <PanelLeftIcon />
-      </Button>
-      {brand ?? <BrandWordmark size="sm" name={brandName} />}
+    <header
+      data-slot="collapsed-nav-bar"
+      className={cn(
+        "md:hidden",
+        overlay ? "pointer-events-none absolute inset-x-0 top-0 z-20" : "relative z-20 shrink-0",
+        className
+      )}
+    >
+      {overlay && <ProgressiveBlur direction="top" />}
+      <div className="pointer-events-auto relative flex h-14 items-center gap-2 px-3">
+        <GlassPillGroup aria-label={openLabel}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            data-sidebar="trigger"
+            aria-label={openLabel}
+            onClick={toggleSidebar}
+          >
+            <PanelLeftIcon className="size-4" />
+          </Button>
+        </GlassPillGroup>
+        <div className="min-w-0 flex-1 pl-0.5">
+          {brand ?? <BrandWordmark size="sm" name={brandName} />}
+        </div>
+        {actions}
+      </div>
     </header>
   )
 }

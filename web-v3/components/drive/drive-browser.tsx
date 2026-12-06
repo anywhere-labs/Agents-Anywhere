@@ -458,7 +458,7 @@ export function DriveBrowser({
   const renaming = nameDialog.subject?.mode === "rename" ? nameDialog.subject.row : null
 
   return (
-    <PageContainer className="min-h-full" {...dropProps}>
+    <PageContainer className="min-h-full pt-20" {...dropProps}>
       <PageHeader
         title={t("drive.title")}
         description={t("drive.description")}

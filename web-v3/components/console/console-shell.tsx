@@ -50,13 +50,16 @@ export function ConsoleShell({
         nav={nav}
         footer={footer}
       />
-      <SidebarInset className="min-w-0">
+      <SidebarInset className="relative min-w-0">
         <CollapsedNavBar
+          overlay
           brandName={brandName}
           openLabel={openNavigationLabel}
         />
-        {banner}
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-14 md:pt-0">
+          {banner}
+          <div className="min-w-0 flex-1">{children}</div>
+        </div>
       </SidebarInset>
     </SidebarProvider>
   )

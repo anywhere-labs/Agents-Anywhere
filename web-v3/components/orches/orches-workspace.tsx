@@ -18,6 +18,7 @@ import {
   Link2Icon,
   LoaderCircleIcon,
   LockIcon,
+  PanelBottomIcon,
   PanelRightIcon,
   PencilIcon,
   PlugIcon,
@@ -61,11 +62,11 @@ import {
 } from "@/components/ui/message-scroller"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { useSidebar } from "@/components/ui/sidebar"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Dock } from "@/components/workbench/dock"
+import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
@@ -956,7 +957,7 @@ export function OrchesWorkspace({
                       />
                     }
                   >
-                    <PanelRightIcon className="size-4" />
+                    {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
                   </TooltipTrigger>
                   <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
                 </Tooltip>
@@ -1383,16 +1384,9 @@ export function OrchesWorkspace({
       </div>
 
       {isMobile && (
-        <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
-          <SheetContent
-            side="bottom"
-            showCloseButton={false}
-            className="rounded-t-card p-0 data-[side=bottom]:h-[85svh]"
-          >
-            <SheetTitle className="sr-only">{t("conv.togglePanel")}</SheetTitle>
-            {sidePanelEl}
-          </SheetContent>
-        </Sheet>
+        <MobilePanelSheet open={panelOpen} onOpenChange={setPanelOpen} title={t("conv.togglePanel")}>
+          {sidePanelEl}
+        </MobilePanelSheet>
       )}
 
       <TokensConnectDialog open={connectTokensOpen} onOpenChange={setConnectTokensOpen} />

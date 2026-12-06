@@ -16,6 +16,7 @@ import {
   InfoIcon,
   LaptopIcon,
   LoaderCircleIcon,
+  PanelBottomIcon,
   PanelRightIcon,
   PencilIcon,
   PinIcon,
@@ -296,7 +297,7 @@ export function ConversationHeader({
                 />
               }
             >
-              <PanelRightIcon className="size-4" />
+              {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
             </TooltipTrigger>
             <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
           </Tooltip>

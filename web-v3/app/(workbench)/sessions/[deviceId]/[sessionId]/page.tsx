@@ -44,9 +44,9 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { useSidebar } from "@/components/ui/sidebar"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
+import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -1182,12 +1182,13 @@ export default function SessionWorkspacePage() {
       </div>
 
       {isMobile && (
-        <Sheet open={panelOpen} onOpenChange={(open) => setPanel(open)}>
-          <SheetContent side="bottom" showCloseButton={false} className="data-[side=bottom]:h-[85svh] rounded-t-card p-0">
-            <SheetTitle className="sr-only">{t("conv.togglePanel")}</SheetTitle>
-            {panel}
-          </SheetContent>
-        </Sheet>
+        <MobilePanelSheet
+          open={panelOpen}
+          onOpenChange={(open) => setPanel(open)}
+          title={t("conv.togglePanel")}
+        >
+          {panel}
+        </MobilePanelSheet>
       )}
 
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
