@@ -140,7 +140,9 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "device.tabLogs": "日志",
 
   // 统一日志面板 (aa.v3.Logs)
+  "logs.levelLabel": "日志级别",
   "logs.sourcePlaceholder": "按来源筛选（如 host、agents、tunnel）",
+  "logs.clearSource": "清除来源筛选",
   "logs.pause": "暂停跟踪",
   "logs.follow": "实时跟踪",
   "logs.empty": "当前筛选条件下没有日志记录。",

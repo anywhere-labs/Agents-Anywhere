@@ -3,9 +3,20 @@
 // Unified Connector Diagnostic Logs Panel (`aa.v3.Logs`: `list` with `before_seq` pagination + live `watch`).
 // Works identically on local Desktop Connector and remote normal/encrypted devices.
 
-import { useCallback, useEffect, useRef, useState } from "react"
-import { ChevronDownIcon, ChevronRightIcon, LoaderCircleIcon, PauseIcon, PlayIcon, RefreshCwIcon, ScrollTextIcon } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  LoaderCircleIcon,
+  PauseIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  ScrollTextIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react"
 
+import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -21,11 +32,33 @@ type LogLevel = "debug" | "info" | "warn" | "error"
 const LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"]
 const MAX_BUFFER = 1000
 
-const LEVEL_STYLE: Record<LogLevel, string> = {
+const LEVEL_TEXT_STYLE: Record<LogLevel, string> = {
   debug: "text-muted-foreground",
   info: "text-foreground",
   warn: "text-warning",
   error: "text-destructive",
+}
+
+const LEVEL_BADGE_STYLE: Record<LogLevel, string> = {
+  debug: "text-muted-foreground",
+  info: "text-foreground",
+  warn: "border-warning/30 bg-warning/10 text-warning",
+  error: "border-destructive/30 bg-destructive/10 text-destructive",
+}
+
+function formatLevelThreshold(level: LogLevel): string {
+  return level === "error" ? "ERROR" : `${level.toUpperCase()}+`
+}
+
+function formatLogTime(ts: string | number): string {
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return "--:--:--"
+  return d.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  })
 }
 
 export function DeviceLogsPanel({
@@ -50,6 +83,25 @@ export function DeviceLogsPanel({
   const [error, setError] = useState<string | null>(null)
   const [nonce, setNonce] = useState(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const programmaticScrollRef = useRef(false)
+  const lastScrollTopRef = useRef(0)
+
+  const levelOptions = useMemo(
+    () =>
+      LEVELS.map((lvl) => ({
+        value: lvl,
+        label: (
+          <span className={cn("font-mono text-xs uppercase", LEVEL_TEXT_STYLE[lvl])}>
+            {formatLevelThreshold(lvl)}
+          </span>
+        ),
+      })),
+    []
+  )
+
+  const toggleExpanded = useCallback((seq: number) => {
+    setExpandedSeqs((prev) => ({ ...prev, [seq]: !prev[seq] }))
+  }, [])
 
   // Debounce source filter so typing doesn't tear down and reopen log streams on every keystroke.
   useEffect(() => {
@@ -171,14 +223,27 @@ export function DeviceLogsPanel({
   useEffect(() => {
     const el = scrollRef.current
     if (following && el) {
+      programmaticScrollRef.current = true
       el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
+      const raf = window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false
+      })
+      return () => window.cancelAnimationFrame(raf)
     }
   }, [entries.length, following])
 
   const handleLogScroll = () => {
     const el = scrollRef.current
-    if (!el || !following) return
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (!el) return
+    const currentTop = el.scrollTop
+    const prevTop = lastScrollTopRef.current
+    lastScrollTopRef.current = currentTop
+    if (programmaticScrollRef.current || !following) return
+    // Horizontal panning changes `scrollLeft` without scrolling up; only pause
+    // live follow when the user explicitly scrolls upward away from the bottom.
+    if (currentTop >= prevTop) return
+    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight
     if (distanceFromBottom > 40) {
       setFollowing(false)
     }
@@ -193,117 +258,217 @@ export function DeviceLogsPanel({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1 rounded-xl bg-card p-1">
-          {LEVELS.map((lvl) => (
-            <Button
-              key={lvl}
-              variant={minLevel === lvl ? "secondary" : "ghost"}
-              size="xs"
-              onClick={() => setMinLevel(lvl)}
-              className="uppercase"
+    <div className="@container/logs-panel flex flex-col gap-3">
+      <div className="flex flex-col gap-2 @2xl/logs-panel:flex-row @2xl/logs-panel:items-center">
+        <div className="flex items-center justify-between gap-2 @2xl/logs-panel:contents">
+          {/* Narrow containers: compact level threshold dropdown (Option A) */}
+          <div className="@2xl/logs-panel:hidden">
+            <DropdownSelect
+              value={minLevel}
+              onChange={setMinLevel}
+              label={t("logs.levelLabel")}
+              size="sm"
+              variant="outline"
+              options={levelOptions}
+              className="font-mono uppercase"
+              itemClassName="font-mono text-xs uppercase"
             >
-              {lvl}
-            </Button>
-          ))}
-        </div>
-        <Input
-          value={sourceInput}
-          onChange={(e) => setSourceInput(e.target.value)}
-          placeholder={t("logs.sourcePlaceholder")}
-          aria-label={t("logs.sourcePlaceholder")}
-          className="h-8 max-w-xs flex-1 text-xs"
-        />
-        <div className="ml-auto flex items-center gap-1.5">
-          <Button variant="outline" size="xs" onClick={() => setFollowing((v) => !v)}>
-            {following ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
-            {following ? t("logs.pause") : t("logs.follow")}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={t("common.refresh")}
-            onClick={() => setNonce((n) => n + 1)}
+              <span className={cn("font-mono text-xs uppercase", LEVEL_TEXT_STYLE[minLevel])}>
+                {formatLevelThreshold(minLevel)}
+              </span>
+            </DropdownSelect>
+          </div>
+
+          {/* Wide containers: segmented pill group */}
+          <div
+            role="group"
+            aria-label={t("logs.levelLabel")}
+            className="hidden items-center gap-0.5 rounded-full bg-card p-1 @2xl/logs-panel:flex"
           >
-            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
-          </Button>
+            {LEVELS.map((lvl) => (
+              <Button
+                key={lvl}
+                variant={minLevel === lvl ? "secondary" : "ghost"}
+                size="xs"
+                aria-pressed={minLevel === lvl}
+                onClick={() => setMinLevel(lvl)}
+                className={cn(
+                  "font-mono uppercase",
+                  minLevel === lvl ? LEVEL_TEXT_STYLE[lvl] : "text-muted-foreground"
+                )}
+              >
+                {lvl}
+              </Button>
+            ))}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 @2xl/logs-panel:order-3 @2xl/logs-panel:ml-auto">
+            <Button
+              variant={following ? "secondary" : "outline"}
+              size="sm"
+              aria-pressed={following}
+              onClick={() => setFollowing((v) => !v)}
+              className="text-xs"
+            >
+              {following ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
+              {following ? t("logs.pause") : t("logs.follow")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("common.refresh")}
+              onClick={() => setNonce((n) => n + 1)}
+            >
+              <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+            </Button>
+          </div>
+        </div>
+
+        <div className="relative min-w-0 flex-1 @2xl/logs-panel:order-2 @2xl/logs-panel:max-w-xs">
+          <SearchIcon
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            value={sourceInput}
+            onChange={(e) => setSourceInput(e.target.value)}
+            placeholder={t("logs.sourcePlaceholder")}
+            aria-label={t("logs.sourcePlaceholder")}
+            className={cn(
+              "pl-9 @2xl/logs-panel:h-8 @2xl/logs-panel:text-xs",
+              sourceInput && "pr-9"
+            )}
+          />
+          {sourceInput && (
+            <button
+              type="button"
+              aria-label={t("logs.clearSource")}
+              onClick={() => setSourceInput("")}
+              className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {error && <p className="px-1 text-xs text-destructive">{error}</p>}
 
-      <div
-        ref={scrollRef}
-        onScroll={handleLogScroll}
-        className="max-h-[60dvh] min-h-64 overflow-y-auto rounded-card bg-card p-3 font-mono text-xs"
-      >
-        {entries.length > 0 && hasOlder && (
-          <div className="mb-2 flex justify-center">
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={loadingOlder}
-              onClick={() => void loadOlder()}
-              className="font-sans text-muted-foreground"
-            >
-              {loadingOlder && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-              {t("logs.loadOlder")}
-            </Button>
-          </div>
-        )}
-        {loading && entries.length === 0 ? (
-          <div className="flex items-center gap-2 p-4 text-muted-foreground">
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
-            {t("common.loading")}
-          </div>
-        ) : entries.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 py-10 text-center font-sans text-muted-foreground">
-            <ScrollTextIcon className="size-6 stroke-[1.5]" />
-            <span>{t("logs.empty")}</span>
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {entries.map((entry) => {
-              const hasFields = Boolean(entry.fields && Object.keys(entry.fields).length > 0)
-              const expanded = Boolean(expandedSeqs[entry.seq])
-              return (
-                <div key={entry.seq} className="rounded-lg px-2 py-1 hover:bg-surface-hover">
-                  <div className="flex items-baseline gap-2">
-                    <span className="shrink-0 text-muted-foreground tabular-nums">
-                      {new Date(entry.ts).toLocaleTimeString()}
-                    </span>
-                    <Badge
-                      variant="outline"
-                      className={cn("h-4 shrink-0 px-1.5 text-xs uppercase", LEVEL_STYLE[entry.level])}
+      <div className="@container/logs overflow-hidden rounded-card bg-card py-2.5 @md/logs:py-3">
+        <div
+          ref={scrollRef}
+          role="region"
+          aria-label={t("device.tabLogs")}
+          tabIndex={0}
+          onScroll={handleLogScroll}
+          className="max-h-[calc(100dvh-21rem)] min-h-64 overflow-auto overscroll-contain px-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @md/logs:px-3 @2xl/logs-panel:max-h-[calc(100dvh-18rem)]"
+        >
+          {entries.length > 0 && hasOlder && (
+            <div className="sticky left-0 mb-2 flex w-[calc(100cqi-1rem)] max-w-full justify-center @md/logs:w-[calc(100cqi-1.5rem)]">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={loadingOlder}
+                onClick={() => void loadOlder()}
+                className="font-sans text-muted-foreground"
+              >
+                {loadingOlder && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                {t("logs.loadOlder")}
+              </Button>
+            </div>
+          )}
+          {loading && entries.length === 0 ? (
+            <div className="flex items-center gap-2 p-4 text-muted-foreground">
+              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              {t("common.loading")}
+            </div>
+          ) : entries.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 py-10 text-center font-sans text-muted-foreground">
+              <ScrollTextIcon className="size-6 stroke-[1.5]" />
+              <span>{t("logs.empty")}</span>
+            </div>
+          ) : (
+            <div className="w-max min-w-full space-y-0.5">
+              {entries.map((entry) => {
+                const hasFields = Boolean(entry.fields && Object.keys(entry.fields).length > 0)
+                const expanded = Boolean(expandedSeqs[entry.seq])
+                return (
+                  <div
+                    key={entry.seq}
+                    className={cn(
+                      "rounded-lg transition-colors hover:bg-surface-hover",
+                      expanded && "bg-surface-hover/50"
+                    )}
+                  >
+                    <div
+                      onClick={
+                        hasFields
+                          ? (e) => {
+                              if ((e.target as HTMLElement).closest("button")) return
+                              if (window.getSelection()?.toString()) return
+                              toggleExpanded(entry.seq)
+                            }
+                          : undefined
+                      }
+                      className={cn(
+                        "flex items-start gap-2 py-1 pr-4 pl-2 whitespace-nowrap",
+                        hasFields && "cursor-pointer"
+                      )}
                     >
-                      {entry.level}
-                    </Badge>
-                    <span className="shrink-0 text-muted-foreground">[{entry.source}]</span>
-                    <span className="min-w-0 flex-1 break-words text-foreground">{entry.message}</span>
-                    {hasFields && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedSeqs((prev) => ({ ...prev, [entry.seq]: !prev[entry.seq] }))
-                        }
-                        className="inline-flex shrink-0 items-center gap-0.5 font-sans text-xs text-muted-foreground hover:text-foreground"
+                      <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center">
+                        {hasFields ? (
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-label={t("logs.details")}
+                            onClick={() => toggleExpanded(entry.seq)}
+                            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                          >
+                            {expanded ? (
+                              <ChevronDownIcon className="size-3.5" />
+                            ) : (
+                              <ChevronRightIcon className="size-3.5" />
+                            )}
+                          </button>
+                        ) : null}
+                      </span>
+                      <span className="shrink-0 leading-5 text-muted-foreground tabular-nums">
+                        {formatLogTime(entry.ts)}
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "mt-0.5 h-4 min-w-[3.4rem] shrink-0 justify-center px-1.5 text-xs uppercase",
+                          LEVEL_BADGE_STYLE[entry.level]
+                        )}
                       >
-                        {expanded ? <ChevronDownIcon className="size-3" /> : <ChevronRightIcon className="size-3" />}
-                        {t("logs.details")}
-                      </button>
+                        {entry.level}
+                      </Badge>
+                      <span className="shrink-0 leading-5 text-muted-foreground">
+                        [{entry.source}]
+                      </span>
+                      <span className="leading-5 whitespace-pre text-foreground">
+                        {entry.message}
+                      </span>
+                      {hasFields && (
+                        <span className="ml-1 shrink-0 font-sans leading-5 text-xs text-muted-foreground/75">
+                          {t("logs.details")}
+                        </span>
+                      )}
+                    </div>
+                    {hasFields && expanded && (
+                      <div className="sticky left-0 w-[calc(100cqi-1rem)] max-w-full px-2 pb-2 @md/logs:w-[calc(100cqi-1.5rem)]">
+                        <pre className="overflow-x-auto rounded-xl bg-background px-3 py-2 text-xs text-muted-foreground">
+                          {JSON.stringify(entry.fields, null, 2)}
+                        </pre>
+                      </div>
                     )}
                   </div>
-                  {hasFields && expanded && (
-                    <pre className="mt-1.5 overflow-x-auto rounded-lg bg-background px-2.5 py-2 text-xs text-muted-foreground">
-                      {JSON.stringify(entry.fields, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        )}
+                )
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )
