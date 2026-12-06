@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { LlmAdapter, ReasoningEffortId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { nativeRuntime } from '../fixtures/native-runtime.js'
 import { initialSelections, mountAgents, TextAdapter } from '../fixtures/agent-runtime.js'
 import { modelSelectionId } from '../../src/host/dsh-runtime/selections.js'
@@ -80,5 +81,59 @@ test('a model catalog without any reasoning options does not advertise effort se
       assert.equal(capabilities.capabilities.find(item => item.capabilityId === 'catalog.model')?.supported, true)
       assert.equal(capabilities.capabilities.find(item => item.capabilityId === 'catalog.effort')?.supported, false)
     }
+  } finally { await f.ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) }
+})
+
+test('DeepSeek routes hide non-default off reasoning effort in catalog and capability while keeping default off and other providers', async () => {
+  class ProviderAdapter extends LlmAdapter {
+    override async listModels(provider: string) {
+      return [
+        { provider, id: 'default-high', name: 'Default High' },
+        { provider, id: 'default-off', name: 'Default Off' },
+        { provider, id: 'only-off', name: 'Only Off' },
+      ]
+    }
+    override async resolveModel(provider: string, model: string) {
+      if (model === 'only-off') {
+        return { provider, id: model, name: model, reasoning: {
+          efforts: [{ id: ReasoningEffortId('off'), name: 'Off' }],
+        } }
+      }
+      return { provider, id: model, name: model, reasoning: {
+        efforts: ['off', 'low', 'high'].map(id => ({ id: ReasoningEffortId(id), name: id })),
+        defaultEffort: ReasoningEffortId(model === 'default-off' ? 'off' : 'high'),
+      } }
+    }
+    async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  const home = await mkdtemp(join(tmpdir(), 'aa-deepseek-off-'))
+  const f = await nativeRuntime(home, ctx => mountAgents(ctx))
+  try {
+    const adapter = new ProviderAdapter()
+    f.ctx.llm.registerAdapter(['deepseek-account', 'deepseek-official', 'openai'], adapter)
+    const catalog = await f.ctx.agentsAnywhereRuntime.native.catalogs.models(true)
+    const effortsOf = (provider: string, model: string) =>
+      catalog.models.find(item => item.metadata.provider === provider && item.metadata.model === model)!.reasoningItems.map(item => item.id)
+
+    for (const provider of ['deepseek-account', 'deepseek-official']) {
+      assert.deepEqual(effortsOf(provider, 'default-high'), ['low', 'high'])
+      assert.deepEqual(effortsOf(provider, 'default-off'), ['off', 'low', 'high'])
+      assert.deepEqual(effortsOf(provider, 'only-off'), [])
+    }
+    assert.deepEqual(effortsOf('openai', 'default-high'), ['off', 'low', 'high'])
+    assert.deepEqual(effortsOf('openai', 'only-off'), ['off'])
+
+    const dsOnlyOff = new ProviderAdapter()
+    dsOnlyOff.listModels = async provider => [{ provider, id: 'only-off', name: 'Only Off' }]
+    const home2 = await mkdtemp(join(tmpdir(), 'aa-deepseek-only-off-'))
+    const f2 = await nativeRuntime(home2, ctx => mountAgents(ctx))
+    try {
+      f2.ctx.llm.registerAdapter(['deepseek-official'], dsOnlyOff)
+      const capabilities = await f2.ctx.agentsAnywhereRuntime.native.capabilities()
+      assert.equal(capabilities.capabilities.find(item => item.capabilityId === 'catalog.model')?.supported, true)
+      assert.equal(capabilities.capabilities.find(item => item.capabilityId === 'catalog.effort')?.supported, false)
+    } finally { await f2.ctx.fiber.dispose(); await rm(home2, { recursive: true, force: true }) }
   } finally { await f.ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) }
 })

@@ -104,21 +104,25 @@ export class NativeRuntime {
     this.approvals = new UserApprovals(ctx, id => this.visible(id), id => this.emit(id ? { type: 'approval', id } : { type: 'capabilities' }), this.diagnostics)
     this.questions = new UserQuestions(ctx, id => this.visible(id), id => this.emit(id ? { type: 'question', id } : { type: 'capabilities' }), this.diagnostics)
     ctx.on('session/created', session => {
+      if (isHiddenOrigin(session.header.origin)) return
       this.source.observe(session)
       this.emit({ type: 'session', id: session.id })
     }, { global: true })
     ctx.on('session/event', (session, event) => {
+      if (isHiddenOrigin(session.header.origin)) return
       this.source.observe(session, event)
       this.questions.observe(session.id, event)
       this.approvals.observe(session.id, event)
       this.emit({ type: 'event', id: session.id, event })
     }, { global: true })
     ctx.on('session/disposed', session => {
+      if (isHiddenOrigin(session.header.origin)) return
       this.source.release(session.id)
       this.emit({ type: 'session', id: session.id })
     }, { global: true })
     const attempts = new Map<string, { attemptId: string, turn: number, step: number }>()
     ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (isHiddenOrigin(agent.session.header.origin)) return
       if (frame.type === 'start') attempts.set(agent.id, frame)
       else {
         const attempt = attempts.get(agent.id)
@@ -131,7 +135,10 @@ export class NativeRuntime {
         }
       }
     }, { global: true })
-    ctx.on('agent/status', ({ agent }) => this.emit({ type: 'status', id: agent.id }), { global: true })
+    ctx.on('agent/status', ({ agent }) => {
+      if (isHiddenOrigin(agent.session.header.origin)) return
+      this.emit({ type: 'status', id: agent.id })
+    }, { global: true })
     ctx.on('domain/changed', change => {
       if (change.domain !== 'workspace') return
       if (change.table === '' && change.operation === 'put') {

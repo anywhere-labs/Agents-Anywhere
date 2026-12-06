@@ -6,13 +6,15 @@
 
 需要适配的行为与测试迁移：
 
-- **侧边会话（`/side`，`origin: 'side'`）不同步。** DSH 0.2.3-alpha.4 在 `SessionHeader.origin` 新增 `'side'`（`docs/persistence-changes/2026-11-20-side-session-origin`）。插件原先在 `visibility.ts`、`sessions/source.ts` 与 `native.ts` 中只按 `origin === 'subagent'` 排除子代理，会把侧边会话同步到 AA。现改为统一以 `isHiddenOrigin(origin)` 排除所有非空 `origin`（包括 `subagent` 与 `side`），与 DSH 官方侧边栏和会话搜索一致；普通会话分叉（无 `origin`）照常同步。新增可见性单元测试与基于真实 `readonlyView().fork(..., { meta: { origin: 'side' } })` 的集成测试，验证持久化与运行中侧边会话均不进入列表、同步流、状态或快照。
+- **侧边会话（`/side`，`origin: 'side'`）不扫描、不同步。** DSH 0.2.3-alpha.4 在 `SessionHeader.origin` 新增 `'side'`（`docs/persistence-changes/2026-11-20-side-session-origin`）。插件原先在 `visibility.ts`、`sessions/source.ts` 与 `native.ts` 中只按 `origin === 'subagent'` 排除子代理，会把侧边会话同步到 AA。现改为统一以 `isHiddenOrigin(origin)` 排除所有非空 `origin`（包括 `subagent` 与 `side`），并在入口层（`NativeSessionSource.refreshRecords`、`observe`、`state`、`NativeRuntime` 会话/Agent 事件监听以及 `RuntimeRouter` 非原生回退列表）直接跳过隐藏 `origin`，不保留记录、不进入 `candidates()` / `session.inventory.complete`、不读取磁盘或触发 `SyncFeed` 变更，仅保留 `visible(id)` 的轻量短路检查；普通会话分叉（无 `origin`）照常同步。新增可见性单元测试与基于真实 `readonlyView().fork(..., { meta: { origin: 'side' } })` 的集成测试，验证持久化与运行中侧边会话均不被扫描或观察，且不进入列表、同步流、状态或快照（`getSessionState` 返回 `availability: 'missing'`）。
+- **DeepSeek 路由隐藏非默认 `off` 推理档位。** DSH 0.2.3-alpha.4（PR #9860）在模型选择器中对 `deepseek-account`、`deepseek-official` 隐藏 `off` 推理档位（除非该模型 `defaultEffort === 'off'`）。`catalogs.ts` 新增 `visibleReasoningEfforts` 对齐这一规则（`configuration.ts` 的校验仍沿用 `llm.resolveCallConfig`，兼容已有会话或模型默认 `off`），并补充单元测试与集成测试。
+- **`apply_patch` 文件变更 Diff 卡片增强。** DSH 0.2.3-alpha.4 默认随 `edit` 开启 `apply_patch`（`apply-patch-default-on`）。`tools.ts` 的 `enrichToolResult` 现支持解析 `apply_patch` 成功提交的输出（`Success. Updated the following files:` / `Completed:` 下的 `A`/`M`/`D` 行）、`meta.diffs` 与 `*** Add File:` 新增文件内容，将其投影为 `file_change` 卡片并区分 `add`/`update`/`delete`（失败或未执行条目不变），并补充单元测试。
 - **Session 拆包与测试夹具迁移。** 0.2.3-alpha.4 将 `SessionStore` 拆入 `@deepseek-ai/dsh-session-store`，会话创建统一改为 `ctx.sessionData` 配合 `ctx.sessions.prepare/enter/announce`（`session-data-package`、`session-store-package`、`session-construction-data`）。测试夹具与集成测试（`tests/fixtures/{native-runtime,command-runtime,agent-runtime,corrupt-history}.ts`、`tests/integration/{runtime-events,runtime-state}.test.ts`、`tests/benchmarks/startup.ts`）随之迁移，并修正 `native-runtime.ts` 中 `session/title` 用户标题夹具携带非空 `messageSeqs` 的旧写法（0.2.3-alpha.4 的 V4 持久化解码严格校验 `source.kind === 'user'` 的标题必须为空 `messageSeqs`），同时移除 `SessionController` 已删除的 `nativeOpen` 选项。插件 `src/**` 仅从 `@deepseek-ai/dsh-session` 运行时导入 `SessionLogOffset` 并通过 `ctx.sessions` / `ctx.sessionQuery` / `ctx.sessionController` 读写，无需改动，继续兼容 DSH `0.2.0-rc.1` 至 `0.2.3-alpha.4`。
 - **`ui-primitives` 动态插件与产物检查脚本。** 0.2.3-alpha.3 起 `@deepseek-ai/dsh-client-ui-primitives` 改为 `immediately: true` 动态插件（`client-packages-dynamic-plugins`），Node 侧包根仅导出空 `apply`。DSH 明确保留浏览器 `require('@deepseek-ai/dsh-client-ui-primitives')` 与 TypeScript 包根兼容，故 `src/client/**` 维持包根导入以兼容 0.2.0–0.2.2；`scripts/test-locale.ts` 新增 `loadTestPrimitives` 按 `__ModuleLoader__` 协议加载 `./client` 多 chunk 产物，并在 `scripts/check-client.ts` 中接入，移除原先针对包根 ESM 的 CSS `registerHooks`。
 
 结果：
 
-- 本机 Node 24.22.3 上 `corepack yarn check`（`check:deps`、`typecheck`、`build`、`check:build`、`test`）exit 0：262 项测试中 260 项通过、0 项失败、2 项跳过（本机未启动 Docker / PostgreSQL，`AGENT_SERVER_TEST_DB_URL` 未配置，跳过两项需要后端 PostgreSQL 的探针测试）。
+- 本机 Node 24.22.3 上 `corepack yarn check`（`check:deps`、`typecheck`、`build`、`check:build`、`test`）exit 0：265 项测试中 263 项通过、0 项失败、2 项跳过（本机未启动 Docker / PostgreSQL，`AGENT_SERVER_TEST_DB_URL` 未配置，跳过两项需要后端 PostgreSQL 的探针测试）。
 - 在全新临时 `DSH_HOME` 中，用官方 `@deepseek-ai/dsh@0.2.3-alpha.4` 安装 `npm pack` 打出的插件包（在 profile 的 `pnpm-workspace.yaml` 中设置 `allowBuilds: { "@dataiku/uv": false }` 跳过 pnpm 11 的安装脚本拦截）：安装成功，`dsh --profile aa-024-smoke --dump-config` 包含 `agents-anywhere-bridge-next` 配置行，且 `pnpm peers check` 对本插件无 peer 不满足告警。
 
 对照 alpha.4 比 alpha.2 新增的 52 份升级指南（另有 3 份修改）和 6 份会话持久化变更记录（另有 1 份修改），核对过、无需改动 `src/**` 的部分：
@@ -21,7 +23,7 @@
 - `models-remote`、`desktop-files-remote`、`message-feedback-live-sessions`：`catalogs.ts` 直接查 `ctx.get('llm')`，不调用已迁移的 `sessionController.modelCatalog()`、原生文件操作或消息反馈接口。
 - `cordis-emit-error-isolation`、`cordis-listener-removal-snapshot`：插件 `src/**` 不调用 `ctx.emit()`。
 - `invalid-tool-arguments-code`：继续生成按钮动态读取 `sessionController.projections()`，自动跟随官方可继续错误码集合。
-- `tool-call-parent`、`tool-registry-roots`、`environment-protocol-1`、`apply-patch-default-on`：插件不直接执行工具或读取 `ToolExecution.parent`，历史投影照常处理工具调用与 `workspace-root/change`（含新增可选 `environment` 字段）。
+- `tool-call-parent`、`tool-registry-roots`、`environment-protocol-1`：插件不直接执行工具或读取 `ToolExecution.parent`，历史投影照常处理工具调用与 `workspace-root/change`（含新增可选 `environment` 字段）。
 - 持久化新增消息来源（`im-message-source`、`plugin-reference-source`、`session-auto-resume-source`、`todo-reminder-source`）：`source.kind` 均不为 `'user'`，自动被 `isUserMessage` 过滤，不误同步为用户消息。
 - `@deepseek-ai/dsh-home-paths`（`$DSH_HOME/<category>/<plugin>` 路径分类）：`dsh-bridge-next` 不向 `$DSH_HOME` 下写入任何文件（跨进程状态、账号与缓存均位于 `~/.agents-anywhere/`）；仅用于 `< 2.0.3` 旧版 Connector 上传的只读附件兜底路径 `legacyBridgeDirectory` 已对齐 `resolveDshHome` 规则（忽略纯空白 `DSH_HOME` 并展开开头的 `~`），并同步更新 [RUNTIME_READS.md](RUNTIME_READS.md) 中过时的旧端点镜像写入描述。
 - 其余指南涉及插槽/主题/响应式属性、Chat 节点 hook、会话面板活动指示、SQLite 事件行、CUA、Forge、pi-ai、Office 与 Liveshare，插件未依赖受影响接口。

@@ -14,6 +14,7 @@ import { lastTurnEndKind } from './native.js'
 import { SyncFeed, type SyncTransport } from './sync.js'
 import { CONTINUE_ACTION, turnOutcomeNotice } from './turn-outcome.js'
 import type { TimelineItem } from './types.js'
+import { isHiddenOrigin } from './visibility.js'
 
 export interface SessionReader {
   native?: NativeRuntime
@@ -286,7 +287,7 @@ export class RuntimeRouter {
     if (typeof params.sessionId !== 'string' || !params.sessionId) throw new BridgeError('INVALID_PARAMS', 'A session identity is required.')
     if (this.reader.native) await this.reader.native.source.initialize(signal)
     const ids = this.reader.native ? this.reader.native.candidates()
-      : (await this.reader.query.listSessions(signal)).map(item => item.header.id)
+      : (await this.reader.query.listSessions(signal)).filter(item => !isHiddenOrigin(item.header.origin)).map(item => item.header.id)
     const id = ids.find(id => sessionId(this.namespace, id) === params.sessionId)
     if (!id) throw new BridgeError('SESSION_NOT_FOUND', 'The DSH session is not visible.')
     if (this.reader.native && !includeUnavailable) {
@@ -322,7 +323,7 @@ export class RuntimeRouter {
       page = this.inventory!
     } else {
       this.clearInventory()
-      page = { id: randomUUID(), values: await this.reader.query.listSessions(signal), expires: Date.now() + this.pageLifetimeMs }
+      page = { id: randomUUID(), values: (await this.reader.query.listSessions(signal)).filter(item => !isHiddenOrigin(item.header.origin)), expires: Date.now() + this.pageLifetimeMs }
     }
     const slice = page.values.slice(offset, offset + limit)
     const records = []
