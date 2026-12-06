@@ -45,6 +45,7 @@
 
 ### Web 与 Desktop 界面
 
+- 新增 v3 控制面服务端与配套管理后台：支持统一设备码登录、工作设备在线与安全模式管控、端口预览网关、云盘与 Orches 同步、MCP 外部调度，以及包含实时概览、多日活跃与使用趋势图表、用户与设备管理、云盘配额、端口预览策略、元数据审计日志、运行时开关与全站公告的管理后台界面。（[8d5d9425](https://github.com/anywhere-labs/Agents-Anywhere/commit/8d5d94251348a57fe8bcd5c839644e7ed905843e)）
 - 重新设计 Orches 界面与对话生命周期：复用设备对话的时间线折叠步骤、悬浮输入框（支持直接切换模型、思考深度滑条、联网开关与工具审批级别）、输入框上方审批卡片以及右侧标签页工作区（查看连接的设备对话与预览/编辑工作区文件）；新建对话在收到有效输出前不再落库，首轮失败或提前取消会自动退回输入内容且不留空白对话，首轮自动生成简洁标题；桌面端离线模式下也支持在 Orches 首页与「设置 › Orches」通过弹窗选择国际站（`.com`）、中国站（`.cn`）或自定义地址一键设备码连接 Tokens Anywhere，已连接后可展开列表逐个开关模型并设置默认思考程度。（[06ccfd03](https://github.com/anywhere-labs/Agents-Anywhere/commit/06ccfd0360f480dc0a488e944aaab04a70286944)、[b6e420ba](https://github.com/anywhere-labs/Agents-Anywhere/commit/b6e420ba5e98e37eb223adc829b8a3402b0ba0cc)、[bb7cb88c](https://github.com/anywhere-labs/Agents-Anywhere/commit/bb7cb88c3fb76ff316c1a8129271780e0411e70d)）
 - 回复和文件预览里的文件链接（`file://`、相对路径或绝对路径）不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
 - 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
