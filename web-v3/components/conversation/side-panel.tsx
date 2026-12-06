@@ -120,7 +120,7 @@ export function SidePanel({
 
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
-      <div className="flex shrink-0 items-center gap-1 px-3 pt-3 pb-2">
+      <div className="desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-1 px-3">
         <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]
@@ -143,7 +143,7 @@ export function SidePanel({
                   if (e.button === 1) e.preventDefault()
                 }}
                 className={cn(
-                  "group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
+                  "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
                   active
                     ? "bg-secondary text-foreground"
                     : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"

@@ -24,7 +24,7 @@ export function SignInShell({
 }) {
   return (
     <div className="flex min-h-dvh flex-col">
-      <header className="desktop-drag desktop-mac-standalone-header desktop-win-header-end flex items-center justify-between p-4">
+      <header className="desktop-drag desktop-mac-standalone-header desktop-win-header-end flex h-14 shrink-0 items-center justify-between px-4">
         <Link
           href={homeHref}
           className="inline-flex h-8 items-center rounded-full px-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"

@@ -529,23 +529,23 @@ html[data-language-pending] body {
 }
 
 html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {
-  padding-top: 2.25rem;
+  padding-top: 3rem;
   height: auto;
-  min-height: 4.75rem;
+  min-height: 5.5rem;
   padding-bottom: 0.5rem;
 }
 
 html[data-desktop-platform="darwin"] .desktop-mac-floating-reopen {
-  left: 5.25rem;
-  top: 0.625rem;
+  left: 5.75rem;
+  top: 0.75rem;
 }
 
 html[data-desktop-platform="darwin"] .desktop-mac-standalone-header {
-  padding-left: 5.5rem;
+  padding-left: 5.75rem;
 }
 
 html[data-desktop-platform="darwin"] .desktop-mac-collapsed-clearance {
-  padding-left: 5.25rem;
+  padding-left: 5.75rem;
 }
 
 html[data-desktop-platform="win32"] .desktop-win-header-end {

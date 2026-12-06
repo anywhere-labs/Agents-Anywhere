@@ -252,7 +252,7 @@ function syncWindowChromeTheme(): void {
         win.setTitleBarOverlay({
           color: bg,
           symbolColor,
-          height: 44,
+          height: 56,
         });
       } catch {
         // Not supported on older Windows builds
@@ -344,7 +344,8 @@ function createWindow(): BrowserWindow {
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
-          trafficLightPosition: { x: 16, y: 16 },
+          // 14pt native traffic lights on macOS Tahoe centered inside the 56px (h-14) topbar: 21 + 7 = 28pt.
+          trafficLightPosition: { x: 20, y: 21 },
         }
       : isWin
         ? {
@@ -352,7 +353,7 @@ function createWindow(): BrowserWindow {
             titleBarOverlay: {
               color: bg,
               symbolColor,
-              height: 44,
+              height: 56,
             },
             icon: resolveIconPath(app.getAppPath()),
           }
