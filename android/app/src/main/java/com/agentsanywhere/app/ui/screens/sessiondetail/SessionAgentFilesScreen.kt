@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.zIndex
+import androidx.core.content.res.ResourcesCompat
 import com.agentsanywhere.app.R
 import com.agentsanywhere.app.feature.files.FilePreviewTarget
 import com.agentsanywhere.app.feature.files.canonicalRemotePaths
@@ -781,7 +782,9 @@ private fun TerminalAndroidView(
                         context.resources.displayMetrics,
                     ).roundToInt(),
                 )
-                setTypeface(Typeface.MONOSPACE)
+                // The system monospace is Droid Sans Mono on most devices: heavy slab glyphs, no bold
+                // and no prompt symbols such as ➜ ✗ or powerline, so the terminal bundles its own font.
+                setTypeface(ResourcesCompat.getFont(context, R.font.jetbrains_mono_regular) ?: Typeface.MONOSPACE)
                 setRemoteTerminalViewClient(terminalClient)
                 attachSession(terminalController)
                 applyTerminalColors(terminalController, darkMode)
