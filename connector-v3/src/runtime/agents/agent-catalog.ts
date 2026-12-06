@@ -361,14 +361,25 @@ export function findProgram(
 
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(program, ["--version"], { timeout: 3000, env: inheritedEnv(env), windowsHide: true }, (error, stdout) => {
-      if (error) {
-        resolve(null);
-        return;
-      }
-      const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
-      resolve(line ? line.trim().slice(0, 120) : null);
-    });
+    const childEnv = inheritedEnv(env);
+    const isWinBatch = process.platform === "win32" && /\.(?:cmd|bat)$/iu.test(program);
+    const file = isWinBatch ? childEnv.ComSpec || childEnv.COMSPEC || "cmd.exe" : program;
+    const args = isWinBatch ? ["/d", "/s", "/c", `""${program.replace(/"/gu, '""')}" --version"`] : ["--version"];
+    const options = isWinBatch
+      ? { timeout: 3000, env: childEnv, windowsHide: true, windowsVerbatimArguments: true }
+      : { timeout: 3000, env: childEnv, windowsHide: true };
+    try {
+      execFile(file, args, options, (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
+        resolve(line ? line.trim().slice(0, 120) : null);
+      });
+    } catch {
+      resolve(null);
+    }
   });
 }
 
@@ -376,7 +387,7 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
 export const defaultProbeBinary: ProbeBinary = async (programs, { folders, env }) => {
   const found = findProgram(programs, { folders, env });
   if (found === undefined) return { path: undefined, version: null };
-  return { path: found, version: await probeVersion(found, env) };
+  return { path: found, version: await probeVersion(found, env).catch(() => null) };
 };
 
 function scanEntryOfCatalog(agent: CatalogAgent, probe: ProbeResult, platform: AgentPlatform): AgentScanEntry {
