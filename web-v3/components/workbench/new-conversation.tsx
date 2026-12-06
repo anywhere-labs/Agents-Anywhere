@@ -140,9 +140,17 @@ function NewConversationInner() {
         sessions.filter((s) => s.device_id === deviceId),
         [],
         deviceId ? (deviceProjectsMap[deviceId] ?? []) : [],
-        tempContext
+        tempContext,
+        {
+          deviceId: deviceId ?? undefined,
+          sortMode: info.settings?.sort_mode ?? "recent",
+        }
       ),
-    [deviceId, deviceProjectsMap, sessions, tempContext]
+    [deviceId, deviceProjectsMap, info.settings?.sort_mode, sessions, tempContext]
+  )
+  const selectedProjectName = useMemo(
+    () => (cwd ? (recent.find((p) => p.cwd === cwd)?.name ?? projectName(cwd)) : null),
+    [cwd, recent]
   )
   const [dirMenuOpen, setDirMenuOpen] = useState(false)
   const [browseOpen, setBrowseOpen] = useState(false)
@@ -414,14 +422,18 @@ function NewConversationInner() {
                   ? t("newConv.noProject")
                   : tildePath(cwd) === "~"
                     ? t("newConv.homeDirectory")
-                    : projectName(cwd)}
+                    : selectedProjectName}
               </span>
               {cwd && tildePath(cwd) !== "~" && (
                 <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>
               )}
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
             </PopoverTrigger>
-            <PopoverContent align="center" className="w-80 gap-0 p-1.5">
+            <PopoverContent
+              align="center"
+              sideOffset={8}
+              className="max-h-[min(23rem,calc(var(--available-height)-0.75rem))] w-80 max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-1.5"
+            >
               <DirectoryOptions
                 value={cwd}
                 recent={recent}

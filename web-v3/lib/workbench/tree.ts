@@ -373,34 +373,119 @@ export function buildProjectGroups(
   })
 }
 
-/** Every project of one device (all agents together), newest first: the directory picker's suggestions. */
+/**
+ * Every visible project of one device, aligned 1:1 with `WorkbenchSidebar` (`buildFilteredProjectGroups`):
+ * pinned projects first, then ordered by device `sortMode` (`manual` sort_key or merged latest session `updated_at` desc),
+ * excluding archived projects and empty auto-generated (`manual: false`) records.
+ */
 export function deviceProjects(
   sessions: SessionSummary[],
   extra: string[] = [],
   records: readonly ProjectRecordView[] = [],
-  tempContext?: TemporarySessionContext
-): { cwd: string; name: string }[] {
-  const seen = new Map<string, string>()
+  tempContext?: TemporarySessionContext,
+  options?: { deviceId?: string; sortMode?: SortMode }
+): { cwd: string; name: string; pinned?: boolean }[] {
+  const deviceId = options?.deviceId ?? sessions[0]?.device_id ?? ""
+  const sortMode = options?.sortMode ?? "recent"
   const explicitManualCwds = explicitProjectCwdSet(records)
-  const deviceId = sessions[0]?.device_id ?? ""
+  const archivedCwds = new Set<string>()
+
+  type Entry = {
+    cwd: string
+    name: string
+    pinned: boolean
+    manuallyCreated: boolean
+    sort_key: string
+    updated_at: string
+    hasSession: boolean
+    hasRunning: boolean
+  }
+
+  const byCwd = new Map<string, Entry>()
+
   for (const rec of records) {
-    if (rec.archived || !rec.cwd) continue
+    if (!rec.cwd) continue
     const cwd = projectCwdOf(rec.cwd)
-    if (seen.has(cwd)) continue
+    if (rec.archived) {
+      archivedCwds.add(cwd)
+      continue
+    }
     if (!rec.pinned && rec.manual === false && isScratchPathForDevice(deviceId, cwd, undefined, tempContext)) {
       continue
     }
-    seen.set(cwd, rec.name || projectName(cwd))
+    if (byCwd.has(cwd)) continue
+    byCwd.set(cwd, {
+      cwd,
+      name: rec.name || projectName(cwd),
+      pinned: rec.pinned,
+      manuallyCreated: rec.manual !== false,
+      sort_key: rec.sort_key,
+      updated_at: rec.manual === false ? "" : rec.updated_at,
+      hasSession: false,
+      hasRunning: false,
+    })
   }
-  for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-    if (!s.cwd) continue
-    const cwd = projectCwdOf(s.cwd)
-    if (seen.has(cwd)) continue
+
+  for (const s of sessions) {
     if (isTemporarySession(s, tempContext, explicitManualCwds)) continue
-    seen.set(cwd, projectName(cwd))
+    const rawCwd = s.cwd?.trim()
+    if (!rawCwd) continue
+    const cwd = projectCwdOf(rawCwd)
+    const active = sessionIsActiveWork(s)
+    let entry = byCwd.get(cwd)
+    if (!entry) {
+      if (archivedCwds.has(cwd) && !active) continue
+      entry = {
+        cwd,
+        name: projectName(cwd),
+        pinned: false,
+        manuallyCreated: false,
+        sort_key: "",
+        updated_at: s.updated_at,
+        hasSession: true,
+        hasRunning: active,
+      }
+      byCwd.set(cwd, entry)
+    } else {
+      entry.hasSession = true
+      if (active) entry.hasRunning = true
+      entry.updated_at = newer(entry.updated_at, s.updated_at)
+    }
   }
-  for (const cwd of extra) if (cwd && !seen.has(cwd)) seen.set(cwd, projectName(cwd))
-  return [...seen.entries()].map(([cwd, name]) => ({ cwd, name }))
+
+  const visible = [...byCwd.values()]
+    .filter((entry) => entry.manuallyCreated || entry.pinned || entry.hasSession)
+    .toSorted((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+      if (sortMode === "manual") {
+        if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+          return compareSortKey(a.sort_key, b.sort_key)
+        }
+        if (a.sort_key && !b.sort_key) return -1
+        if (!a.sort_key && b.sort_key) return 1
+      }
+      if (a.hasRunning !== b.hasRunning) return a.hasRunning ? -1 : 1
+      if (a.hasRunning) return compareSortKey(a.cwd, b.cwd)
+      const aEmptyManual = a.manuallyCreated && !a.hasSession
+      const bEmptyManual = b.manuallyCreated && !b.hasSession
+      if (aEmptyManual !== bEmptyManual) return aEmptyManual ? -1 : 1
+      return b.updated_at.localeCompare(a.updated_at) || a.name.localeCompare(b.name) || compareSortKey(a.cwd, b.cwd)
+    })
+
+  const seen = new Set(visible.map((entry) => entry.cwd))
+  const out: { cwd: string; name: string; pinned?: boolean }[] = visible.map((entry) => ({
+    cwd: entry.cwd,
+    name: entry.name,
+    pinned: entry.pinned || undefined,
+  }))
+  for (const raw of extra) {
+    const cwd = raw ? projectCwdOf(raw) : ""
+    if (cwd && !seen.has(cwd)) {
+      seen.add(cwd)
+      out.push({ cwd, name: projectName(cwd) })
+    }
+  }
+  return out
 }
 
 export const sessionKey = (s: Pick<SessionSummary, "device_id" | "id">) => `${s.device_id}:${s.id}`

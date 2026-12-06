@@ -144,6 +144,124 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(projects.map((p) => p.cwd)).toEqual(["/x/one", "/x/two", "/x/three"])
   })
 
+  it("aligns deviceProjects with sidebar order, pinned priority, archived filtering, and empty auto records", () => {
+    const records = [
+      {
+        id: "p-old-auto-empty",
+        cwd: "/repo/stale-auto",
+        name: "stale-auto",
+        pinned: false,
+        sort_key: "a0",
+        archived: false,
+        manual: false,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-25T00:00:00Z",
+      },
+      {
+        id: "p-archived",
+        cwd: "/repo/archived",
+        name: "archived",
+        pinned: false,
+        sort_key: "a1",
+        archived: true,
+        manual: true,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-24T00:00:00Z",
+      },
+      {
+        id: "p-active",
+        cwd: "/repo/active",
+        name: "Active Repo",
+        pinned: false,
+        sort_key: "a3",
+        archived: false,
+        manual: false,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-02T00:00:00Z",
+      },
+      {
+        id: "p-pinned",
+        cwd: "/repo/pinned",
+        name: "Pinned Repo",
+        pinned: true,
+        sort_key: "a4",
+        archived: false,
+        manual: true,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-01T00:00:00Z",
+      },
+      {
+        id: "p-manual-empty",
+        cwd: "/repo/manual-empty",
+        name: "Manual Empty",
+        pinned: false,
+        sort_key: "a2",
+        archived: false,
+        manual: true,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-10T00:00:00Z",
+      },
+    ]
+    const list = [
+      session("s-arch", "codex", "/repo/archived", "2026-11-26T00:00:00Z", "d1"),
+      session("s-act", "claude", "/repo/active", "2026-11-27T00:00:00Z", "d1"),
+    ]
+    const devices = [{ id: "d1", name: "Mac", presence: "online" as const }]
+
+    const sidebarRecent = buildSidebarSections({
+      devices,
+      sessions: list,
+      deviceProjectsMap: { d1: records },
+      deviceSortModes: { d1: "recent" },
+    })
+    const recentOrder = deviceProjects(list, [], records, undefined, { deviceId: "d1", sortMode: "recent" })
+    expect(recentOrder).toEqual([
+      { cwd: "/repo/pinned", name: "Pinned Repo", pinned: true },
+      { cwd: "/repo/manual-empty", name: "Manual Empty", pinned: undefined },
+      { cwd: "/repo/active", name: "Active Repo", pinned: undefined },
+    ])
+    expect(recentOrder.map((p) => p.cwd)).toEqual(
+      [...sidebarRecent.pinnedProjects, ...sidebarRecent.regularProjects].map((p) => p.cwd)
+    )
+
+    const sidebarManual = buildSidebarSections({
+      devices,
+      sessions: list,
+      deviceProjectsMap: { d1: records },
+      deviceSortModes: { d1: "manual" },
+    })
+    const manualOrder = deviceProjects(list, [], records, undefined, { deviceId: "d1", sortMode: "manual" })
+    expect(manualOrder.map((p) => p.cwd)).toEqual([
+      "/repo/pinned",
+      "/repo/manual-empty",
+      "/repo/active",
+    ])
+    expect(manualOrder.map((p) => p.cwd)).toEqual(
+      [...sidebarManual.pinnedProjects, ...sidebarManual.regularProjects].map((p) => p.cwd)
+    )
+
+    // A project with an active/running session floats above idle & empty manual projects, matching sidebar.
+    const runningList = [
+      session("s-arch", "codex", "/repo/archived", "2026-11-26T00:00:00Z", "d1"),
+      { ...session("s-act", "claude", "/repo/active", "2026-11-27T00:00:00Z", "d1"), state: "running" as const },
+    ]
+    const sidebarRunning = buildSidebarSections({
+      devices,
+      sessions: runningList,
+      deviceProjectsMap: { d1: records },
+      deviceSortModes: { d1: "recent" },
+    })
+    const runningOrder = deviceProjects(runningList, [], records, undefined, { deviceId: "d1", sortMode: "recent" })
+    expect(runningOrder.map((p) => p.cwd)).toEqual([
+      "/repo/pinned",
+      "/repo/active",
+      "/repo/manual-empty",
+    ])
+    expect(runningOrder.map((p) => p.cwd)).toEqual(
+      [...sidebarRunning.pinnedProjects, ...sidebarRunning.regularProjects].map((p) => p.cwd)
+    )
+  })
+
   it("labels agents from the device first, then known names", () => {
     expect(agentLabel("claude")).toBe("Claude Code")
     expect(agentLabel("antigravity", [{ id: "antigravity", name: "Antigravity (Gemini)" }])).toBe("Antigravity (Gemini)")

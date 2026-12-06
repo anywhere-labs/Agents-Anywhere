@@ -46,7 +46,7 @@ export const enWorkbench = {
   "newConv.typePath": "Type a path",
   "newConv.useThisFolder": "Use this folder",
   "newConv.up": "Up",
-  "newConv.placeholder": "Ask {agent} anything…",
+  "newConv.placeholder": "Tell {agent} what to do…",
   "newConv.starting": "Starting the conversation…",
   "newConv.noDevices": "No work devices yet",
   "newConv.noDevicesHint": "Install the Connector (or Agents Anywhere Desktop) on the computer where your agents run, register it, and it will show up here.",

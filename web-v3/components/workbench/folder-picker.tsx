@@ -12,6 +12,7 @@ import {
   HomeIcon,
   LoaderCircleIcon,
   MessageSquareDashedIcon,
+  PinIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -177,7 +178,7 @@ export function FolderPickerDialog({
   )
 }
 
-/** The directory menu's rows: no project (temporary), home, recent projects, then browse. */
+/** The directory menu's rows: no project (temporary), home, scrollable projects list, then browse. */
 export function DirectoryOptions({
   value,
   recent,
@@ -185,7 +186,7 @@ export function DirectoryOptions({
   onBrowse,
 }: {
   value: string | null
-  recent: { cwd: string; name: string }[]
+  recent: { cwd: string; name: string; pinned?: boolean }[]
   onPick: (cwd: string | null) => void
   onBrowse: () => void
 }) {
@@ -197,7 +198,7 @@ export function DirectoryOptions({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex h-10 w-full min-w-0 items-center gap-2.5 rounded-full px-3 text-left text-sm hover:bg-surface-hover",
+        "flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-full px-3 text-left text-sm hover:bg-surface-hover",
         active && "bg-surface-raised"
       )}
     >
@@ -207,14 +208,27 @@ export function DirectoryOptions({
     </button>
   )
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-0.5">
       {row("no-project", value === null, <MessageSquareDashedIcon />, t("newConv.noProject"), t("newConv.temporaryMeta"), () => onPick(null))}
       {row("home", isHome, <HomeIcon />, t("newConv.homeDirectory"), "~", () => onPick("~"))}
-      {recent.length > 0 && <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">{t("newConv.recentProjects")}</p>}
-      {recent.slice(0, 8).map((p) =>
-        row(p.cwd, value === p.cwd, <FolderIcon />, p.name, tildePath(p.cwd), () => onPick(p.cwd))
+      {recent.length > 0 && (
+        <>
+          <p className="shrink-0 px-3 pt-2 pb-1 text-xs text-muted-foreground">{t("device.projects")}</p>
+          <div className="sidebar-scroll-fade flex max-h-[min(14rem,40dvh)] min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain">
+            {recent.map((p) =>
+              row(
+                p.cwd,
+                value === p.cwd,
+                p.pinned ? <PinIcon /> : <FolderIcon />,
+                p.name,
+                tildePath(p.cwd),
+                () => onPick(p.cwd)
+              )
+            )}
+          </div>
+        </>
       )}
-      <div className="mt-1 border-t border-border pt-1">
+      <div className="mt-1 shrink-0 border-t border-border pt-1">
         {row("browse", false, <FolderIcon />, t("newConv.browse"), null, onBrowse)}
       </div>
     </div>

@@ -46,7 +46,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "newConv.typePath": "输入路径",
   "newConv.useThisFolder": "使用这个文件夹",
   "newConv.up": "上一级",
-  "newConv.placeholder": "问 {agent} 任何事…",
+  "newConv.placeholder": "告诉 {agent} 该做什么…",
   "newConv.starting": "正在开始对话…",
   "newConv.noDevices": "还没有工作设备",
   "newConv.noDevicesHint": "在运行 Agent 的电脑上安装 Connector（或 Agents Anywhere Desktop）并注册，它就会出现在这里。",
