@@ -594,6 +594,9 @@ html[data-desktop-platform="win32"] .desktop-win-header-end {
   }
 
   @keyframes sidebar-reveal-fade-top {
+    from {
+      --sidebar-fade-top: 0px;
+    }
     to {
       --sidebar-fade-top: 20px;
     }
@@ -603,21 +606,38 @@ html[data-desktop-platform="win32"] .desktop-win-header-end {
     from {
       --sidebar-fade-bottom: 20px;
     }
+    to {
+      --sidebar-fade-bottom: 0px;
+    }
   }
 
   [data-slot="tabs-list"][data-scrollable="true"] {
-    animation: scroll-fade-x linear both;
+    animation: scroll-fade-x 1ms linear both;
     animation-timeline: scroll(self inline);
   }
 
   .sidebar-scroll-fade {
     scroll-padding-block: 20px;
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to bottom, black, transparent) 0 0 / 100% var(--sidebar-fade-top) no-repeat no-clip,
-      linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--sidebar-fade-bottom) no-repeat no-clip;
-    animation: sidebar-reveal-fade-top linear both, sidebar-hide-fade-bottom linear both;
-    animation-timeline: scroll(self block);
-    animation-range: 0 20px, calc(100% - 20px) 100%;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation:
+      sidebar-reveal-fade-top 1ms linear both,
+      sidebar-hide-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0px 24px, calc(100% - 24px) 100%;
   }
 }

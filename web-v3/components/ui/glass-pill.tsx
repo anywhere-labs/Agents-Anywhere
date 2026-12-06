@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
  * dark: smoked glass matching `FLOATING_SURFACE` with crisp hairline edge).
  */
 export const GLASS_PILL_SURFACE =
-  "border border-border/90 bg-popover/78 text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04),0_4px_14px_-4px_rgb(0_0_0/0.12),inset_0_1px_0_rgb(255_255_255/0.85)] backdrop-blur-xl backdrop-saturate-180 dark:border-input dark:bg-popover/72 dark:shadow-[0_1px_2px_rgb(0_0_0/0.4),0_6px_18px_-6px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.09)]"
+  "border border-border/90 bg-popover/78 text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04),0_4px_14px_-4px_rgb(0_0_0/0.12),inset_0_1px_0_rgb(255_255_255/0.85)] backdrop-blur-xl backdrop-saturate-180 dark:border-border/65 dark:bg-popover/72 dark:shadow-[0_1px_2px_rgb(0_0_0/0.4),0_6px_18px_-6px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.045)]"
 
 /**
  * Wraps one or more `size="icon-sm"` toolbar buttons inside a unified iOS-style frosted glass capsule.
