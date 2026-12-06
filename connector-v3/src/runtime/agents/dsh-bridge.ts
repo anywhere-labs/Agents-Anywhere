@@ -28,7 +28,8 @@ export interface DshBridgeEndpointRecord {
   bridge_version?: string;
   runtime_version?: string;
   profile_directory?: string;
-  application?: { id?: string };
+  application?: { id?: string; kind?: string };
+  launcher?: { runtime?: string };
 }
 
 export interface DshBridgeConnection {
@@ -43,9 +44,33 @@ export interface ConnectDshBridgeOptions {
   home?: string;
   timeoutMs?: number;
   autoStart?: boolean;
+  args?: readonly string[];
+  command?: string;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   onStderr?: (line: string) => void;
+}
+
+export interface ParsedDshBridgeArgs {
+  home?: string;
+  app?: string;
+  instance?: string;
+  startTimeoutSeconds?: number;
+  noStart: boolean;
+  protocol?: "auto" | "acp" | "aap";
+  forwardArgs: string[];
+}
+
+interface DshRegisteredApp {
+  id: string;
+  kind: string;
+  profileDirectory?: string;
+  runtime?: string;
+}
+
+interface DshAppSelector {
+  selector: string;
+  matchedApp?: DshRegisteredApp;
 }
 
 interface DshStartupConfig {
@@ -93,11 +118,20 @@ function parseEndpointRecord(raw: unknown): DshBridgeEndpointRecord | null {
   if (typeof r.started_at !== "string" || r.started_at.trim() === "") return null;
   if (!Array.isArray(r.services) || !r.services.every((s): s is string => typeof s === "string")) return null;
   if (!r.services.includes(AAP_MESHCALL_AGENTS_SERVICE) || !r.services.includes(AAP_MESHCALL_SESSIONS_SERVICE)) return null;
-  let application: { id?: string } | undefined;
+  let application: { id?: string; kind?: string } | undefined;
   if (r.application && typeof r.application === "object" && !Array.isArray(r.application)) {
     const appObj = r.application as Record<string, unknown>;
-    if (typeof appObj.id === "string" && appObj.id.trim() !== "") {
-      application = { id: appObj.id };
+    const id = typeof appObj.id === "string" && appObj.id.trim() !== "" ? appObj.id : undefined;
+    const kind = typeof appObj.kind === "string" && appObj.kind.trim() !== "" ? appObj.kind : undefined;
+    if (id || kind) {
+      application = { ...(id ? { id } : {}), ...(kind ? { kind } : {}) };
+    }
+  }
+  let launcher: { runtime?: string } | undefined;
+  if (r.launcher && typeof r.launcher === "object" && !Array.isArray(r.launcher)) {
+    const launcherObj = r.launcher as Record<string, unknown>;
+    if (typeof launcherObj.runtime === "string" && launcherObj.runtime.trim() !== "") {
+      launcher = { runtime: launcherObj.runtime };
     }
   }
   return {
@@ -115,6 +149,7 @@ function parseEndpointRecord(raw: unknown): DshBridgeEndpointRecord | null {
     ...(typeof r.runtime_version === "string" ? { runtime_version: r.runtime_version } : {}),
     ...(typeof r.profile_directory === "string" ? { profile_directory: r.profile_directory } : {}),
     ...(application ? { application } : {}),
+    ...(launcher ? { launcher } : {}),
   };
 }
 
@@ -152,6 +187,134 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Parses AA launch arguments intended for `dsh-agent-bridge`. */
+export function parseDshBridgeArgs(args: readonly string[] = []): ParsedDshBridgeArgs {
+  const result: ParsedDshBridgeArgs = {
+    noStart: false,
+    forwardArgs: [],
+  };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    const eqIdx = arg.indexOf("=");
+    const flag = eqIdx > 0 && arg.startsWith("--") ? arg.slice(0, eqIdx) : arg;
+    const inlineVal = eqIdx > 0 && arg.startsWith("--") ? arg.slice(eqIdx + 1) : undefined;
+    const takeValue = (): string => {
+      if (inlineVal !== undefined) return inlineVal;
+      const next = args[++i];
+      if (next === undefined || next.startsWith("--")) {
+        throw new AapError("invalid_argument", `${flag} requires a value`);
+      }
+      return next;
+    };
+
+    if (flag === "--home") {
+      const value = takeValue().trim();
+      if (!value) throw new AapError("invalid_argument", "--home requires a non-empty path");
+      result.home = value;
+      continue;
+    }
+    if (flag === "--check" || flag === "--list" || flag === "--ensure-started") {
+      continue;
+    }
+    if (flag === "--no-start") {
+      result.noStart = true;
+      result.forwardArgs.push(flag);
+      continue;
+    }
+    if (flag === "--app") {
+      const value = takeValue();
+      result.app = value;
+      result.forwardArgs.push(flag, value);
+      continue;
+    }
+    if (flag === "--instance") {
+      const value = takeValue();
+      result.instance = value;
+      result.forwardArgs.push(flag, value);
+      continue;
+    }
+    if (flag === "--start-timeout") {
+      const raw = takeValue();
+      const seconds = Number(raw);
+      if (!Number.isFinite(seconds) || seconds <= 0) {
+        throw new AapError("invalid_argument", "--start-timeout requires a positive number (seconds)");
+      }
+      result.startTimeoutSeconds = seconds;
+      result.forwardArgs.push(flag, raw);
+      continue;
+    }
+    if (flag === "--protocol") {
+      const value = takeValue().toLowerCase();
+      if (value === "auto" || value === "acp" || value === "aap") {
+        result.protocol = value;
+      }
+      result.forwardArgs.push(flag, value);
+      continue;
+    }
+    result.forwardArgs.push(arg);
+  }
+  return result;
+}
+
+async function readDshRegisteredApps(homeDir: string): Promise<DshRegisteredApp[]> {
+  const appsDir = path.join(homeDir, "apps");
+  let names: string[];
+  try {
+    names = await readdir(appsDir);
+  } catch {
+    return [];
+  }
+  const apps: DshRegisteredApp[] = [];
+  for (const name of names) {
+    if (!/^[a-f0-9]{24}\.json$/u.test(name)) continue;
+    try {
+      const raw = JSON.parse(await readFile(path.join(appsDir, name), "utf8")) as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const obj = raw as Record<string, unknown>;
+      if (typeof obj.id !== "string" || typeof obj.kind !== "string") continue;
+      const launcherObj =
+        obj.launcher && typeof obj.launcher === "object" && !Array.isArray(obj.launcher)
+          ? (obj.launcher as Record<string, unknown>)
+          : undefined;
+      apps.push({
+        id: obj.id,
+        kind: obj.kind,
+        ...(typeof obj.profileDirectory === "string" ? { profileDirectory: obj.profileDirectory } : {}),
+        ...(typeof launcherObj?.runtime === "string" ? { runtime: launcherObj.runtime } : {}),
+      });
+    } catch {
+      // Ignore malformed app entries.
+    }
+  }
+  return apps;
+}
+
+async function resolveDshAppSelector(homeDir: string, selector: string): Promise<DshAppSelector> {
+  const apps = await readDshRegisteredApps(homeDir);
+  const matches = apps.filter((app) => app.id === selector || app.kind === selector);
+  if (matches.length === 1) {
+    return { selector, matchedApp: matches[0] };
+  }
+  return { selector };
+}
+
+function endpointMatchesApp(record: DshBridgeEndpointRecord, selector: DshAppSelector): boolean {
+  const app = selector.matchedApp;
+  if (app) {
+    if (record.application?.id === app.id) return true;
+    if (
+      app.runtime
+      && app.profileDirectory
+      && record.launcher?.runtime === app.runtime
+      && record.profile_directory === app.profileDirectory
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return record.application?.id === selector.selector || record.application?.kind === selector.selector;
+}
+
 async function readDshStartupConfig(homeDir: string): Promise<DshStartupConfig> {
   try {
     const raw = JSON.parse(await readFile(path.join(homeDir, "startup.json"), "utf8")) as unknown;
@@ -177,10 +340,33 @@ async function readDshStartupConfig(homeDir: string): Promise<DshStartupConfig> 
 }
 
 /** Resolves the outer `AgentProcess` startup timeout to accommodate DSH cold start + plugin boot. */
-export async function resolveDshStartupTimeoutMs(homeDir: string, defaultMs: number): Promise<number> {
-  const cfg = await readDshStartupConfig(homeDir);
+export async function resolveDshStartupTimeoutMs(
+  homeDir: string,
+  defaultMs: number,
+  args?: readonly string[],
+): Promise<number> {
+  let parsed: ParsedDshBridgeArgs;
+  try {
+    parsed = parseDshBridgeArgs(args);
+  } catch {
+    return defaultMs;
+  }
+  const effectiveHome = parsed.home ?? homeDir;
+  if (parsed.noStart || parsed.instance !== undefined) return defaultMs;
+  const cfg = await readDshStartupConfig(effectiveHome);
   if (!cfg.enabled) return defaultMs;
-  return Math.min(615_000, Math.max(defaultMs, (cfg.timeoutSeconds + 15) * 1000));
+  const timeoutSeconds = parsed.startTimeoutSeconds ?? cfg.timeoutSeconds;
+  return Math.min(615_000, Math.max(defaultMs, (timeoutSeconds + 15) * 1000));
+}
+
+function isDefaultLauncherCommand(command: string | undefined, homeDir: string): boolean {
+  if (!command || command.trim() === "") return true;
+  const trimmed = command.trim();
+  if (trimmed === "dsh-agent-bridge" || trimmed === "dsh-agent-bridge.cmd") return true;
+  const posixLauncher = path.resolve(homeDir, "bin", "dsh-agent-bridge");
+  const winLauncher = path.resolve(homeDir, "bin", "dsh-agent-bridge.cmd");
+  const resolved = path.resolve(trimmed);
+  return resolved === posixLauncher || resolved === winLauncher;
 }
 
 async function readDshLaunchInfo(homeDir: string): Promise<DshLaunchInfo | null> {
@@ -227,9 +413,14 @@ function killChildWithGrace(child: ChildProcess): NodeJS.Timeout | undefined {
 
 async function ensureDshStarted(
   homeDir: string,
-  launchInfo: DshLaunchInfo,
+  launchSpec: {
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+  },
   options: {
     env?: NodeJS.ProcessEnv;
+    forwardArgs?: readonly string[];
     signal?: AbortSignal;
     onStderr?: (line: string) => void;
     timeoutMs: number;
@@ -274,10 +465,10 @@ async function ensureDshStarted(
 
     try {
       child = spawn(
-        launchInfo.command,
-        [...launchInfo.args, "--home", homeDir, "--ensure-started"],
+        launchSpec.command,
+        [...launchSpec.args, ...(options.forwardArgs ?? []), "--home", homeDir, "--ensure-started"],
         {
-          env: { ...(options.env ?? process.env), ...launchInfo.env },
+          env: { ...(options.env ?? process.env), ...launchSpec.env },
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         },
@@ -405,11 +596,27 @@ function sortEndpointsForConnect(
 async function connectToEndpoints(
   records: DshBridgeEndpointRecord[],
   timeoutMs: number,
-  preferredInstanceId?: string,
-  defaultAppId?: string,
-  signal?: AbortSignal,
-): Promise<{ connection: DshBridgeConnection } | { lastError: string }> {
-  const ordered = sortEndpointsForConnect(records, preferredInstanceId, defaultAppId);
+  options: {
+    preferredInstanceId?: string;
+    defaultAppId?: string;
+    instanceFilter?: string;
+    appSelector?: DshAppSelector;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ connection: DshBridgeConnection } | { matched: false } | { lastError: string }> {
+  let filtered = records;
+  if (options.instanceFilter) {
+    const prefix = options.instanceFilter;
+    filtered = filtered.filter((r) => r.instance_id === prefix || r.instance_id.startsWith(prefix));
+  }
+  if (options.appSelector) {
+    const appSelector = options.appSelector;
+    filtered = filtered.filter((r) => endpointMatchesApp(r, appSelector));
+  }
+  if (filtered.length === 0) return { matched: false };
+
+  const ordered = sortEndpointsForConnect(filtered, options.preferredInstanceId, options.defaultAppId);
+  const signal = options.signal;
   let lastError = "unknown error";
   for (const record of ordered) {
     if (signal?.aborted) {
@@ -530,40 +737,61 @@ export async function connectDshBridge(options: ConnectDshBridgeOptions = {}): P
   if (options.signal?.aborted) {
     throw new AapError("cancelled", "DSH connection cancelled");
   }
-  const homeDir = options.home ?? defaultDshBridgeHome(options.env);
+  const parsed = parseDshBridgeArgs(options.args);
+  const homeDir = parsed.home ?? options.home ?? defaultDshBridgeHome(options.env);
   const timeoutMs = options.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  const [startupConfig, candidates] = await Promise.all([
+  const [startupConfig, candidates, appSelector] = await Promise.all([
     readDshStartupConfig(homeDir),
     readDshBridgeEndpoints(homeDir),
+    parsed.app ? resolveDshAppSelector(homeDir, parsed.app) : Promise.resolve(undefined),
   ]);
 
   let firstError: string | undefined;
   if (candidates.length > 0) {
-    const attempt = await connectToEndpoints(candidates, timeoutMs, undefined, startupConfig.defaultApp, options.signal);
+    const attempt = await connectToEndpoints(candidates, timeoutMs, {
+      defaultAppId: startupConfig.defaultApp,
+      ...(parsed.instance ? { instanceFilter: parsed.instance } : {}),
+      ...(appSelector ? { appSelector } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
     if ("connection" in attempt) return attempt.connection;
-    firstError = attempt.lastError;
+    if ("lastError" in attempt) firstError = attempt.lastError;
   }
 
-  if (options.autoStart !== false && startupConfig.enabled) {
-    const launchInfo = await readDshLaunchInfo(homeDir);
-    if (launchInfo) {
-      const ensured = await ensureDshStarted(homeDir, launchInfo, {
+  if (parsed.instance !== undefined) {
+    if (firstError !== undefined) {
+      throw new AapError("internal", `Could not connect to DSH: ${firstError}`);
+    }
+    throw new AapError("internal", `No running DSH instance matching '${parsed.instance}' found.`);
+  }
+
+  const mayAutoStart = options.autoStart !== false && !parsed.noStart && startupConfig.enabled;
+  if (mayAutoStart) {
+    const customCommand = !isDefaultLauncherCommand(options.command, homeDir)
+      ? options.command!.trim()
+      : undefined;
+    const launchSpec = customCommand
+      ? { command: customCommand, args: [] as string[], env: {} as Record<string, string> }
+      : await readDshLaunchInfo(homeDir);
+    if (launchSpec) {
+      const startTimeoutSeconds = parsed.startTimeoutSeconds ?? startupConfig.timeoutSeconds;
+      const ensured = await ensureDshStarted(homeDir, launchSpec, {
         env: options.env,
+        forwardArgs: parsed.forwardArgs,
         signal: options.signal,
         onStderr: options.onStderr,
-        timeoutMs: (startupConfig.timeoutSeconds + 10) * 1000,
+        timeoutMs: (startTimeoutSeconds + 10) * 1000,
       });
       const freshCandidates = await readDshBridgeEndpoints(homeDir);
       if (freshCandidates.length > 0) {
-        const attempt = await connectToEndpoints(
-          freshCandidates,
-          timeoutMs,
-          ensured.instanceId,
-          startupConfig.defaultApp,
-          options.signal,
-        );
+        const attempt = await connectToEndpoints(freshCandidates, timeoutMs, {
+          ...(ensured.instanceId ? { preferredInstanceId: ensured.instanceId } : {}),
+          defaultAppId: startupConfig.defaultApp,
+          ...(appSelector ? { appSelector } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
         if ("connection" in attempt) return attempt.connection;
-        firstError = attempt.lastError;
+        if ("lastError" in attempt) firstError = attempt.lastError;
       }
     }
   }

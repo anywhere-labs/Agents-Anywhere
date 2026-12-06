@@ -10,7 +10,12 @@ import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMe
 import { LocalRouter, Mesh, Router, findRouterBinary } from "meshcall";
 
 import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
-import { connectDshBridge, readDshBridgeEndpoints } from "../src/runtime/agents/dsh-bridge.js";
+import {
+  connectDshBridge,
+  parseDshBridgeArgs,
+  readDshBridgeEndpoints,
+  resolveDshStartupTimeoutMs,
+} from "../src/runtime/agents/dsh-bridge.js";
 
 function generateApiKey(id: string): { token: string; id: string; keyHash: string } {
   const secret = randomBytes(32).toString("hex");
@@ -590,6 +595,266 @@ test("connectDshBridge prefers endpoint matching startup.json defaultApp over ne
   const conn = await connectDshBridge({ home });
   try {
     assert.equal(conn.instanceId, preferredId);
+  } finally {
+    await conn.close();
+  }
+});
+
+test("connectDshBridge respects --no-start in args even when startup.json enables auto-start", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-nostart-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+  const markerPath = path.join(home, "spawned.txt");
+  const launcherScriptPath = path.join(home, "should-not-run.mjs");
+  await writeFile(
+    launcherScriptPath,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(markerPath)}, 'ran');`,
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  await assert.rejects(
+    connectDshBridge({ home, args: ["--no-start"] }),
+    (err: unknown) => {
+      assert.ok(err instanceof AapError);
+      assert.match(err.message, /No running DSH instance found/);
+      return true;
+    },
+  );
+  await assert.rejects(readFile(markerPath), /ENOENT/);
+});
+
+test("connectDshBridge honors --app for live endpoint selection and forwards --app to --ensure-started", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-app-arg-"));
+  const targetAppId = "1fcb5d941778fcee77e5e5bd";
+  const otherAppId = "3a950a4f251bde95b81a2642";
+  const targetInstanceId = "app-target-instance";
+  const newerOtherInstanceId = "app-other-instance";
+  const targetServer = await startTestDshRouter(home, targetInstanceId);
+  const otherServer = await startTestDshRouter(home, newerOtherInstanceId);
+  t.after(async () => {
+    await targetServer.stop();
+    await otherServer.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "", defaultApp: otherAppId }),
+  );
+  await writeFile(
+    path.join(home, "endpoints", `${newerOtherInstanceId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: newerOtherInstanceId,
+      pid: process.pid,
+      started_at: "2026-12-06T12:00:00.000Z",
+      router_url: otherServer.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: otherServer.token,
+      application: { id: otherAppId, kind: "next" },
+    }),
+  );
+
+  // 1. When target app has no live endpoint yet, auto-start must run with `--app <targetAppId>` forwarded.
+  const targetPayload = JSON.stringify({
+    v: 1,
+    protocol: "meshcall",
+    instance_id: targetInstanceId,
+    pid: process.pid,
+    started_at: "2026-12-06T10:00:00.000Z",
+    router_url: targetServer.routerUrl,
+    services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+    token: targetServer.token,
+    application: { id: targetAppId, kind: "official" },
+  });
+  const launcherScriptPath = path.join(home, "app-launcher.mjs");
+  await writeFile(
+    launcherScriptPath,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      `const appIdx = args.indexOf('--app'); if (appIdx < 0 || args[appIdx + 1] !== '${targetAppId}') { console.error('missing --app'); process.exit(2); }`,
+      "const home = args[args.lastIndexOf('--home') + 1];",
+      `writeFileSync(path.join(home, 'endpoints', '${targetInstanceId}.json'), ${JSON.stringify(targetPayload)});`,
+      `process.stdout.write(JSON.stringify({ instanceId: '${targetInstanceId}' }) + '\\n');`,
+    ].join("\n"),
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  const startedConn = await connectDshBridge({ home, args: ["--app", targetAppId] });
+  try {
+    assert.equal(startedConn.instanceId, targetInstanceId);
+  } finally {
+    await startedConn.close();
+  }
+
+  // 2. When both are live, `--app official` still picks targetAppId even though otherAppId is newer and defaultApp.
+  const liveConn = await connectDshBridge({ home, args: ["--app", "official"] });
+  try {
+    assert.equal(liveConn.instanceId, targetInstanceId);
+  } finally {
+    await liveConn.close();
+  }
+});
+
+test("connectDshBridge honors --instance prefix strictly without auto-starting", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-instance-"));
+  const instanceId = "inst-abc12345";
+  const otherId = "inst-zzz99999";
+  const server = await startTestDshRouter(home, instanceId);
+  const otherServer = await startTestDshRouter(home, otherId);
+  t.after(async () => {
+    await server.stop();
+    await otherServer.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "endpoints", `${instanceId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: instanceId,
+      pid: process.pid,
+      started_at: "2026-12-06T10:00:00.000Z",
+      router_url: server.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: server.token,
+    }),
+  );
+  await writeFile(
+    path.join(home, "endpoints", `${otherId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: otherId,
+      pid: process.pid,
+      started_at: "2026-12-06T12:00:00.000Z",
+      router_url: otherServer.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: otherServer.token,
+    }),
+  );
+  const markerPath = path.join(home, "spawned.txt");
+  const launcherScriptPath = path.join(home, "should-not-run.mjs");
+  await writeFile(
+    launcherScriptPath,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(markerPath)}, 'ran');`,
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  const conn = await connectDshBridge({ home, args: ["--instance", "inst-abc"] });
+  try {
+    assert.equal(conn.instanceId, instanceId);
+  } finally {
+    await conn.close();
+  }
+
+  await assert.rejects(
+    connectDshBridge({ home, args: ["--instance", "inst-missing"] }),
+    /No running DSH instance matching 'inst-missing' found/,
+  );
+  await assert.rejects(readFile(markerPath), /ENOENT/);
+});
+
+test("parseDshBridgeArgs & resolveDshStartupTimeoutMs honor --home and --start-timeout", async (t) => {
+  const defaultHome = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-defhome-"));
+  const customHome = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-custhome-"));
+  t.after(async () => {
+    await rm(defaultHome, { recursive: true, force: true });
+    await rm(customHome, { recursive: true, force: true });
+  });
+  await writeFile(
+    path.join(defaultHome, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 90, profile: "" }),
+  );
+  await writeFile(
+    path.join(customHome, "startup.json"),
+    JSON.stringify({ enabled: false, mode: "desktop", timeoutSeconds: 90, profile: "" }),
+  );
+
+  const parsed = parseDshBridgeArgs(["--home", customHome, "--start-timeout=120", "--app", "official", "--check"]);
+  assert.equal(parsed.home, customHome);
+  assert.equal(parsed.startTimeoutSeconds, 120);
+  assert.equal(parsed.app, "official");
+  assert.deepEqual(parsed.forwardArgs, ["--start-timeout", "120", "--app", "official"]);
+
+  assert.equal(await resolveDshStartupTimeoutMs(defaultHome, 60_000, ["--start-timeout", "120"]), 135_000);
+  assert.equal(await resolveDshStartupTimeoutMs(defaultHome, 60_000, ["--no-start"]), 60_000);
+  assert.equal(await resolveDshStartupTimeoutMs(defaultHome, 60_000, ["--home", customHome]), 60_000);
+});
+
+test("connectDshBridge uses custom command override instead of bin/dsh-agent-bridge.json", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-cmd-"));
+  const instanceId = "custom-cmd-instance";
+  const server = await startTestDshRouter(home, instanceId);
+  t.after(async () => {
+    await server.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+  const endpointPayload = JSON.stringify({
+    v: 1,
+    protocol: "meshcall",
+    instance_id: instanceId,
+    pid: process.pid,
+    started_at: new Date().toISOString(),
+    router_url: server.routerUrl,
+    services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+    token: server.token,
+  });
+  const customBin = path.join(home, "custom-bridge.mjs");
+  await writeFile(
+    customBin,
+    [
+      `#!${process.execPath}`,
+      "import { writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "if (!args.includes('--ensure-started')) process.exit(2);",
+      "const home = args[args.lastIndexOf('--home') + 1];",
+      `writeFileSync(path.join(home, 'endpoints', '${instanceId}.json'), ${JSON.stringify(endpointPayload)});`,
+      `process.stdout.write(JSON.stringify({ instanceId: '${instanceId}' }) + '\\n');`,
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  // bin/dsh-agent-bridge.json intentionally points to non-existent binary so only custom command succeeds.
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: "/nonexistent/dsh-launcher", args: [], env: {} }),
+  );
+
+  const conn = await connectDshBridge({ home, command: customBin });
+  try {
+    assert.equal(conn.instanceId, instanceId);
   } finally {
     await conn.close();
   }

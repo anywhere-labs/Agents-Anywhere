@@ -159,6 +159,8 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       const env = childEnv(spec);
       const conn = await connectDshBridge({
         home: defaultDshBridgeHome(env),
+        command: spec.command,
+        args: spec.args,
         env,
         ...(signal ? { signal } : {}),
         onStderr,
@@ -347,7 +349,7 @@ export class AgentProcess {
       try {
         const effectiveTimeoutMs =
           spec.native === "dsh" && !this.explicitStartupTimeout
-            ? await resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), this.startupTimeoutMs)
+            ? await resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), this.startupTimeoutMs, spec.args)
             : this.startupTimeoutMs;
         if (generation !== this.generation) {
           throw new AapError("cancelled", `agent ${this.agentId} was stopped while starting`);
