@@ -19,7 +19,7 @@ import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
 import { inheritedEnv } from "../../common/child-env.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
-import { connectDshBridge, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
+import { DshAgentAdapter, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
 
 export type AgentProcessStatus = "disabled" | "starting" | "running" | "error";
 
@@ -43,7 +43,11 @@ export interface AgentHandlerFactoryInput {
   signal?: AbortSignal;
 }
 
-export type AgentHandlerFactory = (input: AgentHandlerFactoryInput) => Promise<AgentHandle>;
+export interface AgentHandlerFactory {
+  (input: AgentHandlerFactoryInput): Promise<AgentHandle>;
+  /** Optional per-spec startup timeout override when the caller did not pin an explicit timeout. */
+  resolveStartupTimeoutMs?: (spec: AgentLaunchSpec, defaultMs: number) => Promise<number> | number;
+}
 
 /** Wraps an `AapClient` (native AAP child over stdio) as the `AapHandler` the hub expects. */
 export function aapClientToHandler(c: AapClient): AapHandler {
@@ -80,12 +84,29 @@ function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
   return { ...inheritedEnv(), ...spec.env };
 }
 
+function createExitChannel() {
+  const exitCallbacks = new Set<(reason: string) => void>();
+  let exitReason: string | null = null;
+  return {
+    fire: (reason: string) => {
+      if (exitReason !== null) return;
+      exitReason = reason;
+      for (const cb of [...exitCallbacks]) cb(reason);
+    },
+    onExit: (cb: (reason: string) => void) => {
+      const reason = exitReason;
+      if (reason !== null) queueMicrotask(() => cb(reason));
+      else exitCallbacks.add(cb);
+      return () => exitCallbacks.delete(cb);
+    },
+  };
+}
+
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
-  return async ({ spec, title, defaultCwd, onStderr, signal }) => {
+  const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, onStderr, signal }) => {
     if (spec.native === "agy") {
-      const exitCallbacks = new Set<(reason: string) => void>();
-      let exitReason: string | null = null;
+      const exit = createExitChannel();
       const adapter = await AgyAgentAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
@@ -94,21 +115,13 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         defaultCwd,
         env: childEnv(spec),
         onStderr,
-        onExit: (reason) => {
-          exitReason = reason;
-          for (const cb of [...exitCallbacks]) cb(reason);
-        },
+        onExit: exit.fire,
       });
       return {
         handler: adapter,
         protocolVersion: null,
         close: () => adapter.close(),
-        onExit: (cb) => {
-          const reason: string | null = exitReason;
-          if (reason !== null) queueMicrotask(() => cb(reason));
-          else exitCallbacks.add(cb);
-          return () => exitCallbacks.delete(cb);
-        },
+        onExit: exit.onExit,
       };
     }
     if (spec.native === "claude") {
@@ -129,8 +142,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       };
     }
     if (spec.native === "codex") {
-      const exitCallbacks = new Set<(reason: string) => void>();
-      let exitReason: string | null = null;
+      const exit = createExitChannel();
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
@@ -138,38 +150,33 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         defaultCwd,
         env: childEnv(spec),
         onStderr,
-        onExit: (reason) => {
-          exitReason = reason;
-          for (const cb of [...exitCallbacks]) cb(reason);
-        },
+        onExit: exit.fire,
       });
       return {
         handler: adapter,
         protocolVersion: null,
         close: () => adapter.close(),
-        onExit: (cb) => {
-          const reason: string | null = exitReason;
-          if (reason !== null) queueMicrotask(() => cb(reason));
-          else exitCallbacks.add(cb);
-          return () => exitCallbacks.delete(cb);
-        },
+        onExit: exit.onExit,
       };
     }
     if (spec.native === "dsh") {
-      const env = childEnv(spec);
-      const conn = await connectDshBridge({
-        home: defaultDshBridgeHome(env),
+      const exit = createExitChannel();
+      const adapter = await DshAgentAdapter.connect({
+        agentId: spec.agentId,
+        agentTitle: title,
         command: spec.command,
         args: spec.args,
-        env,
+        defaultCwd,
+        env: childEnv(spec),
         ...(signal ? { signal } : {}),
         onStderr,
+        onExit: exit.fire,
       });
       return {
-        handler: aapClientToHandler(conn.client),
+        handler: adapter,
         protocolVersion: null,
-        close: conn.close,
-        onExit: conn.onExit,
+        close: () => adapter.close(),
+        onExit: exit.onExit,
       };
     }
     if (spec.protocol === "acp") {
@@ -248,6 +255,9 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       },
     };
   };
+  factory.resolveStartupTimeoutMs = (spec, defaultMs) =>
+    spec.native === "dsh" ? resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), defaultMs, spec.args) : defaultMs;
+  return factory;
 }
 
 export interface AgentProcessOptions {
@@ -348,8 +358,8 @@ export class AgentProcess {
       let timedOut = false;
       try {
         const effectiveTimeoutMs =
-          spec.native === "dsh" && !this.explicitStartupTimeout
-            ? await resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), this.startupTimeoutMs, spec.args)
+          !this.explicitStartupTimeout && this.factory.resolveStartupTimeoutMs
+            ? await this.factory.resolveStartupTimeoutMs(spec, this.startupTimeoutMs)
             : this.startupTimeoutMs;
         if (generation !== this.generation) {
           throw new AapError("cancelled", `agent ${this.agentId} was stopped while starting`);

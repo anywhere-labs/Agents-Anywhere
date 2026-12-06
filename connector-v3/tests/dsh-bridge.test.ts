@@ -9,8 +9,11 @@ import { AapError, cap, type AapHandler, type AgentDescriptor } from "@anywhere-
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMeshServices } from "@anywhere-labs/aap/meshcall";
 import { LocalRouter, Mesh, Router, findRouterBinary } from "meshcall";
 
+import { resolveSpawnCommand } from "../src/common/executable.js";
 import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
+import { AgentProcess, type AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
 import {
+  DshAgentAdapter,
   connectDshBridge,
   parseDshBridgeArgs,
   readDshBridgeEndpoints,
@@ -135,6 +138,7 @@ test("AGENT_CATALOG registers dsh with protocol aap and native dsh", () => {
   assert.equal(entry.native, "dsh");
   assert.deepEqual(entry.programs, ["dsh-agent-bridge"]);
   assert.deepEqual(entry.folders, ["~/.agents-anywhere/dsh-agent-bridge/bin"]);
+  assert.deepEqual(entry.scratchDirs, ["~/.dsh"]);
 
   const resolved = resolveAgentLaunchSpec({
     agentId: "dsh",
@@ -858,4 +862,208 @@ test("connectDshBridge uses custom command override instead of bin/dsh-agent-bri
   } finally {
     await conn.close();
   }
+});
+
+test("resolveSpawnCommand wraps Windows .cmd/.bat launchers with cmd.exe", () => {
+  assert.deepEqual(resolveSpawnCommand("/usr/bin/dsh", ["--check"], {}, "darwin"), {
+    file: "/usr/bin/dsh",
+    args: ["--check"],
+    windowsVerbatimArguments: false,
+  });
+  assert.deepEqual(resolveSpawnCommand("C:\\bin\\dsh.exe", ["--check"], {}, "win32"), {
+    file: "C:\\bin\\dsh.exe",
+    args: ["--check"],
+    windowsVerbatimArguments: false,
+  });
+  const batch = resolveSpawnCommand(
+    "C:\\Users\\My Name\\dsh-agent-bridge.cmd",
+    ["--home", "C:\\Data Dir\\dsh", "--check"],
+    { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    "win32",
+  );
+  assert.equal(batch.file, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(batch.windowsVerbatimArguments, true);
+  assert.deepEqual(batch.args, [
+    "/d",
+    "/s",
+    "/c",
+    '""C:\\Users\\My Name\\dsh-agent-bridge.cmd" --home "C:\\Data Dir\\dsh" --check"',
+  ]);
+});
+
+test("parseDshBridgeArgs validates --protocol values", () => {
+  assert.deepEqual(parseDshBridgeArgs(["--protocol", "auto"]).forwardArgs, ["--protocol", "auto"]);
+  assert.deepEqual(parseDshBridgeArgs(["--protocol=AAP"]).forwardArgs, ["--protocol", "aap"]);
+  assert.throws(
+    () => parseDshBridgeArgs(["--protocol", "acp"]),
+    (err) => err instanceof AapError && err.code === "invalid_argument",
+  );
+  assert.throws(
+    () => parseDshBridgeArgs(["--protocol", "unknown"]),
+    (err) => err instanceof AapError && err.code === "invalid_argument",
+  );
+});
+
+test("DshAgentAdapter.connect implements AapHandler and fires onExit when router stops", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-adapter-"));
+  const instanceId = "adapter-instance";
+  const server = await startTestDshRouter(home, instanceId);
+  t.after(async () => {
+    await server.stop().catch(() => undefined);
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await writeFile(
+    path.join(home, "endpoints", `${instanceId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: instanceId,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      router_url: server.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: server.token,
+    }),
+  );
+
+  let resolveExit!: (reason: string) => void;
+  const exitReason = new Promise<string>((resolve) => {
+    resolveExit = resolve;
+  });
+  const adapter = await DshAgentAdapter.connect({ home, onExit: resolveExit });
+  try {
+    assert.equal(adapter.instanceId, instanceId);
+    const res = await adapter.getAgents({}, {});
+    assert.equal(res.agents[0]?.id, "dsh");
+    await server.stop();
+    const reason = await exitReason;
+    assert.match(reason, /disconnected|exited/i);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("ensureDshStarted escalates SIGTERM to SIGKILL when launcher ignores SIGTERM", { timeout: 10_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-sigkill-"));
+  let childPid: number | undefined;
+  t.after(async () => {
+    if (childPid) {
+      try {
+        process.kill(childPid, "SIGKILL");
+      } catch {
+        // Already dead.
+      }
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+  const pidFile = path.join(home, "child.pid");
+  const launcherScriptPath = path.join(home, "trap-sigterm.mjs");
+  await writeFile(
+    launcherScriptPath,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      "process.on('SIGTERM', () => {});",
+      `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      "setInterval(() => {}, 10_000);",
+    ].join("\n"),
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  const ac = new AbortController();
+  const connectPromise = connectDshBridge({ home, killGraceMs: 150, signal: ac.signal });
+
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    try {
+      const raw = (await readFile(pidFile, "utf8")).trim();
+      if (raw) {
+        childPid = Number(raw);
+        break;
+      }
+    } catch {
+      // Wait for child to write pidFile.
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(childPid && Number.isInteger(childPid), "child should have written its PID");
+
+  ac.abort();
+  await assert.rejects(connectPromise, (err) => err instanceof AapError && err.code === "cancelled");
+
+  const killDeadline = Date.now() + 3_000;
+  let dead = false;
+  while (Date.now() < killDeadline) {
+    try {
+      process.kill(childPid, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") {
+        dead = true;
+        break;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(dead, true, "child process ignoring SIGTERM should be terminated via SIGKILL");
+});
+
+test("AgentProcess honors factory.resolveStartupTimeoutMs unless startupTimeoutMs is explicit", async () => {
+  const seenTimeouts: number[] = [];
+  const makeFactory = (): AgentHandlerFactory => {
+    const fn: AgentHandlerFactory = async ({ signal }) => {
+      await new Promise<void>((resolve) => {
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return {
+        handler: minimalAapHandler("dsh"),
+        close: async () => undefined,
+        onExit: () => () => undefined,
+      };
+    };
+    fn.resolveStartupTimeoutMs = async (_spec, defaultMs) => {
+      seenTimeouts.push(defaultMs);
+      return 30;
+    };
+    return fn;
+  };
+
+  const resolvedSpec = resolveAgentLaunchSpec({
+    agentId: "dsh",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    program: "/tmp/dsh-agent-bridge",
+  });
+  assert.equal(resolvedSpec.ok, true);
+  if (!resolvedSpec.ok) return;
+
+  const implicitProc = new AgentProcess({
+    agentId: "dsh",
+    title: "DSH",
+    factory: makeFactory(),
+    defaultCwd: os.tmpdir(),
+  });
+  await assert.rejects(implicitProc.start(resolvedSpec.spec), /did not finish starting/);
+  assert.deepEqual(seenTimeouts, [60_000]);
+
+  const explicitProc = new AgentProcess({
+    agentId: "dsh",
+    title: "DSH",
+    factory: makeFactory(),
+    defaultCwd: os.tmpdir(),
+    startupTimeoutMs: 40,
+  });
+  await assert.rejects(explicitProc.start(resolvedSpec.spec), /did not finish starting/);
+  assert.deepEqual(seenTimeouts, [60_000]);
 });

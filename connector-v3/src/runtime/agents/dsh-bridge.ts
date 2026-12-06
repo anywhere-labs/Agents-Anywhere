@@ -10,9 +10,10 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-import { AapError, type AapClient } from "@anywhere-labs/aap";
+import { AapError, type AapClient, type AapHandler } from "@anywhere-labs/aap";
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, connectMeshCall } from "@anywhere-labs/aap/meshcall";
 import { Mesh, Router } from "meshcall";
+import { resolveSpawnCommand } from "../../common/executable.js";
 
 export interface DshBridgeEndpointRecord {
   v: 1;
@@ -46,9 +47,17 @@ export interface ConnectDshBridgeOptions {
   autoStart?: boolean;
   args?: readonly string[];
   command?: string;
+  killGraceMs?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   onStderr?: (line: string) => void;
+}
+
+export interface DshAdapterOptions extends ConnectDshBridgeOptions {
+  agentId?: string;
+  agentTitle?: string;
+  defaultCwd?: string;
+  onExit?: (reason: string) => void;
 }
 
 export interface ParsedDshBridgeArgs {
@@ -57,7 +66,6 @@ export interface ParsedDshBridgeArgs {
   instance?: string;
   startTimeoutSeconds?: number;
   noStart: boolean;
-  protocol?: "auto" | "acp" | "aap";
   forwardArgs: string[];
 }
 
@@ -87,6 +95,7 @@ interface DshLaunchInfo {
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_STARTUP_TIMEOUT_SECONDS = 90;
+const DEFAULT_KILL_GRACE_MS = 2_000;
 const PID_WATCH_INTERVAL_MS = 5_000;
 const MAX_ENSURE_STDOUT_BYTES = 64 * 1024;
 
@@ -245,8 +254,8 @@ export function parseDshBridgeArgs(args: readonly string[] = []): ParsedDshBridg
     }
     if (flag === "--protocol") {
       const value = takeValue().toLowerCase();
-      if (value === "auto" || value === "acp" || value === "aap") {
-        result.protocol = value;
+      if (value !== "auto" && value !== "aap") {
+        throw new AapError("invalid_argument", "--protocol must be 'auto' or 'aap' for native DSH bridge");
       }
       result.forwardArgs.push(flag, value);
       continue;
@@ -359,14 +368,20 @@ export async function resolveDshStartupTimeoutMs(
   return Math.min(615_000, Math.max(defaultMs, (timeoutSeconds + 15) * 1000));
 }
 
-function isDefaultLauncherCommand(command: string | undefined, homeDir: string): boolean {
+export function isDefaultLauncherCommand(
+  command: string | undefined,
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (!command || command.trim() === "") return true;
   const trimmed = command.trim();
-  if (trimmed === "dsh-agent-bridge" || trimmed === "dsh-agent-bridge.cmd") return true;
+  const isWindows = platform === "win32";
+  const normalize = (value: string): string => (isWindows ? value.toLowerCase() : value);
+  if (normalize(trimmed) === "dsh-agent-bridge" || normalize(trimmed) === "dsh-agent-bridge.cmd") return true;
   const posixLauncher = path.resolve(homeDir, "bin", "dsh-agent-bridge");
   const winLauncher = path.resolve(homeDir, "bin", "dsh-agent-bridge.cmd");
   const resolved = path.resolve(trimmed);
-  return resolved === posixLauncher || resolved === winLauncher;
+  return normalize(resolved) === normalize(posixLauncher) || normalize(resolved) === normalize(winLauncher);
 }
 
 async function readDshLaunchInfo(homeDir: string): Promise<DshLaunchInfo | null> {
@@ -391,7 +406,7 @@ async function readDshLaunchInfo(homeDir: string): Promise<DshLaunchInfo | null>
   }
 }
 
-function killChildWithGrace(child: ChildProcess): NodeJS.Timeout | undefined {
+function killChildWithGrace(child: ChildProcess, graceMs = DEFAULT_KILL_GRACE_MS): NodeJS.Timeout | undefined {
   if (child.exitCode !== null || child.signalCode !== null) return undefined;
   try {
     child.kill("SIGTERM");
@@ -406,7 +421,7 @@ function killChildWithGrace(child: ChildProcess): NodeJS.Timeout | undefined {
         // Ignore already-exited child.
       }
     }
-  }, 2_000);
+  }, graceMs);
   forceTimer.unref?.();
   return forceTimer;
 }
@@ -421,6 +436,7 @@ async function ensureDshStarted(
   options: {
     env?: NodeJS.ProcessEnv;
     forwardArgs?: readonly string[];
+    killGraceMs?: number;
     signal?: AbortSignal;
     onStderr?: (line: string) => void;
     timeoutMs: number;
@@ -434,45 +450,58 @@ async function ensureDshStarted(
     let settled = false;
     let timeoutTimer: NodeJS.Timeout | undefined;
     let forceKillTimer: NodeJS.Timeout | undefined;
+    let rl: readline.Interface | undefined;
     let abortReason: "cancelled" | "timeout" | null = null;
     let child: ChildProcess;
 
-    const cleanup = () => {
+    const clearTimeoutAndSignal = () => {
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
       }
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const clearForceKill = () => {
       if (forceKillTimer) {
         clearTimeout(forceKillTimer);
         forceKillTimer = undefined;
       }
-      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const closeReadline = () => {
+      rl?.close();
+      rl = undefined;
     };
 
     const fail = (err: AapError) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      clearTimeoutAndSignal();
+      closeReadline();
       reject(err);
     };
 
     const onAbort = () => {
       if (settled || abortReason !== null) return;
       abortReason = "cancelled";
-      forceKillTimer = killChildWithGrace(child);
+      forceKillTimer = killChildWithGrace(child, options.killGraceMs);
       fail(new AapError("cancelled", "DSH connection cancelled"));
     };
 
     try {
-      child = spawn(
+      const childEnv = { ...(options.env ?? process.env), ...launchSpec.env };
+      const spawnCmd = resolveSpawnCommand(
         launchSpec.command,
         [...launchSpec.args, ...(options.forwardArgs ?? []), "--home", homeDir, "--ensure-started"],
-        {
-          env: { ...(options.env ?? process.env), ...launchSpec.env },
-          stdio: ["ignore", "pipe", "pipe"],
-          windowsHide: true,
-        },
+        childEnv,
       );
+      child = spawn(spawnCmd.file, spawnCmd.args, {
+        env: childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        ...(spawnCmd.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
     } catch (err) {
       fail(new AapError("internal", `Failed to auto-start DSH: ${errorMessage(err)}`));
       return;
@@ -489,7 +518,7 @@ async function ensureDshStarted(
     timeoutTimer = setTimeout(() => {
       if (settled || abortReason !== null) return;
       abortReason = "timeout";
-      forceKillTimer = killChildWithGrace(child);
+      forceKillTimer = killChildWithGrace(child, options.killGraceMs);
       fail(new AapError("internal", `DSH did not finish starting within ${Math.round(options.timeoutMs / 1000)}s`));
     }, options.timeoutMs);
     timeoutTimer.unref?.();
@@ -505,7 +534,7 @@ async function ensureDshStarted(
 
     const stderrLines: string[] = [];
     if (child.stderr) {
-      const rl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
+      rl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
       rl.on("line", (line) => {
         options.onStderr?.(line);
         const trimmed = line.trim();
@@ -517,6 +546,7 @@ async function ensureDshStarted(
     }
 
     child.once("error", (err) => {
+      clearForceKill();
       if (abortReason === "cancelled") {
         fail(new AapError("cancelled", "DSH connection cancelled"));
         return;
@@ -525,8 +555,10 @@ async function ensureDshStarted(
     });
 
     child.once("close", (code, signal) => {
+      clearForceKill();
+      closeReadline();
       if (settled) {
-        cleanup();
+        clearTimeoutAndSignal();
         return;
       }
       if (abortReason === "cancelled") {
@@ -551,7 +583,7 @@ async function ensureDshStarted(
           // Non-JSON stdout still leaves fresh endpoint discovery on disk.
         }
         settled = true;
-        cleanup();
+        clearTimeoutAndSignal();
         resolve(instanceId ? { instanceId } : {});
         return;
       }
@@ -643,9 +675,19 @@ async function connectToEndpoints(
       }
 
       let closed = false;
+      let transportClosed = false;
       let exitReason: string | null = null;
       const exitCallbacks = new Set<(reason: string) => void>();
       const watchAc = new AbortController();
+      const activeClient = client;
+      const activeMesh = mesh;
+
+      const closeTransport = async (): Promise<void> => {
+        if (transportClosed) return;
+        transportClosed = true;
+        await activeClient.close().catch(() => undefined);
+        await activeMesh.close().catch(() => undefined);
+      };
 
       let pidTimer: NodeJS.Timeout | undefined;
       const fireExit = (reason: string): void => {
@@ -656,6 +698,7 @@ async function connectToEndpoints(
           pidTimer = undefined;
         }
         watchAc.abort();
+        void closeTransport();
         for (const cb of [...exitCallbacks]) {
           try {
             cb(reason);
@@ -665,8 +708,6 @@ async function connectToEndpoints(
         }
       };
 
-      const activeClient = client;
-      const activeMesh = mesh;
       void (async () => {
         try {
           for await (const _ of activeClient.watchAgents({ signal: watchAc.signal })) {
@@ -701,8 +742,7 @@ async function connectToEndpoints(
               pidTimer = undefined;
             }
             watchAc.abort();
-            await activeClient.close().catch(() => undefined);
-            await activeMesh.close().catch(() => undefined);
+            await closeTransport();
           },
           onExit: (cb) => {
             const reason: string | null = exitReason;
@@ -778,6 +818,7 @@ export async function connectDshBridge(options: ConnectDshBridgeOptions = {}): P
       const ensured = await ensureDshStarted(homeDir, launchSpec, {
         env: options.env,
         forwardArgs: parsed.forwardArgs,
+        ...(options.killGraceMs !== undefined ? { killGraceMs: options.killGraceMs } : {}),
         signal: options.signal,
         onStderr: options.onStderr,
         timeoutMs: (startTimeoutSeconds + 10) * 1000,
@@ -803,4 +844,60 @@ export async function connectDshBridge(options: ConnectDshBridgeOptions = {}): P
     "internal",
     "No running DSH instance found. Start DSH Desktop with @agents-anywhere/dsh-agent-bridge enabled.",
   );
+}
+
+/** First-party native AAP adapter for DSH, mirroring `AgyAgentAdapter` / `ClaudeAgentAdapter` / `CodexAdapter`. */
+export class DshAgentAdapter implements AapHandler {
+  readonly instanceId: string;
+  readonly pid: number;
+  private readonly conn: DshBridgeConnection;
+  private readonly offExit: (() => void) | undefined;
+
+  private constructor(conn: DshBridgeConnection, offExit?: () => void) {
+    this.conn = conn;
+    this.instanceId = conn.instanceId;
+    this.pid = conn.pid;
+    this.offExit = offExit;
+  }
+
+  static async connect(options: DshAdapterOptions = {}): Promise<DshAgentAdapter> {
+    const env = options.env;
+    const conn = await connectDshBridge({
+      ...options,
+      home: options.home ?? defaultDshBridgeHome(env),
+    });
+    const offExit = options.onExit ? conn.onExit(options.onExit) : undefined;
+    return new DshAgentAdapter(conn, offExit);
+  }
+
+  async close(): Promise<void> {
+    this.offExit?.();
+    await this.conn.close();
+  }
+
+  getAgents: AapHandler["getAgents"] = (_p, ctx) => this.conn.client.getAgents(ctx);
+  watchAgents: AapHandler["watchAgents"] = (_p, ctx) => this.conn.client.watchAgents(ctx);
+  authenticate: AapHandler["authenticate"] = (p, ctx) => this.conn.client.authenticate(p, ctx);
+  inspectContext: AapHandler["inspectContext"] = (p, ctx) => this.conn.client.inspectContext(p, ctx);
+  getSessions: AapHandler["getSessions"] = (p, ctx) => this.conn.client.getSessions(p, ctx);
+  watchSessions: AapHandler["watchSessions"] = (p, ctx) => this.conn.client.watchSessions(p, ctx);
+  getSession: AapHandler["getSession"] = (p, ctx) => this.conn.client.getSession(p.session_id, ctx);
+  createSession: AapHandler["createSession"] = (p, ctx) => this.conn.client.createSession(p, ctx);
+  renameSession: AapHandler["renameSession"] = (p, ctx) => this.conn.client.renameSession(p.session_id, p.title, ctx);
+  deleteSession: AapHandler["deleteSession"] = (p, ctx) => this.conn.client.deleteSession(p.session_id, ctx);
+  forkSession: AapHandler["forkSession"] = (p, ctx) => this.conn.client.forkSession(p, ctx);
+  rewindSession: AapHandler["rewindSession"] = (p, ctx) => this.conn.client.rewindSession(p, ctx);
+  runSessionAction: AapHandler["runSessionAction"] = (p, ctx) => this.conn.client.runSessionAction(p, ctx);
+  getSnapshot: AapHandler["getSnapshot"] = (p, ctx) => this.conn.client.getSnapshot(p, ctx);
+  getTimeline: AapHandler["getTimeline"] = (p, ctx) => this.conn.client.getTimeline(p, ctx);
+  watchSession: AapHandler["watchSession"] = (p, ctx) => this.conn.client.watchSession(p, ctx);
+  send: AapHandler["send"] = (p, ctx) => this.conn.client.send(p, ctx);
+  cancelQueued: AapHandler["cancelQueued"] = (p, ctx) => this.conn.client.cancelQueued(p.session_id, p.queue_id, ctx);
+  promoteQueued: AapHandler["promoteQueued"] = (p, ctx) => this.conn.client.promoteQueued(p, ctx);
+  interrupt: AapHandler["interrupt"] = (p, ctx) => this.conn.client.interrupt(p.session_id, p.slot_id, ctx);
+  setSelections: AapHandler["setSelections"] = (p, ctx) => this.conn.client.setSelections(p.session_id, p.values, ctx);
+  runCommand: AapHandler["runCommand"] = (p, ctx) => this.conn.client.runCommand(p, ctx);
+  interact: AapHandler["interact"] = (p, ctx) => this.conn.client.interact(p, ctx);
+  getSlot: AapHandler["getSlot"] = (p, ctx) => this.conn.client.getSlot(p, ctx);
+  watchSlot: AapHandler["watchSlot"] = (p, ctx) => this.conn.client.watchSlot(p, ctx);
 }
