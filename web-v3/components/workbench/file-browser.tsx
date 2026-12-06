@@ -528,17 +528,20 @@ export function FileBrowser({
                   ? {
                       id: "toggle-dir",
                       label: open ? t("wb.collapse") : t("wb.expand"),
+                      icon: open ? "chevron-down" : "chevron-right",
                       onSelect: () => void toggleDir(entry.path),
                     }
                   : {
                       id: "open-file",
                       label: t("contextMenu.openFile"),
+                      icon: "file",
                       onSelect: () => setFile(entry.path),
                     },
                 entry.is_dir
                   ? {
                       id: "open-folder",
                       label: t("panel.openFolder"),
+                      icon: "folder-open",
                       onSelect: () => void load(entry.path),
                     }
                   : null,
@@ -546,11 +549,13 @@ export function FileBrowser({
                 {
                   id: "copy-path",
                   label: t("panel.copyPath"),
+                  icon: "copy",
                   onSelect: () => copy(entry.path),
                 },
                 {
                   id: "copy-name",
                   label: t("panel.copyName"),
+                  icon: "copy",
                   onSelect: () => copy(entry.name),
                 },
               ])

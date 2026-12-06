@@ -176,12 +176,13 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
               const hasSelection = selectedPageText().length > 0
               openDesktopContextMenu(e, [
                 hasSelection
-                  ? { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' }
+                  ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
                   : null,
                 hasSelection ? { type: 'separator' } : null,
                 {
                   id: 'copy-message',
                   label: t('contextMenu.copyMessage'),
+                  icon: 'copy',
                   onSelect: () => env.copy(text),
                 },
                 !outgoing && message.rewindable && env.rewind
@@ -191,6 +192,7 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
                   ? {
                       id: 'rewind',
                       label: t('conv.rewindBefore'),
+                      icon: 'undo',
                       onSelect: () => env.rewind!(message.id, message.files_restorable),
                     }
                   : null,
@@ -284,16 +286,19 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
               {
                 id: 'open-attachment',
                 label: t('contextMenu.openFile'),
+                icon: 'file',
                 onSelect: open,
               },
               {
                 id: 'copy-path',
                 label: t('panel.copyPath'),
+                icon: 'copy',
                 onSelect: () => env.copy(part.path),
               },
               {
                 id: 'copy-name',
                 label: t('panel.copyName'),
+                icon: 'copy',
                 onSelect: () => env.copy(part.name),
               },
             ])
@@ -327,16 +332,19 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           {
             id: 'open-attachment',
             label: t('contextMenu.openFile'),
+            icon: 'file',
             onSelect: open,
           },
           {
             id: 'copy-path',
             label: t('panel.copyPath'),
+            icon: 'copy',
             onSelect: () => env.copy(part.path),
           },
           {
             id: 'copy-name',
             label: t('panel.copyName'),
+            icon: 'copy',
             onSelect: () => env.copy(part.name),
           },
         ])
@@ -385,13 +393,14 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
         const hasSelection = selectedPageText().length > 0
         openDesktopContextMenu(e, [
           hasSelection
-            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' }
+            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
             : null,
           hasSelection ? { type: 'separator' } : null,
           !live && text
             ? {
                 id: 'copy-reply',
                 label: t('contextMenu.copyMessage'),
+                icon: 'copy',
                 onSelect: () => env.copy(text),
               }
             : null,
@@ -399,6 +408,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
             ? {
                 id: 'regenerate',
                 label: t('conv.regenerate'),
+                icon: 'refresh',
                 onSelect: () => env.regenerate!(turn.user!.id),
               }
             : null,
@@ -406,6 +416,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
             ? {
                 id: 'fork',
                 label: t('conv.forkHere'),
+                icon: 'git-fork',
                 onSelect: () => env.fork!(lastItem.id),
               }
             : null,

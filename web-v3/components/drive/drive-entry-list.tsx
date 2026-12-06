@@ -159,6 +159,7 @@ export function DriveEntryList({
                   ? {
                       id: "open",
                       label: t("drive.open"),
+                      icon: "folder-open",
                       onSelect: () => (row.kind === "folder" ? handlers.onOpen(row) : onOpenFile(row)),
                     }
                   : null,
@@ -166,6 +167,7 @@ export function DriveEntryList({
                   ? {
                       id: "download",
                       label: t("drive.download"),
+                      icon: "download",
                       disabled: !actions.download,
                       onSelect: () => handlers.onDownload(row),
                     }
@@ -173,24 +175,28 @@ export function DriveEntryList({
                 {
                   id: "rename",
                   label: t("drive.rename"),
+                  icon: "pencil",
                   disabled: !actions.rename,
                   onSelect: () => handlers.onRename(row),
                 },
                 {
                   id: "move",
                   label: t("drive.move"),
+                  icon: "folder-input",
                   disabled: !actions.move,
                   onSelect: () => handlers.onMove(row),
                 },
                 {
                   id: "copy-ref",
                   label: t("drive.copyRef"),
+                  icon: "link",
                   onSelect: () => handlers.onCopyRef(row),
                 },
                 { type: "separator" },
                 {
                   id: "delete",
                   label: t("common.delete"),
+                  icon: "trash",
                   destructive: true,
                   onSelect: () => handlers.onDelete(row),
                 },

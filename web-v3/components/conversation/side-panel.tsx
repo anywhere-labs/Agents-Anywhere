@@ -222,6 +222,7 @@ export function SidePanel({
                           {
                             id: "browser-reload",
                             label: t("panel.browserReload"),
+                            icon: "refresh" as const,
                             disabled: !bridge?.browser,
                             onSelect: () => {
                               onActivate(tab.id)
@@ -232,6 +233,7 @@ export function SidePanel({
                             ? {
                                 id: "browser-open-external",
                                 label: t("panel.browserOpenExternal"),
+                                icon: "external-link" as const,
                                 onSelect: () => {
                                   if (tab.url) {
                                     if (bridge) void bridge.openExternal(tab.url)
@@ -244,13 +246,17 @@ export function SidePanel({
                             ? {
                                 id: "browser-copy-url",
                                 label: t("panel.copyUrl"),
-                                onSelect: () => tab.url && copyText(tab.url),
+                                icon: "link" as const,
+                                onSelect: () => {
+                                  if (tab.url) copyText(tab.url)
+                                },
                               }
                             : null,
                           bridge?.browser
                             ? {
                                 id: "browser-devtools",
                                 label: t("panel.browserDevTools"),
+                                icon: "wrench" as const,
                                 onSelect: () => {
                                   onActivate(tab.id)
                                   void bridge.browser?.toggleDevTools(tab.id)
@@ -265,12 +271,18 @@ export function SidePanel({
                           {
                             id: "file-copy-path",
                             label: t("panel.copyPath"),
-                            onSelect: () => tab.path && copyText(tab.path),
+                            icon: "copy" as const,
+                            onSelect: () => {
+                              if (tab.path) copyText(tab.path)
+                            },
                           },
                           {
                             id: "file-copy-name",
                             label: t("panel.copyName"),
-                            onSelect: () => tab.path && copyText(tab.path.split(/[\\/]/).pop() ?? tab.path),
+                            icon: "file" as const,
+                            onSelect: () => {
+                              if (tab.path) copyText(tab.path.split(/[\\/]/).pop() ?? tab.path)
+                            },
                           },
                           { type: "separator" as const },
                         ]
@@ -278,17 +290,20 @@ export function SidePanel({
                     {
                       id: "close-tab",
                       label: t("panel.closeTab"),
+                      icon: "x",
                       onSelect: () => onCloseTab(tab.id),
                     },
                     {
                       id: "close-other-tabs",
                       label: t("panel.closeOtherTabs"),
+                      icon: "x",
                       disabled: otherIds.length === 0,
                       onSelect: () => closeMany(otherIds),
                     },
                     {
                       id: "close-tabs-right",
                       label: t("panel.closeTabsToRight"),
+                      icon: "x",
                       disabled: rightIds.length === 0,
                       onSelect: () => closeMany(rightIds),
                     },
@@ -296,6 +311,7 @@ export function SidePanel({
                     {
                       id: "close-all-tabs",
                       label: t("panel.closeAllTabs"),
+                      icon: "x",
                       onSelect: () => closeMany(allIds),
                     },
                   ])
@@ -510,12 +526,14 @@ function FileRow({
             {
               id: "toggle",
               label: open ? t("wb.collapse") : t("wb.expand"),
+              icon: open ? "chevron-down" : "chevron-right",
               onSelect: () => setOpen((v) => !v),
             },
             onOpenPath
               ? {
                   id: "open-in-tab",
                   label: t("panel.openInTab"),
+                  icon: "file",
                   onSelect: () => onOpenPath(fullPath),
                 }
               : null,
@@ -523,6 +541,7 @@ function FileRow({
             {
               id: "copy-path",
               label: t("panel.copyPath"),
+              icon: "copy",
               onSelect: () =>
                 void navigator.clipboard
                   ?.writeText(fullPath)
@@ -532,6 +551,7 @@ function FileRow({
             {
               id: "copy-name",
               label: t("panel.copyName"),
+              icon: "copy",
               onSelect: () =>
                 void navigator.clipboard
                   ?.writeText(file.path.split(/[\\/]/).pop() ?? file.path)
@@ -655,12 +675,14 @@ function UntrackedRow({
             {
               id: "toggle",
               label: open ? t("wb.collapse") : t("wb.expand"),
+              icon: open ? "chevron-down" : "chevron-right",
               onSelect: () => void toggle(),
             },
             onOpenPath
               ? {
                   id: "open-in-tab",
                   label: t("panel.openInTab"),
+                  icon: "file",
                   onSelect: () => onOpenPath(fullPath),
                 }
               : null,
@@ -668,6 +690,7 @@ function UntrackedRow({
             {
               id: "copy-path",
               label: t("panel.copyPath"),
+              icon: "copy",
               onSelect: () =>
                 void navigator.clipboard
                   ?.writeText(fullPath)
@@ -677,6 +700,7 @@ function UntrackedRow({
             {
               id: "copy-name",
               label: t("panel.copyName"),
+              icon: "copy",
               onSelect: () =>
                 void navigator.clipboard
                   ?.writeText(relPath.split(/[\\/]/).pop() ?? relPath)

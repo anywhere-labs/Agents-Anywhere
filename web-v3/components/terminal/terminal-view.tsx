@@ -610,12 +610,14 @@ export function TerminalView({
               {
                 id: "copy",
                 label: t("terminal.copy"),
+                icon: "copy",
                 disabled: !hasSel,
                 onSelect: () => void handleCopySelection(),
               },
               {
                 id: "paste",
                 label: t("contextMenu.paste"),
+                icon: "clipboard-paste",
                 disabled: !typing || !session,
                 onSelect: () =>
                   void navigator.clipboard
@@ -631,6 +633,7 @@ export function TerminalView({
               {
                 id: "select-all",
                 label: t("contextMenu.selectAll"),
+                icon: "check-square",
                 disabled: !term,
                 onSelect: () => term?.selectAll(),
               },
@@ -638,6 +641,7 @@ export function TerminalView({
               {
                 id: "clear",
                 label: t("contextMenu.clearTerminal"),
+                icon: "eraser",
                 disabled: !term,
                 onSelect: () => term?.clear(),
               },

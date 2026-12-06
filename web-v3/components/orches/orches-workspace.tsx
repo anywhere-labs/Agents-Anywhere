@@ -841,12 +841,14 @@ export function OrchesWorkspace({
                         {
                           id: "rename",
                           label: t("conv.rename"),
+                          icon: "pencil",
                           onSelect: startRename,
                         },
                         !offlineLocal
                           ? {
                               id: "sync",
                               label: t("assistant.syncNow"),
+                              icon: "refresh",
                               disabled: syncing,
                               onSelect: () => void syncNow(),
                             }
@@ -854,6 +856,7 @@ export function OrchesWorkspace({
                         {
                           id: "copy-id",
                           label: t("conv.copyId"),
+                          icon: "copy",
                           onSelect: () =>
                             void navigator.clipboard
                               ?.writeText(conversation.id)
@@ -863,17 +866,20 @@ export function OrchesWorkspace({
                         {
                           id: "export-json",
                           label: t("conv.exportJson"),
+                          icon: "download",
                           onSelect: exportJson,
                         },
                         {
                           id: "configure-model",
                           label: t("assistant.configureModel"),
+                          icon: "settings",
                           onSelect: () => openSettings("orches"),
                         },
                         { type: "separator" },
                         {
                           id: "delete",
                           label: t("conv.delete"),
+                          icon: "trash",
                           destructive: true,
                           onSelect: () => setDeleteOpen(true),
                         },

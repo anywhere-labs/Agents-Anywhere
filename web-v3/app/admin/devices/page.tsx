@@ -251,6 +251,7 @@ export default function AdminDevicesPage() {
               {
                 id: "copy-id",
                 label: t("devices.copyId"),
+                icon: "copy",
                 onSelect: () =>
                   void navigator.clipboard
                     ?.writeText(d.id)
@@ -261,6 +262,7 @@ export default function AdminDevicesPage() {
               {
                 id: "unbind",
                 label: t("admin.devices.unbind"),
+                icon: "trash",
                 destructive: true,
                 onSelect: () => setUnbindTarget(d),
               },

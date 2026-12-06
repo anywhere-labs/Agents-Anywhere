@@ -53,6 +53,7 @@ export function QueueRows({
                 ? {
                     id: "steer",
                     label: t("conv.queueSteer"),
+                    icon: "send",
                     disabled,
                     onSelect: () => onSteer(q),
                   }
@@ -60,6 +61,7 @@ export function QueueRows({
               {
                 id: "edit",
                 label: t("conv.queueEdit"),
+                icon: "pencil",
                 disabled,
                 onSelect: () => onEdit(q),
               },
@@ -67,6 +69,7 @@ export function QueueRows({
                 ? {
                     id: "copy",
                     label: t("contextMenu.copySelected"),
+                    icon: "copy",
                     onSelect: () => void navigator.clipboard?.writeText(q.content).catch(() => undefined),
                   }
                 : null,
@@ -74,6 +77,7 @@ export function QueueRows({
               {
                 id: "remove",
                 label: t("conv.queueRemove"),
+                icon: "trash",
                 destructive: true,
                 disabled,
                 onSelect: () => onRemove(q),

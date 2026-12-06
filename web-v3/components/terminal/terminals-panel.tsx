@@ -188,18 +188,21 @@ export function TerminalsPanel({
                     {
                       id: "switch",
                       label: t("contextMenu.switchTerminal"),
+                      icon: "terminal",
                       disabled: term.id === activeId,
                       onSelect: () => select(term.id),
                     },
                     {
                       id: "copy-id",
                       label: t("contextMenu.copyTerminalId"),
+                      icon: "copy",
                       onSelect: () => copy(term.id),
                     },
                     term.cwd
                       ? {
                           id: "copy-cwd",
                           label: t("panel.copyPath"),
+                          icon: "folder",
                           onSelect: () => copy(term.cwd),
                         }
                       : null,
@@ -207,6 +210,7 @@ export function TerminalsPanel({
                     {
                       id: "close",
                       label: t("terminal.closeTerminal"),
+                      icon: "trash",
                       destructive: true,
                       onSelect: () => void handleClose(term.id),
                     },

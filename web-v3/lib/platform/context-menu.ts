@@ -13,15 +13,19 @@ import type * as React from "react"
 
 import {
   getDesktopBridge,
+  type NativeContextMenuIcon,
   type NativeContextMenuItem,
   type NativeContextMenuPosition,
   type NativeContextMenuRole,
 } from "@/lib/platform/desktop"
 
+export type { NativeContextMenuIcon }
+
 export type ContextMenuActionEntry = {
   type?: "normal" | "checkbox" | "radio"
   id: string
   label: string
+  icon?: NativeContextMenuIcon
   disabled?: boolean
   destructive?: boolean
   checked?: boolean
@@ -122,6 +126,8 @@ export function toNativeContextMenuItems(
       ...(entry.type ? { type: entry.type } : {}),
       id: entry.id,
       label: entry.label,
+      ...(entry.icon ? { icon: entry.icon } : {}),
+      ...(entry.destructive ? { destructive: true } : {}),
       enabled: !entry.disabled,
       ...(entry.checked !== undefined ? { checked: entry.checked } : {}),
       ...(entry.shortcut ? { accelerator: entry.shortcut } : {}),

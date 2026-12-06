@@ -168,12 +168,14 @@ function SessionRow({
           {
             id: "open",
             label: t("contextMenu.openConversation"),
+            icon: "message-square",
             onSelect: () => router.push(sessionHref(deviceId, s.id)),
           },
           onTogglePin
             ? {
                 id: "pin",
                 label: pinned ? t("wb.unpin") : t("wb.pin"),
+                icon: pinned ? "pin-off" : "pin",
                 onSelect: onTogglePin,
               }
             : null,
@@ -181,6 +183,7 @@ function SessionRow({
             ? {
                 id: "move-up",
                 label: t("projects.moveUp"),
+                icon: "arrow-up",
                 onSelect: onMoveUp,
               }
             : null,
@@ -188,12 +191,14 @@ function SessionRow({
             ? {
                 id: "move-down",
                 label: t("projects.moveDown"),
+                icon: "arrow-down",
                 onSelect: onMoveDown,
               }
             : null,
           {
             id: "copy-id",
             label: t("conv.copyId"),
+            icon: "copy",
             onSelect: () =>
               void navigator.clipboard
                 ?.writeText(s.id)
@@ -205,6 +210,7 @@ function SessionRow({
             ? {
                 id: "delete",
                 label: t("common.delete"),
+                icon: "trash",
                 destructive: true,
                 onSelect: onDelete,
               }
@@ -939,12 +945,14 @@ function DeviceWorkbenchPageInner() {
                                   {
                                     id: "new-conversation",
                                     label: t("wb.newConversation"),
+                                    icon: "plus",
                                     disabled: !online,
                                     onSelect: () => router.push(newHref({ cwd: p.cwd })),
                                   },
                                   {
                                     id: "view-conversations",
                                     label: t("device.projectConversations"),
+                                    icon: "folder-open",
                                     onSelect: () => {
                                       setCwdFilter(p.cwd)
                                       setTab("conversations")
@@ -953,6 +961,7 @@ function DeviceWorkbenchPageInner() {
                                   {
                                     id: "rename",
                                     label: t("projects.rename"),
+                                    icon: "pencil",
                                     disabled: !online,
                                     onSelect: () =>
                                       setProjectDialog({
@@ -967,6 +976,7 @@ function DeviceWorkbenchPageInner() {
                                   {
                                     id: "pin",
                                     label: p.pinned ? t("projects.unpin") : t("projects.pin"),
+                                    icon: p.pinned ? "pin-off" : "pin",
                                     disabled: !online,
                                     onSelect: () =>
                                       void call(async () => {
@@ -979,12 +989,14 @@ function DeviceWorkbenchPageInner() {
                                         {
                                           id: "move-up",
                                           label: t("projects.moveUp"),
+                                          icon: "arrow-up" as const,
                                           disabled: partIdx <= 0,
                                           onSelect: () => void moveProject(samePartition, partIdx, partIdx - 1),
                                         },
                                         {
                                           id: "move-down",
                                           label: t("projects.moveDown"),
+                                          icon: "arrow-down" as const,
                                           disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
                                           onSelect: () => void moveProject(samePartition, partIdx, partIdx + 1),
                                         },
@@ -993,6 +1005,7 @@ function DeviceWorkbenchPageInner() {
                                   {
                                     id: "copy-path",
                                     label: t("panel.copyPath"),
+                                    icon: "copy",
                                     onSelect: () =>
                                       void navigator.clipboard
                                         ?.writeText(p.cwd)
@@ -1003,6 +1016,7 @@ function DeviceWorkbenchPageInner() {
                                   {
                                     id: "archive",
                                     label: t("projects.archive"),
+                                    icon: "archive",
                                     disabled: !online,
                                     onSelect: () =>
                                       void call(async () => {
@@ -1015,6 +1029,7 @@ function DeviceWorkbenchPageInner() {
                                     ? {
                                         id: "delete",
                                         label: t("projects.delete"),
+                                        icon: "trash",
                                         destructive: true,
                                         disabled: !online,
                                         onSelect: () => setDeletingProject(p),
@@ -1190,6 +1205,7 @@ function DeviceWorkbenchPageInner() {
                                     {
                                       id: "restore",
                                       label: t("projects.restore"),
+                                      icon: "archive-restore",
                                       disabled: !online,
                                       onSelect: () =>
                                         void call(async () => {
@@ -1200,6 +1216,7 @@ function DeviceWorkbenchPageInner() {
                                     {
                                       id: "copy-path",
                                       label: t("panel.copyPath"),
+                                      icon: "copy",
                                       onSelect: () =>
                                         void navigator.clipboard
                                           ?.writeText(ap.cwd)
@@ -1369,12 +1386,14 @@ function DeviceWorkbenchPageInner() {
                               {
                                 id: "new-conversation",
                                 label: t("wb.newConversation"),
+                                icon: "plus",
                                 disabled: !online,
                                 onSelect: () => router.push(newHref({ cwd: p.cwd })),
                               },
                               {
                                 id: "rename",
                                 label: t("projects.rename"),
+                                icon: "pencil",
                                 disabled: !online,
                                 onSelect: () =>
                                   setProjectDialog({
@@ -1389,6 +1408,7 @@ function DeviceWorkbenchPageInner() {
                               {
                                 id: "pin",
                                 label: p.pinned ? t("projects.unpin") : t("projects.pin"),
+                                icon: p.pinned ? "pin-off" : "pin",
                                 disabled: !online,
                                 onSelect: () =>
                                   void call(async () => {
@@ -1401,12 +1421,14 @@ function DeviceWorkbenchPageInner() {
                                     {
                                       id: "move-up",
                                       label: t("projects.moveUp"),
+                                      icon: "arrow-up" as const,
                                       disabled: partIdx <= 0,
                                       onSelect: () => void moveProject(samePartition, partIdx, partIdx - 1),
                                     },
                                     {
                                       id: "move-down",
                                       label: t("projects.moveDown"),
+                                      icon: "arrow-down" as const,
                                       disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
                                       onSelect: () => void moveProject(samePartition, partIdx, partIdx + 1),
                                     },
@@ -1415,6 +1437,7 @@ function DeviceWorkbenchPageInner() {
                               {
                                 id: "copy-path",
                                 label: t("panel.copyPath"),
+                                icon: "copy",
                                 onSelect: () =>
                                   void navigator.clipboard
                                     ?.writeText(p.cwd)
@@ -1425,6 +1448,7 @@ function DeviceWorkbenchPageInner() {
                               {
                                 id: "archive",
                                 label: t("projects.archive"),
+                                icon: "archive",
                                 disabled: !online,
                                 onSelect: () =>
                                   void call(async () => {

@@ -131,6 +131,56 @@ export type SideBrowserEvent =
   | { type: "state"; state: SideBrowserTabState }
   | { type: "open-tab"; sourceTabId: string; url: string }
 
+export type NativeContextMenuIcon =
+  | "pin"
+  | "pin-off"
+  | "arrow-up"
+  | "arrow-down"
+  | "arrow-left"
+  | "arrow-right"
+  | "pencil"
+  | "copy"
+  | "laptop"
+  | "trash"
+  | "archive"
+  | "archive-restore"
+  | "plus"
+  | "square-pen"
+  | "folder"
+  | "folder-open"
+  | "folder-input"
+  | "file"
+  | "download"
+  | "link"
+  | "unlink"
+  | "external-link"
+  | "globe"
+  | "lock"
+  | "refresh"
+  | "x"
+  | "terminal"
+  | "code"
+  | "git-fork"
+  | "shrink"
+  | "info"
+  | "settings"
+  | "undo"
+  | "redo"
+  | "scissors"
+  | "clipboard-paste"
+  | "check-square"
+  | "eraser"
+  | "send"
+  | "shield"
+  | "ban"
+  | "check-circle"
+  | "image"
+  | "power"
+  | "chevron-down"
+  | "chevron-right"
+  | "message-square"
+  | "wrench"
+
 export type NativeContextMenuRole =
   | "undo"
   | "redo"
@@ -146,6 +196,8 @@ export type NativeContextMenuItem =
       type?: "normal" | "checkbox" | "radio"
       id: string
       label: string
+      icon?: NativeContextMenuIcon
+      destructive?: boolean
       enabled?: boolean
       checked?: boolean
       accelerator?: string

@@ -4,8 +4,10 @@ import test from "node:test";
 import {
   buildDefaultContextMenuSpec,
   isSafeExternalHttpUrl,
+  isValidMenuIconName,
   sanitizeNativeContextMenuItems,
 } from "../src/main/context-menu-utils.js";
+import { MENU_ICON_NAMES, MENU_ICON_PNGS } from "../src/main/menu-icons-data.js";
 
 const trEn = (_zh: string, en: string) => en;
 
@@ -171,4 +173,27 @@ test("buildDefaultContextMenuSpec handles external links, images, selection, and
       "role",
     ],
   );
+});
+
+test("sanitizeNativeContextMenuItems validates Lucide menu icons and generated PNGs have valid PNG signatures", () => {
+  const sanitized = sanitizeNativeContextMenuItems([
+    { id: "pin", label: "Pin", icon: "pin" },
+    { id: "del", label: "Delete", icon: "trash", destructive: true },
+    { id: "bad", label: "Bad Icon", icon: "../../etc/passwd" },
+  ]);
+  assert.deepEqual(sanitized, [
+    { id: "pin", label: "Pin", icon: "pin", enabled: true },
+    { id: "del", label: "Delete", icon: "trash", destructive: true, enabled: true },
+    { id: "bad", label: "Bad Icon", enabled: true },
+  ]);
+
+  assert.equal(isValidMenuIconName("pin"), true);
+  assert.equal(isValidMenuIconName("nonexistent"), false);
+
+  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const name of MENU_ICON_NAMES) {
+    const pair = MENU_ICON_PNGS[name];
+    assert.ok(Buffer.from(pair.x1, "base64").subarray(0, 8).equals(PNG_SIG), `${name} @1x must be valid PNG`);
+    assert.ok(Buffer.from(pair.x2, "base64").subarray(0, 8).equals(PNG_SIG), `${name} @2x must be valid PNG`);
+  }
 });

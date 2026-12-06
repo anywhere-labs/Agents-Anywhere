@@ -3,7 +3,14 @@
  * Tested directly under Node without launching Electron.
  */
 
-import type { NativeContextMenuItem, NativeContextMenuRole } from "../shared/bridge.js";
+import type { NativeContextMenuIcon, NativeContextMenuItem, NativeContextMenuRole } from "../shared/bridge.js";
+import { MENU_ICON_NAMES } from "./menu-icons-data.js";
+
+const ALLOWED_MENU_ICONS: ReadonlySet<string> = new Set(MENU_ICON_NAMES);
+
+export function isValidMenuIconName(raw: unknown): raw is NativeContextMenuIcon {
+  return typeof raw === "string" && ALLOWED_MENU_ICONS.has(raw);
+}
 
 export const ALLOWED_NATIVE_MENU_ROLES: ReadonlySet<NativeContextMenuRole> = new Set([
   "undo",
@@ -84,6 +91,8 @@ export function sanitizeNativeContextMenuItems(
       typeof obj.role === "string" && ALLOWED_NATIVE_MENU_ROLES.has(obj.role as NativeContextMenuRole)
         ? (obj.role as NativeContextMenuRole)
         : undefined;
+    const icon = isValidMenuIconName(obj.icon) ? obj.icon : undefined;
+    const destructive = typeof obj.destructive === "boolean" && obj.destructive ? true : undefined;
     const enabled = typeof obj.enabled === "boolean" ? obj.enabled : true;
     const checked =
       (itemType === "checkbox" || itemType === "radio") && typeof obj.checked === "boolean"
@@ -105,6 +114,8 @@ export function sanitizeNativeContextMenuItems(
       ...(itemType ? { type: itemType } : {}),
       id,
       label,
+      ...(icon ? { icon } : {}),
+      ...(destructive ? { destructive } : {}),
       enabled,
       ...(checked !== undefined ? { checked } : {}),
       ...(accelerator ? { accelerator } : {}),

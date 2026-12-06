@@ -628,6 +628,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       {
         id: "pin",
         label: isPinned(s) ? t("wb.unpin") : t("wb.pin"),
+        icon: isPinned(s) ? "pin-off" : "pin",
         onSelect: () => togglePin(s),
       },
       ...(orderCtx && orderCtx.online && orderCtx.list.length > 1
@@ -635,12 +636,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {
               id: "move-up",
               label: t("projects.moveUp"),
+              icon: "arrow-up" as const,
               disabled: orderCtx.index === 0,
               onSelect: () => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index - 1),
             },
             {
               id: "move-down",
               label: t("projects.moveDown"),
+              icon: "arrow-down" as const,
               disabled: orderCtx.index === orderCtx.list.length - 1,
               onSelect: () => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index + 1),
             },
@@ -649,23 +652,27 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       {
         id: "rename",
         label: t("conv.rename"),
+        icon: "pencil",
         disabled: !devOnline,
         onSelect: () => setRenaming({ session: s, title: s.title }),
       },
       {
         id: "copy-id",
         label: t("conv.copyId"),
+        icon: "copy",
         onSelect: () => copyText(s.id),
       },
       {
         id: "open-device",
         label: t("conv.openDevice"),
+        icon: "laptop",
         onSelect: () => go(deviceHref(s.device_id)),
       },
       { type: "separator" },
       {
         id: "delete",
         label: t("common.delete"),
+        icon: "trash",
         destructive: true,
         disabled: !devOnline,
         onSelect: () => setDeletingSession(s),
@@ -989,6 +996,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 {
                   id: "new-conversation",
                   label: t("wb.newConversation"),
+                  icon: "square-pen",
                   disabled: !project.deviceOnline,
                   onSelect: () =>
                     go(`/new?device=${encodeURIComponent(project.deviceId)}&cwd=${encodeURIComponent(project.cwd)}`),
@@ -996,12 +1004,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 {
                   id: "rename",
                   label: t("projects.rename"),
+                  icon: "pencil",
                   disabled: !project.deviceOnline,
                   onSelect: () => openEditProject(project.deviceId, project, displayName),
                 },
                 {
                   id: "pin",
                   label: project.pinned ? t("projects.unpin") : t("projects.pin"),
+                  icon: project.pinned ? "pin-off" : "pin",
                   disabled: !project.deviceOnline,
                   onSelect: () =>
                     void (async () => {
@@ -1018,6 +1028,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       {
                         id: "move-up",
                         label: t("projects.moveUp"),
+                        icon: "arrow-up" as const,
                         disabled: sameDeviceIndex <= 0,
                         onSelect: () =>
                           void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex - 1),
@@ -1025,6 +1036,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       {
                         id: "move-down",
                         label: t("projects.moveDown"),
+                        icon: "arrow-down" as const,
                         disabled: sameDeviceIndex < 0 || sameDeviceIndex >= sameDeviceProjects.length - 1,
                         onSelect: () =>
                           void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex + 1),
@@ -1034,12 +1046,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 {
                   id: "copy-path",
                   label: t("panel.copyPath"),
+                  icon: "copy",
                   onSelect: () => copyText(project.cwd),
                 },
                 { type: "separator" },
                 {
                   id: "archive",
                   label: t("projects.archive"),
+                  icon: "archive",
                   destructive: true,
                   disabled: !project.deviceOnline,
                   onSelect: () =>
@@ -1274,6 +1288,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "new-conversation",
                       label: t("wb.newConversation"),
+                      icon: "plus",
                       disabled: !online,
                       onSelect: () =>
                         go(`/new?device=${encodeURIComponent(dev.id)}&cwd=${encodeURIComponent(project.cwd)}`),
@@ -1281,12 +1296,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "rename",
                       label: t("projects.rename"),
+                      icon: "pencil",
                       disabled: !online,
                       onSelect: () => openEditProject(dev.id, project, displayName),
                     },
                     {
                       id: "pin",
                       label: project.pinned ? t("projects.unpin") : t("projects.pin"),
+                      icon: project.pinned ? "pin-off" : "pin",
                       disabled: !online,
                       onSelect: () =>
                         void (async () => {
@@ -1303,12 +1320,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                           {
                             id: "move-up",
                             label: t("projects.moveUp"),
+                            icon: "arrow-up" as const,
                             disabled: partIdx <= 0,
                             onSelect: () => void moveProject(dev.id, samePartition, partIdx, partIdx - 1),
                           },
                           {
                             id: "move-down",
                             label: t("projects.moveDown"),
+                            icon: "arrow-down" as const,
                             disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
                             onSelect: () => void moveProject(dev.id, samePartition, partIdx, partIdx + 1),
                           },
@@ -1317,12 +1336,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "copy-path",
                       label: t("panel.copyPath"),
+                      icon: "copy",
                       onSelect: () => copyText(project.cwd),
                     },
                     { type: "separator" },
                     {
                       id: "archive",
                       label: t("projects.archive"),
+                      icon: "archive",
                       destructive: true,
                       disabled: !online,
                       onSelect: () =>
@@ -1539,12 +1560,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               {
                 id: "open-device",
                 label: t("conv.openDevice"),
+                icon: "laptop",
                 onSelect: () => onPick(dev),
               },
               online && !unpaired
                 ? {
                     id: "new-conversation",
                     label: t("wb.newConversation"),
+                    icon: "square-pen",
                     onSelect: () => {
                       const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
                       if (remoteEnc) {
@@ -1559,6 +1582,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               {
                 id: "copy-id",
                 label: t("devices.copyId"),
+                icon: "copy",
                 onSelect: () => copyText(dev.id),
               },
             ])
@@ -1745,6 +1769,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 {
                   id: "open",
                   label: t("contextMenu.openConversation"),
+                  icon: "message-square",
                   onSelect: () => {
                     selectConversation(conv.id)
                     go(href)
@@ -1753,17 +1778,20 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 {
                   id: "rename",
                   label: t("conv.rename"),
+                  icon: "pencil",
                   onSelect: () => setRenamingOrches({ id: conv.id, title: conv.title }),
                 },
                 {
                   id: "copy-id",
                   label: t("conv.copyId"),
+                  icon: "copy",
                   onSelect: () => copyText(conv.id),
                 },
                 { type: "separator" },
                 {
                   id: "delete",
                   label: t("common.delete"),
+                  icon: "trash",
                   destructive: true,
                   onSelect: () => setDeletingOrches({ id: conv.id, title: conv.title || t("wb.untitled") }),
                 },
@@ -1869,12 +1897,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "open-device",
                       label: t("conv.openDevice"),
+                      icon: "laptop",
                       onSelect: () => go(deviceHref(dev.id)),
                     },
                     online && !unpaired
                       ? {
                           id: "new-conversation",
                           label: t("wb.newConversation"),
+                          icon: "square-pen",
                           onSelect: () => go(`/new?device=${encodeURIComponent(dev.id)}`),
                         }
                       : null,
@@ -1882,6 +1912,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "copy-id",
                       label: t("devices.copyId"),
+                      icon: "copy",
                       onSelect: () => copyText(dev.id),
                     },
                   ])
@@ -2043,12 +2074,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "open-device",
                       label: t("conv.openDevice"),
+                      icon: "laptop",
                       onSelect: () => go(deviceHref(dev.id)),
                     },
                     online && !unpaired
                       ? {
                           id: "new-conversation",
                           label: t("wb.newConversation"),
+                          icon: "square-pen",
                           onSelect: () => go(`/new?device=${encodeURIComponent(dev.id)}`),
                         }
                       : null,
@@ -2056,6 +2089,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {
                       id: "copy-id",
                       label: t("devices.copyId"),
+                      icon: "copy",
                       onSelect: () => copyText(dev.id),
                     },
                   ])

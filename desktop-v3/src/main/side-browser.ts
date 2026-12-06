@@ -37,6 +37,7 @@ import {
   isAllowedSideBrowserNavigation,
   normalizeSideBrowserUrl,
 } from "./side-browser-utils.js";
+import { resolveNativeMenuIcon } from "./menu-icons.js";
 
 export {
   SIDE_BROWSER_PARTITION,
@@ -241,6 +242,7 @@ export class SideBrowserManager extends EventEmitter {
       if (!win || win.isDestroyed()) return;
       const items: MenuItemConstructorOptions[] = [];
 
+      const iconOf = resolveNativeMenuIcon;
       if (params.isEditable) {
         const suggestions = (params.dictionarySuggestions ?? []).slice(0, 5);
         if (suggestions.length > 0) {
@@ -250,19 +252,20 @@ export class SideBrowserManager extends EventEmitter {
           items.push({ type: "separator" });
         }
         items.push(
-          { role: "undo", label: this.tr("撤销", "Undo"), enabled: params.editFlags.canUndo },
-          { role: "redo", label: this.tr("重做", "Redo"), enabled: params.editFlags.canRedo },
+          { role: "undo", label: this.tr("撤销", "Undo"), icon: iconOf("undo", { enabled: params.editFlags.canUndo }), enabled: params.editFlags.canUndo },
+          { role: "redo", label: this.tr("重做", "Redo"), icon: iconOf("redo", { enabled: params.editFlags.canRedo }), enabled: params.editFlags.canRedo },
           { type: "separator" },
-          { role: "cut", label: this.tr("剪切", "Cut"), enabled: params.editFlags.canCut },
-          { role: "copy", label: this.tr("复制", "Copy"), enabled: params.editFlags.canCopy },
-          { role: "paste", label: this.tr("粘贴", "Paste"), enabled: params.editFlags.canPaste },
+          { role: "cut", label: this.tr("剪切", "Cut"), icon: iconOf("scissors", { enabled: params.editFlags.canCut }), enabled: params.editFlags.canCut },
+          { role: "copy", label: this.tr("复制", "Copy"), icon: iconOf("copy", { enabled: params.editFlags.canCopy }), enabled: params.editFlags.canCopy },
+          { role: "paste", label: this.tr("粘贴", "Paste"), icon: iconOf("clipboard-paste", { enabled: params.editFlags.canPaste }), enabled: params.editFlags.canPaste },
           {
             role: "pasteAndMatchStyle",
             label: this.tr("粘贴并匹配样式", "Paste and Match Style"),
+            icon: iconOf("clipboard-paste", { enabled: params.editFlags.canPaste }),
             enabled: params.editFlags.canPaste,
           },
           { type: "separator" },
-          { role: "selectAll", label: this.tr("全选", "Select All"), enabled: params.editFlags.canSelectAll },
+          { role: "selectAll", label: this.tr("全选", "Select All"), icon: iconOf("check-square", { enabled: params.editFlags.canSelectAll }), enabled: params.editFlags.canSelectAll },
           { type: "separator" },
         );
       } else {
@@ -270,14 +273,17 @@ export class SideBrowserManager extends EventEmitter {
           items.push(
             {
               label: this.tr("在新侧边标签页中打开", "Open Link in New Side Tab"),
+              icon: iconOf("plus"),
               click: () => this.onEvent({ type: "open-tab", sourceTabId: cleanId, url: params.linkURL }),
             },
             {
               label: this.tr("在系统浏览器中打开链接", "Open Link in System Browser"),
+              icon: iconOf("external-link"),
               click: () => void this.openExternal(params.linkURL),
             },
             {
               label: this.tr("复制链接地址", "Copy Link Address"),
+              icon: iconOf("link"),
               click: () => clipboard.writeText(params.linkURL),
             },
             { type: "separator" },
@@ -287,16 +293,19 @@ export class SideBrowserManager extends EventEmitter {
         if (params.mediaType === "image") {
           items.push({
             label: this.tr("复制图片", "Copy Image"),
+            icon: iconOf("image"),
             click: () => wc.copyImageAt(params.x, params.y),
           });
           if (params.srcURL && isAllowedSideBrowserNavigation(params.srcURL)) {
             items.push(
               {
                 label: this.tr("复制图片地址", "Copy Image Address"),
+                icon: iconOf("copy"),
                 click: () => clipboard.writeText(params.srcURL),
               },
               {
                 label: this.tr("在新侧边标签页中打开图片", "Open Image in New Side Tab"),
+                icon: iconOf("plus"),
                 click: () => this.onEvent({ type: "open-tab", sourceTabId: cleanId, url: params.srcURL }),
               },
             );
@@ -306,7 +315,7 @@ export class SideBrowserManager extends EventEmitter {
 
         if (params.selectionText.trim().length > 0) {
           items.push(
-            { role: "copy", label: this.tr("复制", "Copy") },
+            { role: "copy", label: this.tr("复制", "Copy"), icon: iconOf("copy") },
             { type: "separator" },
           );
         }
@@ -316,16 +325,19 @@ export class SideBrowserManager extends EventEmitter {
         items.push(
           {
             label: this.tr("后退", "Back"),
+            icon: iconOf("arrow-left", { enabled: wc.navigationHistory.canGoBack() }),
             enabled: wc.navigationHistory.canGoBack(),
             click: () => wc.navigationHistory.goBack(),
           },
           {
             label: this.tr("前进", "Forward"),
+            icon: iconOf("arrow-right", { enabled: wc.navigationHistory.canGoForward() }),
             enabled: wc.navigationHistory.canGoForward(),
             click: () => wc.navigationHistory.goForward(),
           },
           {
             label: this.tr("刷新", "Reload"),
+            icon: iconOf("refresh"),
             click: () => wc.reload(),
           },
           ...(hasPageUrl
@@ -333,10 +345,12 @@ export class SideBrowserManager extends EventEmitter {
                 { type: "separator" as const },
                 {
                   label: this.tr("复制页面链接", "Copy Page URL"),
+                  icon: iconOf("link"),
                   click: () => clipboard.writeText(currentUrl),
                 },
                 {
                   label: this.tr("在系统浏览器中打开页面", "Open Page in System Browser"),
+                  icon: iconOf("external-link"),
                   click: () => void this.openExternal(currentUrl),
                 },
               ]
@@ -347,6 +361,7 @@ export class SideBrowserManager extends EventEmitter {
 
       items.push({
         label: this.tr("检查元素", "Inspect Element"),
+        icon: iconOf("wrench"),
         click: () => {
           if (!wc.isDevToolsOpened()) {
             wc.openDevTools({ mode: "detach" });

@@ -16,12 +16,28 @@ import {
   type WebContents,
 } from "electron";
 
-import type { NativeContextMenuItem, NativeContextMenuPosition } from "../shared/bridge.js";
+import type {
+  NativeContextMenuIcon,
+  NativeContextMenuItem,
+  NativeContextMenuPosition,
+  NativeContextMenuRole,
+} from "../shared/bridge.js";
 import {
   buildDefaultContextMenuSpec,
   sanitizeNativeContextMenuItems,
   type DefaultMenuActionSpec,
 } from "./context-menu-utils.js";
+import { resolveNativeMenuIcon } from "./menu-icons.js";
+
+const ROLE_ICON: Record<NativeContextMenuRole, NativeContextMenuIcon> = {
+  undo: "undo",
+  redo: "redo",
+  cut: "scissors",
+  copy: "copy",
+  paste: "clipboard-paste",
+  pasteAndMatchStyle: "clipboard-paste",
+  selectAll: "check-square",
+};
 
 function toElectronMenuTemplate(
   items: readonly NativeContextMenuItem[],
@@ -31,9 +47,14 @@ function toElectronMenuTemplate(
     if (item.type === "separator") {
       return { type: "separator" };
     }
+    const icon = resolveNativeMenuIcon(
+      item.icon ?? (item.role ? ROLE_ICON[item.role] : undefined),
+      { destructive: item.destructive, enabled: item.enabled !== false },
+    );
     if (item.submenu && item.submenu.length > 0) {
       return {
         label: item.label,
+        ...(icon ? { icon } : {}),
         enabled: item.enabled !== false,
         submenu: toElectronMenuTemplate(item.submenu, onSelect),
       };
@@ -44,12 +65,14 @@ function toElectronMenuTemplate(
       return {
         role: item.role,
         label: item.label,
+        ...(icon ? { icon } : {}),
         enabled: item.enabled !== false,
       };
     }
     return {
       type: item.type ?? "normal",
       label: item.label,
+      ...(icon ? { icon } : {}),
       enabled: item.enabled !== false,
       ...(item.checked !== undefined ? { checked: item.checked } : {}),
       ...(item.accelerator ? { accelerator: item.accelerator } : {}),
@@ -118,8 +141,10 @@ function defaultSpecToTemplate(
     switch (spec.type) {
       case "separator":
         return { type: "separator" };
-      case "role":
-        return { role: spec.role, label: spec.label, enabled: spec.enabled };
+      case "role": {
+        const icon = resolveNativeMenuIcon(ROLE_ICON[spec.role], { enabled: spec.enabled });
+        return { role: spec.role, label: spec.label, ...(icon ? { icon } : {}), enabled: spec.enabled };
+      }
       case "replaceMisspelling":
         return {
           label: spec.label,
@@ -127,23 +152,32 @@ function defaultSpecToTemplate(
             if (!wc.isDestroyed()) wc.replaceMisspelling(spec.suggestion);
           },
         };
-      case "openExternal":
+      case "openExternal": {
+        const icon = resolveNativeMenuIcon("external-link");
         return {
           label: spec.label,
+          ...(icon ? { icon } : {}),
           click: () => void openExternal(spec.url),
         };
-      case "copyText":
+      }
+      case "copyText": {
+        const icon = resolveNativeMenuIcon("link");
         return {
           label: spec.label,
+          ...(icon ? { icon } : {}),
           click: () => clipboard.writeText(spec.text),
         };
-      case "copyImageAt":
+      }
+      case "copyImageAt": {
+        const icon = resolveNativeMenuIcon("image");
         return {
           label: spec.label,
+          ...(icon ? { icon } : {}),
           click: () => {
             if (!wc.isDestroyed()) wc.copyImageAt(spec.x, spec.y);
           },
         };
+      }
     }
   });
 }

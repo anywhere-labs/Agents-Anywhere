@@ -108,12 +108,13 @@ function MarkdownCodeBlock({ code, language }: { code: string; language: string 
         const hasSelection = selectedPageText().length > 0
         openDesktopContextMenu(e, [
           hasSelection
-            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' }
+            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
             : null,
           hasSelection ? { type: 'separator' } : null,
           {
             id: 'copy-code',
             label: t('contextMenu.copyAllCode'),
+            icon: 'code',
             disabled: incomplete,
             onSelect: () => env.copy(code),
           },
@@ -182,17 +183,19 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
             {
               id: 'open-file',
               label: t('contextMenu.openFile'),
+              icon: 'file',
               onSelect: () => env.open({ kind: 'file', ...file }),
             },
             {
               id: 'copy-path',
               label: t('panel.copyPath'),
+              icon: 'copy',
               onSelect: () => env.copy(file.path),
             },
             ...(hasSelection
               ? [
                   { type: 'separator' as const },
-                  { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
                 ]
               : []),
           ])
@@ -203,17 +206,19 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
             {
               id: 'open-drive',
               label: t('contextMenu.openFile'),
+              icon: 'file',
               onSelect: () => env.open({ kind: 'drive', ref }),
             },
             {
               id: 'copy-ref',
               label: t('contextMenu.copyFileRef'),
+              icon: 'link',
               onSelect: () => env.copy(ref),
             },
             ...(hasSelection
               ? [
                   { type: 'separator' as const },
-                  { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
                 ]
               : []),
           ])
@@ -224,24 +229,27 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
           {
             id: 'open-link',
             label: t('contextMenu.openLink'),
+            icon: 'globe',
             onSelect: () => env.open({ kind: 'url', url: href }),
           },
           isHttp && bridge
             ? {
                 id: 'open-external',
                 label: t('panel.browserOpenExternal'),
+                icon: 'external-link',
                 onSelect: () => void bridge.openExternal(href),
               }
             : null,
           {
             id: 'copy-link',
             label: t('contextMenu.copyLink'),
+            icon: 'link',
             onSelect: () => env.copy(href),
           },
           ...(hasSelection
             ? [
                 { type: 'separator' as const },
-                { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' as const },
+                { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
               ]
             : []),
         ])

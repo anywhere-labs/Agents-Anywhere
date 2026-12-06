@@ -281,11 +281,13 @@ export function DevicePreviewsPanel({
                   {
                     id: "visit",
                     label: t("previews.visit"),
+                    icon: "external-link",
                     onSelect: () => openUrl(p.url),
                   },
                   {
                     id: "copy-url",
                     label: t("panel.copyUrl"),
+                    icon: "link",
                     onSelect: () =>
                       void navigator.clipboard
                         ?.writeText(p.url)
@@ -295,12 +297,14 @@ export function DevicePreviewsPanel({
                   {
                     id: "toggle-visibility",
                     label: p.visibility === "private" ? t("previews.makePublic") : t("previews.makePrivate"),
+                    icon: p.visibility === "private" ? "globe" : "lock",
                     onSelect: () => void toggleVisibility(p),
                   },
                   { type: "separator" },
                   {
                     id: "close",
                     label: t("previews.close"),
+                    icon: "trash",
                     destructive: true,
                     onSelect: () => void handleClose(p.preview_id),
                   },

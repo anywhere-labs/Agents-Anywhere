@@ -283,6 +283,7 @@ export default function AdminPreviewsPage() {
                     {
                       id: "visit",
                       label: t("previews.visit"),
+                      icon: "external-link",
                       onSelect: () => {
                         const bridge = getDesktopBridge()
                         if (bridge) void bridge.openExternal(p.url)
@@ -292,6 +293,7 @@ export default function AdminPreviewsPage() {
                     {
                       id: "copy-url",
                       label: t("panel.copyUrl"),
+                      icon: "link",
                       onSelect: () =>
                         void navigator.clipboard
                           ?.writeText(p.url)
@@ -302,6 +304,7 @@ export default function AdminPreviewsPage() {
                     {
                       id: "revoke",
                       label: t("previews.close"),
+                      icon: "trash",
                       destructive: true,
                       onSelect: () => setRevokeTarget(p),
                     },

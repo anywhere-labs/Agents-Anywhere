@@ -151,16 +151,19 @@ export function OrchesSidePanel({
       {
         id: "open-conversation",
         label: t("contextMenu.openConversation"),
+        icon: "message-square",
         onSelect: () => router.push(sessionHref(conn.device_id, conn.session_id)),
       },
       {
         id: "open-device",
         label: t("conv.openDevice"),
+        icon: "laptop",
         onSelect: () => router.push(deviceHref(conn.device_id)),
       },
       {
         id: "copy-id",
         label: t("conv.copyId"),
+        icon: "copy",
         onSelect: () => copyText(conn.session_id),
       },
       ...(conversationId
@@ -169,6 +172,7 @@ export function OrchesSidePanel({
             {
               id: "unlink",
               label: t("assistant.connectionsUnlink"),
+              icon: "unlink" as const,
               destructive: true,
               onSelect: () => void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id),
             },
@@ -234,6 +238,7 @@ export function OrchesSidePanel({
                             {
                               id: "copy-path",
                               label: t("panel.copyPath"),
+                              icon: "copy" as const,
                               onSelect: () => {
                                 if (tab.path) copyText(tab.path)
                               },
@@ -241,6 +246,7 @@ export function OrchesSidePanel({
                             {
                               id: "copy-name",
                               label: t("panel.copyName"),
+                              icon: "file" as const,
                               onSelect: () => {
                                 if (tab.path) copyText(fileBaseName(tab.path))
                               },
@@ -251,17 +257,20 @@ export function OrchesSidePanel({
                       {
                         id: "close-tab",
                         label: t("panel.closeTab"),
+                        icon: "x",
                         onSelect: () => onCloseTab(tab.id),
                       },
                       {
                         id: "close-other-tabs",
                         label: t("panel.closeOtherTabs"),
+                        icon: "x",
                         disabled: otherIds.length === 0,
                         onSelect: () => closeMany(otherIds),
                       },
                       {
                         id: "close-tabs-right",
                         label: t("panel.closeTabsToRight"),
+                        icon: "x",
                         disabled: rightIds.length === 0,
                         onSelect: () => closeMany(rightIds),
                       },
@@ -269,6 +278,7 @@ export function OrchesSidePanel({
                       {
                         id: "close-all-tabs",
                         label: t("panel.closeAllTabs"),
+                        icon: "x",
                         onSelect: () => closeMany(allIds),
                       },
                     ])
@@ -448,22 +458,26 @@ export function OrchesSidePanel({
                         {
                           id: "open-file",
                           label: t("contextMenu.openFile"),
+                          icon: "file",
                           onSelect: () => onOpenFile(file.path),
                         },
                         {
                           id: "copy-path",
                           label: t("panel.copyPath"),
+                          icon: "copy",
                           onSelect: () => copyText(file.path),
                         },
                         {
                           id: "copy-name",
                           label: t("panel.copyName"),
+                          icon: "copy",
                           onSelect: () => copyText(fileBaseName(file.path)),
                         },
                         { type: "separator" },
                         {
                           id: "delete",
                           label: t("common.delete"),
+                          icon: "trash",
                           destructive: true,
                           onSelect: () => void deleteVfsFile(file.path),
                         },
@@ -749,11 +763,13 @@ function WorkspaceFilesTab({
                     {
                       id: "open-file",
                       label: t("contextMenu.openFile"),
+                      icon: "file",
                       onSelect: () => onOpenFile(file.path),
                     },
                     {
                       id: "copy-path",
                       label: t("panel.copyPath"),
+                      icon: "copy",
                       onSelect: () =>
                         void navigator.clipboard
                           ?.writeText(file.path)
@@ -763,6 +779,7 @@ function WorkspaceFilesTab({
                     {
                       id: "copy-name",
                       label: t("panel.copyName"),
+                      icon: "copy",
                       onSelect: () =>
                         void navigator.clipboard
                           ?.writeText(fileBaseName(file.path))
@@ -773,6 +790,7 @@ function WorkspaceFilesTab({
                     {
                       id: "delete",
                       label: t("common.delete"),
+                      icon: "trash",
                       destructive: true,
                       onSelect: () => void onDeleteFile(file.path),
                     },

@@ -192,6 +192,10 @@ export type SideBrowserEvent =
   | { type: "state"; state: SideBrowserTabState }
   | { type: "open-tab"; sourceTabId: string; url: string };
 
+import type { NativeContextMenuIcon } from "../main/menu-icons-data.js";
+
+export type { NativeContextMenuIcon };
+
 export type NativeContextMenuRole =
   | "undo"
   | "redo"
@@ -207,6 +211,8 @@ export type NativeContextMenuItem =
       type?: "normal" | "checkbox" | "radio";
       id: string;
       label: string;
+      icon?: NativeContextMenuIcon;
+      destructive?: boolean;
       enabled?: boolean;
       checked?: boolean;
       accelerator?: string;

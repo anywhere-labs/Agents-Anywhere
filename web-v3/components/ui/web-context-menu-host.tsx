@@ -11,7 +11,58 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import { CheckIcon, ChevronRightIcon } from "lucide-react"
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  ArrowDownIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ArrowUpIcon,
+  BanIcon,
+  CheckCircle2Icon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClipboardPasteIcon,
+  Code2Icon,
+  CopyIcon,
+  DownloadIcon,
+  EraserIcon,
+  ExternalLinkIcon,
+  FileTextIcon,
+  FolderIcon,
+  FolderInputIcon,
+  FolderOpenIcon,
+  GitForkIcon,
+  GlobeIcon,
+  ImageIcon,
+  InfoIcon,
+  LaptopIcon,
+  LinkIcon,
+  LockIcon,
+  MessageSquareIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
+  PlusIcon,
+  PowerIcon,
+  Redo2Icon,
+  RefreshCwIcon,
+  ScissorsIcon,
+  SendIcon,
+  SettingsIcon,
+  ShieldIcon,
+  ShrinkIcon,
+  SquareCheckIcon,
+  SquarePenIcon,
+  SquareTerminalIcon,
+  Trash2Icon,
+  Undo2Icon,
+  Unlink2Icon,
+  WrenchIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react"
 
 import {
   closeWebContextMenu,
@@ -20,9 +71,68 @@ import {
   subscribeWebContextMenu,
   type ContextMenuActionEntry,
   type ContextMenuEntry,
+  type NativeContextMenuIcon,
   type WebContextMenuState,
 } from "@/lib/platform/context-menu"
 import { cn } from "@/lib/utils"
+
+const WEB_MENU_ICONS: Record<NativeContextMenuIcon, LucideIcon> = {
+  pin: PinIcon,
+  "pin-off": PinOffIcon,
+  "arrow-up": ArrowUpIcon,
+  "arrow-down": ArrowDownIcon,
+  "arrow-left": ArrowLeftIcon,
+  "arrow-right": ArrowRightIcon,
+  pencil: PencilIcon,
+  copy: CopyIcon,
+  laptop: LaptopIcon,
+  trash: Trash2Icon,
+  archive: ArchiveIcon,
+  "archive-restore": ArchiveRestoreIcon,
+  plus: PlusIcon,
+  "square-pen": SquarePenIcon,
+  folder: FolderIcon,
+  "folder-open": FolderOpenIcon,
+  "folder-input": FolderInputIcon,
+  file: FileTextIcon,
+  download: DownloadIcon,
+  link: LinkIcon,
+  unlink: Unlink2Icon,
+  "external-link": ExternalLinkIcon,
+  globe: GlobeIcon,
+  lock: LockIcon,
+  refresh: RefreshCwIcon,
+  x: XIcon,
+  terminal: SquareTerminalIcon,
+  code: Code2Icon,
+  "git-fork": GitForkIcon,
+  shrink: ShrinkIcon,
+  info: InfoIcon,
+  settings: SettingsIcon,
+  undo: Undo2Icon,
+  redo: Redo2Icon,
+  scissors: ScissorsIcon,
+  "clipboard-paste": ClipboardPasteIcon,
+  "check-square": SquareCheckIcon,
+  eraser: EraserIcon,
+  send: SendIcon,
+  shield: ShieldIcon,
+  ban: BanIcon,
+  "check-circle": CheckCircle2Icon,
+  image: ImageIcon,
+  power: PowerIcon,
+  "chevron-down": ChevronDownIcon,
+  "chevron-right": ChevronRightIcon,
+  "message-square": MessageSquareIcon,
+  wrench: WrenchIcon,
+}
+
+function MenuEntryIcon({ icon, destructive }: { icon?: NativeContextMenuIcon; destructive?: boolean }) {
+  if (!icon) return null
+  const Icon = WEB_MENU_ICONS[icon]
+  if (!Icon) return null
+  return <Icon className={cn("size-4 shrink-0", destructive && "text-destructive")} aria-hidden />
+}
 
 const SERVER_STATE: WebContextMenuState = { open: false, x: 0, y: 0, entries: [] }
 const VIEWPORT_MARGIN = 8
@@ -211,6 +321,7 @@ export function WebContextMenuHost() {
                 entry.disabled && "pointer-events-none opacity-50",
               )}
             >
+              <MenuEntryIcon icon={entry.icon} destructive={entry.destructive} />
               <span className="min-w-0 flex-1 truncate">{entry.label}</span>
               {entry.checked && <CheckIcon className="size-3.5 shrink-0" />}
               {entry.shortcut && !hasSubmenu && (
@@ -243,6 +354,7 @@ export function WebContextMenuHost() {
                         sub.disabled && "pointer-events-none opacity-50",
                       )}
                     >
+                      <MenuEntryIcon icon={sub.icon} destructive={sub.destructive} />
                       <span className="min-w-0 flex-1 truncate">{sub.label}</span>
                       {sub.checked && <CheckIcon className="size-3.5 shrink-0" />}
                     </button>

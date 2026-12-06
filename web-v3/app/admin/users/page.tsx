@@ -373,12 +373,14 @@ export default function AdminUsersPage() {
               {
                 id: "toggle-role",
                 label: u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote"),
+                icon: "shield",
                 disabled: isSelf || isBusy,
                 onSelect: () => void handleToggleRole(u),
               },
               {
                 id: "toggle-disabled",
                 label: u.disabled ? t("admin.users.enable") : t("admin.users.disable"),
+                icon: u.disabled ? "check-circle" : "ban",
                 disabled: isSelf || isBusy,
                 onSelect: () => void handleToggleDisabled(u),
               },
@@ -387,6 +389,7 @@ export default function AdminUsersPage() {
                 ? {
                     id: "copy-email",
                     label: t("contextMenu.copyEmail"),
+                    icon: "copy",
                     onSelect: () => {
                       if (u.email) copy(u.email)
                     },
@@ -395,12 +398,14 @@ export default function AdminUsersPage() {
               {
                 id: "copy-id",
                 label: t("contextMenu.copyUserId"),
+                icon: "copy",
                 onSelect: () => copy(u.id),
               },
               { type: "separator" },
               {
                 id: "delete",
                 label: t("common.delete"),
+                icon: "trash",
                 destructive: true,
                 disabled: isSelf || isBusy,
                 onSelect: () => setDeleteTarget(u),

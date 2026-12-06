@@ -309,12 +309,14 @@ function UsableAgent({  agent: a,
           {
             id: "settings",
             label: t("contextMenu.agentSettings"),
+            icon: "settings",
             onSelect: onSettings,
           },
           entry && a.installed && a.enabled
             ? {
                 id: "restart",
                 label: t("contextMenu.restartAgent"),
+                icon: "refresh",
                 disabled: !online || restarting,
                 onSelect: onRestart,
               }
@@ -323,6 +325,7 @@ function UsableAgent({  agent: a,
             ? {
                 id: "toggle",
                 label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
+                icon: "power",
                 disabled: !online,
                 onSelect: () => onToggle(!entry.enabled),
               }

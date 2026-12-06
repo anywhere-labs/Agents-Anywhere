@@ -61,17 +61,17 @@ describe("context menu dispatcher", () => {
   it("serializes entries into NativeContextMenuItem format", () => {
     const native = toNativeContextMenuItems(
       normalizeContextMenuEntries([
-        { id: "pin", label: "置顶", disabled: true },
+        { id: "pin", label: "置顶", icon: "pin", disabled: true },
         { type: "separator" },
-        { id: "copy", label: "复制", role: "copy" },
-        { id: "delete", label: "删除", destructive: true },
+        { id: "copy", label: "复制", icon: "copy", role: "copy" },
+        { id: "delete", label: "删除", icon: "trash", destructive: true },
       ]),
     )
     expect(native).toEqual<NativeContextMenuItem[]>([
-      { id: "pin", label: "置顶", enabled: false },
+      { id: "pin", label: "置顶", icon: "pin", enabled: false },
       { type: "separator" },
-      { id: "copy", label: "复制", enabled: true, role: "copy" },
-      { id: "delete", label: "删除", enabled: true },
+      { id: "copy", label: "复制", icon: "copy", enabled: true, role: "copy" },
+      { id: "delete", label: "删除", icon: "trash", destructive: true, enabled: true },
     ])
   })
 

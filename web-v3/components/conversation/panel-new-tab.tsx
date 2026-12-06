@@ -301,11 +301,13 @@ export function PanelNewTab({
                       {
                         id: "open",
                         label: t("contextMenu.openFile"),
+                        icon: "file",
                         onSelect: () => onOpenPath(hit.path),
                       },
                       {
                         id: "copy-path",
                         label: t("panel.copyPath"),
+                        icon: "copy",
                         onSelect: () =>
                           void navigator.clipboard
                             ?.writeText(hit.path)
@@ -315,6 +317,7 @@ export function PanelNewTab({
                       {
                         id: "copy-name",
                         label: t("panel.copyName"),
+                        icon: "copy",
                         onSelect: () =>
                           void navigator.clipboard
                             ?.writeText(hit.name)
@@ -362,6 +365,7 @@ export function PanelNewTab({
                         {
                           id: "activate",
                           label: t("drive.open"),
+                          icon: "folder-open",
                           onSelect: () => onActivateTab(tab.id),
                         },
                         ...(tab.kind === "file" && tab.path
@@ -369,12 +373,15 @@ export function PanelNewTab({
                               {
                                 id: "copy-path",
                                 label: t("panel.copyPath"),
-                                onSelect: () =>
-                                  tab.path &&
-                                  void navigator.clipboard
-                                    ?.writeText(tab.path)
-                                    .then(() => toast.success(t("common.copied")))
-                                    .catch(() => toast.error(t("common.copyFailed"))),
+                                icon: "copy" as const,
+                                onSelect: () => {
+                                  if (tab.path) {
+                                    void navigator.clipboard
+                                      ?.writeText(tab.path)
+                                      .then(() => toast.success(t("common.copied")))
+                                      .catch(() => toast.error(t("common.copyFailed")))
+                                  }
+                                },
                               },
                             ]
                           : []),
@@ -383,12 +390,15 @@ export function PanelNewTab({
                               {
                                 id: "copy-url",
                                 label: t("panel.copyUrl"),
-                                onSelect: () =>
-                                  tab.url &&
-                                  void navigator.clipboard
-                                    ?.writeText(tab.url)
-                                    .then(() => toast.success(t("common.copied")))
-                                    .catch(() => toast.error(t("common.copyFailed"))),
+                                icon: "link" as const,
+                                onSelect: () => {
+                                  if (tab.url) {
+                                    void navigator.clipboard
+                                      ?.writeText(tab.url)
+                                      .then(() => toast.success(t("common.copied")))
+                                      .catch(() => toast.error(t("common.copyFailed")))
+                                  }
+                                },
                               },
                             ]
                           : []),
@@ -396,6 +406,7 @@ export function PanelNewTab({
                         {
                           id: "close",
                           label: t("panel.closeTab"),
+                          icon: "x",
                           onSelect: () => onCloseTab(tab.id),
                         },
                       ])
@@ -454,11 +465,13 @@ export function PanelNewTab({
                       {
                         id: "open",
                         label: t("contextMenu.openFile"),
+                        icon: "file",
                         onSelect: () => onOpenPath(f.path),
                       },
                       {
                         id: "copy-path",
                         label: t("panel.copyPath"),
+                        icon: "copy",
                         onSelect: () =>
                           void navigator.clipboard
                             ?.writeText(f.path)
@@ -468,6 +481,7 @@ export function PanelNewTab({
                       {
                         id: "copy-name",
                         label: t("panel.copyName"),
+                        icon: "copy",
                         onSelect: () =>
                           void navigator.clipboard
                             ?.writeText(name)
