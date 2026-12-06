@@ -143,22 +143,46 @@ export function mapAapSession(
 /** `aa/layout` as the device saved it; anything malformed is ignored so it never breaks a session list. */
 function readSessionLayout(raw: unknown): SessionLayout | null {
   if (!raw || typeof raw !== "object") return null
-  const { tabs, active } = raw as { tabs?: unknown; active?: unknown }
+  const { tabs, active, width: rawWidth } = raw as { tabs?: unknown; active?: unknown; width?: unknown }
   if (!Array.isArray(tabs)) return null
   const parsed: SessionLayoutTab[] = []
   for (const tab of tabs) {
     if (!tab || typeof tab !== "object") return null
-    const { id, kind, terminal_id, path } = tab as { id?: unknown; kind?: unknown; terminal_id?: unknown; path?: unknown }
+    const { id, kind, terminal_id, path, subagent_id, title } = tab as {
+      id?: unknown
+      kind?: unknown
+      terminal_id?: unknown
+      path?: unknown
+      subagent_id?: unknown
+      title?: unknown
+    }
     if (typeof id !== "string" || id === "") return null
     if (kind === "file") {
       if (typeof path !== "string" || path === "") return null
       parsed.push({ id, kind, path })
       continue
     }
+    if (kind === "subagent") {
+      if (typeof subagent_id !== "string" || subagent_id === "") return null
+      parsed.push(
+        typeof title === "string" && title !== ""
+          ? { id, kind, subagent_id, title }
+          : { id, kind, subagent_id }
+      )
+      continue
+    }
     if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") return null
     parsed.push(typeof terminal_id === "string" && terminal_id !== "" ? { id, kind, terminal_id } : { id, kind })
   }
-  return { tabs: parsed, active: typeof active === "string" ? active : null }
+  const width =
+    typeof rawWidth === "number" && Number.isFinite(rawWidth) && rawWidth >= 200 && rawWidth <= 2000
+      ? Math.round(rawWidth)
+      : undefined
+  return {
+    tabs: parsed,
+    active: typeof active === "string" ? active : null,
+    ...(width !== undefined ? { width } : {}),
+  }
 }
 
 export function mapAapSessionSummary(aap: AapSession, deviceId: string): SessionSummary {

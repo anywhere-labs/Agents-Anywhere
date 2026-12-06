@@ -20,6 +20,7 @@ import {
   PanelRightIcon,
   PencilIcon,
   PinIcon,
+  RefreshCwIcon,
   ShrinkIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -54,6 +55,7 @@ export interface HeaderActions {
   togglePin: () => void
   fork?: () => void
   compact?: () => void
+  reload?: () => void
   details: () => void
   copyId: () => void
   exportJson: () => void
@@ -76,6 +78,7 @@ export function ConversationHeader({
   canCompact,
   canRename = true,
   canDelete = true,
+  reloading = false,
   pendingCount,
   readOnly,
   overlay = true,
@@ -97,6 +100,7 @@ export function ConversationHeader({
   canCompact: boolean
   canRename?: boolean
   canDelete?: boolean
+  reloading?: boolean
   pendingCount: number
   readOnly: boolean
   /** Float over the conversation scroller with a progressive gradient blur behind the bar. */
@@ -109,6 +113,13 @@ export function ConversationHeader({
   const { orchesEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
+  const sessionActive = state === "running" || state === "waiting" || pendingCount > 0
+  const reloadDisabled = readOnly || sessionActive || reloading || !actions.reload
+  const reloadLabel = reloading
+    ? t("conv.reloading")
+    : sessionActive
+      ? t("conv.reloadWhileRunning")
+      : t("conv.reload")
 
   const startRename = () => {
     doneRef.current = false
@@ -204,6 +215,13 @@ export function ConversationHeader({
                     icon: "shrink",
                     disabled: readOnly || !canCompact || !actions.compact,
                     onSelect: actions.compact,
+                  },
+                  {
+                    id: "reload",
+                    label: reloadLabel,
+                    icon: "refresh",
+                    disabled: reloadDisabled,
+                    onSelect: actions.reload,
                   },
                   { type: "separator" },
                   {
@@ -345,6 +363,10 @@ export function ConversationHeader({
               <DropdownMenuItem disabled={readOnly || !canCompact || !actions.compact} onClick={actions.compact}>
                 <ShrinkIcon />
                 {canCompact ? t("conv.compact") : t("conv.compactUnsupported")}
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={reloadDisabled} onClick={actions.reload}>
+                <RefreshCwIcon className={cn(reloading && "animate-spin")} />
+                {reloadLabel}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={actions.details}>

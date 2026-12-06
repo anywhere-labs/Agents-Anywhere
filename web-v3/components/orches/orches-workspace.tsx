@@ -34,7 +34,7 @@ import { toast } from "sonner"
 import { PasswordInput } from "@/components/auth/password-input"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { ApprovalDock } from "@/components/conversation/approval-dock"
-import { Composer, type ComposerCommand } from "@/components/conversation/composer"
+import { Composer, writeDraft, type ComposerCommand } from "@/components/conversation/composer"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext } from "@/components/conversation/virtual"
@@ -98,8 +98,9 @@ import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 const CHIP =
   "h-9 max-w-full min-w-0 gap-2 rounded-full border-border-strong bg-transparent px-3.5 text-sm font-normal"
 
+const PANEL_WIDTH_KEY_PREFIX = "aa.orches.panel.width"
 const PANEL_WIDTH: PanelWidthSpec = {
-  key: "aa.orches.panel.width",
+  key: PANEL_WIDTH_KEY_PREFIX,
   initial: 420,
   min: 300,
   max: () => 820,
@@ -237,6 +238,13 @@ export function OrchesWorkspace({
 
   const panelDocked = rowWidth >= MIN_THREAD + PANEL_WIDTH.min
   const panelCap = panelDocked ? Math.max(PANEL_WIDTH.min, rowWidth - MIN_THREAD) : Math.max(PANEL_WIDTH.min, rowWidth - 48)
+  const panelWidthSpec = useMemo<PanelWidthSpec>(
+    () => ({
+      ...PANEL_WIDTH,
+      key: effectiveId ? `${PANEL_WIDTH_KEY_PREFIX}:${effectiveId}` : PANEL_WIDTH_KEY_PREFIX,
+    }),
+    [effectiveId]
+  )
 
   const openPanelView = useCallback(
     (kind: "connections" | "files") => {
@@ -603,10 +611,19 @@ export function OrchesWorkspace({
   }, [])
 
   const handleSubmit = useCallback(
-    async (text: string): Promise<boolean> => {
-      if (!text.trim()) return false
-      const res = await sendMessage(text, {
+    (text: string): boolean | Promise<boolean> => {
+      const trimmed = text.trim()
+      if (!trimmed) return false
+      const currentDraftKey = effectiveId ? `orches:${effectiveId}` : "orches:new"
+      let accepted = false
+      const turnPromise = sendMessage(trimmed, {
         conversationId: effectiveId,
+        onAccepted: () => {
+          accepted = true
+          // Clear draft storage synchronously before switching from empty state to active thread so
+          // a newly mounted `<Composer>` never reads the just-sent prompt back out of localStorage.
+          writeDraft(currentDraftKey, "")
+        },
         onPromoted: (promotedId) => {
           const href = `/orches/${encodeURIComponent(promotedId)}`
           if (isSheet) {
@@ -617,10 +634,31 @@ export function OrchesWorkspace({
           }
         },
       })
-      if ("restoredInput" in res && res.restoredInput) {
-        injectInput(res.restoredInput)
+
+      if (accepted) {
+        void turnPromise
+          .then((res) => {
+            if ("restoredInput" in res && res.restoredInput) {
+              injectInput(res.restoredInput)
+            }
+          })
+          .catch((err) => {
+            toast.error(err instanceof Error ? err.message : String(err))
+          })
+        return true
       }
-      return true
+
+      return turnPromise
+        .then((res) => {
+          if (res.outcome === "error" && "error" in res && res.error) {
+            toast.error(res.error)
+          }
+          return false
+        })
+        .catch((err) => {
+          toast.error(err instanceof Error ? err.message : String(err))
+          return false
+        })
     },
     [effectiveId, injectInput, isSheet, onClose, router, sendMessage]
   )
@@ -1461,7 +1499,7 @@ export function OrchesWorkspace({
         {!isSheet && !isMobile && rowWidth > 0 && (
           <Dock
             open={panelOpen}
-            spec={PANEL_WIDTH}
+            spec={panelWidthSpec}
             cap={panelCap}
             overlay={!panelDocked}
             resizeLabel={t("shell.resizePanel")}

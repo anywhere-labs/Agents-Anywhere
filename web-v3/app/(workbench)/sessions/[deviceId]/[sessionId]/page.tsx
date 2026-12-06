@@ -53,7 +53,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
 import type { PanelWidthSpec } from "@/hooks/use-panel-width"
-import type { SelectionValue } from "@/lib/aap/web-client"
+import { AapClientError, type SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
@@ -93,13 +93,11 @@ const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/** The side panel's width; it docks beside the thread only while the thread keeps `MIN_THREAD` px. */
-const PANEL_WIDTH: PanelWidthSpec = {
-  key: "aa.conversation.panel.width",
-  initial: 480,
-  min: 320,
-  max: () => 900,
-}
+/** The side panel's width bounds; stored per session so each conversation keeps its own right-panel width. */
+const PANEL_WIDTH_KEY_PREFIX = "aa.conversation.panel.width"
+const PANEL_WIDTH_INITIAL = 480
+const PANEL_WIDTH_MIN = 320
+const PANEL_WIDTH_MAX_FLOOR = 900
 const MIN_THREAD = 520
 
 export default function SessionWorkspacePage() {
@@ -130,6 +128,12 @@ export default function SessionWorkspacePage() {
   const [pairOpen, setPairOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
+  const reloading = reloadingSessionId === sessionId
+  const activeSessionRef = useRef(sessionId)
+  useEffect(() => {
+    activeSessionRef.current = sessionId
+  }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
@@ -474,6 +478,58 @@ export default function SessionWorkspacePage() {
   )
   const canCompact = Boolean(control?.capabilities?.compact)
 
+  const reload = useCallback(async () => {
+    const effectiveState =
+      liveBlockingCount > 0 ? "waiting" : (control?.state ?? summary?.state)
+    if (
+      !tunnelManager ||
+      !tunnelDevice ||
+      readOnly ||
+      reloading ||
+      effectiveState === "running" ||
+      effectiveState === "waiting"
+    ) {
+      return
+    }
+    const targetSessionId = sessionId
+    setReloadingSessionId(targetSessionId)
+    try {
+      const res = await tunnelManager.reloadSession(tunnelDevice, targetSessionId)
+      if (activeSessionRef.current !== targetSessionId) return
+      setConnecting(true)
+      store.reset()
+      if (res.session) {
+        store.apply({ type: "session", session: res.session })
+      }
+      setRetryNonce((n) => n + 1)
+      void refreshSessions()
+      toast.success(res.notice || t("conv.reloaded"))
+    } catch (err) {
+      if (activeSessionRef.current !== targetSessionId) return
+      const infoErr = inspectRpcError(err)
+      if (infoErr.reason === "busy" || (err instanceof AapClientError && err.code === "busy")) {
+        toast.error(t("conv.reloadWhileRunning"))
+      } else {
+        showError(err)
+      }
+    } finally {
+      setReloadingSessionId((prev) => (prev === targetSessionId ? null : prev))
+    }
+  }, [
+    control?.state,
+    liveBlockingCount,
+    readOnly,
+    refreshSessions,
+    reloading,
+    sessionId,
+    showError,
+    store,
+    summary?.state,
+    t,
+    tunnelDevice,
+    tunnelManager,
+  ])
+
   const handleDelete = async () => {
     if (!tunnelManager || !tunnelDevice) return
     setDeleting(true)
@@ -529,20 +585,35 @@ export default function SessionWorkspacePage() {
   // The room the conversation has (the sidebar and Orches take theirs): the panel docks while the thread keeps
   // MIN_THREAD beside it, and lies over the thread when it would not.
   const [rowRef, rowWidth] = useElementWidth<HTMLDivElement>()
-  const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH.min
+  const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH_MIN
   const panelCap = panelDocked ? rowWidth - MIN_THREAD : Math.round(rowWidth * 0.88)
   // Wide screens remember whether the panel is open; on phones it is a sheet opened on demand only.
   const [sheetOpen, setSheetOpen] = useState(false)
   const panelOpen = isMobile ? sheetOpen : prefs.panel.open
-  // The tab set is saved with the conversation on the device, so every client that opens it sees the same panel. A
-  // local draft covers the moment between a change and its save; local preferences keep the last set as a fallback
-  // (an older Connector, or this page offline) and hold whether the panel is open.
+  // The tab set and panel width are saved with the conversation on the device (plus per-session localStorage for
+  // instant zero-flash restore on refresh). A local draft covers the moment between a change and its save.
   const panelSessionKey = `${deviceId}:${sessionId}`
+  const panelWidthSpec = useMemo<PanelWidthSpec>(
+    () => ({
+      key: `${PANEL_WIDTH_KEY_PREFIX}:${panelSessionKey}`,
+      initial: PANEL_WIDTH_INITIAL,
+      min: PANEL_WIDTH_MIN,
+      max: () =>
+        Math.max(
+          PANEL_WIDTH_MAX_FLOOR,
+          typeof window !== "undefined" ? Math.round(window.innerWidth * 0.7) : PANEL_WIDTH_MAX_FLOOR
+        ),
+    }),
+    [panelSessionKey]
+  )
   const [panelDraft, setPanelDraft] = useState<{ key: string; tabs: PanelTabSpec[]; active: string | null } | null>(
     null
   )
+  const [panelWidthDraft, setPanelWidthDraft] = useState<{ key: string; width: number | null } | null>(null)
   const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
   const savedPanel = summary?.layout ? fromSessionLayout(summary.layout) : null
+  const savedPanelWidth =
+    panelWidthDraft?.key === panelSessionKey ? panelWidthDraft.width : (summary?.layout?.width ?? null)
   const panelTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
   const preferredActive = draft?.active ?? (savedPanel ? (summary?.layout?.active ?? null) : prefs.panel.active)
   const panelActiveId =
@@ -556,19 +627,32 @@ export default function SessionWorkspacePage() {
     [setPrefs]
   )
   const persistPanel = useCallback(
-    (next: { tabs: PanelTabSpec[]; active: string | null }) => {
+    (next: { tabs: PanelTabSpec[]; active: string | null; width?: number | null }) => {
       const tabs = next.tabs
       const active = next.active && tabs.some((tab) => tab.id === next.active) ? next.active : (tabs[0]?.id ?? null)
+      const width = next.width !== undefined ? next.width : savedPanelWidth
       setPanelDraft({ key: panelSessionKey, tabs, active })
+      if (next.width !== undefined) {
+        setPanelWidthDraft({ key: panelSessionKey, width: next.width })
+      }
       savePanel({ tabs, active })
       if (tunnelManager && tunnelDevice && !offline) {
         void tunnelManager
-          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active))
+          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active, width))
           .catch(() => undefined)
       }
     },
-    [offline, savePanel, sessionId, panelSessionKey, tunnelDevice, tunnelManager]
+    [offline, panelSessionKey, savePanel, savedPanelWidth, sessionId, tunnelDevice, tunnelManager]
   )
+  const handlePanelWidthCommit = useCallback(
+    (nextWidth: number) => {
+      persistPanel({ tabs: panelTabs, active: panelActiveId, width: nextWidth })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  const handlePanelWidthReset = useCallback(() => {
+    persistPanel({ tabs: panelTabs, active: panelActiveId, width: null })
+  }, [panelActiveId, panelTabs, persistPanel])
   /** Open or close the panel (on phones, its sheet). */
   const setPanel = useCallback(
     (open: boolean) => {
@@ -963,6 +1047,7 @@ export default function SessionWorkspacePage() {
             canCompact={canCompact}
             canRename={canRename}
             canDelete={canDelete}
+            reloading={reloading}
             pendingCount={blockingPendingCount}
             readOnly={readOnly}
             actions={{
@@ -970,6 +1055,7 @@ export default function SessionWorkspacePage() {
               togglePin: handleTogglePin,
               fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
               compact: () => compact(),
+              reload: () => void reload(),
               details: () => setDetailsOpen(true),
               copyId: () => copy(sessionId),
               exportJson,
@@ -1170,8 +1256,11 @@ export default function SessionWorkspacePage() {
         {!isMobile && rowWidth > 0 && (
           <Dock
             open={panelOpen}
-            spec={PANEL_WIDTH}
+            spec={panelWidthSpec}
             cap={panelCap}
+            fallbackWidth={savedPanelWidth}
+            onWidthCommit={handlePanelWidthCommit}
+            onWidthReset={handlePanelWidthReset}
             overlay={!panelDocked}
             resizeLabel={t("shell.resizePanel")}
             resizeTitle={t("shell.resizeHint")}

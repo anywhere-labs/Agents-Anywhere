@@ -118,6 +118,8 @@ export type SendMessageResult =
 export interface SendMessageOptions {
   /** Target conversation ID; omit or pass `null` to start a new draft conversation. */
   conversationId?: string | null
+  /** Fired synchronously once pre-flight checks pass and the turn is accepted into live state. */
+  onAccepted?: () => void
   /** Fired synchronously once a draft conversation produces its first real chunk and gets its permanent ID. */
   onPromoted?: (conversationId: string) => void
 }
@@ -1226,6 +1228,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
 
       runAbortsRef.current.set(currentKey, abort)
+      options?.onAccepted?.()
       setRunsById((prev) => ({
         ...prev,
         [currentKey]: {

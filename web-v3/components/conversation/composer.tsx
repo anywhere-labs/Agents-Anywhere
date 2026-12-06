@@ -256,9 +256,12 @@ export function Composer({
     try {
       if (!hasFiles && (await runCommandLine(text))) {
         setText("")
+        unsaved.current = null
+        if (draftKey) writeDraft(draftKey, "")
         return
       }
-      const ok = await onSubmit(text.trim(), delivery)
+      const raw = onSubmit(text.trim(), delivery)
+      const ok = raw instanceof Promise ? await raw : raw
       if (ok) {
         setText("")
         unsaved.current = null

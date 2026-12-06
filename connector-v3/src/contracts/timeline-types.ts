@@ -52,10 +52,15 @@ export const SessionLayoutTabSchema = z
   })
   .meta({ id: "SessionLayoutTab" });
 
+export const SESSION_LAYOUT_WIDTH_MIN = 200;
+export const SESSION_LAYOUT_WIDTH_MAX = 2000;
+
 export const SessionLayoutSchema = z
   .object({
     tabs: z.array(SessionLayoutTabSchema),
     active: z.string().nullable(),
+    /** Optional right side-panel width in px remembered per session. */
+    width: z.number().int().min(SESSION_LAYOUT_WIDTH_MIN).max(SESSION_LAYOUT_WIDTH_MAX).optional(),
   })
   .meta({ id: "SessionLayout" });
 export type SessionLayout = z.infer<typeof SessionLayoutSchema>;
@@ -94,7 +99,11 @@ export function sanitizeSessionLayout(layout: SessionLayout): SessionLayout {
   }
   const active =
     layout.active && tabs.some((t) => t.id === layout.active) ? layout.active : (tabs[0]?.id ?? null);
-  return { tabs, active };
+  const width =
+    typeof layout.width === "number" && Number.isFinite(layout.width)
+      ? Math.round(Math.min(SESSION_LAYOUT_WIDTH_MAX, Math.max(SESSION_LAYOUT_WIDTH_MIN, layout.width)))
+      : undefined;
+  return width !== undefined ? { tabs, active, width } : { tabs, active };
 }
 
 /**

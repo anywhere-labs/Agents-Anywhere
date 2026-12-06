@@ -8139,6 +8139,11 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
                     }
                   },
                   "required": [
@@ -8336,6 +8341,11 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
                     }
                   },
                   "required": [
@@ -8513,6 +8523,11 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
                     }
                   },
                   "required": [
@@ -8614,6 +8629,11 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
                     }
                   },
                   "required": [
@@ -8754,6 +8774,11 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
                     }
                   },
                   "required": [

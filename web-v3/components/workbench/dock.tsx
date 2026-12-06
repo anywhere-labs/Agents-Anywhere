@@ -21,6 +21,9 @@ export function Dock({
   open,
   spec,
   cap,
+  fallbackWidth,
+  onWidthCommit,
+  onWidthReset,
   overlay = false,
   keepMounted = false,
   resizeLabel,
@@ -32,6 +35,10 @@ export function Dock({
   spec: PanelWidthSpec
   /** The room there is now: the panel is never wider. */
   cap?: number
+  /** Fallback width (e.g. saved with a session on the device) when no local override exists yet. */
+  fallbackWidth?: number | null
+  onWidthCommit?: (width: number) => void
+  onWidthReset?: () => void
   overlay?: boolean
   keepMounted?: boolean
   resizeLabel: string
@@ -39,7 +46,11 @@ export function Dock({
   className?: string
   children: ReactNode
 }) {
-  const { width, preview, commit, reset } = usePanelWidth(spec)
+  const { width, preview, commit, reset } = usePanelWidth(spec, {
+    fallbackWidth,
+    onCommit: onWidthCommit,
+    onReset: onWidthReset,
+  })
   const [resizing, setResizing] = useState(false)
   const shown = clampWidth(spec, width, cap)
 

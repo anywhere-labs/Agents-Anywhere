@@ -1146,6 +1146,24 @@ export class DeviceTunnelManager {
     })
   }
 
+  async reloadSession(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
+    id: string
+  ): Promise<{ session?: Session; notice?: string }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
+        { session_id: id, action_id: "reload" },
+        { timeoutMs: 60_000 }
+      )
+      return {
+        ...(res.session
+          ? { session: mapAapSession(res.session, { id: device.id, name: device.name ?? device.id }) }
+          : {}),
+        ...(res.notice ? { notice: res.notice } : {}),
+      }
+    })
+  }
+
   async steerQueued(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,

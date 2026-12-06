@@ -329,8 +329,16 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
  * A panel tab set as the layout saved with the conversation on the device.
  * Desktop-only `"browser"` tabs stay local in client preferences and are excluded from the cross-device contract.
  */
-export function toSessionLayout(tabs: readonly PanelTabSpec[], active: string | null): SessionLayout {
+export function toSessionLayout(
+  tabs: readonly PanelTabSpec[],
+  active: string | null,
+  width?: number | null
+): SessionLayout {
   const synced = tabs.filter((tab) => tab.kind !== "browser")
+  const normalizedWidth =
+    typeof width === "number" && Number.isFinite(width) && width >= 200 && width <= 2000
+      ? Math.round(width)
+      : undefined
   return {
     tabs: synced.map((tab) =>
       tab.kind === "file" && tab.path
@@ -342,5 +350,6 @@ export function toSessionLayout(tabs: readonly PanelTabSpec[], active: string | 
             : { id: tab.id, kind: tab.kind as "blank" | "files" | "diff" | "terminal" }
     ),
     active: active && synced.some((t) => t.id === active) ? active : (synced[0]?.id ?? null),
+    ...(normalizedWidth !== undefined ? { width: normalizedWidth } : {}),
   }
 }

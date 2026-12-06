@@ -398,6 +398,7 @@ export interface DeviceServiceSetSessionPinnedRequest {
 export interface SessionLayout {
   tabs: Array<SessionLayoutTab>;
   active: string | null;
+  width?: number;
 }
 
 export interface SessionLayoutTab {
@@ -508,6 +509,11 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 2000
         }
       },
       "required": [

@@ -178,6 +178,38 @@ describe("One device's session watch feeding the merged sidebar", () => {
     expect(state.byDevice["dev-2"].sessions.map((s) => s.id)).toEqual(["other"])
     expect(state.byDevice["dev-1"].sessions).toEqual([])
   })
+
+  it("normalizes JSON-serialized, Python-repr, or object agent refs from control-plane fanout summaries", () => {
+    const state = applySessionMergeEvent(
+      createSessionMergeState(),
+      {
+        source: "control_plane",
+        result: {
+          device_id: "dev-1",
+          status: "ok",
+          value: {
+            projects: [],
+            sessions: [
+              {
+                ...summary("s1", "2026-12-01T00:00:00Z"),
+                agent: '{"id":"antigravity","title":"Antigravity"}',
+              },
+              {
+                ...summary("s2", "2026-12-01T00:00:00Z"),
+                agent: { id: "claude", title: "Claude Code" } as unknown as string,
+              },
+              {
+                ...summary("s3", "2026-12-01T00:00:00Z"),
+                agent: "{'id': 'antigravity', 'title': 'Antigravity', 'version': '1.5.25'}",
+              },
+            ],
+          },
+        },
+      },
+      new Set()
+    )
+    expect(state.byDevice["dev-1"].sessions.map((s) => s.agent)).toEqual(["antigravity", "claude", "antigravity"])
+  })
 })
 
 describe("TimelineStore snapshot, message upsert, optimistic outgoing & head trim", () => {
