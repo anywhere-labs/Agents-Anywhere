@@ -39,11 +39,13 @@
 
 ### 本机连接
 
+- 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）
 - AA 插件退出登录前会弹窗确认，并提示退出后本机连接将停止。（[#789](https://github.com/anywhere-labs/Agents-Anywhere/pull/789)）
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
 
 ### Web 与 Desktop 界面
 
+- 重新设计 Orches 界面与对话生命周期：复用设备对话的时间线折叠步骤、悬浮输入框（支持直接切换模型、思考深度滑条、联网开关与工具审批级别）、输入框上方审批卡片以及右侧标签页工作区（查看连接的设备对话与预览/编辑 `/workspace` 文件）；新建对话在收到有效输出前不再落库，首轮失败或提前取消会自动退回输入内容且不留空白对话，首轮自动生成简洁标题；同时加固 Tokens Anywhere 授权回调、桌面端代理转发与异常提示，并精简「设置 › Orches」。（[06ccfd03](https://github.com/anywhere-labs/Agents-Anywhere/commit/06ccfd0360f480dc0a488e944aaab04a70286944)）
 - 回复和文件预览里的文件链接（`file://`、相对路径或绝对路径）不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
 - 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
 - 侧边面板的新标签页（含命令日志、产物、子代理与后台任务）统一改用细分割线列表，行距和字号更紧凑；关闭最后一个标签页后进入「无标签页」空态，点击面板任意位置即可新建标签页，标签页支持中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)、[ff26acd1](https://github.com/anywhere-labs/Agents-Anywhere/commit/ff26acd18dfedf14cfdaa52685f49325b14fee74)、[a1c0cd44](https://github.com/anywhere-labs/Agents-Anywhere/commit/a1c0cd44d341815ed941622ad25a4afebe131641)）
