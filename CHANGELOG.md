@@ -35,6 +35,7 @@
 ### Desktop
 
 - Desktop 安装包自带 Pi 运行环境，第一次启动只需在本地复制，不再下载 Node 和 npm 依赖；准备失败时也不再停在启动页、点「重试」也进不去，Pi 会在第一次使用时再次准备并在会话里提示错误。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
+- 调整 macOS 窗口红绿灯与 Windows 标题栏按钮的垂直位置，与对话顶栏和右侧面板顶栏居中对齐，展开侧栏时顶部的留白同步加宽避免遮挡标题。（[699d2229](https://github.com/anywhere-labs/Agents-Anywhere/commit/699d22297156e46d70e5a9fd4f7f8640a1f1c9ac)）
 
 ### 本机连接
 
@@ -45,7 +46,7 @@
 
 - 回复和文件预览里的文件链接（`file://`、相对路径或绝对路径）不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
 - 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
-- 侧边面板的新标签页改用细分割线列表，行距和字号更紧凑；面板始终保留一个标签页，关闭最后一个会自动新建空标签页，标签页可以中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)）
+- 侧边面板的新标签页（含命令日志、产物与后台任务）统一改用细分割线列表，行距和字号更紧凑；面板始终保留一个标签页，关闭最后一个会自动新建空标签页，标签页可以中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)、[ff26acd1](https://github.com/anywhere-labs/Agents-Anywhere/commit/ff26acd18dfedf14cfdaa52685f49325b14fee74)）
 - 菜单里的选项不再被圆角胶囊包裹，选中状态只由勾选标记表示。（[cb6ce99e](https://github.com/anywhere-labs/Agents-Anywhere/commit/cb6ce99e502ed360beae00aacfcf9abb83fe722e)）
 - 思考强度改成像开关一样可点击的滑条，悬浮可预览档位名称。（[e5cc0fba](https://github.com/anywhere-labs/Agents-Anywhere/commit/e5cc0fba6dd6afd54a75eef1f91671783e72b389)）
 - 上下文用量只显示一个圆环，悬浮查看具体数字。（[83420527](https://github.com/anywhere-labs/Agents-Anywhere/commit/834205270a86dc204dac1a861fc57bbdb923ccd4)）
