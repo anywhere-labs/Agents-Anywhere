@@ -1306,6 +1306,12 @@ export default function SessionWorkspacePage() {
                           config={session?.config ?? []}
                           configLoading={!session}
                           onConfig={handleConfig}
+                          usageContext={{
+                            tunnelManager,
+                            device: tunnelDevice,
+                            agentId,
+                            supported: Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage),
+                          }}
                           running={running}
                           steer={control?.steer ?? "interrupt"}
                           defaultRunningDelivery={prefs.sendWhileRunning ?? "queue"}

@@ -655,6 +655,65 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
   }
 }
 
+/* Compact scrollable list inside translucent popovers (e.g. model picker):
+   standard thin scrollbar with accessible thumb contrast + WebKit fallback + scroll-driven edge fade. */
+.aa-picker-scroll {
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 28%, transparent);
+  --scrollbar-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scroll-padding-block: 16px;
+}
+
+.dark .aa-picker-scroll {
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 34%, transparent);
+}
+
+@supports not (scrollbar-color: auto) {
+  .aa-picker-scroll {
+    scrollbar-width: auto;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .aa-picker-scroll {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation:
+      sidebar-reveal-fade-top 1ms linear both,
+      sidebar-hide-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0px 20px, calc(100% - 20px) 100%;
+  }
+}
+
 /* Smooth compositor-only entry motion for the attached queue tray and approval takeover sheet
    (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
 .aa-dock-entry {

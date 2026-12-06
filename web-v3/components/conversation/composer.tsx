@@ -27,7 +27,7 @@ import {
 } from "lucide-react"
 
 import { DraftChips, type DraftAttachments } from "@/components/conversation/attachments"
-import { ConfigPickers } from "@/components/conversation/config-pickers"
+import { ConfigPickers, type ModelUsageContext } from "@/components/conversation/config-pickers"
 import { useI18n } from "@/components/i18n-provider"
 import {
   DropdownMenu,
@@ -104,6 +104,7 @@ export function Composer({
   config,
   configLoading,
   onConfig,
+  usageContext,
   running = false,
   steer = "interrupt",
   defaultRunningDelivery = "queue",
@@ -130,6 +131,8 @@ export function Composer({
   config?: ConfigOption[]
   configLoading?: boolean
   onConfig: (configId: string, value: SelectionValue) => void
+  /** Subscription usage context for displaying compact quota bars inside the model picker. */
+  usageContext?: ModelUsageContext
   /** The agent is working: Enter follows `defaultRunningDelivery`, ⌘/Ctrl+Enter uses the alternate, empty button stops. */
   running?: boolean
   /** How the agent takes a message mid-turn (Control.steer); "none" offers no steering. */
@@ -518,6 +521,7 @@ export function Composer({
               onChange={onConfig}
               disabled={disabled || !canSetSelections}
               loading={configLoading}
+              usageContext={usageContext}
             />
             <span className="ml-auto" />
             <ConfigPickers

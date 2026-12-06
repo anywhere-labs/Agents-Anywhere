@@ -16,8 +16,9 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { AgentEntry, DeviceRecord, ModelProvider, ProviderList, SubscriptionUsage } from "@/lib/types/v3"
+import type { AgentEntry, DeviceRecord, ModelProvider, ProviderList } from "@/lib/types/v3"
 import { isGatewayUrl } from "@/lib/workbench/agents"
+import { formatUsageReset, subscriptionUsageCache, usageWindowKey, useSubscriptionUsage } from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -48,6 +49,7 @@ export function AgentModels({
   const [usageNonce, setUsageNonce] = useState(0)
 
   const handleSwitched = (providerId: string | null) => {
+    if (device) subscriptionUsageCache.invalidate(tunnelManager, device.id, agentId)
     setUsageNonce((n) => n + 1)
     onProviderSwitched?.(providerId)
   }
@@ -81,20 +83,6 @@ export function AgentModels({
 
 // ── Subscription usage ───────────────────────────────────────────────────────────────────────────────────────────
 
-const WINDOW_KEYS = {
-  five_hour: "models.window.fiveHour",
-  seven_day: "models.window.week",
-  seven_day_opus: "models.window.weekOpus",
-  seven_day_sonnet: "models.window.weekSonnet",
-  seven_day_fable: "models.window.weekFable",
-  "30_day": "models.window.month",
-  "gemini-5h": "models.window.geminiFiveHour",
-  "gemini-weekly": "models.window.geminiWeek",
-  "3p-5h": "models.window.thirdPartyFiveHour",
-  "3p-weekly": "models.window.thirdPartyWeek",
-} as const
-const windowKey = (name: string) => (name in WINDOW_KEYS ? WINDOW_KEYS[name as keyof typeof WINDOW_KEYS] : undefined)
-
 function UsageGroup({
   tunnelManager,
   device,
@@ -113,42 +101,13 @@ function UsageGroup({
   onSignIn?: () => void
 }) {
   const { t, locale } = useI18n()
-  const [usage, setUsage] = useState<SubscriptionUsage | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  const load = useCallback(
-    async (refresh: boolean) => {
-      if (!tunnelManager || !device || !online) return
-      setLoading(true)
-      try {
-        setUsage(await tunnelManager.subscriptionUsage(device, agentId, refresh))
-        setFailure(null)
-      } catch (err) {
-        setFailure(err instanceof Error ? err.message : String(err))
-      } finally {
-        setLoading(false)
-      }
-    },
-    [agentId, device, online, tunnelManager]
-  )
-  useEffect(() => {
-    queueMicrotask(() => void load(refreshNonce > 0))
-  }, [load, refreshNonce])
-
-  const resetsIn = (iso: string, now: number) => {
-    const ms = Date.parse(iso) - now
-    if (!Number.isFinite(ms) || ms <= 0) return null
-    const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
-    const minutes = Math.round(ms / 60_000)
-    const when =
-      minutes >= 2 * 24 * 60
-        ? rtf.format(Math.round(minutes / 1440), "day")
-        : minutes >= 60
-          ? rtf.format(Math.round(minutes / 60), "hour")
-          : rtf.format(Math.max(1, minutes), "minute")
-    return t("models.resetsIn", { when })
-  }
+  const { usage, loading, error: failure, refresh } = useSubscriptionUsage({
+    tunnelManager,
+    device,
+    agentId,
+    enabled: online,
+    refreshNonce,
+  })
 
   let body: React.ReactNode
   if (failure) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
@@ -192,11 +151,14 @@ function UsageGroup({
         )}
         {usage.windows.map((window) => {
           const percent = Math.min(100, Math.max(0, window.used_percent))
-          const resets = window.resets_at ? resetsIn(window.resets_at, usage.queried_at) : null
+          const resets = window.resets_at
+            ? formatUsageReset(window.resets_at, usage.queried_at, locale, (when) => t("models.resetsIn", { when }))
+            : null
+          const key = usageWindowKey(window.name)
           return (
             <div key={window.name} className="space-y-2 py-3">
               <div className="flex items-baseline justify-between gap-4 text-sm">
-                <span className="text-foreground">{windowKey(window.name) ? t(windowKey(window.name)!) : window.name}</span>
+                <span className="text-foreground">{key ? t(key) : window.name}</span>
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {t("models.used", { percent: Math.round(percent) })}
                   {resets ? ` · ${resets}` : ""}
@@ -237,7 +199,7 @@ function UsageGroup({
     <Group
       title={t("models.usage")}
       action={
-        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void load(true)}>
+        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void refresh()}>
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
       }

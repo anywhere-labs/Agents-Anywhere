@@ -12,11 +12,13 @@ import {
   EyeIcon,
   LoaderCircleIcon,
   LockIcon,
+  RefreshCwIcon,
   ShieldAlertIcon,
   ShieldIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -29,9 +31,24 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
+import { Skeleton } from "@/components/ui/skeleton"
 import type { SelectionValue } from "@/lib/aap/web-client"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { ConfigOption } from "@/lib/types/v3"
+import {
+  formatUsageReset,
+  usageWindowKey,
+  useSubscriptionUsage,
+  type UsageTunnelDevice,
+} from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
+
+export interface ModelUsageContext {
+  tunnelManager: DeviceTunnelManager | null
+  device: UsageTunnelDevice | null
+  agentId: string
+  supported: boolean
+}
 
 type Choice = ConfigOption["options"][number]
 
@@ -153,10 +170,13 @@ function Radio({
   option,
   onChange,
   label,
+  scrollable = false,
 }: {
   option: ConfigOption
   onChange: (id: string, value: SelectionValue) => void
   label?: string
+  /** Keep the label pinned while scrolling long option lists (e.g. agents with many models). */
+  scrollable?: boolean
 }) {
   // Choices with a group (a model's provider) are listed under it, so the names keep the whole row.
   const groups: { name: string | undefined; items: Choice[] }[] = []
@@ -165,33 +185,152 @@ function Radio({
     if (last && last.name === o.group) last.items.push(o)
     else groups.push({ name: o.group, items: [o] })
   }
+  const radioGroup = (
+    <DropdownMenuRadioGroup
+      value={option.current}
+      onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
+    >
+      {groups.map((g, i) => (
+        <div key={`${g.name ?? ""}-${i}`} role="presentation">
+          {g.name && groups.length > 1 && (
+            <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
+          )}
+          {g.items.map((o) => (
+            <DropdownMenuRadioItem
+              key={o.value}
+              value={o.value}
+              disabled={option.disabled}
+              closeOnClick
+              title={option.disabled_reason ?? o.description}
+            >
+              <span className="min-w-0 truncate">{modelName(o)}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </div>
+      ))}
+    </DropdownMenuRadioGroup>
+  )
   return (
-    <DropdownMenuGroup>
-      {label && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
-      <DropdownMenuRadioGroup
-        value={option.current}
-        onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
-      >
-        {groups.map((g, i) => (
-          <div key={`${g.name ?? ""}-${i}`} role="presentation">
-            {g.name && groups.length > 1 && (
-              <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
-            )}
-            {g.items.map((o) => (
-              <DropdownMenuRadioItem
-                key={o.value}
-                value={o.value}
-                disabled={option.disabled}
-                closeOnClick
-                title={option.disabled_reason ?? o.description}
-              >
-                <span className="min-w-0 truncate">{modelName(o)}</span>
-              </DropdownMenuRadioItem>
-            ))}
-          </div>
-        ))}
-      </DropdownMenuRadioGroup>
+    <DropdownMenuGroup className={scrollable ? "flex min-h-0 flex-1 flex-col" : undefined}>
+      {label && <DropdownMenuLabel className={scrollable ? "shrink-0" : undefined}>{label}</DropdownMenuLabel>}
+      {scrollable ? (
+        <div className="aa-picker-scroll max-h-[min(16rem,38dvh)] min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {radioGroup}
+        </div>
+      ) : (
+        radioGroup
+      )}
     </DropdownMenuGroup>
+  )
+}
+
+function PickerUsageSection({
+  usageContext,
+  open,
+  withSeparator,
+}: {
+  usageContext: ModelUsageContext
+  open: boolean
+  withSeparator: boolean
+}) {
+  const { t, locale } = useI18n()
+  const online = usageContext.device?.presence === "online"
+  const active = usageContext.supported && online && Boolean(usageContext.agentId)
+  const { usage, loading, refresh } = useSubscriptionUsage({
+    tunnelManager: usageContext.tunnelManager,
+    device: usageContext.device,
+    agentId: usageContext.agentId,
+    enabled: open && active,
+  })
+
+  if (!active) return null
+  if (!usage) {
+    if (!loading) return null
+    return (
+      <>
+        {withSeparator && <DropdownMenuSeparator className="shrink-0" />}
+        <div role="status" aria-busy="true" className="shrink-0 space-y-2 px-3 pt-1.5 pb-2">
+          <span className="sr-only">{t("common.loading")}</span>
+          <div aria-hidden="true" className="flex items-center justify-between gap-2">
+            <Skeleton className="h-3 w-14 rounded-full bg-foreground/10" />
+            <Skeleton className="h-3 w-12 rounded-full bg-foreground/10" />
+          </div>
+          <Skeleton aria-hidden="true" className="h-1 w-full rounded-full bg-foreground/10" />
+          <div aria-hidden="true" className="flex items-center justify-between gap-2 pt-0.5">
+            <Skeleton className="h-3 w-16 rounded-full bg-foreground/10" />
+            <Skeleton className="h-3 w-10 rounded-full bg-foreground/10" />
+          </div>
+          <Skeleton aria-hidden="true" className="h-1 w-full rounded-full bg-foreground/10" />
+        </div>
+      </>
+    )
+  }
+
+  if (usage.status !== "ok" || usage.windows.length === 0) return null
+
+  return (
+    <>
+      {withSeparator && <DropdownMenuSeparator className="shrink-0" />}
+      <div className="shrink-0 px-3 pt-1.5 pb-2" data-slot="picker-usage">
+        <div className="flex items-center justify-between gap-2 pb-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <span className="shrink-0">{t("models.usage")}</span>
+            {usage.plan && <span className="truncate font-normal opacity-80">· {usage.plan}</span>}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="size-5 text-muted-foreground hover:text-foreground"
+            aria-label={t("common.refresh")}
+            disabled={loading}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              void refresh()
+            }}
+          >
+            <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+          </Button>
+        </div>
+        <div className="space-y-2">
+          {usage.windows.map((window) => {
+            const percent = Math.min(100, Math.max(0, window.used_percent))
+            const resets = window.resets_at
+              ? formatUsageReset(window.resets_at, usage.queried_at, locale, (when) => t("models.resetsIn", { when }))
+              : null
+            const key = usageWindowKey(window.name)
+            return (
+              <div key={window.name} className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="min-w-0 truncate text-foreground/90">{key ? t(key) : window.name}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                    {t("models.used", { percent: Math.round(percent) })}
+                    {resets ? ` · ${resets}` : ""}
+                  </span>
+                </div>
+                <div
+                  className="h-1 overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label={key ? t(key) : window.name}
+                  aria-valuenow={Math.round(percent)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className={cn(
+                      "h-full rounded-full bg-foreground/70 transition-[width] duration-200",
+                      percent >= 90 && "bg-destructive"
+                    )}
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -318,6 +457,7 @@ export function ConfigPickers({
   disabled,
   loading,
   place,
+  usageContext,
 }: {
   config?: ConfigOption[]
   agent: string
@@ -325,8 +465,10 @@ export function ConfigPickers({
   disabled?: boolean
   loading?: boolean
   place: "model" | "mode"
+  usageContext?: ModelUsageContext
 }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(false)
   const options = config ?? []
   const mode = options.find(isModeOption)
   const model = options.find(isModelOption)
@@ -351,7 +493,7 @@ export function ConfigPickers({
   const level = thought?.options.find((x) => x.value === thought.current)
   const levelText = level && level.value !== "default" ? level.name : null
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         render={
           <InputGroupButton
@@ -367,57 +509,68 @@ export function ConfigPickers({
         {levelText && <span className="shrink-0 opacity-70">{levelText}</span>}
         <ChevronDownIcon className="size-3.5! shrink-0 opacity-60" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="max-h-[min(34rem,var(--available-height))] w-72">
-        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} />}
+      <DropdownMenuContent
+        align="start"
+        side="top"
+        className="flex max-h-[min(38rem,var(--available-height))] w-72 flex-col overflow-hidden"
+      >
+        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} scrollable />}
         {thought && (
-          <>
+          <div className="shrink-0">
             {model && <DropdownMenuSeparator />}
             <EffortSlider option={thought} label={t("composer.thinking")} onChange={onChange} />
-          </>
+          </div>
         )}
-        {rest.length > 0 && (model || thought) && <DropdownMenuSeparator />}
-        {rest.map((o) => {
-          if (o.kind === "multi") {
-            const selected = new Set(o.values ?? (o.current ? [o.current] : []))
-            return (
-              <DropdownMenuGroup key={o.id}>
-                <DropdownMenuLabel>{o.name}</DropdownMenuLabel>
-                {o.options.map((opt) => (
-                  <DropdownMenuCheckboxItem
-                    key={opt.value}
-                    checked={selected.has(opt.value)}
-                    disabled={o.disabled}
-                    title={o.disabled_reason ?? opt.description}
-                    onCheckedChange={(checked) => {
-                      const next = new Set(selected)
-                      if (checked) next.add(opt.value)
-                      else next.delete(opt.value)
-                      onChange(o.id, [...next])
-                    }}
-                  >
-                    {opt.name}
-                  </DropdownMenuCheckboxItem>
-                ))}
-              </DropdownMenuGroup>
-            )
-          }
-          const sw = switchValues(o)
-          if (sw) {
-            return (
-              <DropdownMenuGroup key={o.id}>
-                <DropdownMenuCheckboxItem
-                  checked={o.current === sw.on}
-                  disabled={o.disabled}
-                  onCheckedChange={(on) => onChange(o.id, o.kind === "toggle" ? Boolean(on) : on ? sw.on : sw.off)}
-                  title={o.disabled_reason ?? o.description}
-                >
-                  {o.name}
-                </DropdownMenuCheckboxItem>
-              </DropdownMenuGroup>
-            )
-          }
-          return <Radio key={o.id} option={o} onChange={onChange} label={o.name} />
-        })}
+        {usageContext && (
+          <PickerUsageSection usageContext={usageContext} open={open} withSeparator={Boolean(model || thought)} />
+        )}
+        {rest.length > 0 && (
+          <div className="shrink-0">
+            {(model || thought || usageContext?.supported) && <DropdownMenuSeparator />}
+            {rest.map((o) => {
+              if (o.kind === "multi") {
+                const selected = new Set(o.values ?? (o.current ? [o.current] : []))
+                return (
+                  <DropdownMenuGroup key={o.id}>
+                    <DropdownMenuLabel>{o.name}</DropdownMenuLabel>
+                    {o.options.map((opt) => (
+                      <DropdownMenuCheckboxItem
+                        key={opt.value}
+                        checked={selected.has(opt.value)}
+                        disabled={o.disabled}
+                        title={o.disabled_reason ?? opt.description}
+                        onCheckedChange={(checked) => {
+                          const next = new Set(selected)
+                          if (checked) next.add(opt.value)
+                          else next.delete(opt.value)
+                          onChange(o.id, [...next])
+                        }}
+                      >
+                        {opt.name}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuGroup>
+                )
+              }
+              const sw = switchValues(o)
+              if (sw) {
+                return (
+                  <DropdownMenuGroup key={o.id}>
+                    <DropdownMenuCheckboxItem
+                      checked={o.current === sw.on}
+                      disabled={o.disabled}
+                      onCheckedChange={(on) => onChange(o.id, o.kind === "toggle" ? Boolean(on) : on ? sw.on : sw.off)}
+                      title={o.disabled_reason ?? o.description}
+                    >
+                      {o.name}
+                    </DropdownMenuCheckboxItem>
+                  </DropdownMenuGroup>
+                )
+              }
+              return <Radio key={o.id} option={o} onChange={onChange} label={o.name} />
+            })}
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

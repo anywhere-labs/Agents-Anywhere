@@ -103,9 +103,9 @@ class DeviceInfoCache {
     if (!current.status) return
     const nextRuntimes = entries
       .filter((e) => isInstalled(e) && e.enabled)
-      .map((e) => ({ id: e.id, name: e.name }))
-    const prevKey = current.status.runtimes.map((r) => `${r.id}:${r.name}`).join("|")
-    const nextKey = nextRuntimes.map((r) => `${r.id}:${r.name}`).join("|")
+      .map((e) => ({ id: e.id, name: e.name, ...(e.usage ? { usage: true } : {}) }))
+    const prevKey = current.status.runtimes.map((r) => `${r.id}:${r.name}:${r.usage ? 1 : 0}`).join("|")
+    const nextKey = nextRuntimes.map((r) => `${r.id}:${r.name}:${r.usage ? 1 : 0}`).join("|")
     const nextScratch: Record<string, string[]> = { ...(current.status.agent_scratch_dirs ?? {}) }
     let scratchChanged = false
     for (const e of entries) {

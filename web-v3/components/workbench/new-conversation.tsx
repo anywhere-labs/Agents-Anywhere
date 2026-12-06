@@ -493,6 +493,12 @@ function NewConversationInner() {
           config={shownConfig}
           configLoading={prep.status === "starting"}
           onConfig={(id, value) => setPicked({ key: agentKey, values: { ...ownPicks, [id]: value } })}
+          usageContext={{
+            tunnelManager,
+            device: tunnelDevice,
+            agentId: agent ?? "",
+            supported: Boolean(runtimes.find((r) => r.id === agent)?.usage),
+          }}
           commands={startCommands}
           disabled={!ready || starting}
           autoFocus

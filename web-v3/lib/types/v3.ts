@@ -826,7 +826,7 @@ export interface DeviceStatus {
   scratch_root?: string
   /** Per-agent effective temporary conversation subdirectories on this device. */
   agent_scratch_dirs?: Record<string, string[]>
-  runtimes: { id: string; name: string }[]
+  runtimes: { id: string; name: string; usage?: boolean }[]
 }
 
 export interface DeviceSettings {
