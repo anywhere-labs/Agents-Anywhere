@@ -47,6 +47,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
+import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
 import { assessPassphraseStrength } from "@/lib/assistant/crypto"
 import {
   defaultThinkingForModel,
@@ -74,15 +75,28 @@ const ALL_MCP_SCOPES: { scope: McpScope; defaultChecked: boolean }[] = [
   { scope: "approvals:answer", defaultChecked: false },
 ]
 
-export function OrchesSettings({ onClose }: { onClose: () => void }) {
+export function OrchesSettings({
+  onClose,
+  driveEnabled = false,
+}: {
+  onClose: () => void
+  driveEnabled?: boolean
+}) {
   const { t } = useI18n()
   const {
     activeAccount,
     devices,
     preferences,
     getFreshAccessToken,
+    setOrchesEnabled,
+    setAssistantPrimary,
     updatePreferences,
   } = useWorkbench()
+  const orchesEnabled = preferences.orchesEnabled !== false
+  const experimental = preferences.assistantExperimental
+  const setExperimental = (patch: Partial<typeof experimental>) =>
+    void updatePreferences({ assistantExperimental: { ...experimental, ...patch } })
+  const controlledMode = getControlledModeSupport()
   const {
     encryptionEnabled,
     envelope,
@@ -298,13 +312,31 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      {!activeAccount && (
-        <Group>
-          <Card>
-            <Note>{t("assistant.offlineCloudNote")}</Note>
-          </Card>
-        </Group>
-      )}
+      <Group>
+        <Card>
+          <Row label={t("settings.orchesEnabled")} hint={t("settings.orchesEnabledDesc")}>
+            <Switch checked={orchesEnabled} onCheckedChange={(checked) => void setOrchesEnabled(Boolean(checked))} />
+          </Row>
+          {orchesEnabled && (
+            <Row label={t("settings.assistantPrimary")} hint={t("settings.assistantPrimaryDesc")}>
+              <Switch
+                checked={preferences.assistantPrimary}
+                onCheckedChange={(checked) => void setAssistantPrimary(Boolean(checked))}
+              />
+            </Row>
+          )}
+        </Card>
+      </Group>
+
+      {orchesEnabled && (
+        <>
+          {!activeAccount && (
+            <Group>
+              <Card>
+                <Note>{t("assistant.offlineCloudNote")}</Note>
+              </Card>
+            </Group>
+          )}
 
       {/* 1. Model Sources: Tokens Anywhere + Saved Custom BYOK Profiles */}
       {(canUseDeviceFlow || activeAccount) && (
@@ -690,18 +722,20 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
           }
         >
           <Card>
-            <Row label="/Orches" hint={t("assistant.openOrchesFiles")}>
-              <Button
-                variant="outline"
-                size="sm"
-                render={<Link href="/drive?path=%2FOrches" onClick={onClose} />}
-                nativeButton={false}
-              >
-                <CloudIcon className="size-3.5" />
-                {t("settings.openDrive")}
-                <ExternalLinkIcon className="size-3.5" />
-              </Button>
-            </Row>
+            {driveEnabled && (
+              <Row label="/Orches" hint={t("assistant.openOrchesFiles")}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  render={<Link href="/drive?path=%2FOrches" onClick={onClose} />}
+                  nativeButton={false}
+                >
+                  <CloudIcon className="size-3.5" />
+                  {t("settings.openDrive")}
+                  <ExternalLinkIcon className="size-3.5" />
+                </Button>
+              </Row>
+            )}
 
             {!encryptionEnabled ? (
               <div className="space-y-3 py-3.5">
@@ -817,6 +851,34 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
             )}
           </Card>
         </Group>
+      )}
+
+          {/* 4. Experimental features (docs/v3/assistant-and-files-proposal.md §7), all off by default. */}
+          <Group title={t("settings.experimentalTitle")} description={t("settings.experimentalDesc")}>
+            <Card>
+              <Row label={t("settings.jsExecution")} hint={t("settings.jsExecutionDesc")}>
+                <Switch
+                  checked={experimental.jsExecution}
+                  onCheckedChange={(checked) => setExperimental({ jsExecution: Boolean(checked) })}
+                />
+              </Row>
+              <Row
+                label={t("settings.controlledMode")}
+                hint={
+                  controlledMode.available
+                    ? t("settings.controlledModeDesc")
+                    : `${t("settings.controlledModeDesc")} ${t("settings.controlledModeUnavailable")}`
+                }
+              >
+                <Switch
+                  checked={controlledMode.available && experimental.controlledMode}
+                  disabled={!controlledMode.available}
+                  onCheckedChange={(checked) => setExperimental({ controlledMode: Boolean(checked) })}
+                />
+              </Row>
+            </Card>
+          </Group>
+        </>
       )}
 
       {/* One-click mount AA /mcp Dialog */}

@@ -103,7 +103,7 @@ import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
 import {
@@ -258,6 +258,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const isRemoteEnc = (dev: DeviceRecord) =>
     isRemoteEncryptedDevice(dev, { isLocalDevice, hasTrust: Boolean(deviceTrusts[dev.id]) })
 
+  const orchesEnabled = preferences.orchesEnabled !== false
+  const assistantPrimary = orchesEnabled && preferences.assistantPrimary
+  const driveQuota = useDriveQuota()
+  const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
+
   // Unified sidebar page-flip state (2-pane horizontal slide track):
   // - Default mode: clicking Orches or a remote encrypted device slides Pane 1 left and brings Pane 2 in from right.
   // - Assistant-first mode: clicking any device slides into that device's projects & conversations.
@@ -268,8 +273,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const isOrches = path === "/orches" || path.startsWith("/orches/") || path === "/assistant"
     const m = /^\/(?:sessions|devices)\/([^/]+)/.exec(path)
     const devId = m ? decodeURIComponent(m[1]) : null
-    if (!preferences.assistantPrimary && isOrches) return { kind: "orches" }
-    if (preferences.assistantPrimary) {
+    if (orchesEnabled && !assistantPrimary && isOrches) return { kind: "orches" }
+    if (assistantPrimary) {
       return devId ? { kind: "device", id: devId } : prevTarget?.kind === "device" ? prevTarget : null
     }
     if (devId) {
@@ -286,7 +291,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     syncedPathname: string
   }>(() => {
     const initial: DrillTarget | null =
-      !preferences.assistantPrimary && onOrchesRoute
+      orchesEnabled && !assistantPrimary && onOrchesRoute
         ? { kind: "orches" }
         : routeDeviceId
           ? { kind: "device", id: routeDeviceId }
@@ -305,10 +310,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const resolveValidTarget = (target: DrillTarget | null): DrillTarget | null => {
     if (!target) return null
-    if (target.kind === "orches") return preferences.assistantPrimary ? null : target
+    if (target.kind === "orches") return !orchesEnabled || assistantPrimary ? null : target
     const dev = devices.find((d) => d.id === target.id)
     if (!dev) return null
-    return preferences.assistantPrimary || isRemoteEnc(dev) ? target : null
+    return assistantPrimary || isRemoteEnc(dev) ? target : null
   }
 
   const activeTarget = resolveValidTarget(drillState.target)
@@ -2311,7 +2316,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     )
   }
 
-  const homePaneContent = preferences.assistantPrimary ? (
+  const homePaneContent = assistantPrimary ? (
     <>
       <SidebarGroup className="pt-0 pb-0">
         <SidebarGroupContent>
@@ -2332,7 +2337,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 </kbd>
               </SidebarMenuButton>
             </SidebarMenuItem>
-            {activeAccount && driveRow}
+            {driveEnabled && driveRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -2348,8 +2353,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <SidebarGroupContent>
           <SidebarMenu>
             {newConversationRow()}
-            {orchesRow}
-            {activeAccount && driveRow}
+            {orchesEnabled && orchesRow}
+            {driveEnabled && driveRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -2569,7 +2574,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       ? "empty"
       : renderedTarget.kind === "orches"
         ? "orches"
-        : `${preferences.assistantPrimary ? "dev" : "enc"}:${renderedTarget.id}`
+        : `${assistantPrimary ? "dev" : "enc"}:${renderedTarget.id}`
 
   let detailPaneContent: React.ReactNode = null
   if (renderedTarget?.kind === "orches") {
@@ -2577,7 +2582,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   } else if (renderedTarget?.kind === "device") {
     const dev = devices.find((d) => d.id === renderedTarget.id) ?? null
     if (dev) {
-      detailPaneContent = preferences.assistantPrimary
+      detailPaneContent = assistantPrimary
         ? renderAssistantDeviceDetail(dev)
         : renderClassicEncryptedDeviceDetail(dev)
     }

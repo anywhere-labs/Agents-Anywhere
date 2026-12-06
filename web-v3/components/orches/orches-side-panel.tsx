@@ -51,6 +51,7 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { OrchesConnection } from "@/lib/storage/idb"
 import type { SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { useDriveQuota } from "@/lib/workbench/device-info"
 import { deviceHref, sessionHref } from "@/lib/workbench/tree"
 
 export type OrchesPanelTabKind = "blank" | "connections" | "files" | "file"
@@ -678,6 +679,8 @@ function WorkspaceFilesTab({
   onSyncDrive: () => Promise<void>
 }) {
   const { t } = useI18n()
+  const driveQuota = useDriveQuota()
+  const driveEnabled = online && Boolean(driveQuota?.enabled)
   const [newPath, setNewPath] = useState("")
   const [creating, setCreating] = useState(false)
 
@@ -721,7 +724,7 @@ function WorkspaceFilesTab({
             <FilePlus2Icon className="size-4" />
           </Button>
         </div>
-        {online && (
+        {driveEnabled && (
           <div className="flex items-center justify-between gap-2">
             <Button
               variant="ghost"

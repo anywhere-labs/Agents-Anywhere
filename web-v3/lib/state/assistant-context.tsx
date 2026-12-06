@@ -843,6 +843,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [makeSyncCtx])
 
   // Hydrate account (or Local-First Desktop offline) assistant data + optional SSE cross-device stream
+  const orchesEnabled = preferences.orchesEnabled !== false
   useEffect(() => {
     const abort = new AbortController()
     const acct = activeAccount
@@ -863,6 +864,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setTokensDeviceFlow(null)
         setVfsFiles([])
       })
+      return () => {
+        abort.abort()
+      }
+    }
+    if (!orchesEnabled) {
       return () => {
         abort.abort()
       }
@@ -972,7 +978,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       abort.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveAccountId, activeAccount?.accountId, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
+  }, [effectiveAccountId, activeAccount?.accountId, orchesEnabled, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,

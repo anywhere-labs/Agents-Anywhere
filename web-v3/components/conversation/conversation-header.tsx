@@ -106,7 +106,7 @@ export function ConversationHeader({
   const { t } = useI18n()
   const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
-  const { orchesSheetOpen, toggleOrches } = useWorkbenchUi()
+  const { orchesEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
 
@@ -289,24 +289,26 @@ export function ConversationHeader({
         </div>
 
         <GlassPillGroup aria-label={t("conv.more")}>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("shell.quickAssistant")}
-                  aria-pressed={orchesSheetOpen}
-                  onClick={toggleOrches}
-                />
-              }
-            >
-              <OrchesIcon className="size-4" />
-            </TooltipTrigger>
-            <TooltipContent>
-              {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
-            </TooltipContent>
-          </Tooltip>
+          {orchesEnabled && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("shell.quickAssistant")}
+                    aria-pressed={orchesSheetOpen}
+                    onClick={toggleOrches}
+                  />
+                }
+              >
+                <OrchesIcon className="size-4" />
+              </TooltipTrigger>
+              <TooltipContent>
+                {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
+              </TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger
               render={

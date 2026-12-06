@@ -26,13 +26,12 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
-import { fetchAuthConfig, listDriveFiles, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
-import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
+import { fetchAuthConfig, fetchDriveQuota, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
 import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { useDriveQuota } from "@/lib/workbench/device-info"
 import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -107,16 +106,20 @@ export function SettingsDialog({
 }) {
   const { t } = useI18n()
   const { activeAccount } = useWorkbench()
-  // The account, the drive and app grants are kept by the cloud server: without an account (Desktop on its own) their
-  // pages would only be empty, so they are not listed.
+  const cachedDriveQuota = useDriveQuota()
+  const driveEnabled = Boolean(activeAccount && cachedDriveQuota?.enabled)
+  // Cloud-backed sections only appear when signed in, and Cloud Drive only appears when enabled on the server.
+  // Orches always remains listed here so users can enable, disable, or configure it at any time.
   const sections = useMemo(
     () =>
-      SECTIONS.filter(({ id }) => activeAccount || !CLOUD_SECTIONS.has(id)).map(({ id, label, Icon }) => ({
-        id,
-        label: t(label),
-        Icon,
-      })),
-    [activeAccount, t]
+      SECTIONS.filter(({ id }) => (id === "drive" ? driveEnabled : activeAccount || !CLOUD_SECTIONS.has(id))).map(
+        ({ id, label, Icon }) => ({
+          id,
+          label: t(label),
+          Icon,
+        })
+      ),
+    [activeAccount, driveEnabled, t]
   )
   // A link to a page of the account, opened with no account, lands on the first page that exists.
   const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
@@ -130,7 +133,13 @@ export function SettingsDialog({
       section={shown}
       onSection={onSection}
     >
-      <SettingsBody section={shown ?? "general"} active={open} onClose={() => onOpenChange(false)} />
+      <SettingsBody
+        section={shown ?? "general"}
+        active={open}
+        driveEnabled={driveEnabled}
+        cachedDriveQuota={cachedDriveQuota}
+        onClose={() => onOpenChange(false)}
+      />
     </SplitDialog>
   )
 }
@@ -141,29 +150,35 @@ export function SettingsDialog({
 
 // ── Sections ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function SettingsBody({ section, active, onClose }: { section: SettingsSection; active: boolean; onClose: () => void }) {
+function SettingsBody({
+  section,
+  active,
+  driveEnabled,
+  cachedDriveQuota,
+  onClose,
+}: {
+  section: SettingsSection
+  active: boolean
+  driveEnabled: boolean
+  cachedDriveQuota: DriveQuotaView | null
+  onClose: () => void
+}) {
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
   const {
     activeAccount,
     clientIdentity,
-    preferences,
     deviceTrusts,
     getFreshAccessToken,
-    setAssistantPrimary,
-    updatePreferences,
     removeLocalDeviceTrust,
     resetBrowserVault,
   } = useWorkbench()
-  const experimental = preferences.assistantExperimental
-  const setExperimental = (patch: Partial<typeof experimental>) =>
-    void updatePreferences({ assistantExperimental: { ...experimental, ...patch } })
-  const controlledMode = getControlledModeSupport()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
   const detail = localPrefs.detail ?? "normal"
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
-  const [driveQuota, setDriveQuota] = useState<DriveQuotaView | null>(null)
+  const [freshDriveQuota, setFreshDriveQuota] = useState<DriveQuotaView | null>(null)
+  const driveQuota = driveEnabled ? (freshDriveQuota ?? cachedDriveQuota) : null
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
@@ -175,18 +190,18 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
     setLoading(true)
     try {
       const tok = await getFreshAccessToken()
-      const [cfg, drive, grants] = await Promise.all([
+      const [cfg, quota, grants] = await Promise.all([
         fetchAuthConfig(activeAccount.serverUrl).catch(() => null),
-        listDriveFiles(activeAccount.serverUrl, tok).catch(() => null),
+        driveEnabled ? fetchDriveQuota(activeAccount.serverUrl, tok).catch(() => null) : Promise.resolve(null),
         listMcpGrants(activeAccount.serverUrl, tok).catch(() => []),
       ])
       setOidcIssuer(cfg?.oidc?.issuer ?? null)
-      setDriveQuota(drive?.quota ?? null)
+      setFreshDriveQuota(quota)
       setMcpGrants(grants)
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, driveEnabled, getFreshAccessToken])
 
   useEffect(() => {
     if (!active) return
@@ -297,39 +312,11 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
                 ))}
               </div>
             </Row>
-            <Row label={t("settings.assistantPrimary")} hint={t("settings.assistantPrimaryDesc")}>
-              <Switch checked={preferences.assistantPrimary} onCheckedChange={(checked) => void setAssistantPrimary(Boolean(checked))} />
-            </Row>
           </Card>
         </Group>
       )}
 
-      {/* Orches' experimental features (docs/v3/assistant-and-files-proposal.md §7), all off by default. */}
-      {section === "general" && (
-        <Group title={t("settings.experimentalTitle")} description={t("settings.experimentalDesc")}>
-          <Card>
-            <Row label={t("settings.jsExecution")} hint={t("settings.jsExecutionDesc")}>
-              <Switch checked={experimental.jsExecution} onCheckedChange={(checked) => setExperimental({ jsExecution: Boolean(checked) })} />
-            </Row>
-            <Row
-              label={t("settings.controlledMode")}
-              hint={
-                controlledMode.available
-                  ? t("settings.controlledModeDesc")
-                  : `${t("settings.controlledModeDesc")} ${t("settings.controlledModeUnavailable")}`
-              }
-            >
-              <Switch
-                checked={controlledMode.available && experimental.controlledMode}
-                disabled={!controlledMode.available}
-                onCheckedChange={(checked) => setExperimental({ controlledMode: Boolean(checked) })}
-              />
-            </Row>
-          </Card>
-        </Group>
-      )}
-
-      {section === "orches" && <OrchesSettings onClose={onClose} />}
+      {section === "orches" && <OrchesSettings onClose={onClose} driveEnabled={driveEnabled} />}
 
       {section === "account" && activeAccount && (
         <>

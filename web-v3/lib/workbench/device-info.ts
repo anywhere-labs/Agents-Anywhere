@@ -180,7 +180,8 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
 
 let quotaState: { key: string; quota: DriveQuotaView | null; at: number } | null = null
 const quotaListeners = new Set<() => void>()
-let quotaInflight: Promise<void> | null = null
+let quotaInflight: { key: string; seq: number } | null = null
+let quotaSeq = 0
 
 /** The account's drive quota, fetched at most once a minute; null while unknown or when the drive is unreachable. */
 export function useDriveQuota(): DriveQuotaView | null {
@@ -199,8 +200,10 @@ export function useDriveQuota(): DriveQuotaView | null {
   useEffect(() => {
     if (!activeAccount) return
     if (quotaState?.key === key && Date.now() - quotaState.at < 60_000) return
-    if (quotaInflight) return
-    quotaInflight = (async () => {
+    if (quotaInflight?.key === key) return
+    const seq = ++quotaSeq
+    quotaInflight = { key, seq }
+    void (async () => {
       // Run after this commit: the provider learns the active account in its own effect, which runs after ours.
       await new Promise((resolve) => setTimeout(resolve, 0))
       let quota: DriveQuotaView | null = null
@@ -213,7 +216,7 @@ export function useDriveQuota(): DriveQuotaView | null {
         }
       }
       quotaState = { key, quota, at: quota ? Date.now() : Date.now() - 45_000 }
-      quotaInflight = null
+      if (quotaInflight?.seq === seq) quotaInflight = null
       for (const l of quotaListeners) l()
     })()
   }, [activeAccount, getFreshAccessToken, key])

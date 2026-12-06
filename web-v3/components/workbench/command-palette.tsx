@@ -30,7 +30,7 @@ import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
 import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
@@ -70,7 +70,10 @@ export function CommandPalette({
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
-  const { activeAccount, devices, deviceProjectsMap, deviceTrusts, sessions, tunnelManager } = useWorkbench()
+  const { activeAccount, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
+  const orchesEnabled = preferences.orchesEnabled !== false
+  const driveQuota = useDriveQuota()
+  const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
     deviceInfoCache.version,
@@ -110,15 +113,19 @@ export function CommandPalette({
         haystack: `${t("wb.newConversation")} new conversation`,
         run: () => router.push("/new"),
       },
-      {
-        key: "act:assistant",
-        group: gActions,
-        icon: <OrchesIcon />,
-        label: t("shell.quickAssistant"),
-        hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
-        haystack: `${t("shell.quickAssistant")} orches assistant pi`,
-        run: () => toggleOrches(),
-      },
+      ...(orchesEnabled
+        ? [
+            {
+              key: "act:assistant",
+              group: gActions,
+              icon: <OrchesIcon />,
+              label: t("shell.quickAssistant"),
+              hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
+              haystack: `${t("shell.quickAssistant")} orches assistant pi`,
+              run: () => toggleOrches(),
+            },
+          ]
+        : []),
       // Adding a remote cloud device requires an active cloud account; offline Desktop offers quick sign-in.
       ...(activeAccount
         ? [
@@ -196,19 +203,21 @@ export function CommandPalette({
       })
     }
 
-    for (const c of conversations) {
-      out.push({
-        key: `asst:${c.id}`,
-        group: gAssistant,
-        icon: <OrchesIcon />,
-        label: c.title || t("wb.untitled"),
-        hint: shortAgo(c.updatedAt, locale),
-        haystack: `${c.title} orches assistant`,
-        run: () => {
-          selectConversation(c.id)
-          router.push(`/orches/${encodeURIComponent(c.id)}`)
-        },
-      })
+    if (orchesEnabled) {
+      for (const c of conversations) {
+        out.push({
+          key: `asst:${c.id}`,
+          group: gAssistant,
+          icon: <OrchesIcon />,
+          label: c.title || t("wb.untitled"),
+          hint: shortAgo(c.updatedAt, locale),
+          haystack: `${c.title} orches assistant`,
+          run: () => {
+            selectConversation(c.id)
+            router.push(`/orches/${encodeURIComponent(c.id)}`)
+          },
+        })
+      }
     }
 
     for (const d of devices) {
@@ -274,14 +283,22 @@ export function CommandPalette({
       }
     }
 
-    // Account, drive and app grants are kept by the cloud server: with no account there is nothing to open.
+    // Account, drive and app grants are kept by the cloud server: with no account there is nothing to open,
+    // and Cloud Drive is only listed when enabled on the server.
     const settings: [string, ReactNode, string, string][] = [
-      ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance orches mode"],
-      ["orches", <OrchesIcon key="i" />, t("settings.nav.orches"), "orches assistant byok tokens mcp e2ee model"],
+      ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance"],
+      ["orches", <OrchesIcon key="i" />, t("settings.nav.orches"), "orches assistant mode enable byok tokens mcp e2ee model"],
       ...(activeAccount
         ? ([
             ["account", <UserIcon key="i" />, t("settings.nav.account"), "account role limits quota"],
-            ["drive", <CloudIcon key="i" />, t("settings.driveTitle"), "drive storage quota files"],
+            ...(driveEnabled
+              ? ([["drive", <CloudIcon key="i" />, t("settings.driveTitle"), "drive storage quota files"]] as [
+                  string,
+                  ReactNode,
+                  string,
+                  string,
+                ][])
+              : []),
             ["apps", <ShieldIcon key="i" />, t("settings.mcpGrantsTitle"), "mcp grants oauth apps"],
           ] as [string, ReactNode, string, string][])
         : []),
@@ -306,9 +323,11 @@ export function CommandPalette({
     deviceProjectsMap,
     deviceTrusts,
     devices,
+    driveEnabled,
     locale,
     openSettings,
     openSignIn,
+    orchesEnabled,
     toggleOrches,
     onRegisterDevice,
     onShortcuts,

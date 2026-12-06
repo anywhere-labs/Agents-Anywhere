@@ -185,6 +185,8 @@ export const DEFAULT_EXPERIMENTAL_PREFS: AssistantExperimentalPrefs = {
 }
 
 export interface UserPreferences {
+  /** Whether Orches is enabled in the workbench UI (sidebar, top bar, ⌘J, ⌘K); configurable in Settings › Orches. */
+  orchesEnabled: boolean
   assistantPrimary: boolean
   defaultServerUrl: string
   assistantModel?: AssistantModelPref | null
@@ -198,6 +200,7 @@ export interface UserPreferences {
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
+  orchesEnabled: true,
   assistantPrimary: false,
   defaultServerUrl: "",
   assistantModel: null,

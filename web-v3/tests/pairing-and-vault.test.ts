@@ -141,6 +141,20 @@ describe("Browser IndexedDB local vault", () => {
     const afterReset = await vault.getDeviceTrust(accountId, "dev_pin_01")
     expect(afterReset).toBeNull()
   })
+
+  it("defaults orchesEnabled to true and persists toggling Orches off/on", async () => {
+    const initial = await vault.getPreferences()
+    expect(initial.orchesEnabled).toBe(true)
+
+    const disabled = await vault.updatePreferences({ orchesEnabled: false, assistantPrimary: false })
+    expect(disabled.orchesEnabled).toBe(false)
+    expect(disabled.assistantPrimary).toBe(false)
+    expect((await vault.getPreferences()).orchesEnabled).toBe(false)
+
+    const reenabled = await vault.updatePreferences({ orchesEnabled: true })
+    expect(reenabled.orchesEnabled).toBe(true)
+    expect((await vault.getPreferences()).orchesEnabled).toBe(true)
+  })
 })
 
 describe("SAS pairing trust pin & downgrade protection", () => {

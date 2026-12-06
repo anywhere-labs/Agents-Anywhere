@@ -387,6 +387,8 @@ export const zhCN: Messages = {
   "settings.chatDetail.compact": "紧凑",
   "settings.chatDetail.normal": "标准",
   "settings.chatDetail.verbose": "详细",
+  "settings.orchesEnabled": "启用 Orches",
+  "settings.orchesEnabledDesc": "开启后在侧栏、顶栏、命令面板与快捷键中显示 Orches。关闭后仅隐藏入口，已有对话与配置会保留。",
   "settings.assistantPrimary": "Orches 模式",
   "settings.assistantPrimaryDesc": "打开后，首页是 Orches，侧栏先列出 Orches 的对话；设备的对话点进设备查看。",
   "settings.role": "角色",

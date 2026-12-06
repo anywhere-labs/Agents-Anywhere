@@ -9,24 +9,27 @@ import { Suspense, useEffect } from "react"
 import { FullPageSpinner } from "@/components/spinner"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { useDriveQuota } from "@/lib/workbench/device-info"
 
 function AssistantRedirectInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { openSettings } = useWorkbenchUi()
-  const { activeAccount } = useWorkbench()
+  const { activeAccount, preferences } = useWorkbench()
+  const driveQuota = useDriveQuota()
+  const orchesEnabled = preferences.orchesEnabled !== false
 
   useEffect(() => {
     const tab = searchParams.get("tab")
-    if (tab === "vfs" && activeAccount) {
+    if (tab === "vfs" && activeAccount && driveQuota?.enabled) {
       router.replace("/drive?path=%2FOrches")
       return
     }
     if (tab === "config") {
       openSettings("orches")
     }
-    router.replace("/orches")
-  }, [activeAccount, openSettings, router, searchParams])
+    router.replace(orchesEnabled ? "/orches" : "/")
+  }, [activeAccount, driveQuota?.enabled, openSettings, orchesEnabled, router, searchParams])
 
   return <FullPageSpinner />
 }

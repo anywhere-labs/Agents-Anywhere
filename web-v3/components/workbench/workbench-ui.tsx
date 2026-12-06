@@ -10,6 +10,7 @@ export interface WorkbenchUi {
   openRegisterDevice: () => void
   openSettings: (section?: SettingsSection) => void
   openSignIn: (opts?: { addAccount?: boolean }) => void
+  orchesEnabled: boolean
   orchesSheetOpen: boolean
   toggleOrches: () => void
   closeOrchesSheet: () => void
@@ -22,6 +23,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openRegisterDevice: noop,
   openSettings: noop,
   openSignIn: noop,
+  orchesEnabled: true,
   orchesSheetOpen: false,
   toggleOrches: noop,
   closeOrchesSheet: noop,

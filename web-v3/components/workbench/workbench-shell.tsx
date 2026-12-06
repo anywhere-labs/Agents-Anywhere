@@ -87,13 +87,15 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
 
   const lastNonOrchesPathRef = useRef<string>("/")
+  const orchesEnabled = preferences.orchesEnabled !== false
+  const assistantPrimary = orchesEnabled && preferences.assistantPrimary
   const onOrchesRoute =
     pathname === "/orches" ||
     pathname.startsWith("/orches/") ||
     pathname === "/assistant" ||
-    (preferences.assistantPrimary && pathname === "/")
+    (assistantPrimary && pathname === "/")
   const isNewConversationRoute =
-    pathname === "/new" || (pathname === "/" && !preferences.assistantPrimary)
+    pathname === "/new" || (pathname === "/" && !assistantPrimary)
   const hideMobileBar =
     pathname.startsWith("/sessions/") ||
     onOrchesRoute
@@ -103,7 +105,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
   }, [onOrchesRoute, pathname])
 
-  // Close the floating Orches sheet when entering a dedicated Orches or new-conversation route.
+  // Close the floating Orches sheet when entering a dedicated Orches or new-conversation route, or when disabled.
   const [lastOrchesResetPath, setLastOrchesResetPath] = useState(pathname)
   if (pathname !== lastOrchesResetPath) {
     setLastOrchesResetPath(pathname)
@@ -111,8 +113,23 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setOrchesSheetOpen(false)
     }
   }
+  const [prevOrchesEnabled, setPrevOrchesEnabled] = useState(orchesEnabled)
+  if (orchesEnabled !== prevOrchesEnabled) {
+    setPrevOrchesEnabled(orchesEnabled)
+    if (!orchesEnabled && orchesSheetOpen) {
+      setOrchesSheetOpen(false)
+    }
+  }
+
+  // Leave /orches routes automatically if Orches is turned off (keeping SettingsDialog open if active).
+  useEffect(() => {
+    if (!orchesEnabled && (pathname === "/orches" || pathname.startsWith("/orches/"))) {
+      router.replace("/")
+    }
+  }, [orchesEnabled, pathname, router])
 
   const toggleOrches = useCallback(() => {
+    if (!orchesEnabled) return
     if (onOrchesRoute) {
       setOrchesSheetOpen(false)
       router.push(lastNonOrchesPathRef.current || "/")
@@ -122,7 +139,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     } else {
       setOrchesSheetOpen((open) => !open)
     }
-  }, [isNewConversationRoute, onOrchesRoute, router])
+  }, [isNewConversationRoute, onOrchesRoute, orchesEnabled, router])
 
   const onSettingsRoute = pathname === "/settings"
   const [wasOnSettingsRoute, setWasOnSettingsRoute] = useState(false)
@@ -204,7 +221,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       if (key === "k" && !e.shiftKey) {
         e.preventDefault()
         setPaletteOpen((v) => !v)
-      } else if (key === "j" && !e.shiftKey) {
+      } else if (key === "j" && !e.shiftKey && orchesEnabled) {
         e.preventDefault()
         toggleOrches()
       } else if (key === "o" && e.shiftKey) {
@@ -221,7 +238,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [router, toggleOrches])
+  }, [orchesEnabled, router, toggleOrches])
 
   const ui = useMemo<WorkbenchUi>(
     () => ({
@@ -236,11 +253,12 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSignInNextPath(null)
         setSignInOpen(true)
       },
-      orchesSheetOpen,
+      orchesEnabled,
+      orchesSheetOpen: orchesEnabled && orchesSheetOpen,
       toggleOrches,
       closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [orchesSheetOpen, toggleOrches]
+    [orchesEnabled, orchesSheetOpen, toggleOrches]
   )
 
   if (!canRenderWorkbench) {
@@ -285,21 +303,23 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                       >
                         <SearchIcon className="size-4" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t("shell.quickAssistant")}
-                        aria-pressed={onOrchesRoute || orchesSheetOpen}
-                        onClick={toggleOrches}
-                      >
-                        <OrchesIcon className="size-4" />
-                      </Button>
+                      {orchesEnabled && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("shell.quickAssistant")}
+                          aria-pressed={onOrchesRoute || orchesSheetOpen}
+                          onClick={toggleOrches}
+                        >
+                          <OrchesIcon className="size-4" />
+                        </Button>
+                      )}
                     </GlassPillGroup>
                   }
                 />
                 <SidebarReopen floating />
                 <GlassPillGroup
-                  aria-label={t("shell.quickAssistant")}
+                  aria-label={orchesEnabled ? t("shell.quickAssistant") : t("wb.search")}
                   className="desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                 >
                   <Tooltip>
@@ -319,24 +339,26 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                       {t("wb.search")} · {isMacPlatform() ? "⌘K" : "Ctrl+K"}
                     </TooltipContent>
                   </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("shell.quickAssistant")}
-                          aria-pressed={onOrchesRoute || orchesSheetOpen}
-                          onClick={toggleOrches}
-                        />
-                      }
-                    >
-                      <OrchesIcon className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
-                    </TooltipContent>
-                  </Tooltip>
+                  {orchesEnabled && (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t("shell.quickAssistant")}
+                            aria-pressed={onOrchesRoute || orchesSheetOpen}
+                            onClick={toggleOrches}
+                          />
+                        }
+                      >
+                        <OrchesIcon className="size-4" />
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
                 </GlassPillGroup>
               </>
             )}
@@ -344,7 +366,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           </div>
         </SidebarInset>
 
-        <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />
+        {orchesEnabled && <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />}
 
         <CommandPalette
           open={paletteOpen}
@@ -383,7 +405,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         {desktopMode && <SasApprovalDialog />}
 
         {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
-        <Dialog open={Boolean(conflict)} onOpenChange={() => undefined}>
+        <Dialog open={orchesEnabled && Boolean(conflict)} onOpenChange={() => undefined}>
           <DialogContent showCloseButton={false} className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>{t("assistant.conflictTitle")}</DialogTitle>

@@ -141,6 +141,7 @@ export interface WorkbenchContextValue {
     deviceNameHint?: string
   }) => Promise<{ deviceId: string }>
   removeLocalDeviceTrust: (deviceId: string) => Promise<void>
+  setOrchesEnabled: (enabled: boolean) => Promise<void>
   setAssistantPrimary: (enabled: boolean) => Promise<void>
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
   resetBrowserVault: () => Promise<void>
@@ -1439,9 +1440,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     return next
   }, [])
 
+  const setOrchesEnabled = useCallback(
+    async (enabled: boolean) => {
+      await updatePreferences(enabled ? { orchesEnabled: true } : { orchesEnabled: false, assistantPrimary: false })
+    },
+    [updatePreferences]
+  )
+
   const setAssistantPrimary = useCallback(
     async (enabled: boolean) => {
-      await updatePreferences({ assistantPrimary: enabled })
+      await updatePreferences(enabled ? { orchesEnabled: true, assistantPrimary: true } : { assistantPrimary: false })
     },
     [updatePreferences]
   )
@@ -1514,6 +1522,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       pollSasPairingStatus,
       completeSasPairing,
       removeLocalDeviceTrust,
+      setOrchesEnabled,
       setAssistantPrimary,
       updatePreferences,
       resetBrowserVault,
@@ -1559,6 +1568,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       pollSasPairingStatus,
       completeSasPairing,
       removeLocalDeviceTrust,
+      setOrchesEnabled,
       setAssistantPrimary,
       updatePreferences,
       resetBrowserVault,

@@ -4,6 +4,7 @@
 // workbench-shell.tsx (⌘K, ⌘⇧O, ⌘,, ⌘/), the sidebar (⌘B) and the assistant (⌘J); the composer owns its own keys.
 import { useI18n } from "@/components/i18n-provider"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 
 export const isMacPlatform = () =>
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
@@ -25,6 +26,7 @@ function Keys({ keys }: { keys: string[] }) {
 
 export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useI18n()
+  const { orchesEnabled } = useWorkbenchUi()
   const mod = isMacPlatform() ? "⌘" : "Ctrl"
   const shift = isMacPlatform() ? "⇧" : "Shift"
   const groups: { title: string; rows: [string, string[]][] }[] = [
@@ -34,7 +36,7 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
         [t("shortcuts.search"), [mod, "K"]],
         [t("shortcuts.newConversation"), [mod, shift, "O"]],
         [t("shortcuts.toggleSidebar"), [mod, "B"]],
-        [t("shortcuts.assistant"), [mod, "J"]],
+        ...(orchesEnabled ? ([[t("shortcuts.assistant"), [mod, "J"]]] as [string, string[]][]) : []),
         [t("shortcuts.settings"), [mod, ","]],
         [t("shortcuts.help"), [mod, "/"]],
       ],
