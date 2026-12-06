@@ -79,7 +79,7 @@
       {
         "name": "Agents Anywhere",
         "schemes": [
-          "agents-anywhere"
+          "dev.agentsanywhere.desktop.v3"
         ]
       }
     ],

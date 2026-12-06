@@ -32,7 +32,7 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
   - 顶层静态路由 `/claim` 支持 `?code=XXXX-XXXX` 预填与手输，清晰区分 `full`（Desktop 完整用户权限）与 `device`（CLI 设备业务权限）。
 - **Orches 编排子产品与双工作台模式**：
   - 独立路由 `/orches`（兼容 `/assistant`），经典模式下侧栏点击 Orches 向左翻页钻入，实验性 Orches 模式下点击设备向右翻页钻入，双向对称；`⌘J` / `Ctrl+J` 跳转到 `/orches`（再按一次返回原页面）。
-  - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `agents-anywhere://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
+  - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `dev.agentsanywhere.desktop.v3://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
 - **移动端渲染包（[`embed/`](embed/README.md)）**：复用于 iOS / Android WebView（`corepack yarn embed:build`）。
 
 ## Desktop 静态导出

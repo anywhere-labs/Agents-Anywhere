@@ -131,20 +131,20 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
 
 test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(
-    deepLinkRoute("agents-anywhere://oauth/tokens/callback?code=abc&state=1"),
+    deepLinkRoute("dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=abc&state=1"),
     "/oauth/tokens/callback?code=abc&state=1",
   );
-  assert.equal(deepLinkRoute("agents-anywhere://settings#encryption"), "/settings#encryption");
-  assert.equal(deepLinkRoute("agents-anywhere://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
-  assert.equal(deepLinkRoute("agents-anywhere://orches"), "/orches");
-  assert.equal(deepLinkRoute("agents-anywhere://orches/conv-1"), "/orches/conv-1");
-  assert.equal(deepLinkRoute("agents-anywhere://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
-  assert.equal(deepLinkRoute("agents-anywhere://devices/dev-1"), "/devices/dev-1");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://settings#encryption"), "/settings#encryption");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches"), "/orches");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches/conv-1"), "/orches/conv-1");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/dev-1"), "/devices/dev-1");
   assert.equal(deepLinkRoute("https://evil.test/settings"), null);
-  assert.equal(deepLinkRoute("agents-anywhere://unknown/route"), null);
-  assert.equal(deepLinkRoute("agents-anywhere://devices/.."), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://unknown/route"), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/.."), null);
   assert.equal(
-    deepLinkFromArgv(["electron", ".", "agents-anywhere://settings"]),
+    deepLinkFromArgv(["electron", ".", "dev.agentsanywhere.desktop.v3://settings"]),
     "/settings",
   );
 

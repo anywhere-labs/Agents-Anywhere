@@ -1,15 +1,15 @@
 /**
- * `agents-anywhere://` deep links -> app-relative workbench routes (spec §2, §4, §6.3):
- *   agents-anywhere://sessions/<deviceId>/<sessionId>   open a conversation
- *   agents-anywhere://devices/<deviceId>                open a device
- *   agents-anywhere://orches[/<conversationId>]         open Orches workbench
- *   agents-anywhere://claim?code=XXXX-XXXX              device claim page
- *   agents-anywhere://settings                          open settings
- *   agents-anywhere://auth/oidc/callback?code=...       OIDC callback
- *   agents-anywhere://oauth/tokens/callback?code=...    Tokens Anywhere PKCE callback
+ * `dev.agentsanywhere.desktop.v3://` deep links -> app-relative workbench routes (spec §2, §4, §6.3):
+ *   dev.agentsanywhere.desktop.v3://sessions/<deviceId>/<sessionId>   open a conversation
+ *   dev.agentsanywhere.desktop.v3://devices/<deviceId>                open a device
+ *   dev.agentsanywhere.desktop.v3://orches[/<conversationId>]         open Orches workbench
+ *   dev.agentsanywhere.desktop.v3://claim?code=XXXX-XXXX              device claim page
+ *   dev.agentsanywhere.desktop.v3://settings                          open settings
+ *   dev.agentsanywhere.desktop.v3://auth/oidc/callback?code=...       OIDC callback
+ *   dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=...    Tokens Anywhere PKCE callback
  */
 
-export const DEEP_LINK_SCHEME = "agents-anywhere";
+export const DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3";
 
 const ALLOWED: ReadonlyArray<RegExp> = [
   /^\/$/u,
@@ -32,7 +32,7 @@ export function deepLinkRoute(raw: string): string | null {
     return null;
   }
   if (url.protocol !== `${DEEP_LINK_SCHEME}:`) return null;
-  // `agents-anywhere://sessions/a/b` parses host="sessions"; `agents-anywhere:///sessions/a/b` has host="".
+  // `dev.agentsanywhere.desktop.v3://sessions/a/b` parses host="sessions"; `dev.agentsanywhere.desktop.v3:///sessions/a/b` has host="".
   const segments = [url.host, ...url.pathname.split("/")].filter(Boolean);
   if (segments.some((s) => s === "." || s === ".." || s.includes("\\") || s.includes("\0"))) {
     return null;

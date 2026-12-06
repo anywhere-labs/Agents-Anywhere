@@ -164,7 +164,7 @@ async function sha256Base64Url(input: string): Promise<string> {
 
 export function tokensCallbackUri(): string {
   if (isDesktopApp()) {
-    return "agents-anywhere://oauth/tokens/callback"
+    return "dev.agentsanywhere.desktop.v3://oauth/tokens/callback"
   }
   return `${window.location.origin}/oauth/tokens/callback`
 }

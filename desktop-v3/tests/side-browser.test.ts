@@ -28,7 +28,7 @@ test("normalizeSideBrowserUrl expands developer shorthands and enforces http(s) 
     "javascript:alert(1)",
     "data:text/html,<h1>hi</h1>",
     "chrome://settings",
-    "agents-anywhere://settings",
+    "dev.agentsanywhere.desktop.v3://settings",
     "ftp://files.example.com",
     "not a url",
   ]) {

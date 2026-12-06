@@ -41,7 +41,7 @@ async function pkceChallenge(verifier: string): Promise<string> {
 
 export function oidcCallbackUri(): string {
   if (isDesktopApp()) {
-    return "agents-anywhere://auth/oidc/callback"
+    return "dev.agentsanywhere.desktop.v3://auth/oidc/callback"
   }
   return `${window.location.origin}/auth/oidc/callback`
 }

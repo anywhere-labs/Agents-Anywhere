@@ -18,7 +18,7 @@
   - 单点登录托管：`LocalAdmin/login_start(access_level="full")`、`get_access_token`、`logout` 全部委托 `connector-v3` 原子维护。
 - **OS Keychain & Deep Link**：
   - `SecureStore`（[secure-store.ts](src/main/secure-store.ts)）：`0600` 原子密文存储，Linux 下显式拒绝 `basic_text` 明文回退。
-  - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `agents-anywhere://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
+  - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `dev.agentsanywhere.desktop.v3://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
 - **契约自动生成**：`generated/local-admin.ts` 直接由 `../connector-v3/generated/aa-v3-connector.meshcall.json` 通过 `meshcall generate` 生成，并由 `yarn contracts:check` 校验防漂移。
 
 ## 构建、校验与运行
