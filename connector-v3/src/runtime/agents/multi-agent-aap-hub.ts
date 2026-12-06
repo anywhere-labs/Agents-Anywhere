@@ -276,6 +276,8 @@ interface AgentRuntime {
   childSessions: Map<string, Session>;
   /** Child session ids the child is known to have registered (cwd aligned) during this process. */
   aligned: Set<string>;
+  /** In-flight alignment promises by child session id so concurrent cold-open calls do not race past alignment. */
+  aligning: Map<string, Promise<void>>;
   watchAbort: AbortController | null;
   lastRefreshAt: number;
   refreshing: Promise<void> | null;
@@ -448,6 +450,7 @@ export class MultiAgentAapHub implements AapHandler {
       lastDescriptor: null,
       childSessions: new Map(),
       aligned: new Set(),
+      aligning: new Map(),
       watchAbort: null,
       lastRefreshAt: 0,
       refreshing: null,
@@ -773,12 +776,14 @@ export class MultiAgentAapHub implements AapHandler {
     rt.watchAbort = null;
     rt.childSessions.clear();
     rt.aligned.clear();
+    rt.aligning.clear();
     if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
     rt.turnEndTimer = null;
   }
 
   private onProcessReady(rt: AgentRuntime): void {
     rt.aligned.clear();
+    rt.aligning.clear();
     rt.childSessions.clear();
     this.attachChild(rt);
     void (async () => {
@@ -1339,33 +1344,47 @@ export class MultiAgentAapHub implements AapHandler {
   // ── Routing helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Align the stored cwd of a session the child has not seen in this process (cold open). */
-  private async alignSession(rt: AgentRuntime, composite: string, childId: string): Promise<void> {
-    if (rt.aligned.has(childId)) return;
-    const handler = this.handlerOf(rt);
-    rt.aligned.add(childId);
-    try {
-      await handler.getSession({ session_id: childId }, {});
-      return;
-    } catch (err) {
-      if (!isNotFound(err)) return;
-    }
-    const meta = this.stateDb.getSessionMeta(composite);
-    if (!meta?.cwd) return;
-    try {
-      let cursor: string | undefined;
-      for (let page = 0; page < SLOW_REFRESH_PAGE_LIMIT; page++) {
-        const res = await handler.getSessions({ cwd: meta.cwd, ...(cursor ? { cursor } : {}) }, {});
-        let found = false;
-        for (const s of res.sessions) {
-          rt.childSessions.set(s.id, s);
-          if (s.id === childId) found = true;
-        }
-        if (found || !res.next_cursor) break;
-        cursor = res.next_cursor;
+  private alignSession(rt: AgentRuntime, composite: string, childId: string): Promise<void> {
+    if (rt.aligned.has(childId)) return Promise.resolve();
+    const inflight = rt.aligning.get(childId);
+    if (inflight) return inflight;
+    const run = (async () => {
+      const handler = this.handlerOf(rt);
+      try {
+        await handler.getSession({ session_id: childId }, {});
+        rt.aligned.add(childId);
+        return;
+      } catch (err) {
+        if (!isNotFound(err)) return;
       }
-    } catch (err) {
-      this.log("debug", "cwd alignment failed", { agent_id: rt.id, error: errMessage(err) });
-    }
+      const metaCwd =
+        this.stateDb.getSessionMeta(composite)?.cwd ??
+        this.cacheDb.listCachedSessions().find((r) => r.agentId === rt.id && r.nativeSessionId === childId)?.cwd;
+      if (!metaCwd) return;
+      try {
+        let cursor: string | undefined;
+        for (let page = 0; page < SLOW_REFRESH_PAGE_LIMIT; page++) {
+          const res = await handler.getSessions({ cwd: metaCwd, ...(cursor ? { cursor } : {}) }, {});
+          let found = false;
+          for (const s of res.sessions) {
+            rt.childSessions.set(s.id, s);
+            if (s.id === childId) found = true;
+          }
+          if (found) {
+            rt.aligned.add(childId);
+            return;
+          }
+          if (!res.next_cursor) break;
+          cursor = res.next_cursor;
+        }
+      } catch (err) {
+        this.log("debug", "cwd alignment failed", { agent_id: rt.id, error: errMessage(err) });
+      }
+    })().finally(() => {
+      if (rt.aligning.get(childId) === run) rt.aligning.delete(childId);
+    });
+    rt.aligning.set(childId, run);
+    return run;
   }
 
   private async scoped<T>(

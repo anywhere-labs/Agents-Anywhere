@@ -1527,3 +1527,25 @@ test("hub & AgentsService: scratch_dirs defaults/override/validation, no-project
   const homeChat = await aap.createSession({ agent: "codex", cwd: "~", title: "Home Chat" });
   assert.equal(homeChat.session.cwd, os.homedir());
 });
+
+test("hub: concurrent cold-open calls await the same alignSession instead of racing with Session not found", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const claude = new AgentStore(2, "claude", [{ id: "race_1", cwd: "/work/race", title: "Race Session" }]);
+  claude.listRequiresCwd = true;
+  const h = makeHarness(t, { stores: { claude } });
+  const { hub } = h;
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+
+  h.cacheDb.replaceAgentCachedSessions("claude", [{ nativeSessionId: "race_1", cwd: "/work/race", title: "Race Session" }]);
+  await hub.enableAgent("claude");
+
+  // Fire getSnapshot and getSession concurrently before the child knows `race_1`.
+  const [snap, meta] = await Promise.all([
+    aap.getSnapshot({ session_id: "claude:race_1" }),
+    aap.getSession("claude:race_1"),
+  ]);
+  assert.equal(snap.session.id, "claude:race_1");
+  assert.equal(meta.session.id, "claude:race_1");
+  assert.equal(snap.session.cwd, "/work/race");
+});
