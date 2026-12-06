@@ -34,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { driveExpiry, driveRowActions, formatDriveTime, type DriveRow } from "@/lib/drive/entries"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { formatSize } from "@/lib/workbench/time"
 import { cn } from "@/lib/utils"
 
@@ -146,9 +147,56 @@ export function DriveEntryList({
     <ul className="flex flex-col divide-y divide-border">
       {rows.map((row) => {
         const label = driveRowLabel(row, t)
+        const actions = driveRowActions(row)
         const expiry = row.kind === "file" ? driveExpiry(row.expiresAt, locale, now) : null
         return (
-          <li key={`${row.kind}:${row.id}`} className="group/row relative">
+          <li
+            key={`${row.kind}:${row.id}`}
+            className="group/row relative"
+            onContextMenu={(e) =>
+              openContextMenu(e, [
+                actions.open
+                  ? {
+                      id: "open",
+                      label: t("drive.open"),
+                      onSelect: () => (row.kind === "folder" ? handlers.onOpen(row) : onOpenFile(row)),
+                    }
+                  : null,
+                row.kind === "file"
+                  ? {
+                      id: "download",
+                      label: t("drive.download"),
+                      disabled: !actions.download,
+                      onSelect: () => handlers.onDownload(row),
+                    }
+                  : null,
+                {
+                  id: "rename",
+                  label: t("drive.rename"),
+                  disabled: !actions.rename,
+                  onSelect: () => handlers.onRename(row),
+                },
+                {
+                  id: "move",
+                  label: t("drive.move"),
+                  disabled: !actions.move,
+                  onSelect: () => handlers.onMove(row),
+                },
+                {
+                  id: "copy-ref",
+                  label: t("drive.copyRef"),
+                  onSelect: () => handlers.onCopyRef(row),
+                },
+                { type: "separator" },
+                {
+                  id: "delete",
+                  label: t("common.delete"),
+                  destructive: true,
+                  onSelect: () => handlers.onDelete(row),
+                },
+              ])
+            }
+          >
             <button
               type="button"
               title={row.path}

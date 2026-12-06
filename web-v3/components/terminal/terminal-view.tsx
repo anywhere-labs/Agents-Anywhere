@@ -11,6 +11,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalExtraKeys } from "@/components/terminal/extra-keys"
 import { Button } from "@/components/ui/button"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { applyCtrl, keySequence, type ExtraKey, type KeyModifiers } from "@/lib/terminal/keys"
 import {
   canType,
@@ -602,6 +603,46 @@ export function TerminalView({
         <div
           ref={termElRef}
           data-layout="viewer"
+          onContextMenu={(e) => {
+            const term = termRef.current
+            const hasSel = Boolean(term?.hasSelection())
+            openContextMenu(e, [
+              {
+                id: "copy",
+                label: t("terminal.copy"),
+                disabled: !hasSel,
+                onSelect: () => void handleCopySelection(),
+              },
+              {
+                id: "paste",
+                label: t("contextMenu.paste"),
+                disabled: !typing || !session,
+                onSelect: () =>
+                  void navigator.clipboard
+                    ?.readText()
+                    .then((text) => {
+                      if (text && session) {
+                        session.input(text, { intent: "type" })
+                        term?.focus()
+                      }
+                    })
+                    .catch(() => undefined),
+              },
+              {
+                id: "select-all",
+                label: t("contextMenu.selectAll"),
+                disabled: !term,
+                onSelect: () => term?.selectAll(),
+              },
+              { type: "separator" },
+              {
+                id: "clear",
+                label: t("contextMenu.clearTerminal"),
+                disabled: !term,
+                onSelect: () => term?.clear(),
+              },
+            ])
+          }}
           className={cn(
             "h-full w-full data-[layout=viewer]:h-auto data-[layout=viewer]:w-max data-[layout=viewer]:min-w-full",
             coarse && "touch-pan-x select-none"

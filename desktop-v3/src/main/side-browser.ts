@@ -15,6 +15,7 @@
 import { EventEmitter } from "node:events";
 
 import {
+  clipboard,
   Menu,
   WebContentsView,
   session,
@@ -238,49 +239,112 @@ export class SideBrowserManager extends EventEmitter {
     wc.on("context-menu", (_event, params) => {
       const win = this.getWindow();
       if (!win || win.isDestroyed()) return;
-      const items: MenuItemConstructorOptions[] = [
-        {
-          label: this.tr("后退", "Back"),
-          enabled: wc.navigationHistory.canGoBack(),
-          click: () => wc.navigationHistory.goBack(),
-        },
-        {
-          label: this.tr("前进", "Forward"),
-          enabled: wc.navigationHistory.canGoForward(),
-          click: () => wc.navigationHistory.goForward(),
-        },
-        {
-          label: this.tr("刷新", "Reload"),
-          click: () => wc.reload(),
-        },
-        { type: "separator" },
-      ];
-      if (params.linkURL && isAllowedSideBrowserNavigation(params.linkURL)) {
-        items.push(
-          {
-            label: this.tr("在新侧边标签页中打开", "Open Link in New Side Tab"),
-            click: () => this.onEvent({ type: "open-tab", sourceTabId: cleanId, url: params.linkURL }),
-          },
-          {
-            label: this.tr("在系统浏览器中打开链接", "Open Link in System Browser"),
-            click: () => void this.openExternal(params.linkURL),
-          },
-          { type: "separator" },
-        );
-      }
+      const items: MenuItemConstructorOptions[] = [];
+
       if (params.isEditable) {
+        const suggestions = (params.dictionarySuggestions ?? []).slice(0, 5);
+        if (suggestions.length > 0) {
+          for (const word of suggestions) {
+            items.push({ label: word, click: () => wc.replaceMisspelling(word) });
+          }
+          items.push({ type: "separator" });
+        }
         items.push(
+          { role: "undo", label: this.tr("撤销", "Undo"), enabled: params.editFlags.canUndo },
+          { role: "redo", label: this.tr("重做", "Redo"), enabled: params.editFlags.canRedo },
+          { type: "separator" },
           { role: "cut", label: this.tr("剪切", "Cut"), enabled: params.editFlags.canCut },
           { role: "copy", label: this.tr("复制", "Copy"), enabled: params.editFlags.canCopy },
           { role: "paste", label: this.tr("粘贴", "Paste"), enabled: params.editFlags.canPaste },
+          {
+            role: "pasteAndMatchStyle",
+            label: this.tr("粘贴并匹配样式", "Paste and Match Style"),
+            enabled: params.editFlags.canPaste,
+          },
+          { type: "separator" },
+          { role: "selectAll", label: this.tr("全选", "Select All"), enabled: params.editFlags.canSelectAll },
           { type: "separator" },
         );
-      } else if (params.selectionText.trim().length > 0) {
+      } else {
+        if (params.linkURL && isAllowedSideBrowserNavigation(params.linkURL)) {
+          items.push(
+            {
+              label: this.tr("在新侧边标签页中打开", "Open Link in New Side Tab"),
+              click: () => this.onEvent({ type: "open-tab", sourceTabId: cleanId, url: params.linkURL }),
+            },
+            {
+              label: this.tr("在系统浏览器中打开链接", "Open Link in System Browser"),
+              click: () => void this.openExternal(params.linkURL),
+            },
+            {
+              label: this.tr("复制链接地址", "Copy Link Address"),
+              click: () => clipboard.writeText(params.linkURL),
+            },
+            { type: "separator" },
+          );
+        }
+
+        if (params.mediaType === "image") {
+          items.push({
+            label: this.tr("复制图片", "Copy Image"),
+            click: () => wc.copyImageAt(params.x, params.y),
+          });
+          if (params.srcURL && isAllowedSideBrowserNavigation(params.srcURL)) {
+            items.push(
+              {
+                label: this.tr("复制图片地址", "Copy Image Address"),
+                click: () => clipboard.writeText(params.srcURL),
+              },
+              {
+                label: this.tr("在新侧边标签页中打开图片", "Open Image in New Side Tab"),
+                click: () => this.onEvent({ type: "open-tab", sourceTabId: cleanId, url: params.srcURL }),
+              },
+            );
+          }
+          items.push({ type: "separator" });
+        }
+
+        if (params.selectionText.trim().length > 0) {
+          items.push(
+            { role: "copy", label: this.tr("复制", "Copy") },
+            { type: "separator" },
+          );
+        }
+
+        const currentUrl = wc.getURL();
+        const hasPageUrl = isAllowedSideBrowserNavigation(currentUrl);
         items.push(
-          { role: "copy", label: this.tr("复制", "Copy") },
+          {
+            label: this.tr("后退", "Back"),
+            enabled: wc.navigationHistory.canGoBack(),
+            click: () => wc.navigationHistory.goBack(),
+          },
+          {
+            label: this.tr("前进", "Forward"),
+            enabled: wc.navigationHistory.canGoForward(),
+            click: () => wc.navigationHistory.goForward(),
+          },
+          {
+            label: this.tr("刷新", "Reload"),
+            click: () => wc.reload(),
+          },
+          ...(hasPageUrl
+            ? [
+                { type: "separator" as const },
+                {
+                  label: this.tr("复制页面链接", "Copy Page URL"),
+                  click: () => clipboard.writeText(currentUrl),
+                },
+                {
+                  label: this.tr("在系统浏览器中打开页面", "Open Page in System Browser"),
+                  click: () => void this.openExternal(currentUrl),
+                },
+              ]
+            : []),
           { type: "separator" },
         );
       }
+
       items.push({
         label: this.tr("检查元素", "Inspect Element"),
         click: () => {

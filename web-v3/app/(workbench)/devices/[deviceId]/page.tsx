@@ -63,6 +63,7 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { useHeaderFit } from "@/hooks/use-header-fit"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
@@ -145,6 +146,7 @@ function SessionRow({
   onDelete?: () => void
 }) {
   const { t, locale } = useI18n()
+  const router = useRouter()
   const state =
     s.state === "running"
       ? t("sessions.stateRunning")
@@ -161,6 +163,54 @@ function SessionRow({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       onDragEnd={onDragEnd}
+      onContextMenu={(e) =>
+        openContextMenu(e, [
+          {
+            id: "open",
+            label: t("contextMenu.openConversation"),
+            onSelect: () => router.push(sessionHref(deviceId, s.id)),
+          },
+          onTogglePin
+            ? {
+                id: "pin",
+                label: pinned ? t("wb.unpin") : t("wb.pin"),
+                onSelect: onTogglePin,
+              }
+            : null,
+          onMoveUp
+            ? {
+                id: "move-up",
+                label: t("projects.moveUp"),
+                onSelect: onMoveUp,
+              }
+            : null,
+          onMoveDown
+            ? {
+                id: "move-down",
+                label: t("projects.moveDown"),
+                onSelect: onMoveDown,
+              }
+            : null,
+          {
+            id: "copy-id",
+            label: t("conv.copyId"),
+            onSelect: () =>
+              void navigator.clipboard
+                ?.writeText(s.id)
+                .then(() => toast.success(t("common.copied")))
+                .catch(() => toast.error(t("common.copyFailed"))),
+          },
+          onDelete ? { type: "separator" } : null,
+          onDelete
+            ? {
+                id: "delete",
+                label: t("common.delete"),
+                destructive: true,
+                onSelect: onDelete,
+              }
+            : null,
+        ])
+      }
       className={cn(
         "group/srow flex items-center gap-1 rounded-lg transition-colors hover:bg-surface-hover",
         dropHighlight && "ring-1 ring-ring"
@@ -882,6 +932,96 @@ function DeviceWorkbenchPageInner() {
                                 setDragState(null)
                                 setDropTargetKey(null)
                               }}
+                              onContextMenu={(e) => {
+                                const samePartition = projectGroups.filter((g) => g.pinned === p.pinned)
+                                const partIdx = samePartition.findIndex((g) => g.key === p.key)
+                                openContextMenu(e, [
+                                  {
+                                    id: "new-conversation",
+                                    label: t("wb.newConversation"),
+                                    disabled: !online,
+                                    onSelect: () => router.push(newHref({ cwd: p.cwd })),
+                                  },
+                                  {
+                                    id: "view-conversations",
+                                    label: t("device.projectConversations"),
+                                    onSelect: () => {
+                                      setCwdFilter(p.cwd)
+                                      setTab("conversations")
+                                    },
+                                  },
+                                  {
+                                    id: "rename",
+                                    label: t("projects.rename"),
+                                    disabled: !online,
+                                    onSelect: () =>
+                                      setProjectDialog({
+                                        mode: "edit",
+                                        deviceId: device.id,
+                                        projectId: p.id,
+                                        cwd: p.cwd,
+                                        originalName: p.name,
+                                        name: pName,
+                                      }),
+                                  },
+                                  {
+                                    id: "pin",
+                                    label: p.pinned ? t("projects.unpin") : t("projects.pin"),
+                                    disabled: !online,
+                                    onSelect: () =>
+                                      void call(async () => {
+                                        const id = await ensureProjectId(p)
+                                        await updateDeviceProject(device.id, id, { pinned: !p.pinned })
+                                      }),
+                                  },
+                                  ...(online && samePartition.length > 1
+                                    ? [
+                                        {
+                                          id: "move-up",
+                                          label: t("projects.moveUp"),
+                                          disabled: partIdx <= 0,
+                                          onSelect: () => void moveProject(samePartition, partIdx, partIdx - 1),
+                                        },
+                                        {
+                                          id: "move-down",
+                                          label: t("projects.moveDown"),
+                                          disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
+                                          onSelect: () => void moveProject(samePartition, partIdx, partIdx + 1),
+                                        },
+                                      ]
+                                    : []),
+                                  {
+                                    id: "copy-path",
+                                    label: t("panel.copyPath"),
+                                    onSelect: () =>
+                                      void navigator.clipboard
+                                        ?.writeText(p.cwd)
+                                        .then(() => toast.success(t("common.copied")))
+                                        .catch(() => toast.error(t("common.copyFailed"))),
+                                  },
+                                  { type: "separator" },
+                                  {
+                                    id: "archive",
+                                    label: t("projects.archive"),
+                                    disabled: !online,
+                                    onSelect: () =>
+                                      void call(async () => {
+                                        const id = await ensureProjectId(p)
+                                        await updateDeviceProject(device.id, id, { archived: true })
+                                        await loadArchivedProjects()
+                                      }, t("common.saved")),
+                                  },
+                                  p.id
+                                    ? {
+                                        id: "delete",
+                                        label: t("projects.delete"),
+                                        destructive: true,
+                                        disabled: !online,
+                                        onSelect: () => setDeletingProject(p),
+                                      }
+                                    : null,
+                                ])
+                              }}
                               className={cn(
                                 "flex min-w-0 items-center rounded-xl bg-card transition-colors hover:bg-surface-hover",
                                 dropTargetKey === dropKey && "ring-1 ring-ring"
@@ -1045,6 +1185,29 @@ function DeviceWorkbenchPageInner() {
                             return (
                               <div
                                 key={ap.id}
+                                onContextMenu={(e) =>
+                                  openContextMenu(e, [
+                                    {
+                                      id: "restore",
+                                      label: t("projects.restore"),
+                                      disabled: !online,
+                                      onSelect: () =>
+                                        void call(async () => {
+                                          await updateDeviceProject(device.id, ap.id, { archived: false })
+                                          await loadArchivedProjects()
+                                        }, t("common.saved")),
+                                    },
+                                    {
+                                      id: "copy-path",
+                                      label: t("panel.copyPath"),
+                                      onSelect: () =>
+                                        void navigator.clipboard
+                                          ?.writeText(ap.cwd)
+                                          .then(() => toast.success(t("common.copied")))
+                                          .catch(() => toast.error(t("common.copyFailed"))),
+                                    },
+                                  ])
+                                }
                                 className="flex min-w-0 items-center gap-3 rounded-xl bg-card px-3 py-2.5 opacity-80"
                               >
                                 <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -1198,6 +1361,81 @@ function DeviceWorkbenchPageInner() {
                         }}
                         className={cn("pt-2", dropTargetKey === dropProjKey && "rounded-xl ring-1 ring-ring")}
                       >
+                        <div
+                          onContextMenu={(e) => {
+                            const samePartition = filteredGroups.filter((g) => g.pinned === p.pinned)
+                            const partIdx = samePartition.findIndex((g) => g.key === p.key)
+                            openContextMenu(e, [
+                              {
+                                id: "new-conversation",
+                                label: t("wb.newConversation"),
+                                disabled: !online,
+                                onSelect: () => router.push(newHref({ cwd: p.cwd })),
+                              },
+                              {
+                                id: "rename",
+                                label: t("projects.rename"),
+                                disabled: !online,
+                                onSelect: () =>
+                                  setProjectDialog({
+                                    mode: "edit",
+                                    deviceId: device.id,
+                                    projectId: p.id,
+                                    cwd: p.cwd,
+                                    originalName: p.name,
+                                    name: pName,
+                                  }),
+                              },
+                              {
+                                id: "pin",
+                                label: p.pinned ? t("projects.unpin") : t("projects.pin"),
+                                disabled: !online,
+                                onSelect: () =>
+                                  void call(async () => {
+                                    const id = await ensureProjectId(p)
+                                    await updateDeviceProject(device.id, id, { pinned: !p.pinned })
+                                  }),
+                              },
+                              ...(online && !filter.trim() && !cwdFilter && samePartition.length > 1
+                                ? [
+                                    {
+                                      id: "move-up",
+                                      label: t("projects.moveUp"),
+                                      disabled: partIdx <= 0,
+                                      onSelect: () => void moveProject(samePartition, partIdx, partIdx - 1),
+                                    },
+                                    {
+                                      id: "move-down",
+                                      label: t("projects.moveDown"),
+                                      disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
+                                      onSelect: () => void moveProject(samePartition, partIdx, partIdx + 1),
+                                    },
+                                  ]
+                                : []),
+                              {
+                                id: "copy-path",
+                                label: t("panel.copyPath"),
+                                onSelect: () =>
+                                  void navigator.clipboard
+                                    ?.writeText(p.cwd)
+                                    .then(() => toast.success(t("common.copied")))
+                                    .catch(() => toast.error(t("common.copyFailed"))),
+                              },
+                              { type: "separator" },
+                              {
+                                id: "archive",
+                                label: t("projects.archive"),
+                                disabled: !online,
+                                onSelect: () =>
+                                  void call(async () => {
+                                    const id = await ensureProjectId(p)
+                                    await updateDeviceProject(device.id, id, { archived: true })
+                                    await loadArchivedProjects()
+                                  }, t("common.saved")),
+                              },
+                            ])
+                          }}
+                        >
                         <SectionLabel
                           action={
                             <div className="flex items-center gap-1">
@@ -1249,6 +1487,7 @@ function DeviceWorkbenchPageInner() {
                             <span className="font-normal tabular-nums opacity-70">· {p.sessions.length}</span>
                           </span>
                         </SectionLabel>
+                        </div>
                         {p.sessions.length === 0 ? (
                           <p className="px-2 py-2 text-xs text-muted-foreground">{t("projects.emptySessions")}</p>
                         ) : (

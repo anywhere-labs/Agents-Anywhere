@@ -23,6 +23,8 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  NativeContextMenuItem,
+  NativeContextMenuPosition,
   PairedClientsListResponse,
   RevokePairedClientResponse,
   SideBrowserEvent,
@@ -74,6 +76,7 @@ const IPC = {
   deepLinkEvent: "aa:deep-link-event",
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
+  showContextMenu: "aa:ui:context-menu",
 
   browserOpen: "aa:browser:open",
   browserGetState: "aa:browser:get-state",
@@ -177,6 +180,10 @@ const bridge: DesktopBridge = {
       subscribe<SideBrowserEvent>(IPC.browserEvent, listener),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
+  showContextMenu: (
+    items: readonly NativeContextMenuItem[],
+    pos?: NativeContextMenuPosition,
+  ) => invoke<string | null>(IPC.showContextMenu, items, pos),
   onDeepLink: (listener: (route: string) => void) => subscribe<string>(IPC.deepLinkEvent, listener),
   consumePendingDeepLinks: () => invoke<string[]>(IPC.deepLinkConsumePending),
   onOpenSettings: (listener: () => void) => subscribe<void>(IPC.openSettingsEvent, () => listener()),

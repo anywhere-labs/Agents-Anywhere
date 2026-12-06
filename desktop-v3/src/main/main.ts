@@ -48,8 +48,10 @@ import {
   type DeviceMode,
   type LocalAdminPairing,
   type LocalAdminPairingEvent,
+  type NativeContextMenuPosition,
   type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
+import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -412,30 +414,13 @@ function createWindow(): BrowserWindow {
   });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
 
-  // Native right-click context menu for copy/paste/cut & optional DevTools inspect.
+  // Native right-click context menu for editable inputs, links, images, text selection & optional DevTools inspect.
   win.webContents.on("context-menu", (_event, params) => {
-    const items: MenuItemConstructorOptions[] = [];
-    if (params.isEditable) {
-      items.push(
-        { role: "cut", label: tr("剪切", "Cut"), enabled: params.editFlags.canCut },
-        { role: "copy", label: tr("复制", "Copy"), enabled: params.editFlags.canCopy },
-        { role: "paste", label: tr("粘贴", "Paste"), enabled: params.editFlags.canPaste },
-        { type: "separator" },
-        { role: "selectAll", label: tr("全选", "Select All") },
-      );
-    } else if (params.selectionText.trim().length > 0) {
-      items.push({ role: "copy", label: tr("复制", "Copy") });
-    }
-    if (!app.isPackaged || process.env.AA_DEBUG === "1") {
-      if (items.length > 0) items.push({ type: "separator" });
-      items.push({
-        label: tr("检查元素", "Inspect Element"),
-        click: () => win.webContents.inspectElement(params.x, params.y),
-      });
-    }
-    if (items.length > 0) {
-      Menu.buildFromTemplate(items).popup({ window: win });
-    }
+    popupDefaultWebContextMenu(win, win.webContents, params, {
+      tr,
+      includeInspect: !app.isPackaged || process.env.AA_DEBUG === "1",
+      openExternal: (url) => safeOpenExternal(url),
+    });
   });
 
   const initialRoute = pendingDeepLinks.length > 0 ? pendingDeepLinks.shift()! : "/";
@@ -831,6 +816,11 @@ function installIpc(): void {
   });
   handleIpc(IPC.openExternal, async (url) => {
     await safeOpenExternal(String(url ?? ""));
+  });
+  ipcMain.handle(IPC.showContextMenu, async (event, items: unknown, pos?: NativeContextMenuPosition) => {
+    if (!isTrustedSender(event)) throw new Error("untrusted sender");
+    const targetWin = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    return popupNativeContextMenu(targetWin, items, pos);
   });
   handleIpc(IPC.deepLinkConsumePending, () => {
     rendererReadyForDeepLinks = true;

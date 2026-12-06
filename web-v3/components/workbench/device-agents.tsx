@@ -18,6 +18,7 @@ import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialo
 import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
@@ -302,7 +303,34 @@ function UsableAgent({  agent: a,
   ].join(" · ")
 
   return (
-    <li className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover">
+    <li
+      onContextMenu={(e) =>
+        openContextMenu(e, [
+          {
+            id: "settings",
+            label: t("contextMenu.agentSettings"),
+            onSelect: onSettings,
+          },
+          entry && a.installed && a.enabled
+            ? {
+                id: "restart",
+                label: t("contextMenu.restartAgent"),
+                disabled: !online || restarting,
+                onSelect: onRestart,
+              }
+            : null,
+          entry && a.installed
+            ? {
+                id: "toggle",
+                label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
+                disabled: !online,
+                onSelect: () => onToggle(!entry.enabled),
+              }
+            : null,
+        ])
+      }
+      className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover"
+    >
       <button
         type="button"
         onClick={onOpen}

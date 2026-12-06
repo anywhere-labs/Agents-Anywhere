@@ -82,6 +82,7 @@ import {
   type ModelFormat,
 } from "@/lib/assistant/tokens"
 import { driveRefHref } from "@/lib/drive/refs"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { DRAFT_RUN_ID, useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -284,6 +285,19 @@ export function OrchesWorkspace({
         if (cur !== id) return cur
         if (next.length === 0) return null
         return (next[Math.min(idx, next.length - 1)] ?? next[0])!.id
+      })
+      return next
+    })
+  }, [])
+
+  const closePanelTabs = useCallback((ids: readonly string[]) => {
+    const idSet = new Set(ids)
+    if (idSet.size === 0) return
+    setPanelTabs((prev) => {
+      const next = prev.filter((tab) => !idSet.has(tab.id))
+      setPanelActiveId((cur) => {
+        if (cur && !idSet.has(cur)) return cur
+        return next[0]?.id ?? null
       })
       return next
     })
@@ -770,6 +784,7 @@ export function OrchesWorkspace({
       activeId={panelActiveId}
       onActivate={setPanelActiveId}
       onCloseTab={closePanelTab}
+      onCloseTabs={closePanelTabs}
       onNewTab={addBlankPanelTab}
       onOpenView={openPanelView}
       onOpenFile={openPanelFile}
@@ -821,6 +836,49 @@ export function OrchesWorkspace({
                     type="button"
                     title={t("conv.rename")}
                     onClick={startRename}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        {
+                          id: "rename",
+                          label: t("conv.rename"),
+                          onSelect: startRename,
+                        },
+                        !offlineLocal
+                          ? {
+                              id: "sync",
+                              label: t("assistant.syncNow"),
+                              disabled: syncing,
+                              onSelect: () => void syncNow(),
+                            }
+                          : null,
+                        {
+                          id: "copy-id",
+                          label: t("conv.copyId"),
+                          onSelect: () =>
+                            void navigator.clipboard
+                              ?.writeText(conversation.id)
+                              .then(() => toast.success(t("common.copied")))
+                              .catch(() => toast.error(t("common.copyFailed"))),
+                        },
+                        {
+                          id: "export-json",
+                          label: t("conv.exportJson"),
+                          onSelect: exportJson,
+                        },
+                        {
+                          id: "configure-model",
+                          label: t("assistant.configureModel"),
+                          onSelect: () => openSettings("orches"),
+                        },
+                        { type: "separator" },
+                        {
+                          id: "delete",
+                          label: t("conv.delete"),
+                          destructive: true,
+                          onSelect: () => setDeleteOpen(true),
+                        },
+                      ])
+                    }
                     className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground hover:bg-surface-hover"
                   >
                     {conversation.title || t("wb.untitled")}

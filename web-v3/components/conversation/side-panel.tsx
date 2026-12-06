@@ -22,6 +22,7 @@ import {
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
+import { toast } from "sonner"
 
 import { diffCounts, lineDiff } from "@/components/conversation/diff"
 import type { ThreadEnv } from "@/components/conversation/env"
@@ -39,6 +40,7 @@ import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { cn } from "@/lib/utils"
 import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
@@ -70,6 +72,7 @@ export function SidePanel({
   activeId,
   onActivate,
   onCloseTab,
+  onCloseTabs,
   onNewTab,
   onOpenView,
   onOpenPath,
@@ -92,6 +95,7 @@ export function SidePanel({
   activeId: string | null
   onActivate: (id: string) => void
   onCloseTab: (id: string) => void
+  onCloseTabs?: (ids: readonly string[]) => void
   onNewTab: () => void
   /** Open a view from the new-tab page: navigate the active blank tab, or focus/open that view's tab. */
   onOpenView: (kind: PanelViewKind) => void
@@ -133,6 +137,26 @@ export function SidePanel({
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const closeMany = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return
+      if (onCloseTabs) {
+        onCloseTabs(ids)
+      } else {
+        for (const id of ids) onCloseTab(id)
+      }
+    },
+    [onCloseTab, onCloseTabs]
+  )
+  const copyText = useCallback(
+    (value: string) => {
+      void navigator.clipboard
+        ?.writeText(value)
+        .then(() => toast.success(t("common.copied")))
+        .catch(() => toast.error(t("common.copyFailed")))
+    },
+    [t]
+  )
   useEffect(() => {
     if (activeTab?.kind !== "browser") {
       void getDesktopBridge()?.browser?.hideAll()
@@ -185,6 +209,96 @@ export function SidePanel({
                 onMouseDown={(e) => {
                   // A middle press would otherwise start the browser's auto-scroll.
                   if (e.button === 1) e.preventDefault()
+                }}
+                onContextMenu={(e) => {
+                  const otherIds = tabs.filter((item) => item.id !== tab.id).map((item) => item.id)
+                  const rightIds = tabs.slice(i + 1).map((item) => item.id)
+                  const allIds = tabs.map((item) => item.id)
+                  const bridge = getDesktopBridge()
+                  const hasBrowserUrl = tab.kind === "browser" && Boolean(tab.url && /^https?:\/\//i.test(tab.url))
+                  openContextMenu(e, [
+                    ...(tab.kind === "browser"
+                      ? [
+                          {
+                            id: "browser-reload",
+                            label: t("panel.browserReload"),
+                            disabled: !bridge?.browser,
+                            onSelect: () => {
+                              onActivate(tab.id)
+                              void bridge?.browser?.reload(tab.id, false)
+                            },
+                          },
+                          hasBrowserUrl
+                            ? {
+                                id: "browser-open-external",
+                                label: t("panel.browserOpenExternal"),
+                                onSelect: () => {
+                                  if (tab.url) {
+                                    if (bridge) void bridge.openExternal(tab.url)
+                                    else window.open(tab.url, "_blank", "noopener,noreferrer")
+                                  }
+                                },
+                              }
+                            : null,
+                          hasBrowserUrl
+                            ? {
+                                id: "browser-copy-url",
+                                label: t("panel.copyUrl"),
+                                onSelect: () => tab.url && copyText(tab.url),
+                              }
+                            : null,
+                          bridge?.browser
+                            ? {
+                                id: "browser-devtools",
+                                label: t("panel.browserDevTools"),
+                                onSelect: () => {
+                                  onActivate(tab.id)
+                                  void bridge.browser?.toggleDevTools(tab.id)
+                                },
+                              }
+                            : null,
+                          { type: "separator" as const },
+                        ]
+                      : []),
+                    ...(tab.kind === "file" && tab.path
+                      ? [
+                          {
+                            id: "file-copy-path",
+                            label: t("panel.copyPath"),
+                            onSelect: () => tab.path && copyText(tab.path),
+                          },
+                          {
+                            id: "file-copy-name",
+                            label: t("panel.copyName"),
+                            onSelect: () => tab.path && copyText(tab.path.split(/[\\/]/).pop() ?? tab.path),
+                          },
+                          { type: "separator" as const },
+                        ]
+                      : []),
+                    {
+                      id: "close-tab",
+                      label: t("panel.closeTab"),
+                      onSelect: () => onCloseTab(tab.id),
+                    },
+                    {
+                      id: "close-other-tabs",
+                      label: t("panel.closeOtherTabs"),
+                      disabled: otherIds.length === 0,
+                      onSelect: () => closeMany(otherIds),
+                    },
+                    {
+                      id: "close-tabs-right",
+                      label: t("panel.closeTabsToRight"),
+                      disabled: rightIds.length === 0,
+                      onSelect: () => closeMany(rightIds),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "close-all-tabs",
+                      label: t("panel.closeAllTabs"),
+                      onSelect: () => closeMany(allIds),
+                    },
+                  ])
                 }}
                 className={cn(
                   "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
@@ -314,6 +428,7 @@ export function SidePanel({
                 cwd={cwd}
                 messages={messages}
                 sessionStatus={control?.state}
+                onOpenPath={onOpenPath}
                 onMissingCwd={onMissingCwd}
               />
             )
@@ -365,14 +480,66 @@ function Counts({ add, del }: { add: number; del: number }) {
   )
 }
 
-function FileRow({ file, defaultOpen }: { file: DiffFile; defaultOpen?: boolean }) {
+function FileRow({
+  file,
+  cwd,
+  defaultOpen,
+  onOpenPath,
+}: {
+  file: DiffFile
+  cwd?: string
+  defaultOpen?: boolean
+  onOpenPath?: (path: string) => void
+}) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(Boolean(defaultOpen))
+  const fullPath =
+    file.path.startsWith("/") || file.path.startsWith("~") || !cwd
+      ? file.path
+      : cwd.endsWith("/") || cwd.endsWith("\\")
+        ? `${cwd}${file.path}`
+        : `${cwd}/${file.path}`
   return (
     <li className="rounded-2xl bg-card">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) =>
+          openContextMenu(e, [
+            {
+              id: "toggle",
+              label: open ? t("wb.collapse") : t("wb.expand"),
+              onSelect: () => setOpen((v) => !v),
+            },
+            onOpenPath
+              ? {
+                  id: "open-in-tab",
+                  label: t("panel.openInTab"),
+                  onSelect: () => onOpenPath(fullPath),
+                }
+              : null,
+            { type: "separator" },
+            {
+              id: "copy-path",
+              label: t("panel.copyPath"),
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(fullPath)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+            {
+              id: "copy-name",
+              label: t("panel.copyName"),
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(file.path.split(/[\\/]/).pop() ?? file.path)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+          ])
+        }
         className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
       >
         <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={file.path}>
@@ -446,17 +613,20 @@ function UntrackedRow({
   device,
   cwd,
   relPath,
+  onOpenPath,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   cwd: string
   relPath: string
+  onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [content, setContent] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const fullPath = cwd.endsWith("/") || cwd.endsWith("\\") ? `${cwd}${relPath}` : `${cwd}/${relPath}`
 
   const toggle = async () => {
     const next = !open
@@ -465,7 +635,6 @@ function UntrackedRow({
     setLoading(true)
     setError(null)
     try {
-      const fullPath = cwd.endsWith("/") || cwd.endsWith("\\") ? `${cwd}${relPath}` : `${cwd}/${relPath}`
       const res = await tunnelManager.readFile(device, fullPath, { maxBytes: 256 * 1024 })
       setContent(res.encoding === "base64" ? t("panel.binary") : res.content)
     } catch (err) {
@@ -481,6 +650,41 @@ function UntrackedRow({
         type="button"
         aria-expanded={open}
         onClick={() => void toggle()}
+        onContextMenu={(e) =>
+          openContextMenu(e, [
+            {
+              id: "toggle",
+              label: open ? t("wb.collapse") : t("wb.expand"),
+              onSelect: () => void toggle(),
+            },
+            onOpenPath
+              ? {
+                  id: "open-in-tab",
+                  label: t("panel.openInTab"),
+                  onSelect: () => onOpenPath(fullPath),
+                }
+              : null,
+            { type: "separator" },
+            {
+              id: "copy-path",
+              label: t("panel.copyPath"),
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(fullPath)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+            {
+              id: "copy-name",
+              label: t("panel.copyName"),
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(relPath.split(/[\\/]/).pop() ?? relPath)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+          ])
+        }
         className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
       >
         <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={relPath}>
@@ -520,6 +724,7 @@ function ChangesTab({
   cwd,
   messages,
   sessionStatus,
+  onOpenPath,
   onMissingCwd,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -527,6 +732,7 @@ function ChangesTab({
   cwd?: string
   messages: Message[]
   sessionStatus?: Control["state"]
+  onOpenPath?: (path: string) => void
   onMissingCwd?: (cwd: string) => void
 }) {
   const { t } = useI18n()
@@ -614,7 +820,7 @@ function ChangesTab({
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>
           <ul className="space-y-1.5">
             {edits.map((f) => (
-              <FileRow key={f.path} file={f} />
+              <FileRow key={f.path} file={f} cwd={activeCwd} onOpenPath={onOpenPath} />
             ))}
           </ul>
         </section>
@@ -684,7 +890,7 @@ function ChangesTab({
             </p>
             <ul className="space-y-1.5">
               {git.staged.map((f) => (
-                <FileRow key={`staged:${f.path}`} file={f} defaultOpen={totalCount === 1} />
+                <FileRow key={`staged:${f.path}`} file={f} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
               ))}
             </ul>
           </div>
@@ -696,7 +902,7 @@ function ChangesTab({
             </p>
             <ul className="space-y-1.5">
               {git.unstaged.map((f) => (
-                <FileRow key={`unstaged:${f.path}`} file={f} defaultOpen={totalCount === 1} />
+                <FileRow key={`unstaged:${f.path}`} file={f} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
               ))}
             </ul>
           </div>
@@ -714,6 +920,7 @@ function ChangesTab({
                   device={device}
                   cwd={activeCwd}
                   relPath={relPath}
+                  onOpenPath={onOpenPath}
                 />
               ))}
             </ul>

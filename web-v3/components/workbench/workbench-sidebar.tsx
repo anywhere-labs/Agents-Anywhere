@@ -98,6 +98,7 @@ import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/p
 import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
@@ -610,6 +611,68 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const hasIndicator = (s: SessionSummary) =>
     s.state === "running" || s.state === "waiting" || s.state === "error" || s.unread
 
+  const copyText = (value: string) => {
+    void navigator.clipboard
+      ?.writeText(value)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
+  }
+
+  const openSessionContextMenu = (
+    e: React.MouseEvent,
+    s: SessionSummary,
+    orderCtx?: { list: SessionSummary[]; index: number; online: boolean }
+  ) => {
+    const devOnline = devices.find((d) => d.id === s.device_id)?.presence === "online"
+    openContextMenu(e, [
+      {
+        id: "pin",
+        label: isPinned(s) ? t("wb.unpin") : t("wb.pin"),
+        onSelect: () => togglePin(s),
+      },
+      ...(orderCtx && orderCtx.online && orderCtx.list.length > 1
+        ? [
+            {
+              id: "move-up",
+              label: t("projects.moveUp"),
+              disabled: orderCtx.index === 0,
+              onSelect: () => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index - 1),
+            },
+            {
+              id: "move-down",
+              label: t("projects.moveDown"),
+              disabled: orderCtx.index === orderCtx.list.length - 1,
+              onSelect: () => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index + 1),
+            },
+          ]
+        : []),
+      {
+        id: "rename",
+        label: t("conv.rename"),
+        disabled: !devOnline,
+        onSelect: () => setRenaming({ session: s, title: s.title }),
+      },
+      {
+        id: "copy-id",
+        label: t("conv.copyId"),
+        onSelect: () => copyText(s.id),
+      },
+      {
+        id: "open-device",
+        label: t("conv.openDevice"),
+        onSelect: () => go(deviceHref(s.device_id)),
+      },
+      { type: "separator" },
+      {
+        id: "delete",
+        label: t("common.delete"),
+        destructive: true,
+        disabled: !devOnline,
+        onSelect: () => setDeletingSession(s),
+      },
+    ])
+  }
+
   const rowMenu = (
     s: SessionSummary,
     orderCtx?: { list: SessionSummary[]; index: number; online: boolean }
@@ -733,6 +796,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return (
       <SidebarMenuItem
         key={sessionKey(s)}
+        onContextMenu={(e) => openSessionContextMenu(e, s, orderCtx)}
         draggable={Boolean(orderCtx?.online)}
         onDragStart={(e) => {
           if (!orderCtx?.online) return
@@ -918,7 +982,80 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         className={cn(dropTargetKey === projDropKey && "rounded-lg ring-1 ring-ring")}
       >
         <Collapsible open={isExpanded} onOpenChange={(open) => setProjectExpanded(project.key, open)}>
-          <div className="group/project relative flex items-center">
+          <div
+            className="group/project relative flex items-center"
+            onContextMenu={(e) =>
+              openContextMenu(e, [
+                {
+                  id: "new-conversation",
+                  label: t("wb.newConversation"),
+                  disabled: !project.deviceOnline,
+                  onSelect: () =>
+                    go(`/new?device=${encodeURIComponent(project.deviceId)}&cwd=${encodeURIComponent(project.cwd)}`),
+                },
+                {
+                  id: "rename",
+                  label: t("projects.rename"),
+                  disabled: !project.deviceOnline,
+                  onSelect: () => openEditProject(project.deviceId, project, displayName),
+                },
+                {
+                  id: "pin",
+                  label: project.pinned ? t("projects.unpin") : t("projects.pin"),
+                  disabled: !project.deviceOnline,
+                  onSelect: () =>
+                    void (async () => {
+                      try {
+                        const id = await ensureProjectId(project.deviceId, project)
+                        await updateDeviceProject(project.deviceId, id, { pinned: !project.pinned })
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err))
+                      }
+                    })(),
+                },
+                ...(project.deviceOnline && sameDeviceProjects.length > 1
+                  ? [
+                      {
+                        id: "move-up",
+                        label: t("projects.moveUp"),
+                        disabled: sameDeviceIndex <= 0,
+                        onSelect: () =>
+                          void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex - 1),
+                      },
+                      {
+                        id: "move-down",
+                        label: t("projects.moveDown"),
+                        disabled: sameDeviceIndex < 0 || sameDeviceIndex >= sameDeviceProjects.length - 1,
+                        onSelect: () =>
+                          void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex + 1),
+                      },
+                    ]
+                  : []),
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  onSelect: () => copyText(project.cwd),
+                },
+                { type: "separator" },
+                {
+                  id: "archive",
+                  label: t("projects.archive"),
+                  destructive: true,
+                  disabled: !project.deviceOnline,
+                  onSelect: () =>
+                    void (async () => {
+                      try {
+                        const id = await ensureProjectId(project.deviceId, project)
+                        await updateDeviceProject(project.deviceId, id, { archived: true })
+                        toast.success(t("common.saved"))
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err))
+                      }
+                    })(),
+                },
+              ])
+            }
+          >
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -1128,7 +1265,80 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             tildePath(project.cwd) === "~" && project.name === "~" ? t("newConv.homeDirectory") : project.name
           return (
             <div key={project.key} className="flex flex-col">
-              <div className="group/project relative flex items-center">
+              <div
+                className="group/project relative flex items-center"
+                onContextMenu={(e) => {
+                  const samePartition = groups.filter((g) => g.pinned === project.pinned)
+                  const partIdx = samePartition.findIndex((g) => g.key === project.key)
+                  openContextMenu(e, [
+                    {
+                      id: "new-conversation",
+                      label: t("wb.newConversation"),
+                      disabled: !online,
+                      onSelect: () =>
+                        go(`/new?device=${encodeURIComponent(dev.id)}&cwd=${encodeURIComponent(project.cwd)}`),
+                    },
+                    {
+                      id: "rename",
+                      label: t("projects.rename"),
+                      disabled: !online,
+                      onSelect: () => openEditProject(dev.id, project, displayName),
+                    },
+                    {
+                      id: "pin",
+                      label: project.pinned ? t("projects.unpin") : t("projects.pin"),
+                      disabled: !online,
+                      onSelect: () =>
+                        void (async () => {
+                          try {
+                            const id = await ensureProjectId(dev.id, project)
+                            await updateDeviceProject(dev.id, id, { pinned: !project.pinned })
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : String(err))
+                          }
+                        })(),
+                    },
+                    ...(online && samePartition.length > 1
+                      ? [
+                          {
+                            id: "move-up",
+                            label: t("projects.moveUp"),
+                            disabled: partIdx <= 0,
+                            onSelect: () => void moveProject(dev.id, samePartition, partIdx, partIdx - 1),
+                          },
+                          {
+                            id: "move-down",
+                            label: t("projects.moveDown"),
+                            disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
+                            onSelect: () => void moveProject(dev.id, samePartition, partIdx, partIdx + 1),
+                          },
+                        ]
+                      : []),
+                    {
+                      id: "copy-path",
+                      label: t("panel.copyPath"),
+                      onSelect: () => copyText(project.cwd),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "archive",
+                      label: t("projects.archive"),
+                      destructive: true,
+                      disabled: !online,
+                      onSelect: () =>
+                        void (async () => {
+                          try {
+                            const id = await ensureProjectId(dev.id, project)
+                            await updateDeviceProject(dev.id, id, { archived: true })
+                            toast.success(t("common.saved"))
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : String(err))
+                          }
+                        })(),
+                    },
+                  ])
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => toggleProjectCollapsed(project.key)}
@@ -1322,7 +1532,38 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       const online = dev.presence === "online"
       const remoteEnc = isRemoteEnc(dev)
       return (
-        <SidebarMenuItem key={dev.id}>
+        <SidebarMenuItem
+          key={dev.id}
+          onContextMenu={(e) =>
+            openContextMenu(e, [
+              {
+                id: "open-device",
+                label: t("conv.openDevice"),
+                onSelect: () => onPick(dev),
+              },
+              online && !unpaired
+                ? {
+                    id: "new-conversation",
+                    label: t("wb.newConversation"),
+                    onSelect: () => {
+                      const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
+                      if (remoteEnc) {
+                        openDeviceDrill(dev.id, nextHref)
+                      } else {
+                        go(nextHref)
+                      }
+                    },
+                  }
+                : null,
+              { type: "separator" },
+              {
+                id: "copy-id",
+                label: t("devices.copyId"),
+                onSelect: () => copyText(dev.id),
+              },
+            ])
+          }
+        >
           <SidebarMenuButton
             isActive={pathname === href}
             onClick={() => onPick(dev)}
@@ -1497,7 +1738,38 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               ? "error"
               : "idle"
         return (
-          <SidebarMenuItem key={conv.id}>
+          <SidebarMenuItem
+            key={conv.id}
+            onContextMenu={(e) =>
+              openContextMenu(e, [
+                {
+                  id: "open",
+                  label: t("contextMenu.openConversation"),
+                  onSelect: () => {
+                    selectConversation(conv.id)
+                    go(href)
+                  },
+                },
+                {
+                  id: "rename",
+                  label: t("conv.rename"),
+                  onSelect: () => setRenamingOrches({ id: conv.id, title: conv.title }),
+                },
+                {
+                  id: "copy-id",
+                  label: t("conv.copyId"),
+                  onSelect: () => copyText(conv.id),
+                },
+                { type: "separator" },
+                {
+                  id: "delete",
+                  label: t("common.delete"),
+                  destructive: true,
+                  onSelect: () => setDeletingOrches({ id: conv.id, title: conv.title || t("wb.untitled") }),
+                },
+              ])
+            }
+          >
             <SidebarMenuButton
               isActive={isActive}
               onClick={() => {
@@ -1572,6 +1844,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const renderAssistantDeviceDetail = (dev: DeviceRecord) => {
     const unpaired = isUnpairedRemote(dev)
+    const online = dev.presence === "online"
     const meshState = isRemoteEnc(dev) ? encryptedMeshStates[dev.id] : undefined
     const devSessions = sessions.filter((s) => s.device_id === dev.id)
     const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
@@ -1590,7 +1863,30 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <span>{t("shell.backToAssistantList")}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              <SidebarMenuItem>
+              <SidebarMenuItem
+                onContextMenu={(e) =>
+                  openContextMenu(e, [
+                    {
+                      id: "open-device",
+                      label: t("conv.openDevice"),
+                      onSelect: () => go(deviceHref(dev.id)),
+                    },
+                    online && !unpaired
+                      ? {
+                          id: "new-conversation",
+                          label: t("wb.newConversation"),
+                          onSelect: () => go(`/new?device=${encodeURIComponent(dev.id)}`),
+                        }
+                      : null,
+                    { type: "separator" },
+                    {
+                      id: "copy-id",
+                      label: t("devices.copyId"),
+                      onSelect: () => copyText(dev.id),
+                    },
+                  ])
+                }
+              >
                 <SidebarMenuButton
                   isActive={pathname === deviceHref(dev.id)}
                   render={<Link href={deviceHref(dev.id)} scroll={false} onClick={closeOnMobile} />}
@@ -1741,7 +2037,30 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <span>{t("shell.backToWorkbench")}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              <SidebarMenuItem>
+              <SidebarMenuItem
+                onContextMenu={(e) =>
+                  openContextMenu(e, [
+                    {
+                      id: "open-device",
+                      label: t("conv.openDevice"),
+                      onSelect: () => go(deviceHref(dev.id)),
+                    },
+                    online && !unpaired
+                      ? {
+                          id: "new-conversation",
+                          label: t("wb.newConversation"),
+                          onSelect: () => go(`/new?device=${encodeURIComponent(dev.id)}`),
+                        }
+                      : null,
+                    { type: "separator" },
+                    {
+                      id: "copy-id",
+                      label: t("devices.copyId"),
+                      onSelect: () => copyText(dev.id),
+                    },
+                  ])
+                }
+              >
                 <SidebarMenuButton
                   isActive={pathname === deviceHref(dev.id)}
                   render={<Link href={deviceHref(dev.id)} scroll={false} onClick={closeOnMobile} />}

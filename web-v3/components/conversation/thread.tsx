@@ -17,6 +17,7 @@ import { Marker, MarkerContent } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter, MessageHeader } from '@/components/ui/message'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
+import { openContextMenu, openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { cn } from '@/lib/utils'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
@@ -167,7 +168,35 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
           </div>
         )}
         {text && (
-          <Bubble align="end" variant="muted" className={cn(outgoing && 'opacity-70')}>
+          <Bubble
+            align="end"
+            variant="muted"
+            className={cn(outgoing && 'opacity-70')}
+            onContextMenu={(e) => {
+              const hasSelection = selectedPageText().length > 0
+              openDesktopContextMenu(e, [
+                hasSelection
+                  ? { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' }
+                  : null,
+                hasSelection ? { type: 'separator' } : null,
+                {
+                  id: 'copy-message',
+                  label: t('contextMenu.copyMessage'),
+                  onSelect: () => env.copy(text),
+                },
+                !outgoing && message.rewindable && env.rewind
+                  ? { type: 'separator' }
+                  : null,
+                !outgoing && message.rewindable && env.rewind
+                  ? {
+                      id: 'rewind',
+                      label: t('conv.rewindBefore'),
+                      onSelect: () => env.rewind!(message.id, message.files_restorable),
+                    }
+                  : null,
+              ])
+            }}
+          >
             <BubbleContent
               className={cn(
                 'px-4 py-2.5 text-reading whitespace-pre-wrap',
@@ -250,6 +279,25 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
             env.haptic?.('light')
             setZoomed(true)
           }}
+          onContextMenu={(e) =>
+            openContextMenu(e, [
+              {
+                id: 'open-attachment',
+                label: t('contextMenu.openFile'),
+                onSelect: open,
+              },
+              {
+                id: 'copy-path',
+                label: t('panel.copyPath'),
+                onSelect: () => env.copy(part.path),
+              },
+              {
+                id: 'copy-name',
+                label: t('panel.copyName'),
+                onSelect: () => env.copy(part.name),
+              },
+            ])
+          }
           className="flex size-28 overflow-hidden rounded-2xl bg-card focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
           <DeviceImage part={part} className="size-full object-cover" />
@@ -272,7 +320,28 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
       </>
     )
   return (
-    <Attachment className="min-w-44 border-0 bg-card">
+    <Attachment
+      className="min-w-44 border-0 bg-card"
+      onContextMenu={(e) =>
+        openContextMenu(e, [
+          {
+            id: 'open-attachment',
+            label: t('contextMenu.openFile'),
+            onSelect: open,
+          },
+          {
+            id: 'copy-path',
+            label: t('panel.copyPath'),
+            onSelect: () => env.copy(part.path),
+          },
+          {
+            id: 'copy-name',
+            label: t('panel.copyName'),
+            onSelect: () => env.copy(part.name),
+          },
+        ])
+      }
+    >
       <AttachmentMedia>
         <FileIcon />
       </AttachmentMedia>
@@ -311,7 +380,38 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
     env.regenerate && turn.user?.rewindable && !turn.outgoing && turn.user.parts.every((p) => p.type === 'text'),
   )
   return (
-    <Message>
+    <Message
+      onContextMenu={(e) => {
+        const hasSelection = selectedPageText().length > 0
+        openDesktopContextMenu(e, [
+          hasSelection
+            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' }
+            : null,
+          hasSelection ? { type: 'separator' } : null,
+          !live && text
+            ? {
+                id: 'copy-reply',
+                label: t('contextMenu.copyMessage'),
+                onSelect: () => env.copy(text),
+              }
+            : null,
+          !live && last && canRegenerate
+            ? {
+                id: 'regenerate',
+                label: t('conv.regenerate'),
+                onSelect: () => env.regenerate!(turn.user!.id),
+              }
+            : null,
+          !live && env.fork && lastItem
+            ? {
+                id: 'fork',
+                label: t('conv.forkHere'),
+                onSelect: () => env.fork!(lastItem.id),
+              }
+            : null,
+        ])
+      }}
+    >
       <MessageContent className="gap-4">
         {segments.map((s) => {
           switch (s.kind) {

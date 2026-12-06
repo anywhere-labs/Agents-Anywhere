@@ -34,6 +34,7 @@ import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { formatSize } from "@/lib/workbench/time"
@@ -516,6 +517,44 @@ export function FileBrowser({
             className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 text-left text-sm hover:bg-surface-hover data-active:bg-surface-raised"
             style={{ paddingLeft: 6 + depth * 14 }}
             onClick={() => (entry.is_dir ? void toggleDir(entry.path) : setFile(entry.path))}
+            onContextMenu={(e) => {
+              const copy = (val: string) =>
+                void navigator.clipboard
+                  ?.writeText(val)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed")))
+              openContextMenu(e, [
+                entry.is_dir
+                  ? {
+                      id: "toggle-dir",
+                      label: open ? t("wb.collapse") : t("wb.expand"),
+                      onSelect: () => void toggleDir(entry.path),
+                    }
+                  : {
+                      id: "open-file",
+                      label: t("contextMenu.openFile"),
+                      onSelect: () => setFile(entry.path),
+                    },
+                entry.is_dir
+                  ? {
+                      id: "open-folder",
+                      label: t("panel.openFolder"),
+                      onSelect: () => void load(entry.path),
+                    }
+                  : null,
+                { type: "separator" },
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  onSelect: () => copy(entry.path),
+                },
+                {
+                  id: "copy-name",
+                  label: t("panel.copyName"),
+                  onSelect: () => copy(entry.name),
+                },
+              ])
+            }}
           >
             {entry.is_dir ? (
               pending.has(entry.path) ? (

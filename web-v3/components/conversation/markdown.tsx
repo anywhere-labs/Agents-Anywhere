@@ -15,6 +15,8 @@ import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
 import { fileRefOfHref, remarkFileRefs } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
+import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
+import { getDesktopBridge } from '@/lib/platform/desktop'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
 import { useThreadEnv } from './env'
@@ -100,7 +102,24 @@ function MarkdownCodeBlock({ code, language }: { code: string; language: string 
   const { t } = useI18n()
   const lines = useHighlightedCode(code, language, incomplete)
   return (
-    <CodeBlock size="sm">
+    <CodeBlock
+      size="sm"
+      onContextMenu={(e) => {
+        const hasSelection = selectedPageText().length > 0
+        openDesktopContextMenu(e, [
+          hasSelection
+            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' }
+            : null,
+          hasSelection ? { type: 'separator' } : null,
+          {
+            id: 'copy-code',
+            label: t('contextMenu.copyAllCode'),
+            disabled: incomplete,
+            onSelect: () => env.copy(code),
+          },
+        ])
+      }}
+    >
       <CodeBlockHeader>
         <CodeBlockTitle className="font-mono font-normal text-muted-foreground">{language || 'text'}</CodeBlockTitle>
         <CodeBlockActions>
@@ -137,6 +156,7 @@ function MarkdownCode(props: React.ComponentProps<'code'> & ExtraProps) {
 function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentProps<'a'> & ExtraProps) {
   void _node
   const env = useThreadEnv()
+  const { t } = useI18n()
   return (
     <a
       {...rest}
@@ -150,6 +170,81 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
         if (file) return env.open({ kind: 'file', ...file })
         const ref = driveRefOfHref(href)
         env.open(ref !== null ? { kind: 'drive', ref } : { kind: 'url', url: href })
+      }}
+      onContextMenu={(e) => {
+        if (!href) return
+        const file = fileRefOfHref(href)
+        const ref = driveRefOfHref(href)
+        const hasSelection = selectedPageText().length > 0
+        const bridge = getDesktopBridge()
+        if (file) {
+          openDesktopContextMenu(e, [
+            {
+              id: 'open-file',
+              label: t('contextMenu.openFile'),
+              onSelect: () => env.open({ kind: 'file', ...file }),
+            },
+            {
+              id: 'copy-path',
+              label: t('panel.copyPath'),
+              onSelect: () => env.copy(file.path),
+            },
+            ...(hasSelection
+              ? [
+                  { type: 'separator' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' as const },
+                ]
+              : []),
+          ])
+          return
+        }
+        if (ref !== null) {
+          openDesktopContextMenu(e, [
+            {
+              id: 'open-drive',
+              label: t('contextMenu.openFile'),
+              onSelect: () => env.open({ kind: 'drive', ref }),
+            },
+            {
+              id: 'copy-ref',
+              label: t('contextMenu.copyFileRef'),
+              onSelect: () => env.copy(ref),
+            },
+            ...(hasSelection
+              ? [
+                  { type: 'separator' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' as const },
+                ]
+              : []),
+          ])
+          return
+        }
+        const isHttp = /^https?:\/\//i.test(href)
+        openDesktopContextMenu(e, [
+          {
+            id: 'open-link',
+            label: t('contextMenu.openLink'),
+            onSelect: () => env.open({ kind: 'url', url: href }),
+          },
+          isHttp && bridge
+            ? {
+                id: 'open-external',
+                label: t('panel.browserOpenExternal'),
+                onSelect: () => void bridge.openExternal(href),
+              }
+            : null,
+          {
+            id: 'copy-link',
+            label: t('contextMenu.copyLink'),
+            onSelect: () => env.copy(href),
+          },
+          ...(hasSelection
+            ? [
+                { type: 'separator' as const },
+                { id: 'copy-selected', label: t('contextMenu.copySelected'), role: 'copy' as const },
+              ]
+            : []),
+        ])
       }}
     >
       {children}

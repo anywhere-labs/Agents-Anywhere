@@ -20,6 +20,8 @@ import {
   type AdminPreviewPolicyRecord,
   type AdminPreviewRecord,
 } from "@/lib/api/control-http"
+import { openContextMenu } from "@/lib/platform/context-menu"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 type TriValue = "inherit" | "allow" | "deny"
@@ -276,6 +278,35 @@ export default function AdminPreviewsPage() {
             {previews.map((p) => (
               <div
                 key={p.preview_id}
+                onContextMenu={(e) =>
+                  openContextMenu(e, [
+                    {
+                      id: "visit",
+                      label: t("previews.visit"),
+                      onSelect: () => {
+                        const bridge = getDesktopBridge()
+                        if (bridge) void bridge.openExternal(p.url)
+                        else window.open(p.url, "_blank", "noopener,noreferrer")
+                      },
+                    },
+                    {
+                      id: "copy-url",
+                      label: t("panel.copyUrl"),
+                      onSelect: () =>
+                        void navigator.clipboard
+                          ?.writeText(p.url)
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed"))),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "revoke",
+                      label: t("previews.close"),
+                      destructive: true,
+                      onSelect: () => setRevokeTarget(p),
+                    },
+                  ])
+                }
                 className="flex flex-wrap items-center gap-3 rounded-card bg-card px-4 py-3 text-sm"
               >
                 <div className="min-w-0 flex-1">

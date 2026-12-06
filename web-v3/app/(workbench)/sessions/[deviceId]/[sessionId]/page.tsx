@@ -610,6 +610,26 @@ export default function SessionWorkspacePage() {
     },
     [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
   )
+  const closePanelTabsFor = useCallback(
+    (ids: readonly string[]) => {
+      const idSet = new Set(ids)
+      if (idSet.size === 0) return
+      const removed = panelTabs.filter((t) => idSet.has(t.id))
+      const remaining = panelTabs.filter((t) => !idSet.has(t.id))
+      const nextActive =
+        panelActiveId && !idSet.has(panelActiveId) ? panelActiveId : (remaining[0]?.id ?? null)
+      persistPanel({ tabs: remaining, active: nextActive })
+      for (const tab of removed) {
+        if (tab.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
+          void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
+        }
+        if (tab.kind === "browser") {
+          void getDesktopBridge()?.browser?.close(tab.id)
+        }
+      }
+    },
+    [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+  )
   const openBrowserUrlInPanel = useCallback(
     (url: string) => {
       const next = addBrowserTab(panelTabs, panelActiveId, url, undefined, newPanelTabId)
@@ -871,6 +891,7 @@ export default function SessionWorkspacePage() {
         persistPanel({ tabs: panelTabs, active: id })
       }}
       onCloseTab={closePanelTabFor}
+      onCloseTabs={closePanelTabsFor}
       onNewTab={addBlankPanelTab}
       onOpenView={openPanelView}
       onOpenPath={openPathInPanel}

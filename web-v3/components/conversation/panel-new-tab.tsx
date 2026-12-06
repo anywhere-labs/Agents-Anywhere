@@ -23,6 +23,7 @@ import {
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
+import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
@@ -30,6 +31,7 @@ import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { cn } from "@/lib/utils"
 import {
   browserTabOrdinal,
@@ -292,7 +294,36 @@ export function PanelNewTab({
             {hits?.entries.map((hit) => {
               const dir = hit.path.slice(0, Math.max(0, hit.path.lastIndexOf("/"))) || hit.path
               return (
-                <li key={hit.path}>
+                <li
+                  key={hit.path}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      {
+                        id: "open",
+                        label: t("contextMenu.openFile"),
+                        onSelect: () => onOpenPath(hit.path),
+                      },
+                      {
+                        id: "copy-path",
+                        label: t("panel.copyPath"),
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(hit.path)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                      {
+                        id: "copy-name",
+                        label: t("panel.copyName"),
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(hit.name)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                    ])
+                  }
+                >
                   <button
                     type="button"
                     onClick={() => onOpenPath(hit.path)}
@@ -323,7 +354,53 @@ export function PanelNewTab({
               .map((tab) => {
                 const Icon = tabIcon(tab.kind)
                 return (
-                  <li key={tab.id} className="group/row">
+                  <li
+                    key={tab.id}
+                    className="group/row"
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        {
+                          id: "activate",
+                          label: t("drive.open"),
+                          onSelect: () => onActivateTab(tab.id),
+                        },
+                        ...(tab.kind === "file" && tab.path
+                          ? [
+                              {
+                                id: "copy-path",
+                                label: t("panel.copyPath"),
+                                onSelect: () =>
+                                  tab.path &&
+                                  void navigator.clipboard
+                                    ?.writeText(tab.path)
+                                    .then(() => toast.success(t("common.copied")))
+                                    .catch(() => toast.error(t("common.copyFailed"))),
+                              },
+                            ]
+                          : []),
+                        ...(tab.kind === "browser" && tab.url
+                          ? [
+                              {
+                                id: "copy-url",
+                                label: t("panel.copyUrl"),
+                                onSelect: () =>
+                                  tab.url &&
+                                  void navigator.clipboard
+                                    ?.writeText(tab.url)
+                                    .then(() => toast.success(t("common.copied")))
+                                    .catch(() => toast.error(t("common.copyFailed"))),
+                              },
+                            ]
+                          : []),
+                        { type: "separator" },
+                        {
+                          id: "close",
+                          label: t("panel.closeTab"),
+                          onSelect: () => onCloseTab(tab.id),
+                        },
+                      ])
+                    }
+                  >
                     <div
                       data-active={tab.id === activeTabId || undefined}
                       className="flex h-9 items-center transition-colors hover:bg-surface-hover/60 data-active:bg-secondary/30"
@@ -370,7 +447,36 @@ export function PanelNewTab({
               const name = f.path.split("/").pop() ?? f.path
               const dir = f.path.slice(0, Math.max(0, f.path.lastIndexOf("/"))) || f.path
               return (
-                <li key={f.path}>
+                <li
+                  key={f.path}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      {
+                        id: "open",
+                        label: t("contextMenu.openFile"),
+                        onSelect: () => onOpenPath(f.path),
+                      },
+                      {
+                        id: "copy-path",
+                        label: t("panel.copyPath"),
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(f.path)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                      {
+                        id: "copy-name",
+                        label: t("panel.copyName"),
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(name)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                    ])
+                  }
+                >
                   <button
                     type="button"
                     onClick={() => onOpenPath(f.path)}

@@ -9,6 +9,7 @@ import { TerminalView } from "@/components/terminal/terminal-view"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { DeviceRecord, TerminalInfo } from "@/lib/types/v3"
@@ -177,6 +178,40 @@ export function TerminalsPanel({
             {terminals.map((term) => (
               <div
                 key={term.id}
+                onContextMenu={(e) => {
+                  const copy = (val: string) =>
+                    void navigator.clipboard
+                      ?.writeText(val)
+                      .then(() => toast.success(t("common.copied")))
+                      .catch(() => toast.error(t("common.copyFailed")))
+                  openContextMenu(e, [
+                    {
+                      id: "switch",
+                      label: t("contextMenu.switchTerminal"),
+                      disabled: term.id === activeId,
+                      onSelect: () => select(term.id),
+                    },
+                    {
+                      id: "copy-id",
+                      label: t("contextMenu.copyTerminalId"),
+                      onSelect: () => copy(term.id),
+                    },
+                    term.cwd
+                      ? {
+                          id: "copy-cwd",
+                          label: t("panel.copyPath"),
+                          onSelect: () => copy(term.cwd),
+                        }
+                      : null,
+                    { type: "separator" },
+                    {
+                      id: "close",
+                      label: t("terminal.closeTerminal"),
+                      destructive: true,
+                      onSelect: () => void handleClose(term.id),
+                    },
+                  ])
+                }}
                 className={cn(
                   "flex items-center justify-between gap-2 rounded-xl bg-background px-3 py-2",
                   term.id === activeId && "bg-surface-raised"

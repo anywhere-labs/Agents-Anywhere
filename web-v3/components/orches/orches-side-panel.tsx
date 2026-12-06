@@ -44,12 +44,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { OrchesConnection } from "@/lib/storage/idb"
 import type { SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { sessionHref } from "@/lib/workbench/tree"
+import { deviceHref, sessionHref } from "@/lib/workbench/tree"
 
 export type OrchesPanelTabKind = "blank" | "connections" | "files" | "file"
 
@@ -90,6 +91,7 @@ export function OrchesSidePanel({
   activeId,
   onActivate,
   onCloseTab,
+  onCloseTabs,
   onNewTab,
   onOpenView,
   onOpenFile,
@@ -102,6 +104,7 @@ export function OrchesSidePanel({
   activeId: string | null
   onActivate: (id: string) => void
   onCloseTab: (id: string) => void
+  onCloseTabs?: (ids: readonly string[]) => void
   onNewTab: () => void
   onOpenView: (kind: "connections" | "files") => void
   onOpenFile: (path: string) => void
@@ -123,6 +126,56 @@ export function OrchesSidePanel({
   } = useAssistant()
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const closeMany = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return
+      if (onCloseTabs) {
+        onCloseTabs(ids)
+      } else {
+        for (const id of ids) onCloseTab(id)
+      }
+    },
+    [onCloseTab, onCloseTabs]
+  )
+  const copyText = useCallback(
+    (value: string) => {
+      void navigator.clipboard
+        ?.writeText(value)
+        .then(() => toast.success(t("common.copied")))
+        .catch(() => toast.error(t("common.copyFailed")))
+    },
+    [t]
+  )
+  const openConnectionContextMenu = (e: React.MouseEvent, conn: OrchesConnection) => {
+    openContextMenu(e, [
+      {
+        id: "open-conversation",
+        label: t("contextMenu.openConversation"),
+        onSelect: () => router.push(sessionHref(conn.device_id, conn.session_id)),
+      },
+      {
+        id: "open-device",
+        label: t("conv.openDevice"),
+        onSelect: () => router.push(deviceHref(conn.device_id)),
+      },
+      {
+        id: "copy-id",
+        label: t("conv.copyId"),
+        onSelect: () => copyText(conn.session_id),
+      },
+      ...(conversationId
+        ? [
+            { type: "separator" as const },
+            {
+              id: "unlink",
+              label: t("assistant.connectionsUnlink"),
+              destructive: true,
+              onSelect: () => void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id),
+            },
+          ]
+        : []),
+    ])
+  }
 
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices])
   const sessionByKey = useMemo(
@@ -170,6 +223,55 @@ export function OrchesSidePanel({
                   }}
                   onMouseDown={(e) => {
                     if (e.button === 1) e.preventDefault()
+                  }}
+                  onContextMenu={(e) => {
+                    const otherIds = tabs.filter((item) => item.id !== tab.id).map((item) => item.id)
+                    const rightIds = tabs.slice(i + 1).map((item) => item.id)
+                    const allIds = tabs.map((item) => item.id)
+                    openContextMenu(e, [
+                      ...(tab.kind === "file" && tab.path
+                        ? [
+                            {
+                              id: "copy-path",
+                              label: t("panel.copyPath"),
+                              onSelect: () => {
+                                if (tab.path) copyText(tab.path)
+                              },
+                            },
+                            {
+                              id: "copy-name",
+                              label: t("panel.copyName"),
+                              onSelect: () => {
+                                if (tab.path) copyText(fileBaseName(tab.path))
+                              },
+                            },
+                            { type: "separator" as const },
+                          ]
+                        : []),
+                      {
+                        id: "close-tab",
+                        label: t("panel.closeTab"),
+                        onSelect: () => onCloseTab(tab.id),
+                      },
+                      {
+                        id: "close-other-tabs",
+                        label: t("panel.closeOtherTabs"),
+                        disabled: otherIds.length === 0,
+                        onSelect: () => closeMany(otherIds),
+                      },
+                      {
+                        id: "close-tabs-right",
+                        label: t("panel.closeTabsToRight"),
+                        disabled: rightIds.length === 0,
+                        onSelect: () => closeMany(rightIds),
+                      },
+                      { type: "separator" },
+                      {
+                        id: "close-all-tabs",
+                        label: t("panel.closeAllTabs"),
+                        onSelect: () => closeMany(allIds),
+                      },
+                    ])
                   }}
                   className={cn(
                     "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
@@ -289,7 +391,10 @@ export function OrchesSidePanel({
                   const live = sessionByKey.get(`${conn.device_id}:${conn.session_id}`)
                   const offline = dev ? dev.presence !== "online" : true
                   return (
-                    <li key={`${conn.device_id}:${conn.session_id}`}>
+                    <li
+                      key={`${conn.device_id}:${conn.session_id}`}
+                      onContextMenu={(e) => openConnectionContextMenu(e, conn)}
+                    >
                       <button
                         type="button"
                         onClick={() => router.push(sessionHref(conn.device_id, conn.session_id))}
@@ -336,7 +441,35 @@ export function OrchesSidePanel({
             ) : (
               <ul className="flex flex-col divide-y divide-border/60">
                 {vfsFiles.slice(0, 8).map((file) => (
-                  <li key={file.path}>
+                  <li
+                    key={file.path}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        {
+                          id: "open-file",
+                          label: t("contextMenu.openFile"),
+                          onSelect: () => onOpenFile(file.path),
+                        },
+                        {
+                          id: "copy-path",
+                          label: t("panel.copyPath"),
+                          onSelect: () => copyText(file.path),
+                        },
+                        {
+                          id: "copy-name",
+                          label: t("panel.copyName"),
+                          onSelect: () => copyText(fileBaseName(file.path)),
+                        },
+                        { type: "separator" },
+                        {
+                          id: "delete",
+                          label: t("common.delete"),
+                          destructive: true,
+                          onSelect: () => void deleteVfsFile(file.path),
+                        },
+                      ])
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => onOpenFile(file.path)}
@@ -426,6 +559,7 @@ export function OrchesSidePanel({
                   return (
                     <li
                       key={`${conn.device_id}:${conn.session_id}`}
+                      onContextMenu={(e) => openConnectionContextMenu(e, conn)}
                       className="group/row flex h-11 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
                     >
                       <button
@@ -610,6 +744,40 @@ function WorkspaceFilesTab({
             {files.map((file) => (
               <li
                 key={file.path}
+                onContextMenu={(e) =>
+                  openContextMenu(e, [
+                    {
+                      id: "open-file",
+                      label: t("contextMenu.openFile"),
+                      onSelect: () => onOpenFile(file.path),
+                    },
+                    {
+                      id: "copy-path",
+                      label: t("panel.copyPath"),
+                      onSelect: () =>
+                        void navigator.clipboard
+                          ?.writeText(file.path)
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed"))),
+                    },
+                    {
+                      id: "copy-name",
+                      label: t("panel.copyName"),
+                      onSelect: () =>
+                        void navigator.clipboard
+                          ?.writeText(fileBaseName(file.path))
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed"))),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "delete",
+                      label: t("common.delete"),
+                      destructive: true,
+                      onSelect: () => void onDeleteFile(file.path),
+                    },
+                  ])
+                }
                 className="group/row flex h-9 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
               >
                 <button

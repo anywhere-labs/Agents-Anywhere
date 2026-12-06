@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { DeviceTunnelManager, PreviewInfo } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
@@ -275,6 +276,36 @@ export function DevicePreviewsPanel({
           {previews.map((p) => (
             <div
               key={p.preview_id}
+              onContextMenu={(e) =>
+                openContextMenu(e, [
+                  {
+                    id: "visit",
+                    label: t("previews.visit"),
+                    onSelect: () => openUrl(p.url),
+                  },
+                  {
+                    id: "copy-url",
+                    label: t("panel.copyUrl"),
+                    onSelect: () =>
+                      void navigator.clipboard
+                        ?.writeText(p.url)
+                        .then(() => toast.success(t("common.copied")))
+                        .catch(() => toast.error(t("common.copyFailed"))),
+                  },
+                  {
+                    id: "toggle-visibility",
+                    label: p.visibility === "private" ? t("previews.makePublic") : t("previews.makePrivate"),
+                    onSelect: () => void toggleVisibility(p),
+                  },
+                  { type: "separator" },
+                  {
+                    id: "close",
+                    label: t("previews.close"),
+                    destructive: true,
+                    onSelect: () => void handleClose(p.preview_id),
+                  },
+                ])
+              }
               className="flex flex-wrap items-center gap-3 rounded-card bg-card px-4 py-3"
             >
               <div className="min-w-0 flex-1">

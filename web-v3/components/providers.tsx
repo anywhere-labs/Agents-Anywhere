@@ -8,6 +8,7 @@ import { DesktopHostSync } from "@/components/desktop/desktop-host-sync"
 import { HtmlLang } from "@/components/i18n-provider"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { WebContextMenuHost } from "@/components/ui/web-context-menu-host"
 import { AssistantProvider } from "@/lib/state/assistant-context"
 import { WorkbenchProvider } from "@/lib/state/workbench-context"
 
@@ -39,6 +40,7 @@ export function Providers({ children }: { children: ReactNode }) {
               <HtmlLang />
               <DesktopHostSync />
               {children}
+              <WebContextMenuHost />
               <Toaster position="bottom-right" />
             </AssistantProvider>
           </WorkbenchProvider>

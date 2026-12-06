@@ -14,6 +14,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { deleteAdminDevice, listAdminDevices, type AdminDeviceSummary } from "@/lib/api/control-http"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
@@ -245,6 +246,26 @@ export default function AdminDevicesPage() {
           pending={loading && devices.length === 0}
           error={error}
           empty={{ icon: LaptopIcon, title: t("admin.devices.empty") }}
+          onRowContextMenu={(d, event) =>
+            openContextMenu(event, [
+              {
+                id: "copy-id",
+                label: t("devices.copyId"),
+                onSelect: () =>
+                  void navigator.clipboard
+                    ?.writeText(d.id)
+                    .then(() => toast.success(t("common.copied")))
+                    .catch(() => toast.error(t("common.copyFailed"))),
+              },
+              { type: "separator" },
+              {
+                id: "unbind",
+                label: t("admin.devices.unbind"),
+                destructive: true,
+                onSelect: () => setUnbindTarget(d),
+              },
+            ])
+          }
         />
       </div>
 

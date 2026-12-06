@@ -84,6 +84,7 @@ export const IPC = {
   deepLinkEvent: "aa:deep-link-event",
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
+  showContextMenu: "aa:ui:context-menu",
 
   // Native Desktop side browser (Electron WebContentsView pool)
   browserOpen: "aa:browser:open",
@@ -191,6 +192,34 @@ export type SideBrowserEvent =
   | { type: "state"; state: SideBrowserTabState }
   | { type: "open-tab"; sourceTabId: string; url: string };
 
+export type NativeContextMenuRole =
+  | "undo"
+  | "redo"
+  | "cut"
+  | "copy"
+  | "paste"
+  | "pasteAndMatchStyle"
+  | "selectAll";
+
+export type NativeContextMenuItem =
+  | { type: "separator" }
+  | {
+      type?: "normal" | "checkbox" | "radio";
+      id: string;
+      label: string;
+      enabled?: boolean;
+      checked?: boolean;
+      accelerator?: string;
+      role?: NativeContextMenuRole;
+      submenu?: NativeContextMenuItem[];
+    };
+
+export interface NativeContextMenuPosition {
+  x?: number;
+  y?: number;
+  usePosition?: boolean;
+}
+
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
@@ -261,6 +290,10 @@ export interface DesktopBridge {
     onEvent(listener: (event: SideBrowserEvent) => void): () => void;
   };
   openExternal(url: string): Promise<void>;
+  showContextMenu(
+    items: readonly NativeContextMenuItem[],
+    pos?: NativeContextMenuPosition,
+  ): Promise<string | null>;
   onDeepLink(listener: (route: string) => void): () => void;
   consumePendingDeepLinks(): Promise<string[]>;
   onOpenSettings(listener: () => void): () => void;

@@ -9,6 +9,7 @@ import { FLOATING_SURFACE } from "@/components/conversation/composer"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import type { QueuedMessage } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -44,7 +45,43 @@ export function QueueRows({
     <div className={cn("mb-2 space-y-1 rounded-card p-2", FLOATING_SURFACE)}>
       <p className="px-2 pt-0.5 pb-1 text-xs text-muted-foreground">{t("conv.queueTitle")}</p>
       {queued.map((q) => (
-        <div key={q.client_msg_id} className="flex items-center gap-2 rounded-xl bg-background py-1 pr-1.5 pl-3.5">
+        <div
+          key={q.client_msg_id}
+          onContextMenu={(e) =>
+            openContextMenu(e, [
+              canSteer
+                ? {
+                    id: "steer",
+                    label: t("conv.queueSteer"),
+                    disabled,
+                    onSelect: () => onSteer(q),
+                  }
+                : null,
+              {
+                id: "edit",
+                label: t("conv.queueEdit"),
+                disabled,
+                onSelect: () => onEdit(q),
+              },
+              q.content
+                ? {
+                    id: "copy",
+                    label: t("contextMenu.copySelected"),
+                    onSelect: () => void navigator.clipboard?.writeText(q.content).catch(() => undefined),
+                  }
+                : null,
+              { type: "separator" },
+              {
+                id: "remove",
+                label: t("conv.queueRemove"),
+                destructive: true,
+                disabled,
+                onSelect: () => onRemove(q),
+              },
+            ])
+          }
+          className="flex items-center gap-2 rounded-xl bg-background py-1 pr-1.5 pl-3.5"
+        >
           <span className="min-w-0 flex-1 truncate text-sm text-foreground">
             {q.content || (q.attachments?.map((a) => a.name).join(", ") ?? "")}
           </span>

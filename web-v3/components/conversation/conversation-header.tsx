@@ -6,6 +6,7 @@
 // runs (device · project) in quieter type; then the side-panel toggle and the menu — rename, pin, fork, compact context,
 // details, copy ID, export, open device, delete.
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useRef, useState } from "react"
 import {
   CopyIcon,
@@ -37,6 +38,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import type { SessionState } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceHref, projectName, tildePath } from "@/lib/workbench/tree"
@@ -93,6 +95,7 @@ export function ConversationHeader({
   actions: HeaderActions
 }) {
   const { t } = useI18n()
+  const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
@@ -156,6 +159,62 @@ export function ConversationHeader({
             disabled={readOnly || !canRename}
             title={t("conv.rename")}
             onClick={startRename}
+            onContextMenu={(e) =>
+              openContextMenu(e, [
+                {
+                  id: "rename",
+                  label: t("conv.rename"),
+                  disabled: readOnly || !canRename,
+                  onSelect: startRename,
+                },
+                {
+                  id: "pin",
+                  label: pinned ? t("wb.unpin") : t("wb.pin"),
+                  onSelect: actions.togglePin,
+                },
+                {
+                  id: "fork",
+                  label: t("conv.fork"),
+                  disabled: readOnly || !actions.fork,
+                  onSelect: actions.fork,
+                },
+                {
+                  id: "compact",
+                  label: canCompact ? t("conv.compact") : t("conv.compactUnsupported"),
+                  disabled: readOnly || !canCompact || !actions.compact,
+                  onSelect: actions.compact,
+                },
+                { type: "separator" },
+                {
+                  id: "details",
+                  label: t("conv.details"),
+                  onSelect: actions.details,
+                },
+                {
+                  id: "copy-id",
+                  label: t("conv.copyId"),
+                  onSelect: actions.copyId,
+                },
+                {
+                  id: "export-json",
+                  label: t("conv.exportJson"),
+                  onSelect: actions.exportJson,
+                },
+                {
+                  id: "open-device",
+                  label: t("conv.openDevice"),
+                  onSelect: () => router.push(deviceHref(deviceId)),
+                },
+                { type: "separator" },
+                {
+                  id: "delete",
+                  label: t("conv.delete"),
+                  destructive: true,
+                  disabled: readOnly || !canDelete,
+                  onSelect: actions.remove,
+                },
+              ])
+            }
             className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground hover:bg-surface-hover disabled:hover:bg-transparent"
           >
             {title}

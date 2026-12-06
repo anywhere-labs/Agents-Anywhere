@@ -40,6 +40,7 @@ import {
   updateAdminUser,
   type AdminUserSummary,
 } from "@/lib/api/control-http"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
@@ -360,6 +361,52 @@ export default function AdminUsersPage() {
           pending={loading && users.length === 0}
           error={error}
           empty={{ icon: UsersIcon, title: t("admin.users.empty") }}
+          onRowContextMenu={(u, event) => {
+            const isSelf = u.id === myUserId
+            const isBusy = busyId === u.id
+            const copy = (val: string) =>
+              void navigator.clipboard
+                ?.writeText(val)
+                .then(() => toast.success(t("common.copied")))
+                .catch(() => toast.error(t("common.copyFailed")))
+            openContextMenu(event, [
+              {
+                id: "toggle-role",
+                label: u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote"),
+                disabled: isSelf || isBusy,
+                onSelect: () => void handleToggleRole(u),
+              },
+              {
+                id: "toggle-disabled",
+                label: u.disabled ? t("admin.users.enable") : t("admin.users.disable"),
+                disabled: isSelf || isBusy,
+                onSelect: () => void handleToggleDisabled(u),
+              },
+              { type: "separator" },
+              u.email
+                ? {
+                    id: "copy-email",
+                    label: t("contextMenu.copyEmail"),
+                    onSelect: () => {
+                      if (u.email) copy(u.email)
+                    },
+                  }
+                : null,
+              {
+                id: "copy-id",
+                label: t("contextMenu.copyUserId"),
+                onSelect: () => copy(u.id),
+              },
+              { type: "separator" },
+              {
+                id: "delete",
+                label: t("common.delete"),
+                destructive: true,
+                disabled: isSelf || isBusy,
+                onSelect: () => setDeleteTarget(u),
+              },
+            ])
+          }}
         />
       </div>
 
