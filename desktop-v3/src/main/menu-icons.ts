@@ -49,14 +49,14 @@ export function resolveNativeMenuIcon(
     const img = nativeImage.createEmpty();
     img.addRepresentation({
       scaleFactor: 1,
-      width: 16,
-      height: 16,
+      width: 14,
+      height: 14,
       buffer: Buffer.from(pair.x1, "base64"),
     });
     img.addRepresentation({
       scaleFactor: 2,
-      width: 16,
-      height: 16,
+      width: 14,
+      height: 14,
       buffer: Buffer.from(pair.x2, "base64"),
     });
     img.setTemplateImage(true);

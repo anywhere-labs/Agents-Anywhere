@@ -114,7 +114,7 @@ app.whenReady().then(async () => {
     const svgs = {};
     for (const [name, lucideFile] of Object.entries(ICON_MAP)) {
       const nodes = resolveIconNodes(lucideFile);
-      svgs[name] = buildSvg(nodes, 1.85);
+      svgs[name] = buildSvg(nodes, 1.95);
     }
 
     win = new BrowserWindow({
@@ -132,7 +132,7 @@ app.whenReady().then(async () => {
     const rendered = await win.webContents.executeJavaScript(`
       (async () => {
         const svgs = ${JSON.stringify(svgs)};
-        async function rasterize(svgText, size) {
+        async function rasterize(svgText, canvasSize, inset) {
           const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
           const url = URL.createObjectURL(blob);
           try {
@@ -144,12 +144,13 @@ app.whenReady().then(async () => {
               img.src = url;
             });
             const canvas = document.createElement("canvas");
-            canvas.width = size;
-            canvas.height = size;
+            canvas.width = canvasSize;
+            canvas.height = canvasSize;
             const ctx = canvas.getContext("2d");
-            ctx.clearRect(0, 0, size, size);
-            ctx.drawImage(img, 0, 0, size, size);
-            const data = ctx.getImageData(0, 0, size, size).data;
+            ctx.clearRect(0, 0, canvasSize, canvasSize);
+            const drawSize = canvasSize - inset * 2;
+            ctx.drawImage(img, inset, inset, drawSize, drawSize);
+            const data = ctx.getImageData(0, 0, canvasSize, canvasSize).data;
             let nonZeroAlpha = 0;
             for (let i = 3; i < data.length; i += 4) {
               if (data[i] > 0) nonZeroAlpha++;
@@ -163,8 +164,8 @@ app.whenReady().then(async () => {
         const out = {};
         for (const [name, svg] of Object.entries(svgs)) {
           out[name] = {
-            x1: await rasterize(svg, 16),
-            x2: await rasterize(svg, 32),
+            x1: await rasterize(svg, 14, 0.5),
+            x2: await rasterize(svg, 28, 1),
           };
         }
         return out;
@@ -174,7 +175,7 @@ app.whenReady().then(async () => {
     const names = Object.keys(ICON_MAP);
     const lines = [
       "/**",
-      " * Auto-generated Lucide monochrome template PNGs (`16x16` @1x + `32x32` @2x Retina)",
+      " * Auto-generated Lucide monochrome template PNGs (`14x14` @1x + `28x28` @2x Retina)",
       " * for Electron OS-native context menus. Do not hand-edit — regenerate with:",
       " *   env -u ELECTRON_RUN_AS_NODE ./desktop-v3/node_modules/.bin/electron desktop-v3/scripts/generate-menu-icons.mjs",
       " */",
