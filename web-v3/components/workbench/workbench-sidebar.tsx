@@ -30,7 +30,6 @@ import {
   EllipsisIcon,
   FolderIcon,
   FolderOpenIcon,
-  FolderPlusIcon,
   LaptopIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -79,7 +78,6 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupAction,
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
@@ -109,19 +107,15 @@ import { shortAgo } from "@/lib/workbench/time"
 import {
   DEFAULT_SIDEBAR_FILTER,
   agentLabel,
-  buildProjectGroups,
   buildSidebarSections,
   capSidebarSessions,
   deviceHref,
-  explicitProjectCwdSet,
   formatProjectDisplayName,
   isRemoteEncryptedDevice,
-  isTemporarySession,
   sessionHref,
   sessionKey,
   tildePath,
   type CrossDeviceProjectGroup,
-  type DeviceProjectGroup,
   type SidebarFilter,
   type SortMode,
 } from "@/lib/workbench/tree"
@@ -354,7 +348,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const pins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const expandedProjects = useMemo(() => new Set(prefs.expandedProjects ?? []), [prefs.expandedProjects])
-  const collapsedProjects = useMemo(() => new Set(prefs.collapsedProjects ?? []), [prefs.collapsedProjects])
 
   const devicesSectionOpen = prefs.devicesSectionOpen ?? true
   const pinnedSectionOpen = prefs.pinnedSectionOpen ?? true
@@ -464,12 +457,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     [excludedDeviceIds, sessions]
   )
 
-  const projectsForDevice = (dev: DeviceRecord): DeviceProjectGroup[] => {
-    const devSessions = sessions.filter((s) => s.device_id === dev.id)
-    const records = deviceProjectsMap[dev.id] ?? []
-    return buildProjectGroups(dev.id, devSessions, records, deviceSortModes[dev.id] ?? "recent", pins, tempContext)
-  }
-
   const go = (href: string) => {
     router.push(href)
     if (isMobile) setOpenMobile(false)
@@ -480,10 +467,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const setProjectExpanded = (projectKey: string, open: boolean) => {
     setPrefs((p) => ({ expandedProjects: toggleIn(p.expandedProjects ?? [], projectKey, open) }))
-  }
-
-  const toggleProjectCollapsed = (projectKey: string) => {
-    setPrefs((p) => ({ collapsedProjects: toggleIn(p.collapsedProjects ?? [], projectKey) }))
   }
 
   const openCreateProject = (preferredDeviceId?: string) => {
@@ -1257,236 +1240,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     )
   }
 
-  /** Assistant-first device drill-down: renders one device's persistent projects. */
-  const renderDeviceProjects = (dev: DeviceRecord) => {
-    const groups = projectsForDevice(dev)
-    const online = dev.presence === "online"
-    if (groups.length === 0) {
-      return (
-        <p className="px-3 py-1 text-xs text-muted-foreground">
-          {online ? t("projects.empty") : t("sessions.staleCache")}
-        </p>
-      )
-    }
-    return (
-      <div className="flex flex-col gap-0.5">
-        {groups.map((project) => {
-          const isCollapsed = collapsedProjects.has(project.key)
-          const displayName =
-            tildePath(project.cwd) === "~" && project.name === "~" ? t("newConv.homeDirectory") : project.name
-          return (
-            <div key={project.key} className="flex flex-col">
-              <div
-                className="group/project relative flex items-center"
-                onContextMenu={(e) => {
-                  const samePartition = groups.filter((g) => g.pinned === project.pinned)
-                  const partIdx = samePartition.findIndex((g) => g.key === project.key)
-                  openContextMenu(e, [
-                    {
-                      id: "new-conversation",
-                      label: t("wb.newConversation"),
-                      icon: "plus",
-                      disabled: !online,
-                      onSelect: () =>
-                        go(`/new?device=${encodeURIComponent(dev.id)}&cwd=${encodeURIComponent(project.cwd)}`),
-                    },
-                    {
-                      id: "rename",
-                      label: t("projects.rename"),
-                      icon: "pencil",
-                      disabled: !online,
-                      onSelect: () => openEditProject(dev.id, project, displayName),
-                    },
-                    {
-                      id: "pin",
-                      label: project.pinned ? t("projects.unpin") : t("projects.pin"),
-                      icon: project.pinned ? "pin-off" : "pin",
-                      disabled: !online,
-                      onSelect: () =>
-                        void (async () => {
-                          try {
-                            const id = await ensureProjectId(dev.id, project)
-                            await updateDeviceProject(dev.id, id, { pinned: !project.pinned })
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : String(err))
-                          }
-                        })(),
-                    },
-                    ...(online && samePartition.length > 1
-                      ? [
-                          {
-                            id: "move-up",
-                            label: t("projects.moveUp"),
-                            icon: "arrow-up" as const,
-                            disabled: partIdx <= 0,
-                            onSelect: () => void moveProject(dev.id, samePartition, partIdx, partIdx - 1),
-                          },
-                          {
-                            id: "move-down",
-                            label: t("projects.moveDown"),
-                            icon: "arrow-down" as const,
-                            disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
-                            onSelect: () => void moveProject(dev.id, samePartition, partIdx, partIdx + 1),
-                          },
-                        ]
-                      : []),
-                    {
-                      id: "copy-path",
-                      label: t("panel.copyPath"),
-                      icon: "copy",
-                      onSelect: () => copyText(project.cwd),
-                    },
-                    { type: "separator" },
-                    {
-                      id: "archive",
-                      label: t("projects.archive"),
-                      icon: "archive",
-                      destructive: true,
-                      disabled: !online,
-                      onSelect: () =>
-                        void (async () => {
-                          try {
-                            const id = await ensureProjectId(dev.id, project)
-                            await updateDeviceProject(dev.id, id, { archived: true })
-                            toast.success(t("common.saved"))
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : String(err))
-                          }
-                        })(),
-                    },
-                  ])
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => toggleProjectCollapsed(project.key)}
-                  title={tildePath(project.cwd)}
-                  className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-full px-3 pr-8 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                >
-                  {isCollapsed ? (
-                    <FolderIcon className="size-3.5 shrink-0" />
-                  ) : (
-                    <FolderOpenIcon className="size-3.5 shrink-0" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">{displayName}</span>
-                  {project.pinned && <PinIcon className="size-3 shrink-0 opacity-70" />}
-                </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label={t("conv.more")}
-                        className="absolute right-1 flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/project:opacity-100 group-focus-within/project:opacity-100 data-[popup-open]:opacity-100"
-                      />
-                    }
-                  >
-                    <EllipsisIcon className="size-3.5" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent side="right" align="start" className="w-52">
-                    <DropdownMenuItem
-                      disabled={!online}
-                      onClick={() =>
-                        go(`/new?device=${encodeURIComponent(dev.id)}&cwd=${encodeURIComponent(project.cwd)}`)
-                      }
-                    >
-                      <PlusIcon />
-                      {t("wb.newConversation")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!online}
-                      onClick={() => openEditProject(dev.id, project, displayName)}
-                    >
-                      <PencilIcon />
-                      {t("projects.rename")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!online}
-                      onClick={() =>
-                        void (async () => {
-                          try {
-                            const id = await ensureProjectId(dev.id, project)
-                            await updateDeviceProject(dev.id, id, { pinned: !project.pinned })
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : String(err))
-                          }
-                        })()
-                      }
-                    >
-                      {project.pinned ? <PinOffIcon /> : <PinIcon />}
-                      {project.pinned ? t("projects.unpin") : t("projects.pin")}
-                    </DropdownMenuItem>
-                    {online && groups.filter((g) => g.pinned === project.pinned).length > 1 && (() => {
-                      const samePartition = groups.filter((g) => g.pinned === project.pinned)
-                      const partIdx = samePartition.findIndex((g) => g.key === project.key)
-                      return (
-                        <>
-                          <DropdownMenuItem
-                            disabled={partIdx <= 0}
-                            onClick={() => void moveProject(dev.id, samePartition, partIdx, partIdx - 1)}
-                          >
-                            <ArrowUpIcon />
-                            {t("projects.moveUp")}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={partIdx < 0 || partIdx >= samePartition.length - 1}
-                            onClick={() => void moveProject(dev.id, samePartition, partIdx, partIdx + 1)}
-                          >
-                            <ArrowDownIcon />
-                            {t("projects.moveDown")}
-                          </DropdownMenuItem>
-                        </>
-                      )
-                    })()}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      disabled={!online}
-                      onClick={() =>
-                        void (async () => {
-                          try {
-                            const id = await ensureProjectId(dev.id, project)
-                            await updateDeviceProject(dev.id, id, { archived: true })
-                            toast.success(t("common.saved"))
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : String(err))
-                          }
-                        })()
-                      }
-                    >
-                      <ArchiveIcon />
-                      {t("projects.archive")}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              {!isCollapsed && (
-                <SidebarMenu className="mt-0.5 pl-3">
-                  {project.sessions.length === 0 ? (
-                    <SidebarMenuItem>
-                      <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("projects.emptySessions")}</p>
-                    </SidebarMenuItem>
-                  ) : (
-                    project.sessions.map((s) => {
-                      const samePartition = project.sessions.filter((item) => isPinned(item) === isPinned(s))
-                      const partIdx = samePartition.findIndex((item) => item.id === s.id)
-                      return renderRow(s, true, {
-                        projectKey: project.key,
-                        list: samePartition,
-                        index: partIdx >= 0 ? partIdx : 0,
-                        online,
-                      })
-                    })
-                  )}
-                </SidebarMenu>
-              )}
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-
   const header = (
     <SidebarHeader className="desktop-drag desktop-mac-sidebar-header h-14 justify-center px-2 py-0">
       <div className="flex items-center gap-0.5">
@@ -1549,6 +1302,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       const unpaired = isUnpairedRemote(dev)
       const online = dev.presence === "online"
       const remoteEnc = isRemoteEnc(dev)
+      const openDevicePage = () => {
+        if (drillIn) {
+          openDeviceDrill(dev.id, href)
+        } else {
+          onPick(dev)
+        }
+      }
+      const startDeviceConversation = () => {
+        const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
+        if (drillIn || remoteEnc) {
+          openDeviceDrill(dev.id, nextHref)
+        } else {
+          go(nextHref)
+        }
+      }
       return (
         <SidebarMenuItem
           key={dev.id}
@@ -1558,21 +1326,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 id: "open-device",
                 label: t("conv.openDevice"),
                 icon: "laptop",
-                onSelect: () => onPick(dev),
+                onSelect: openDevicePage,
               },
               online && !unpaired
                 ? {
                     id: "new-conversation",
                     label: t("wb.newConversation"),
                     icon: "square-pen",
-                    onSelect: () => {
-                      const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
-                      if (remoteEnc) {
-                        openDeviceDrill(dev.id, nextHref)
-                      } else {
-                        go(nextHref)
-                      }
-                    },
+                    onSelect: startDeviceConversation,
                   }
                 : null,
               { type: "separator" },
@@ -1589,66 +1350,53 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             isActive={pathname === href}
             onClick={() => onPick(dev)}
             className={cn(
-              !drillIn &&
-                "pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8! md:group-has-data-popup-open/menu-item:pr-8!",
+              "pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8! md:group-has-data-popup-open/menu-item:pr-8!",
               dev.presence === "offline" && "text-muted-foreground"
             )}
           >
             <DeviceStatusIcon device={dev} />
             <span className="min-w-0 flex-1 truncate">{dev.name}</span>
-            {drillIn && <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground" />}
-            {!drillIn && remoteEnc && (
+            {(drillIn || remoteEnc) && (
               <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden" />
             )}
           </SidebarMenuButton>
-          {!drillIn && (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <SidebarMenuAction
-                    showOnHover
-                    className="top-1/2! right-1.5! -translate-y-1/2"
-                    aria-label={t("conv.more")}
-                  />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <SidebarMenuAction
+                  showOnHover
+                  className="top-1/2! right-1.5! -translate-y-1/2"
+                  aria-label={t("conv.more")}
+                />
+              }
+            >
+              <EllipsisIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="right" align="start" className="w-52">
+              <DropdownMenuItem onClick={openDevicePage}>
+                <LaptopIcon />
+                {t("conv.openDevice")}
+              </DropdownMenuItem>
+              {online && !unpaired && (
+                <DropdownMenuItem onClick={startDeviceConversation}>
+                  <SquarePenIcon />
+                  {t("wb.newConversation")}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() =>
+                  void navigator.clipboard
+                    ?.writeText(dev.id)
+                    .then(() => toast.success(t("common.copied")))
+                    .catch(() => toast.error(t("common.copyFailed")))
                 }
               >
-                <EllipsisIcon />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="right" align="start" className="w-52">
-                <DropdownMenuItem onClick={() => onPick(dev)}>
-                  <LaptopIcon />
-                  {t("conv.openDevice")}
-                </DropdownMenuItem>
-                {online && !unpaired && (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
-                      if (remoteEnc) {
-                        openDeviceDrill(dev.id, nextHref)
-                      } else {
-                        go(nextHref)
-                      }
-                    }}
-                  >
-                    <SquarePenIcon />
-                    {t("wb.newConversation")}
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={() =>
-                    void navigator.clipboard
-                      ?.writeText(dev.id)
-                      .then(() => toast.success(t("common.copied")))
-                      .catch(() => toast.error(t("common.copyFailed")))
-                  }
-                >
-                  <CopyIcon />
-                  {t("devices.copyId")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+                <CopyIcon />
+                {t("devices.copyId")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </SidebarMenuItem>
       )
     })
@@ -1867,137 +1615,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return { visible, hiddenCount: regularProjects.length - visible.length }
   }, [activeSessionKey, regularProjects, showAllProjects])
 
-  const renderAssistantDeviceDetail = (dev: DeviceRecord) => {
-    const unpaired = isUnpairedRemote(dev)
-    const online = dev.presence === "online"
-    const meshState = isRemoteEnc(dev) ? encryptedMeshStates[dev.id] : undefined
-    const devSessions = sessions.filter((s) => s.device_id === dev.id)
-    const devExplicitManualCwds = explicitProjectCwdSet(deviceProjectsMap[dev.id])
-    const devTempSessions = devSessions
-      .filter((s) => isTemporarySession(s, tempContext, devExplicitManualCwds))
-      .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
-    const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
-    const showBody = !unpaired && !(meshState?.status === "connecting" && !hasAnyData) && !(meshState?.status === "error" && !hasAnyData)
-    return (
-      <>
-        <SidebarGroup className="pt-0 pb-0">
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  className="text-muted-foreground"
-                  onClick={() => closeDrill(false)}
-                >
-                  <ArrowLeftIcon />
-                  <span>{t("shell.backToAssistantList")}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem
-                onContextMenu={(e) =>
-                  openContextMenu(e, [
-                    {
-                      id: "open-device",
-                      label: t("conv.openDevice"),
-                      icon: "laptop",
-                      onSelect: () => go(deviceHref(dev.id)),
-                    },
-                    online && !unpaired
-                      ? {
-                          id: "new-conversation",
-                          label: t("wb.newConversation"),
-                          icon: "square-pen",
-                          onSelect: () => go(`/new?device=${encodeURIComponent(dev.id)}`),
-                        }
-                      : null,
-                    { type: "separator" },
-                    {
-                      id: "copy-id",
-                      label: t("devices.copyId"),
-                      icon: "copy",
-                      onSelect: () => copyText(dev.id),
-                    },
-                  ])
-                }
-              >
-                <SidebarMenuButton
-                  isActive={pathname === deviceHref(dev.id)}
-                  render={<Link href={deviceHref(dev.id)} scroll={false} onClick={closeOnMobile} />}
-                  size="lg"
-                  className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8!"
-                >
-                  <DeviceStatusIcon device={dev} />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-medium">{dev.name}</span>
-                    <span className="truncate text-xs font-normal text-muted-foreground">
-                      {dev.presence === "online" ? t("devices.online") : t("devices.offline")}
-                    </span>
-                  </span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              {showBody && newConversationRow(dev.id)}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        {unpaired ? (
-          <SidebarGroup className="py-1">
-            <div className="space-y-2.5 px-3 py-1 text-xs text-muted-foreground">
-              <p className="leading-relaxed">{t("devices.sidebarUnpairedHint")}</p>
-              {dev.presence === "online" && (
-                <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => setSidebarPairDevice(dev)}>
-                  {t("devices.sasStartButton")}
-                </Button>
-              )}
-            </div>
-          </SidebarGroup>
-        ) : meshState?.status === "connecting" && !hasAnyData ? (
-          <SidebarGroup className="py-1">
-            <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
-              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
-              <span>{t("devices.sidebarConnectingMesh")}</span>
-            </div>
-          </SidebarGroup>
-        ) : meshState?.status === "error" && !hasAnyData ? (
-          <SidebarGroup className="py-1">
-            <div className="space-y-2 px-3 py-1 text-xs">
-              <div className="flex items-start gap-2 text-destructive">
-                <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-                <span className="min-w-0 break-words">{meshState.error}</span>
-              </div>
-              <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
-                {t("devices.sidebarRetryMesh")}
-              </Button>
-            </div>
-          </SidebarGroup>
-        ) : (
-          <>
-            <SidebarGroup>
-              <SidebarGroupLabel>{t("device.projects")}</SidebarGroupLabel>
-              {dev.presence === "online" && (
-                <SidebarGroupAction
-                  title={t("projects.addFolder")}
-                  onClick={() => openCreateProject(dev.id)}
-                >
-                  <FolderPlusIcon />
-                </SidebarGroupAction>
-              )}
-              <SidebarGroupContent>{renderDeviceProjects(dev)}</SidebarGroupContent>
-            </SidebarGroup>
-            {devTempSessions.length > 0 && (
-              <SidebarGroup>
-                <SidebarGroupLabel>{t("shell.navRecent")}</SidebarGroupLabel>
-                <SidebarGroupContent>
-                  <SidebarMenu>
-                    {devTempSessions.map((s) => renderRow(s, false))}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            )}
-          </>
-        )}
-      </>
-    )
-  }
-
   const renderClassicOrchesDetail = () => (
     <>
       <SidebarGroup className="pt-0 pb-0">
@@ -2038,15 +1655,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </>
   )
 
-  const renderClassicEncryptedDeviceDetail = (dev: DeviceRecord) => {
+  /**
+   * Unified device drill-down pane shared by Orches mode (`assistantPrimary`) and normal mode's
+   * remote encrypted device drill-down — guarantees identical pinned, projects, recent, and action rows.
+   */
+  const renderDeviceDetail = (dev: DeviceRecord, variant: "assistant" | "classic-encrypted") => {
     const unpaired = isUnpairedRemote(dev)
     const online = dev.presence === "online"
-    const meshState = encryptedMeshStates[dev.id]
+    const remoteEnc = isRemoteEnc(dev)
+    const meshState = remoteEnc ? encryptedMeshStates[dev.id] : undefined
     const devSessions = sessions.filter((s) => s.device_id === dev.id)
-    const devExplicitManualCwds = explicitProjectCwdSet(deviceProjectsMap[dev.id])
-    const devTempSessions = devSessions
-      .filter((s) => isTemporarySession(s, tempContext, devExplicitManualCwds))
-      .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
     const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
     const devSections = buildSidebarSections({
       devices: [dev],
@@ -2057,20 +1675,38 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       tempContext,
     })
     const devHasPinned = devSections.pinnedProjects.length > 0 || devSections.pinnedSessions.length > 0
+    const devProjectsCapped = (() => {
+      const list = devSections.regularProjects
+      if (showAllProjects || list.length <= PROJECT_PREVIEW) {
+        return { visible: list, hiddenCount: 0 }
+      }
+      const visible = list.slice(0, PROJECT_PREVIEW)
+      const activeProject = list.find((g) => g.sessions.some((s) => sessionKey(s) === activeSessionKey))
+      if (activeProject && !visible.some((g) => g.key === activeProject.key)) visible.push(activeProject)
+      return { visible, hiddenCount: list.length - visible.length }
+    })()
     const devRecentCapped = capSidebarSessions(devSections.recentSessions, {
       expanded: showAllRecent,
       activeKey: activeSessionKey,
       limit: RECENT_SESSION_PREVIEW,
     })
     const devRecentUnread = devSections.recentSessions.some((s) => s.unread)
-    const subtitle = !online
-      ? t("devices.e2eeOffline")
-      : unpaired
-        ? t("devices.e2eeUnpaired")
-        : meshState?.status === "connecting"
-          ? t("devices.sidebarConnectingMesh")
-          : t("devices.e2eeOnline")
-    const showBody = !unpaired && !(meshState?.status === "connecting" && !hasAnyData) && !(meshState?.status === "error" && !hasAnyData)
+    const subtitle = remoteEnc
+      ? !online
+        ? t("devices.e2eeOffline")
+        : unpaired
+          ? t("devices.e2eeUnpaired")
+          : meshState?.status === "connecting"
+            ? t("devices.sidebarConnectingMesh")
+            : t("devices.e2eeOnline")
+      : online
+        ? t("devices.online")
+        : t("devices.offline")
+    const backLabel = variant === "assistant" ? t("shell.backToAssistantList") : t("shell.backToWorkbench")
+    const handleBack = () =>
+      closeDrill(variant === "assistant" ? false : routeDeviceId === dev.id || pathname === "/new")
+    const showBody =
+      !unpaired && !(meshState?.status === "connecting" && !hasAnyData) && !(meshState?.status === "error" && !hasAnyData)
 
     return (
       <>
@@ -2078,12 +1714,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton
-                  className="text-muted-foreground"
-                  onClick={() => closeDrill(routeDeviceId === dev.id || pathname === "/new")}
-                >
+                <SidebarMenuButton className="text-muted-foreground" onClick={handleBack}>
                   <ArrowLeftIcon />
-                  <span>{t("shell.backToWorkbench")}</span>
+                  <span>{backLabel}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem
@@ -2117,7 +1750,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   isActive={pathname === deviceHref(dev.id)}
                   render={<Link href={deviceHref(dev.id)} scroll={false} onClick={closeOnMobile} />}
                   size="lg"
-                  className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8!"
+                  className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8! md:group-has-data-popup-open/menu-item:pr-8!"
                 >
                   <DeviceStatusIcon device={dev} />
                   <span className="flex min-w-0 flex-1 flex-col">
@@ -2263,9 +1896,22 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                           </p>
                         </SidebarMenuItem>
                       ) : (
-                        devSections.regularProjects.map((project) =>
-                          renderCrossDeviceProjectItem(project, devSections.regularProjects, { hideDeviceName: true })
-                        )
+                        <>
+                          {devProjectsCapped.visible.map((project) =>
+                            renderCrossDeviceProjectItem(project, devSections.regularProjects, { hideDeviceName: true })
+                          )}
+                          {devProjectsCapped.hiddenCount > 0 && (
+                            <SidebarMenuItem>
+                              <button
+                                type="button"
+                                onClick={() => setShowAllProjects(true)}
+                                className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                              >
+                                {t("projects.showMoreProjects", { count: devProjectsCapped.hiddenCount })}
+                              </button>
+                            </SidebarMenuItem>
+                          )}
+                        </>
                       )}
                     </SidebarMenu>
                   </SidebarGroupContent>
@@ -2594,9 +2240,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   } else if (renderedTarget?.kind === "device") {
     const dev = devices.find((d) => d.id === renderedTarget.id) ?? null
     if (dev) {
-      detailPaneContent = assistantPrimary
-        ? renderAssistantDeviceDetail(dev)
-        : renderClassicEncryptedDeviceDetail(dev)
+      detailPaneContent = renderDeviceDetail(dev, assistantPrimary ? "assistant" : "classic-encrypted")
     }
   }
 
