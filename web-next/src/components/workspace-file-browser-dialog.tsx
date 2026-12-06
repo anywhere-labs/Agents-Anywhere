@@ -10,6 +10,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { LoadingState } from "@/components/loading-state"
 import { dashboardApi } from "@/features/dashboard/api"
 import type { FsEntry } from "@/features/dashboard/types"
+import { normalizeWorkspaceBrowserInput, workspaceBrowserParentPath } from "@/components/workspace-file-browser-path"
 
 export function FileBrowserDialog({
   open,
@@ -33,6 +34,7 @@ export function FileBrowserDialog({
   const tCommon = useTranslations("common")
   const [currentPath, setCurrentPath] = React.useState("")
   const [inputPath, setInputPath] = React.useState("")
+  const [atDriveList, setAtDriveList] = React.useState(false)
   const [entries, setEntries] = React.useState<FsEntry[]>([])
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -43,6 +45,7 @@ export function FileBrowserDialog({
     async (path: string) => {
       const request = ++requestRef.current
       setCurrentPath("")
+      setAtDriveList(false)
       if (!token || !connectorId) {
         setError(tNew("deviceOffline"))
         setLoading(false)
@@ -51,7 +54,7 @@ export function FileBrowserDialog({
       setLoading(true)
       setError(null)
       try {
-        const trimmedPath = path.trim()
+        const trimmedPath = normalizeWorkspaceBrowserInput(path)
         const target = isWindowsConnector ? trimmedPath : trimmedPath || "/"
         const root = target || "~"
         const res = await dashboardApi.connectorFsList(token, connectorId, {
@@ -64,6 +67,7 @@ export function FileBrowserDialog({
         const resolved = res.result.path || target
         setCurrentPath(resolved)
         setInputPath(resolved)
+        setAtDriveList(isWindowsConnector && !resolved)
       } catch (err) {
         if (request !== requestRef.current) return
         setEntries([])
@@ -85,15 +89,10 @@ export function FileBrowserDialog({
     [entries],
   )
 
-  const isWindows = currentPath.includes("\\") || /^[A-Z]:/.test(currentPath)
-  const sep = isWindows ? "\\" : "/"
-
-  const parentPath = React.useMemo(() => {
-    if (!currentPath || currentPath === "." || currentPath === "") return null
-    if (isWindows && /^[A-Za-z]:[\\/]?$/.test(currentPath)) return ""
-    const parts = currentPath.split(sep)
-    return parts.length > 1 ? parts.slice(0, -1).join(sep) || sep : null
-  }, [currentPath, isWindows, sep])
+  const parentPath = React.useMemo(
+    () => workspaceBrowserParentPath(currentPath, isWindowsConnector),
+    [currentPath, isWindowsConnector],
+  )
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -118,12 +117,19 @@ export function FileBrowserDialog({
             placeholder={t("enterPath")}
             className="min-w-0 code-mono text-xs"
           />
-          {parentPath !== null && (
-            <Button type="button" variant="outline" size="icon" onClick={() => void loadPath(parentPath)} aria-label={t("parent")}>
-              <ChevronRight className="-rotate-90" />
-            </Button>
-          )}
-          <Button type="button" variant="outline" size="icon" disabled={loading} onClick={() => void loadPath(currentPath || inputPath || initialPath)} aria-label={t("refresh")}>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            disabled={loading || parentPath === null}
+            onClick={() => {
+              if (parentPath !== null) void loadPath(parentPath)
+            }}
+            aria-label={t("parent")}
+          >
+            <ChevronRight className="-rotate-90" />
+          </Button>
+          <Button type="button" variant="outline" size="icon" disabled={loading} onClick={() => void loadPath(atDriveList ? "" : currentPath || inputPath || initialPath)} aria-label={t("refresh")}>
             <RefreshCw />
           </Button>
         </div>
@@ -150,7 +156,7 @@ export function FileBrowserDialog({
                   className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent"
                 >
                   <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{entry.name}</span>
+                  <span className="truncate">{atDriveList ? entry.path : entry.name}</span>
                 </button>
               ))}
             </div>
@@ -158,7 +164,7 @@ export function FileBrowserDialog({
         </ScrollArea>
 
         <div className="truncate rounded-md border border-border bg-muted/40 px-3 py-2 code-mono text-xs text-muted-foreground">
-          {currentPath || t("resolvingHome")}
+          {atDriveList ? t("allDrives") : currentPath || t("resolvingHome")}
         </div>
 
         <DialogFooter>

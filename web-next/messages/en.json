@@ -482,6 +482,7 @@
       "directoryRequired": "Choose a directory.",
       "emptyDirectory": "Empty directory",
       "resolvingHome": "Resolving home...",
+      "allDrives": "All drives",
       "openWorkspace": "Open workspace",
       "browseFilesystem": "Browse filesystem...",
       "projects": "Projects",

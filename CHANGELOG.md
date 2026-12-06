@@ -124,6 +124,7 @@
 - 设备状态没有变化时不再重复拉取全部会话和项目；同时发生的刷新会合并成一次，后台请求明显减少。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
 - 原 worktree 目录已删除的会话在侧边面板的「文件」「改动」和「终端」中不再直接报底层错误，改显示目录已删除的说明，并可一键切到对应主仓库查看文件、改动或打开终端。（[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
 - 对话里 Agent 运行的命令会按 Shell 语法高亮，命令输出保留程序自带的颜色（如测试结果的红绿），不再夹杂乱码控制字符，反复刷新的进度条只显示最后的状态。（[#934](https://github.com/anywhere-labs/Agents-Anywhere/pull/934)）
+- 在 Windows 设备上选择工作目录时，从 `C:\Users` 这类盘符下第一层目录返回上级，不再跳进 Agents Anywhere 的数据目录，而是回到 `C:\`；再往上会列出所有磁盘，此时「上级目录」按钮置灰；手动输入 `C:` 也会打开 C 盘根目录。
 
 ### Android
 
