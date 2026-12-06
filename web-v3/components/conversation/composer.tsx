@@ -102,6 +102,7 @@ export function Composer({
   onConfig,
   running = false,
   steer = "interrupt",
+  defaultRunningDelivery = "queue",
   disabled,
   placeholder,
   drafts,
@@ -125,10 +126,12 @@ export function Composer({
   config?: ConfigOption[]
   configLoading?: boolean
   onConfig: (configId: string, value: SelectionValue) => void
-  /** The agent is working: Enter queues, ⌘/Ctrl+Enter steers, the empty input's button stops. */
+  /** The agent is working: Enter follows `defaultRunningDelivery`, ⌘/Ctrl+Enter uses the alternate, empty button stops. */
   running?: boolean
   /** How the agent takes a message mid-turn (Control.steer); "none" offers no steering. */
   steer?: "native" | "interrupt" | "none"
+  /** Default Enter behavior while a turn is running (from Settings › General). */
+  defaultRunningDelivery?: "queue" | "steer"
   disabled?: boolean
   placeholder?: string
   drafts?: DraftAttachments
@@ -210,6 +213,10 @@ export function Composer({
   const uploadsReady = !drafts?.blocked && !drafts?.busy
   const canSteer = steer !== "none"
   const canSendWhileRunning = canQueue || canSteer
+  const effectiveRunningDelivery: "queue" | "steer" =
+    defaultRunningDelivery === "steer" && canSteer ? "steer" : canQueue ? "queue" : "steer"
+  const altRunningDelivery: "queue" | "steer" | null =
+    effectiveRunningDelivery === "steer" ? (canQueue ? "queue" : null) : canSteer ? "steer" : null
   const canSend = !disabled && !sending && !(running && !canSendWhileRunning) && (hasText || hasFiles) && uploadsReady
   const mod = isMac() ? "⌘" : "Ctrl"
   const phone = useIsMobile()
@@ -218,11 +225,17 @@ export function Composer({
   // stays one line: phones, which have no shortcuts, get the short one.
   const shownPlaceholder =
     running && !disabled && canSendWhileRunning
-      ? phone
-        ? t("composer.placeholderRunningShort")
-        : canSteer
-          ? t("composer.placeholderRunning", { mod })
-          : t("composer.placeholderRunningQueue")
+      ? effectiveRunningDelivery === "steer"
+        ? phone
+          ? t("composer.placeholderRunningSteerShort")
+          : canQueue
+            ? t("composer.placeholderRunningSteer", { mod })
+            : t("composer.placeholderRunningSteerOnly")
+        : phone
+          ? t("composer.placeholderRunningShort")
+          : canSteer
+            ? t("composer.placeholderRunning", { mod })
+            : t("composer.placeholderRunningQueue")
       : placeholder
 
   // The "/" menu: built-in commands whose name starts with what is typed.
@@ -326,7 +339,7 @@ export function Composer({
         ref={form}
         onSubmit={(e) => {
           e.preventDefault()
-          void submit(running ? "queue" : "auto")
+          void submit(running ? effectiveRunningDelivery : "auto")
         }}
         onDragOver={(e) => {
           if (!drafts || disabled || !e.dataTransfer.types.includes("Files")) return
@@ -402,8 +415,8 @@ export function Composer({
               }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault()
-                if (running && (e.metaKey || e.ctrlKey) && canSteer) void submit("steer")
-                else void submit(running ? "queue" : "auto")
+                if (running && (e.metaKey || e.ctrlKey) && altRunningDelivery) void submit(altRunningDelivery)
+                else void submit(running ? effectiveRunningDelivery : "auto")
               }
             }}
           />
@@ -504,8 +517,17 @@ export function Composer({
                   className={cn("h-8 gap-1 rounded-full rounded-r-none pr-1.5 pl-3", !canSend && "opacity-40")}
                   aria-disabled={!canSend}
                 >
-                  <ListPlusIcon className="size-4" />
-                  <span className="text-sm">{t("composer.queue")}</span>
+                  {effectiveRunningDelivery === "steer" ? (
+                    <>
+                      <ZapIcon className="size-4" />
+                      <span className="text-sm">{t("composer.steerShort")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ListPlusIcon className="size-4" />
+                      <span className="text-sm">{t("composer.queue")}</span>
+                    </>
+                  )}
                 </InputGroupButton>
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -522,17 +544,36 @@ export function Composer({
                     <ChevronUpIcon className="size-4" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" side="top" className="w-56">
-                    <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
-                      <ListPlusIcon />
-                      {t("composer.queue")}
-                      <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
-                    </DropdownMenuItem>
-                    {canSteer && (
-                      <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
-                        <ZapIcon />
-                        {t("composer.steer")}
-                        <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
-                      </DropdownMenuItem>
+                    {effectiveRunningDelivery === "steer" ? (
+                      <>
+                        <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
+                          <ZapIcon />
+                          {t("composer.steer")}
+                          <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                        {canQueue && (
+                          <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
+                            <ListPlusIcon />
+                            {t("composer.queue")}
+                            <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
+                          <ListPlusIcon />
+                          {t("composer.queue")}
+                          <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                        {canSteer && (
+                          <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
+                            <ZapIcon />
+                            {t("composer.steer")}
+                            <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                        )}
+                      </>
                     )}
                     {onStop && (
                       <DropdownMenuItem onClick={onStop}>

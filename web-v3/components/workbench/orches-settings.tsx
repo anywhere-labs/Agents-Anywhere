@@ -56,6 +56,7 @@ import {
   tokensHostLabel,
   type ModelFormat,
 } from "@/lib/assistant/tokens"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AssistantMcpServerConfig, AssistantModelPref, SavedByokModel } from "@/lib/storage/idb"
@@ -854,7 +855,10 @@ export function OrchesSettings({
       )}
 
           {/* 4. Experimental features (docs/v3/assistant-and-files-proposal.md §7), all off by default. */}
-          <Group title={t("settings.experimentalTitle")} description={t("settings.experimentalDesc")}>
+          <Group
+            title={t("settings.experimentalTitle")}
+            description={t(isDesktopApp() ? "settings.experimentalDescDesktop" : "settings.experimentalDesc")}
+          >
             <Card>
               <Row label={t("settings.jsExecution")} hint={t("settings.jsExecutionDesc")}>
                 <Switch
@@ -864,11 +868,13 @@ export function OrchesSettings({
               </Row>
               <Row
                 label={t("settings.controlledMode")}
-                hint={
-                  controlledMode.available
-                    ? t("settings.controlledModeDesc")
-                    : `${t("settings.controlledModeDesc")} ${t("settings.controlledModeUnavailable")}`
-                }
+                hint={(() => {
+                  const desktop = isDesktopApp()
+                  const desc = t(desktop ? "settings.controlledModeDescDesktop" : "settings.controlledModeDesc")
+                  return controlledMode.available
+                    ? desc
+                    : `${desc} ${t(desktop ? "settings.controlledModeUnavailableDesktop" : "settings.controlledModeUnavailable")}`
+                })()}
               >
                 <Switch
                   checked={controlledMode.available && experimental.controlledMode}

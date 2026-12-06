@@ -13,11 +13,11 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | --- | --- | --- |
 | `anywhere-labs-aap-0.1.0.tgz` | `94448e79c98e2330ebbf13daf32b7455c297be28` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `65b1d1456bfcba5e1af93849921d164890933aec` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `65b1d1456bfcba5e1af93849921d164890933aec` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `2b6eae82f70165bb96ad58f217cf556f60fcb46a` | `adapters/agy` |
 | `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `cf5aafaaafe512ff490c0beb089d689981295999` | `adapters/claude` |
 | `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `cf5aafaaafe512ff490c0beb089d689981295999` | `adapters/codex` |
 
-`cf5aafa` is "fix(codex,claude): handle Codex thread resume/eviction & Claude early idle on delayed result" across `codex` and `claude`, on top of `65b1d14` ("feat(adapters): support idle single-session reload via runSessionAction" across `acp`, `agy`, `claude`, and `codex`), on top of `03e572c` ("fix(claude): reject missing cwd before starting a turn and log query failures"), on top of
+`2b6eae8` is "fix(agy): match Antigravity App Local Permissions presets and sync settings.json" on `agy`, on top of `cf5aafa` ("fix(codex,claude): handle Codex thread resume/eviction & Claude early idle on delayed result" across `codex` and `claude`), on top of `65b1d14` ("feat(adapters): support idle single-session reload via runSessionAction" across `acp`, `agy`, `claude`, and `codex`), on top of `03e572c` ("fix(claude): reject missing cwd before starting a turn and log query failures"), on top of
 `8839fef` ("fix(claude): model picker on early-listed sessions, context of stored conversations"),
 on top of `3984e23` "feat(claude): name models with their version, from the wire id",
 on top of `937adbb` "fix(claude): keep a compacted conversation whole: full history, summary notice, no duplicate copies",
@@ -39,7 +39,7 @@ SHA-256 of the files:
 ```
 7ae3baead2797bf8b04fb16142333e6ea772210678c037fdda86102965728489  anywhere-labs-aap-0.1.0.tgz
 e548e8b34ec679eae98bbfeb116fb2d9132dbe48e607757027f59623af69b8ab  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-0f727a69b3cc7719bc51a5eaea2c97609c8fc60228e78401300314d1d77b1617  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+ad8e64fb7e2d6e7546dd8435bf07cdad3b8a47276c41d728713c8593a8e8ddcd  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 c5097ed2d6f322d86a71ea6d7f9e1b3c96db218dba58e5ab69fbb2aac10900c2  anywhere-labs-aap-adapter-claude-0.1.0.tgz
 7d5d652aa45230b2b256a74c60cfd468a481bb7d98f098755b78ae4c7aec69c7  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```

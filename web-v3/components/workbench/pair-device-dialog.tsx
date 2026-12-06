@@ -100,6 +100,9 @@ export function PairDeviceDialog({
   const describeError = useCallback(
     (err: unknown): string => {
       if (err instanceof PairingError) {
+        if (err.code === "device_pub_mismatch" && isDesktopApp()) {
+          return t("devices.pairError.keyMismatchDesktop")
+        }
         const key = PAIRING_ERROR_KEYS[err.code]
         if (key) return t(key)
       }

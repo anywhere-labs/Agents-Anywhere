@@ -1134,7 +1134,9 @@ export default function SessionWorkspacePage() {
           ) : connectError && timeline.messages.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
               <p className="max-w-md text-sm font-medium text-foreground">
-                {connectError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : connectError.message}
+                {connectError.code === "e2e_required_locally"
+                  ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
+                  : connectError.message}
               </p>
               <Button variant="outline" size="sm" className="mt-4" onClick={() => setRetryNonce((n) => n + 1)}>
                 <RefreshCwIcon className="size-3.5" />
@@ -1216,7 +1218,7 @@ export default function SessionWorkspacePage() {
                     <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
                       <span className="min-w-0 flex-1 truncate text-muted-foreground">
                         {connectError.code === "e2e_required_locally"
-                          ? t("devices.locallyLockedError")
+                          ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
                           : t("conv.connectionLost", { error: connectError.message })}
                       </span>
                       <Button
@@ -1230,54 +1232,80 @@ export default function SessionWorkspacePage() {
                       </Button>
                     </div>
                   )}
-                  <ApprovalDock
-                    pending={pending}
-                    messages={timeline.messages}
-                    agent={agentName || "Agent"}
-                    disabled={readOnly}
-                    onAnswer={async (requestId, optionId, input) => {
-                      if (!tunnelManager || !tunnelDevice) return
-                      await call(() =>
-                        tunnelManager.interactSession(tunnelDevice, {
-                          session_id: sessionId,
-                          interaction_id: requestId,
-                          action_id: optionId,
-                          ...(input !== undefined ? { input } : {}),
-                        })
-                      )
-                    }}
-                  />
-                  <Composer
-                    agent={agentName || "Agent"}
-                    config={session?.config ?? []}
-                    configLoading={!session}
-                    onConfig={handleConfig}
-                    running={running}
-                    steer={control?.steer ?? "interrupt"}
-                    disabled={readOnly}
-                    placeholder={placeholder}
-                    drafts={drafts}
-                    draftKey={`${deviceId}:${sessionId}`}
-                    inject={inject}
-                    commands={commands}
-                    canAttachImage={canAttachImage}
-                    canAttachFile={canAttachFile}
-                    canQueue={canQueue}
-                    canSetSelections={canSetSelections}
-                    onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
-                    context={<ContextMeter usage={control?.usage} />}
-                    above={
+                  {(() => {
+                    const hasBlockingApproval = pending.some((p) => p.blocking !== false)
+                    const queueTray = (
                       <QueueRows
                         queued={queued}
                         canSteer={(control?.steer ?? "interrupt") !== "none"}
                         disabled={readOnly}
+                        className={hasBlockingApproval && pending.length > 1 ? "mb-3 rounded-b-2xl border-b" : undefined}
                         {...queueActions}
                       />
+                    )
+                    const approvalDock = (
+                      <ApprovalDock
+                        pending={pending}
+                        messages={timeline.messages}
+                        agent={agentName || "Agent"}
+                        disabled={readOnly}
+                        className={hasBlockingApproval ? undefined : "mb-2"}
+                        onOpenSlot={(slotId) => {
+                          const title = control?.slots?.find((s) => s.id === slotId)?.title
+                          openSubagentInPanel(slotId, title)
+                        }}
+                        onAnswer={async (requestId, optionId, input) => {
+                          if (!tunnelManager || !tunnelDevice) return
+                          await call(() =>
+                            tunnelManager.interactSession(tunnelDevice, {
+                              session_id: sessionId,
+                              interaction_id: requestId,
+                              action_id: optionId,
+                              ...(input !== undefined ? { input } : {}),
+                            })
+                          )
+                        }}
+                      />
+                    )
+                    if (hasBlockingApproval) {
+                      return (
+                        <>
+                          {queueTray}
+                          {approvalDock}
+                        </>
+                      )
                     }
-                    onSubmit={handleSubmit}
-                    onStop={canInterrupt ? handleStop : undefined}
-                    autoFocus={centered}
-                  />
+                    return (
+                      <>
+                        {approvalDock}
+                        <Composer
+                          agent={agentName || "Agent"}
+                          config={session?.config ?? []}
+                          configLoading={!session}
+                          onConfig={handleConfig}
+                          running={running}
+                          steer={control?.steer ?? "interrupt"}
+                          defaultRunningDelivery={prefs.sendWhileRunning ?? "queue"}
+                          disabled={readOnly}
+                          placeholder={placeholder}
+                          drafts={drafts}
+                          draftKey={`${deviceId}:${sessionId}`}
+                          inject={inject}
+                          commands={commands}
+                          canAttachImage={canAttachImage}
+                          canAttachFile={canAttachFile}
+                          canQueue={canQueue}
+                          canSetSelections={canSetSelections}
+                          onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
+                          context={<ContextMeter usage={control?.usage} />}
+                          above={queueTray}
+                          onSubmit={handleSubmit}
+                          onStop={canInterrupt ? handleStop : undefined}
+                          autoFocus={centered}
+                        />
+                      </>
+                    )
+                  })()}
                 </div>
               </div>
               {centered && <div key="below" aria-hidden className={cn("min-h-0 flex-[1.3]")} />}

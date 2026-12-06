@@ -361,8 +361,8 @@ export function DeviceSettingsDialog({
                     <Row label={t("desktop.localTrusted")} hint={t("desktop.localTrustedHint")} />
                   ) : (
                     <Row
-                      label={trust ? t("e2ee.paired") : t("devices.unpaired")}
-                      hint={trust ? t("e2ee.pairedHint") : t("devices.unpairedHint")}
+                      label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
+                      hint={trust ? t(desktop ? "e2ee.pairedHintDesktop" : "e2ee.pairedHint") : t("devices.unpairedHint")}
                     >
                       <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
                         {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
@@ -380,7 +380,10 @@ export function DeviceSettingsDialog({
                     </div>
                   )}
                   {trust && !isLocal && (
-                    <Row label={t("device.removePin")} hint={t("e2ee.removePinHint")}>
+                    <Row
+                      label={t("device.removePin")}
+                      hint={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+                    >
                       <Button variant="outline" size="sm" onClick={() => setUnpinOpen(true)}>
                         {t("common.delete")}
                       </Button>
@@ -435,7 +438,7 @@ export function DeviceSettingsDialog({
         open={unpinOpen}
         onOpenChange={setUnpinOpen}
         title={t("device.removePin")}
-        description={t("e2ee.removePinHint")}
+        description={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         destructive

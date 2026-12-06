@@ -1467,32 +1467,45 @@ export function OrchesWorkspace({
                     </div>
                   )}
 
-                  <ApprovalDock
-                    pending={pendingApprovals}
-                    messages={timelineState.messages}
-                    agent="Orches"
-                    onAnswer={async (_requestId, optionId) => {
-                      answerToolConfirm(optionId === "allow", effectiveId)
-                    }}
-                  />
-
-                  <Composer
-                    agent="Orches"
-                    config={orchesConfig}
-                    onConfig={handleOrchesConfig}
-                    running={isRunning}
-                    steer="none"
-                    disabled={!hasModel}
-                    placeholder={t("assistant.placeholder")}
-                    draftKey={effectiveId ? `orches:${effectiveId}` : "orches:new"}
-                    inject={inject}
-                    commands={commands}
-                    canAttachImage={false}
-                    canAttachFile={false}
-                    canQueue={false}
-                    onSubmit={(text) => handleSubmit(text)}
-                    onStop={handleStop}
-                  />
+                  {pendingApprovals.some((p) => p.blocking !== false) ? (
+                    <ApprovalDock
+                      pending={pendingApprovals}
+                      messages={timelineState.messages}
+                      agent="Orches"
+                      onAnswer={async (_requestId, optionId) => {
+                        answerToolConfirm(optionId === "allow", effectiveId)
+                      }}
+                    />
+                  ) : (
+                    <>
+                      <ApprovalDock
+                        pending={pendingApprovals}
+                        messages={timelineState.messages}
+                        agent="Orches"
+                        className="mb-2"
+                        onAnswer={async (_requestId, optionId) => {
+                          answerToolConfirm(optionId === "allow", effectiveId)
+                        }}
+                      />
+                      <Composer
+                        agent="Orches"
+                        config={orchesConfig}
+                        onConfig={handleOrchesConfig}
+                        running={isRunning}
+                        steer="none"
+                        disabled={!hasModel}
+                        placeholder={t("assistant.placeholder")}
+                        draftKey={effectiveId ? `orches:${effectiveId}` : "orches:new"}
+                        inject={inject}
+                        commands={commands}
+                        canAttachImage={false}
+                        canAttachFile={false}
+                        canQueue={false}
+                        onSubmit={(text) => handleSubmit(text)}
+                        onStop={handleStop}
+                      />
+                    </>
+                  )}
                 </div>
               </div>
             </>

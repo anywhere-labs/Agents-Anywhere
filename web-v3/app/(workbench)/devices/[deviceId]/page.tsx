@@ -63,7 +63,7 @@ import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/p
 import { SectionLabel } from "@/components/workbench/section-label"
 import { useHeaderFit } from "@/hooks/use-header-fit"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
-import { getDesktopBridge } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -853,7 +853,9 @@ function DeviceWorkbenchPageInner() {
           <>
             {tunnelError && tunnelError.code !== "e2e_not_paired" && (
               <p className="text-sm text-destructive">
-                {tunnelError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : tunnelError.message}
+                {tunnelError.code === "e2e_required_locally"
+                  ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
+                  : tunnelError.message}
               </p>
             )}
 

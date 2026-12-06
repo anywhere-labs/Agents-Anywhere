@@ -654,3 +654,33 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
     animation-range: 0px 24px, calc(100% - 24px) 100%;
   }
 }
+
+/* Smooth compositor-only entry motion for the attached queue tray and approval takeover sheet
+   (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
+.aa-dock-entry {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 180ms ease-out,
+    translate 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .aa-dock-entry {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-dock-entry {
+    translate: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @starting-style {
+    .aa-dock-entry {
+      translate: none;
+    }
+  }
+}

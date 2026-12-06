@@ -8,12 +8,14 @@ import {
   CloudIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  ListPlusIcon,
   LockIcon,
   MonitorIcon,
   MoonIcon,
   SlidersHorizontalIcon,
   SunIcon,
   UserIcon,
+  ZapIcon,
 } from "lucide-react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
@@ -79,6 +81,15 @@ const DETAIL_OPTIONS: readonly { id: NonNullable<WorkbenchLocalPrefs["detail"]>;
   { id: "compact", label: "settings.chatDetail.compact" },
   { id: "normal", label: "settings.chatDetail.normal" },
   { id: "verbose", label: "settings.chatDetail.verbose" },
+]
+
+const SEND_WHILE_RUNNING_OPTIONS: readonly {
+  id: NonNullable<WorkbenchLocalPrefs["sendWhileRunning"]>
+  label: MessageKey
+  Icon: typeof ListPlusIcon
+}[] = [
+  { id: "queue", label: "settings.sendWhileRunning.queue", Icon: ListPlusIcon },
+  { id: "steer", label: "settings.sendWhileRunning.steer", Icon: ZapIcon },
 ]
 
 /** A size limit, or "unlimited" when there is none. */
@@ -175,6 +186,7 @@ function SettingsBody({
   } = useWorkbench()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
   const detail = localPrefs.detail ?? "normal"
+  const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
   const [freshDriveQuota, setFreshDriveQuota] = useState<DriveQuotaView | null>(null)
@@ -312,6 +324,27 @@ function SettingsBody({
                 ))}
               </div>
             </Row>
+            <Row label={t("settings.sendWhileRunning")} hint={t("settings.sendWhileRunningDesc")}>
+              <div className="flex gap-1 rounded-full bg-background p-1">
+                {SEND_WHILE_RUNNING_OPTIONS.map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={sendWhileRunning === id}
+                    onClick={() => setLocalPrefs({ sendWhileRunning: id })}
+                    className={cn(
+                      "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm transition-colors",
+                      sendWhileRunning === id
+                        ? "bg-secondary font-medium text-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Icon className="size-3.5" />
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
+            </Row>
           </Card>
         </Group>
       )}
@@ -434,7 +467,7 @@ function SettingsBody({
           <Group title={t("settings.pinnedDevices")}>
             <Card>
               {trusts.length === 0 ? (
-                <Note>{t("settings.noPinnedDevices")}</Note>
+                <Note>{t(isDesktopApp() ? "settings.noPinnedDevicesDesktop" : "settings.noPinnedDevices")}</Note>
               ) : (
                 trusts.map((trust) => (
                   <Row
@@ -452,7 +485,10 @@ function SettingsBody({
           </Group>
           <Group>
             <Card>
-              <Row label={t("settings.resetVault")} hint={t("settings.resetVaultDesc")}>
+              <Row
+                label={t("settings.resetVault")}
+                hint={t(isDesktopApp() ? "settings.resetVaultDescDesktop" : "settings.resetVaultDesc")}
+              >
                 <Button variant="destructive" size="sm" onClick={() => setResetOpen(true)}>
                   {t("settings.resetVaultAction")}
                 </Button>
@@ -485,7 +521,7 @@ function SettingsBody({
         open={resetOpen}
         onOpenChange={setResetOpen}
         title={t("settings.resetVault")}
-        description={t("settings.resetVaultConfirm")}
+        description={t(isDesktopApp() ? "settings.resetVaultConfirmDesktop" : "settings.resetVaultConfirm")}
         confirmLabel={t("settings.resetVaultAction")}
         cancelLabel={t("common.cancel")}
         destructive

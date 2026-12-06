@@ -11,8 +11,8 @@ import {
   ClipboardListIcon,
   EyeIcon,
   LoaderCircleIcon,
+  LockIcon,
   ShieldAlertIcon,
-  ShieldCheckIcon,
   ShieldIcon,
 } from "lucide-react"
 
@@ -67,17 +67,17 @@ type Level = "read" | "plan" | "ask" | "auto" | "all"
 const LEVEL_ICON: Record<Level, React.ReactNode> = {
   read: <EyeIcon />,
   plan: <ClipboardListIcon />,
-  ask: <ShieldCheckIcon />,
+  ask: <LockIcon />,
   auto: <ShieldIcon />,
   all: <ShieldAlertIcon />,
 }
 
-/** How much a permission mode lets the agent do unasked, guessed from its value (Claude Code's and Codex's names). */
+/** How much a permission mode lets the agent do unasked, guessed from its value (Claude Code, Codex, Antigravity). */
 export function modeLevel(value: string): Level {
   const v = value.toLowerCase()
-  if (/bypass|full|yolo|danger|never/.test(v)) return "all"
+  if (/bypass|full|yolo|danger|never|turbo/.test(v)) return "all"
   if (/plan/.test(v)) return "plan"
-  if (/read/.test(v)) return "read"
+  if (/read|review/.test(v)) return "read"
   if (/accept|auto|edit|write|agent/.test(v)) return "auto"
   return "ask"
 }

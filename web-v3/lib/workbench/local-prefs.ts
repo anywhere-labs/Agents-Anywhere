@@ -25,6 +25,8 @@ export interface WorkbenchLocalPrefs {
   panel: { open: boolean; tabs: PanelTabSpec[]; active: string | null }
   /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded. */
   detail?: "minimal" | "compact" | "normal" | "verbose"
+  /** Default Enter behavior while a turn is running: queue after current turn (default) or steer immediately. */
+  sendWhileRunning?: "queue" | "steer"
   expandedDevices?: string[]
   collapsedProjects?: string[]
   devicesSectionOpen?: boolean
