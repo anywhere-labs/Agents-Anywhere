@@ -9,6 +9,7 @@ import { PanelLeftIcon, SquarePenIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { useSidebar } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
@@ -20,10 +21,10 @@ export function SidebarReopen({ floating = false }: { floating?: boolean }) {
   if (floating ? isMobile || state !== "collapsed" : !isMobile && state !== "collapsed") return null
   const mac = isMacPlatform()
   return (
-    <div
+    <GlassPillGroup
+      aria-label={t("shell.openNavigation")}
       className={cn(
-        "flex shrink-0 items-center gap-0.5",
-        floating && "absolute top-3 left-3 z-30 rounded-full bg-background/80 backdrop-blur",
+        floating && "desktop-no-drag desktop-mac-floating-reopen absolute top-[9px] left-3 z-30",
         !isMobile && "animate-in fade-in duration-300 motion-reduce:animate-none"
       )}
     >
@@ -57,6 +58,6 @@ export function SidebarReopen({ floating = false }: { floating?: boolean }) {
           </TooltipContent>
         </Tooltip>
       )}
-    </div>
+    </GlassPillGroup>
   )
 }

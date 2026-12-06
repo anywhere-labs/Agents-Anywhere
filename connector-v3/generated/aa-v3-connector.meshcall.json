@@ -123,6 +123,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "e2e_public_key": {
                   "type": [
                     "string",
@@ -164,6 +170,7 @@
                 "device_id",
                 "device_name",
                 "allow_mcp",
+                "mcp_url",
                 "e2e_public_key",
                 "connection",
                 "last_error"
@@ -316,6 +323,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "e2e_public_key": {
                   "type": [
                     "string",
@@ -357,6 +370,7 @@
                 "device_id",
                 "device_name",
                 "allow_mcp",
+                "mcp_url",
                 "e2e_public_key",
                 "connection",
                 "last_error"
@@ -904,6 +918,48 @@
           "duplex_reason": null
         },
         {
+          "name": "login_cancel",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLoginCancelRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLoginCancelResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "cancelled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "cancelled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Cancel any pending Device Flow login, clearing the pending code and ending active login_watch streams.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "login_watch",
           "stream": "server_stream",
           "request": {
@@ -1351,6 +1407,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "e2e_public_key": {
                   "type": [
                     "string",
@@ -1392,6 +1454,7 @@
                 "device_id",
                 "device_name",
                 "allow_mcp",
+                "mcp_url",
                 "e2e_public_key",
                 "connection",
                 "last_error"
@@ -1542,6 +1605,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "e2e_public_key": {
                   "type": [
                     "string",
@@ -1583,6 +1652,7 @@
                 "device_id",
                 "device_name",
                 "allow_mcp",
+                "mcp_url",
                 "e2e_public_key",
                 "connection",
                 "last_error"
@@ -1746,6 +1816,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "e2e_public_key": {
                   "type": [
                     "string",
@@ -1787,6 +1863,7 @@
                 "device_id",
                 "device_name",
                 "allow_mcp",
+                "mcp_url",
                 "e2e_public_key",
                 "connection",
                 "last_error"
@@ -1856,10 +1933,17 @@
               "properties": {
                 "allow_mcp": {
                   "type": "boolean"
+                },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
-                "allow_mcp"
+                "allow_mcp",
+                "mcp_url"
               ]
             }
           },
@@ -1869,11 +1953,203 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Allow or deny MCP / control-plane direct access to this device (normal mode only).",
+          "description": "Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).",
           "annotations": {
             "idempotent": true,
             "read_only": false,
             "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "get_local_mcp",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceGetLocalMcpRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLocalMcpConfig",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "allow_mcp": {
+                  "type": "boolean"
+                },
+                "mode": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "encrypted",
+                        "normal"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "data_dir": {
+                  "type": "string"
+                },
+                "stdio_command": {
+                  "type": "string"
+                },
+                "stdio_args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "stdio_env": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "allow_mcp",
+                "mode",
+                "url",
+                "token",
+                "data_dir",
+                "stdio_command",
+                "stdio_args",
+                "stdio_env"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Return the local MCP Streamable HTTP endpoint, Bearer token, and stdio command configuration for external clients and Orches.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "rotate_local_mcp_token",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceRotateLocalMcpTokenRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLocalMcpConfig",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "allow_mcp": {
+                  "type": "boolean"
+                },
+                "mode": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "encrypted",
+                        "normal"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "data_dir": {
+                  "type": "string"
+                },
+                "stdio_command": {
+                  "type": "string"
+                },
+                "stdio_args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "stdio_env": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "allow_mcp",
+                "mode",
+                "url",
+                "token",
+                "data_dir",
+                "stdio_command",
+                "stdio_args",
+                "stdio_env"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Rotate the local MCP Bearer token and return the updated local MCP configuration.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
           },
           "deprecated": null,
           "duplex_reason": null
@@ -2110,6 +2386,7 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "awaiting_allow",
                         "pending_reveal",
                         "awaiting_approval",
                         "approved",
@@ -2288,6 +2565,7 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "awaiting_allow",
                         "pending_reveal",
                         "awaiting_approval",
                         "approved",
@@ -2371,6 +2649,7 @@
                 "decision": {
                   "type": "string",
                   "enum": [
+                    "allow",
                     "approve",
                     "reject"
                   ]
@@ -2404,6 +2683,7 @@
                 "status": {
                   "type": "string",
                   "enum": [
+                    "awaiting_allow",
                     "pending_reveal",
                     "awaiting_approval",
                     "approved",
@@ -2452,6 +2732,7 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "awaiting_allow",
                         "pending_reveal",
                         "awaiting_approval",
                         "approved",
@@ -2544,7 +2825,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.",
+          "description": "Allow, approve, or reject a SAS pairing as the local user. Allow unlocks key exchange (pending_reveal); approve while awaiting_approval adds the client to the allow-list (optional sas_code must match).",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -3163,11 +3444,17 @@
                 "device_id": {
                   "type": "string"
                 },
-                "d_pub": {
-                  "type": "string"
-                },
-                "nonce_d": {
-                  "type": "string"
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval",
+                    "approved",
+                    "rejected",
+                    "expired",
+                    "invalidated"
+                  ]
                 },
                 "expires_at": {
                   "type": "string"
@@ -3175,8 +3462,7 @@
               },
               "required": [
                 "device_id",
-                "d_pub",
-                "nonce_d",
+                "status",
                 "expires_at"
               ]
             }
@@ -3187,7 +3473,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "SAS pairing step 1: register the client's commitment before the device reveals its nonce; returns device id, device public key and nonce_d.",
+          "description": "SAS pairing step 1: register the client's pairing request and commitment; awaits target device user Allow before releasing device public key and nonce_d.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -3235,9 +3521,13 @@
                 "pairing_id": {
                   "type": "string"
                 },
+                "device_id": {
+                  "type": "string"
+                },
                 "status": {
                   "type": "string",
                   "enum": [
+                    "awaiting_allow",
                     "pending_reveal",
                     "awaiting_approval",
                     "approved",
@@ -3248,12 +3538,27 @@
                 },
                 "expires_at": {
                   "type": "string"
+                },
+                "d_pub": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nonce_d": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "pairing_id",
+                "device_id",
                 "status",
-                "expires_at"
+                "expires_at",
+                "d_pub",
+                "nonce_d"
               ]
             }
           },
@@ -3263,7 +3568,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "SAS pairing step 3: single-use reveal of nonce_c; the device verifies the commitment. The confirmation code is never returned here.",
+          "description": "SAS pairing step 3: single-use reveal of nonce_c after target device Allow; verifies the commitment. The confirmation code is never returned here.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -3304,9 +3609,13 @@
                 "pairing_id": {
                   "type": "string"
                 },
+                "device_id": {
+                  "type": "string"
+                },
                 "status": {
                   "type": "string",
                   "enum": [
+                    "awaiting_allow",
                     "pending_reveal",
                     "awaiting_approval",
                     "approved",
@@ -3317,12 +3626,27 @@
                 },
                 "expires_at": {
                   "type": "string"
+                },
+                "d_pub": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nonce_d": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "pairing_id",
+                "device_id",
                 "status",
-                "expires_at"
+                "expires_at",
+                "d_pub",
+                "nonce_d"
               ]
             }
           },
@@ -3332,7 +3656,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Advisory pairing status for UI polling (whether the device user has approved). Never a trust signal and never returns the confirmation code.",
+          "description": "Advisory pairing status for UI polling (whether the target device user allowed key exchange or confirmed the code). Never a trust signal and never returns the confirmation code.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -3496,6 +3820,24 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "usage_supported": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_supported": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -3517,7 +3859,11 @@
                     "version",
                     "website",
                     "login",
-                    "install_methods"
+                    "install_methods",
+                    "scratch_dirs",
+                    "default_scratch_dirs",
+                    "usage_supported",
+                    "cc_switch_supported"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -3720,6 +4066,24 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "usage_supported": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_supported": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -3741,7 +4105,11 @@
                     "version",
                     "website",
                     "login",
-                    "install_methods"
+                    "install_methods",
+                    "scratch_dirs",
+                    "default_scratch_dirs",
+                    "usage_supported",
+                    "cc_switch_supported"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -3930,6 +4298,24 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "usage_supported": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_supported": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -3951,7 +4337,11 @@
                     "version",
                     "website",
                     "login",
-                    "install_methods"
+                    "install_methods",
+                    "scratch_dirs",
+                    "default_scratch_dirs",
+                    "usage_supported",
+                    "cc_switch_supported"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -4151,6 +4541,18 @@
                     "null"
                   ]
                 },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -4169,6 +4571,8 @@
                 "env_keys",
                 "gateway",
                 "provider_id",
+                "scratch_dirs",
+                "default_scratch_dirs",
                 "updated_at"
               ]
             }
@@ -4264,6 +4668,19 @@
                 },
                 "restart_if_running": {
                   "type": "boolean"
+                },
+                "scratch_dirs": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4280,7 +4697,8 @@
             "env_remove",
             "gateway",
             "provider_id",
-            "restart_if_running"
+            "restart_if_running",
+            "scratch_dirs"
           ],
           "response": {
             "module": "typescript",
@@ -4367,6 +4785,18 @@
                         "null"
                       ]
                     },
+                    "scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "default_scratch_dirs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -4385,6 +4815,8 @@
                     "env_keys",
                     "gateway",
                     "provider_id",
+                    "scratch_dirs",
+                    "default_scratch_dirs",
                     "updated_at"
                   ]
                 }
@@ -4397,7 +4829,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / gateway / provider_id use null to clear; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -4596,6 +5028,24 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -4617,7 +5067,11 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -4860,6 +5314,24 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -4881,7 +5353,11 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5068,6 +5544,24 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5089,7 +5583,11 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5276,6 +5774,24 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_scratch_dirs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5297,7 +5813,11 @@
                 "version",
                 "website",
                 "login",
-                "install_methods"
+                "install_methods",
+                "scratch_dirs",
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5551,6 +6071,62 @@
           "duplex_reason": null
         },
         {
+          "name": "cancel_sign_in",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceCancelSignInRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "agent_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "CancelSignInResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "cancelled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "cancelled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Cancel an in-flight agent sign-in attempt on this device.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "list_providers",
           "stream": "unary",
           "request": {
@@ -5665,10 +6241,94 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+          "description": "List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "switch_provider",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceSwitchProviderRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "restart_if_running": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "provider_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id",
+            "provider_id",
+            "restart_if_running"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "SwitchProviderResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "provider_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "restart_required": {
+                  "type": "boolean"
+                },
+                "restarted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "provider_id",
+                "restart_required",
+                "restarted"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
             "destructive": false
           },
           "deprecated": null,
@@ -5781,7 +6441,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.",
+          "description": "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -5984,7 +6644,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+          "description": "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -7060,6 +7720,17 @@
                 "os_release": {
                   "type": "string"
                 },
+                "node_version": {
+                  "type": "string"
+                },
+                "uptime_seconds": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "max_rpc_file_bytes": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
                 "connector_version": {
                   "type": "string"
                 },
@@ -7080,6 +7751,9 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "scratch_root": {
+                  "type": "string"
+                },
                 "settings": {
                   "$ref": "#/$defs/DeviceSettings"
                 }
@@ -7091,9 +7765,13 @@
                 "arch",
                 "hostname",
                 "os_release",
+                "node_version",
+                "uptime_seconds",
+                "max_rpc_file_bytes",
                 "connector_version",
                 "mode",
                 "allow_mcp",
+                "scratch_root",
                 "settings"
               ],
               "$defs": {
@@ -7123,12 +7801,19 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "device_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
                     "idle_sleep_seconds",
                     "sort_mode",
-                    "default_cwd"
+                    "default_cwd",
+                    "device_name"
                   ]
                 }
               }
@@ -7181,6 +7866,18 @@
                     "string",
                     "null"
                   ]
+                },
+                "device_name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }
@@ -7188,7 +7885,8 @@
           "parameters": [
             "idle_sleep_seconds",
             "sort_mode",
-            "default_cwd"
+            "default_cwd",
+            "device_name"
           ],
           "response": {
             "module": "typescript",
@@ -7219,12 +7917,19 @@
                     "string",
                     "null"
                   ]
+                },
+                "device_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "idle_sleep_seconds",
                 "sort_mode",
-                "default_cwd"
+                "default_cwd",
+                "device_name"
               ]
             }
           },
@@ -7234,7 +7939,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Update device global settings such as idle sleep duration, list sort mode, and default working directory.",
+          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -7307,6 +8012,9 @@
                     "archived": {
                       "type": "boolean"
                     },
+                    "manual": {
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -7321,6 +8029,7 @@
                     "pinned",
                     "sort_key",
                     "archived",
+                    "manual",
                     "created_at",
                     "updated_at"
                   ]
@@ -7393,6 +8102,9 @@
                 "archived": {
                   "type": "boolean"
                 },
+                "manual": {
+                  "type": "boolean"
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -7407,6 +8119,7 @@
                 "pinned",
                 "sort_key",
                 "archived",
+                "manual",
                 "created_at",
                 "updated_at"
               ]
@@ -7485,6 +8198,9 @@
                 "archived": {
                   "type": "boolean"
                 },
+                "manual": {
+                  "type": "boolean"
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -7499,6 +8215,7 @@
                 "pinned",
                 "sort_key",
                 "archived",
+                "manual",
                 "created_at",
                 "updated_at"
               ]
@@ -7589,6 +8306,9 @@
                 "archived": {
                   "type": "boolean"
                 },
+                "manual": {
+                  "type": "boolean"
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -7603,6 +8323,7 @@
                 "pinned",
                 "sort_key",
                 "archived",
+                "manual",
                 "created_at",
                 "updated_at"
               ]
@@ -7749,6 +8470,16 @@
                   },
                   "additionalProperties": {}
                 },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "forked_from": {
                   "type": "string"
                 }
@@ -7764,8 +8495,80 @@
                 "unread",
                 "created_at",
                 "updated_at",
-                "selections"
-              ]
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -7872,6 +8675,16 @@
                   },
                   "additionalProperties": {}
                 },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "forked_from": {
                   "type": "string"
                 }
@@ -7887,8 +8700,80 @@
                 "unread",
                 "created_at",
                 "updated_at",
-                "selections"
-              ]
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -7975,6 +8860,16 @@
                   },
                   "additionalProperties": {}
                 },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "forked_from": {
                   "type": "string"
                 }
@@ -7990,8 +8885,80 @@
                 "unread",
                 "created_at",
                 "updated_at",
-                "selections"
-              ]
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -8001,6 +8968,263 @@
             "key": null
           },
           "description": "Mark a workbench session as read (or explicitly toggle its unread badge) in local device state.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_session_layout",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceSetSessionLayoutRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "layout": {
+                  "$ref": "#/$defs/SessionLayout"
+                }
+              },
+              "required": [
+                "session_id",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "session_id",
+            "layout"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "WorkbenchSessionMeta",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "native_session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "sort_key": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "selections": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "forked_from": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "native_session_id",
+                "agent_id",
+                "cwd",
+                "title",
+                "pinned",
+                "sort_key",
+                "unread",
+                "created_at",
+                "updated_at",
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs",
+                    "active"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -8131,6 +9355,127 @@
           "duplex_reason": null
         },
         {
+          "name": "fs_search",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceFsSearchRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "cwd": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "query": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "max_results": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "cwd",
+                "query"
+              ]
+            }
+          },
+          "parameters": [
+            "cwd",
+            "query",
+            "max_results"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "FsSearchResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "root": {
+                  "type": "string"
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/FsEntry"
+                  }
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "root",
+                "entries",
+                "truncated"
+              ],
+              "$defs": {
+                "FsEntry": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "dir",
+                        "file",
+                        "symlink",
+                        "other"
+                      ]
+                    },
+                    "is_dir": {
+                      "type": "boolean"
+                    },
+                    "is_symlink": {
+                      "type": "boolean"
+                    },
+                    "size_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "mtime": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "path",
+                    "kind",
+                    "is_dir",
+                    "is_symlink",
+                    "size_bytes",
+                    "mtime"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Search this device for files and directories whose name contains the query, under a directory (bounded depth and result count; heavy folders such as node_modules and .git are skipped).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "fs_read",
           "stream": "unary",
           "request": {
@@ -8146,6 +9491,10 @@
                 "max_bytes": {
                   "type": "integer",
                   "exclusiveMinimum": 0
+                },
+                "offset_bytes": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -8155,7 +9504,8 @@
           },
           "parameters": [
             "file_path",
-            "max_bytes"
+            "max_bytes",
+            "offset_bytes"
           ],
           "response": {
             "module": "typescript",
@@ -8180,11 +9530,18 @@
                   "type": "integer",
                   "minimum": 0
                 },
+                "offset_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
                 "bytes_read": {
                   "type": "integer",
                   "minimum": 0
                 },
                 "truncated": {
+                  "type": "boolean"
+                },
+                "eof": {
                   "type": "boolean"
                 },
                 "mtime": {
@@ -8196,8 +9553,10 @@
                 "encoding",
                 "content",
                 "size_bytes",
+                "offset_bytes",
                 "bytes_read",
                 "truncated",
+                "eof",
                 "mtime"
               ]
             }
@@ -8208,7 +9567,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.",
+          "description": "Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -8547,6 +9906,10 @@
                 "session_id": {
                   "type": "string",
                   "minLength": 1
+                },
+                "cwd": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": [
@@ -8558,7 +9921,8 @@
           "parameters": [
             "filename",
             "data_base64",
-            "session_id"
+            "session_id",
+            "cwd"
           ],
           "response": {
             "module": "typescript",
@@ -8594,7 +9958,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.",
+          "description": "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
           "annotations": {
             "idempotent": false,
             "read_only": false,

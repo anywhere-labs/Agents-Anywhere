@@ -4,7 +4,88 @@
 // - connector-v3/src/core/timeline.ts & rpc/*.ts
 // - server-v3/aa_control/core/models.py (auth, drive, assistant, mcp)
 
+import type { SessionLayout } from "@/lib/generated/device"
+
 export type ID = string
+
+export interface CapabilityStateView {
+  supported: boolean
+  available: boolean
+  reason?: string
+}
+
+export interface SessionCapabilitiesView {
+  send: CapabilityStateView
+  steer: CapabilityStateView
+  queue: CapabilityStateView
+  interrupt: CapabilityStateView
+  rename: CapabilityStateView
+  delete: CapabilityStateView
+  fork: CapabilityStateView
+  rewind: CapabilityStateView
+  set_selections: CapabilityStateView
+  run_command: CapabilityStateView
+  input_image: CapabilityStateView
+  input_audio: CapabilityStateView
+  input_file: CapabilityStateView
+  [key: string]: CapabilityStateView | undefined
+}
+
+export interface CommandDescriptorView {
+  id: string
+  name: string
+  description?: string
+  execution?: "turn" | "action"
+  disabled?: boolean
+  args?: { mode?: "none" | "optional" | "required"; placeholder?: string }
+}
+
+export interface SelectChoiceView {
+  value: string
+  label: string
+  description?: string
+}
+
+export type FormFieldInputView =
+  | { type: "text"; placeholder?: string; secret?: boolean; default_value?: string }
+  | { type: "single_select"; options: SelectChoiceView[]; allow_custom?: boolean }
+  | { type: "multi_select"; options: SelectChoiceView[]; allow_custom?: boolean }
+
+export interface FormFieldView {
+  id: string
+  label: string
+  description?: string
+  required?: boolean
+  input: FormFieldInputView
+}
+
+export type InteractionToneView = "default" | "accent" | "success" | "warning" | "danger"
+
+export type InteractionActionView =
+  | { id: string; kind: "button"; label: string; tone?: InteractionToneView; confirm?: string }
+  | {
+      id: string
+      kind: "text_input"
+      label: string
+      placeholder?: string
+      initial_value?: string
+      submit_label?: string
+      multiline?: boolean
+    }
+  | { id: string; kind: "form"; label: string; fields: FormFieldView[]; submit_label?: string }
+  | { id: string; kind: "open_url"; label: string; url: string; confirm_label?: string }
+
+export interface SlotSummaryView {
+  id: string
+  kind: "timeline" | "document" | "checklist" | "log"
+  role: string
+  title: string
+  status: "ready" | "running" | "waiting_interaction" | "completed" | "failed" | "cancelled"
+  summary?: string
+  parent_turn_id?: string
+  parent_item_id?: string
+  updated_at: string
+}
 export type Instant = string
 
 export type DeviceMode = "normal" | "encrypted"
@@ -151,6 +232,22 @@ export interface SessionSummary {
   state: SessionState
   unread: boolean
   pinned: boolean
+  /** The side panel layout saved with this conversation on the device (null when none was saved). */
+  layout?: SessionLayout | null
+  sort_key?: string
+  updated_at: Instant
+}
+
+export interface ProjectRecordView {
+  id: string
+  cwd: string
+  name: string
+  pinned: boolean
+  sort_key: string
+  archived: boolean
+  /** True when explicitly added, edited, pinned or reordered by the user (rather than auto-discovered). */
+  manual?: boolean
+  created_at: Instant
   updated_at: Instant
 }
 
@@ -189,12 +286,20 @@ export type PairingErrorCode =
   | "device_offline"
 
 export type SasPairingStatus =
+  | "awaiting_allow"
   | "pending_reveal"
   | "awaiting_approval"
   | "approved"
   | "rejected"
   | "expired"
   | "invalidated"
+
+export interface SasPairingRequest {
+  pairingId: string
+  deviceId: string
+  status: SasPairingStatus
+  expiresAt: Instant
+}
 
 export interface SasPairingChallenge {
   pairingId: string
@@ -203,6 +308,14 @@ export interface SasPairingChallenge {
   sasCode: string
   fingerprint: string
   expiresAt: Instant
+}
+
+export interface SasPairingPollResult {
+  pairing_id: string
+  status: SasPairingStatus
+  expires_at: Instant
+  /** Populated once host allows key exchange and client completes Commit-Reveal. */
+  challenge?: SasPairingChallenge
 }
 
 export interface DeviceAuthPreview {
@@ -269,7 +382,11 @@ export interface ConfigOption {
   name: string
   description?: string
   category?: "mode" | "model" | "thought_level" | "model_config" | (string & {})
+  kind?: "single" | "multi" | "toggle"
+  disabled?: boolean
+  disabled_reason?: string
   current: string
+  values?: string[]
   options: { value: string; name: string; description?: string; group?: string }[]
 }
 
@@ -279,6 +396,8 @@ export interface SignInMethod {
   name: string
   description?: string
   kind: "agent" | "terminal"
+  authKind?: "oauth_url" | "device_code" | "api_key" | "external_cli"
+  fields?: FormFieldView[]
 }
 
 /**
@@ -338,6 +457,12 @@ export interface AgentEntry {
   protocol?: "acp" | "aap"
   version?: string | null
   provider_id?: string | null
+  /** Explicit launch command override from `aa.v3.Agents/get_settings` (`null` = Connector default). */
+  command_override?: string | null
+  /** Effective temporary conversation subdirectories configured for this agent on the device. */
+  scratch_dirs?: string[]
+  /** Built-in default temporary conversation subdirectories (`[]` for custom agents). */
+  default_scratch_dirs?: string[]
 }
 
 /** A model provider kept by CC Switch on a device. Its key never leaves the device. */
@@ -431,10 +556,14 @@ export interface AgentUpdate {
   enabled?: boolean
   /** Only for an agent the user added. */
   name?: string
-  command?: string
-  args?: string[]
+  command?: string | null
+  args?: string[] | null
   env?: Record<string, string | null>
   reset?: boolean
+  /** Names of existing env vars to clear when `reset: true`. */
+  existing_env_keys?: string[]
+  /** Restart the running process immediately if settings change. */
+  restart_if_running?: boolean
   approvals?: boolean
   /** 0: never close idle processes. */
   idle_close_minutes?: number
@@ -444,6 +573,8 @@ export interface AgentUpdate {
   gateway?: { base_url?: string; api_key?: string; model?: string }
   /** Answer through this CC Switch provider (its id); empty: the agent's own configuration. */
   provider?: string
+  /** Temporary conversation subdirectories (`null`: reset built-in agent to catalog defaults). */
+  scratch_dirs?: string[] | null
 }
 
 /**
@@ -456,6 +587,7 @@ export interface PreparedAgent {
   agent: AgentKind
   cwd: string
   config: ConfigOption[]
+  commands?: CommandDescriptorView[]
   expires_at: Instant
 }
 
@@ -470,6 +602,10 @@ export interface Session {
   updated_at: Instant
   message_count: number
   config: ConfigOption[]
+  capabilities?: SessionCapabilitiesView
+  commands?: CommandDescriptorView[]
+  /** Side panel layout saved with this conversation on the device (from `aa/layout`). */
+  layout?: SessionLayout | null
   forked_from?: { session_id: ID; message_id: ID }
 }
 
@@ -493,6 +629,7 @@ export interface ToolPart {
   output?: unknown
   diffs?: { path: string; old_text?: string; new_text: string }[]
   locations?: { path: string; line?: number }[]
+  resolved_by?: string
 }
 
 export interface PlanEntry {
@@ -520,6 +657,7 @@ export interface FilePart {
   name: string
   mime: string
   size: number
+  isFileRef?: true
 }
 
 export interface SubagentPart {
@@ -568,11 +706,13 @@ export interface UserMessage {
   seq: number
   done: boolean
   role: "user"
+  turn_id?: ID
   created_at: Instant
   author?: string
   client_msg_id?: string
   steered?: true
   rewindable?: boolean
+  files_restorable?: boolean
   parts: UserPart[]
 }
 
@@ -602,7 +742,14 @@ export interface PendingRequest {
   message_id: ID
   tool_call_id: ID
   title: string
+  summary?: string
+  role?: string
+  blocking?: boolean
+  slot_id?: ID
+  badge?: { label: string; tone?: "default" | "accent" | "success" | "warning" | "danger" }
+  metrics?: { label: string; value: string }[]
   options: PermissionOption[]
+  actions?: InteractionActionView[]
 }
 
 export interface AnsweredRequest {
@@ -650,6 +797,7 @@ export interface Control {
   answered?: AnsweredRequest[]
   queued: QueuedMessage[]
   background?: BackgroundTask[]
+  slots?: SlotSummaryView[]
   usage?: ContextUsage
   capabilities?: { compact: boolean; compact_instructions?: boolean }
   load?: { state: TimelineLoadState; error?: string; retryable?: boolean }
@@ -674,7 +822,11 @@ export interface DeviceStatus {
   uptime_seconds: number
   mode: DeviceMode
   allow_mcp: boolean
-  runtimes: { id: string; name: string }[]
+  /** Root directory under AA's user directory for no-project temporary conversations. */
+  scratch_root?: string
+  /** Per-agent effective temporary conversation subdirectories on this device. */
+  agent_scratch_dirs?: Record<string, string[]>
+  runtimes: { id: string; name: string; usage?: boolean }[]
 }
 
 export interface DeviceSettings {
@@ -717,6 +869,7 @@ export interface ReadFileResult {
 
 export interface TerminalInfo {
   id: string
+  title?: string
   cwd: string
   shell: string
   cols: number

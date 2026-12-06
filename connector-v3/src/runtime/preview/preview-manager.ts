@@ -4,6 +4,7 @@ import { rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { inheritedEnv } from "../../common/child-env.js";
 import { ensureSecureDirSync, writeAtomicFileSync } from "../../common/paths.js";
 import type { LogStore } from "../../storage/log-store.js";
 
@@ -334,6 +335,7 @@ export class DefaultFrpcRunner implements FrpcRunner {
     try {
       child = spawn(this.frpcBinary, [...this.extraArgs, "-c", configPath], {
         stdio: ["ignore", "pipe", "pipe"],
+        env: inheritedEnv(),
         windowsHide: true,
       });
     } catch (err) {

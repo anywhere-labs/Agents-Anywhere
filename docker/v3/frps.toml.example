@@ -1,0 +1,18 @@
+# Copy to frps.toml when enabling `--profile previews`.
+# frps verifies every Login (preview_ticket) and NewProxy (strict subdomain match) via server-v3.
+bindAddr = "0.0.0.0"
+bindPort = 7000
+vhostHTTPPort = 8081
+subDomainHost = "preview.example.com"
+
+[transport.tls]
+force = true
+
+[[httpPlugins]]
+name = "aa-control-preview-auth"
+addr = "control:8080"
+path = "/internal/frps/handler"
+ops = ["Login", "NewProxy"]
+# Optional shared secret checked against AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET:
+# [httpPlugins.headers]
+# X-AA-Frps-Secret = "change-me"

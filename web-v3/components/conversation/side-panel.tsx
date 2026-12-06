@@ -1,48 +1,64 @@
 "use client"
 
-// The conversation's right side panel (client-experience-proposal §2.4; Effi Cloud panel.tsx; v2 session tool
-// sidebar): Files (the conversation's directory, and files the thread points at), Changes (what this conversation's
-// edits did, and the directory's uncommitted git diff), Terminal (one in the conversation's directory) and Plan (the
-// agent's latest plan and its background tasks). The page decides where it sits: beside the thread (≥ 1280), over it
-// (768–1279) or in a bottom sheet (phones).
-import { useCallback, useEffect, useMemo, useState } from "react"
+// The conversation's right side panel (client-experience-proposal §2.4; Effi Cloud's tool panel; v2 session tool
+// sidebar). It is organized as tabs the user adds and closes, like a browser's: a blank tab's new-tab page (files,
+// changes, terminal, and the session's plan, slots and background tasks), Files (the conversation's directory, and
+// files the thread points at), Changes (what this conversation's edits did, and the directory's uncommitted git diff)
+// and Terminal (one or more in the conversation's directory). The page decides where the panel sits: beside the
+// thread (≥ 1280), over it (768–1279) or in a bottom sheet (phones).
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  CircleCheckIcon,
-  CircleDotIcon,
-  CircleIcon,
+  BotIcon,
+  ChevronRightIcon,
   FileDiffIcon,
   FilesIcon,
-  ListChecksIcon,
+  FileTextIcon,
+  FolderXIcon,
+  GlobeIcon,
+  LayoutListIcon,
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
+import { toast } from "sonner"
 
-import { diffCounts, lineDiff } from "@/components/conversation/diff"
+import { diffCounts, isUnifiedDiffPatch, lineDiff } from "@/components/conversation/diff"
+import type { ThreadEnv } from "@/components/conversation/env"
+import { PanelNewTab } from "@/components/conversation/panel-new-tab"
+import { SideBrowserView } from "@/components/conversation/side-browser-view"
+import { SubagentPanelView } from "@/components/conversation/subagent-view"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
-import { FileBrowser } from "@/components/workbench/file-browser"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
+import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
+import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
-import type { Control, DeviceRecord, Message, PlanPart, TerminalInfo, ToolPart } from "@/lib/types/v3"
+import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
+import { getDesktopBridge } from "@/lib/platform/desktop"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { cn } from "@/lib/utils"
+import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
+import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
-export type PanelTab = "files" | "diff" | "terminal" | "plan"
-export const PANEL_TABS: PanelTab[] = ["files", "diff", "terminal", "plan"]
+export type { PanelTabSpec, PanelViewKind } from "@/lib/workbench/panel-tabs"
 
-const TAB_ICON: Record<PanelTab, typeof FilesIcon> = {
+const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
+  blank: LayoutListIcon,
   files: FilesIcon,
   diff: FileDiffIcon,
   terminal: SquareTerminalIcon,
-  plan: ListChecksIcon,
+  file: FileTextIcon,
+  subagent: BotIcon,
+  browser: GlobeIcon,
 }
 
 export function SidePanel({
@@ -52,10 +68,21 @@ export function SidePanel({
   cwd,
   messages,
   control,
-  tab,
-  onTab,
+  threadEnv,
+  tabs,
+  activeId,
+  onActivate,
+  onCloseTab,
+  onCloseTabs,
+  onNewTab,
+  onOpenView,
+  onOpenPath,
+  onOpenSubagent,
+  onOpenBrowserUrl,
+  onBrowserMeta,
+  onTerminal,
+  onMissingCwd,
   onClose,
-  openFile,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -64,71 +91,380 @@ export function SidePanel({
   cwd?: string
   messages: Message[]
   control: Control | null
-  tab: PanelTab
-  onTab: (tab: PanelTab) => void
+  threadEnv?: ThreadEnv
+  tabs: readonly PanelTabSpec[]
+  activeId: string | null
+  onActivate: (id: string) => void
+  onCloseTab: (id: string) => void
+  onCloseTabs?: (ids: readonly string[]) => void
+  onNewTab: () => void
+  /** Open a view from the new-tab page: navigate the active blank tab, or focus/open that view's tab. */
+  onOpenView: (kind: PanelViewKind) => void
+  onOpenPath: (path: string) => void
+  /** Open a subagent timeline in its own tab (or focus the tab already showing it). */
+  onOpenSubagent: (subagentId: string, title?: string) => void
+  /** Open a URL in a Desktop side-browser tab. */
+  onOpenBrowserUrl?: (url: string) => void
+  /** Persist a browser tab's live URL and page title. */
+  onBrowserMeta?: (tabId: string, patch: { url?: string; title?: string }) => void
+  /** A terminal tab created, attached to or lost its device terminal. */
+  onTerminal: (tabId: string, terminalId: string | null) => void
+  /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
+  onMissingCwd?: (cwd: string) => void
   onClose: () => void
-  openFile?: { path: string; nonce: number } | null
   className?: string
 }) {
   const { t } = useI18n()
-  const label: Record<PanelTab, string> = {
-    files: t("panel.files"),
-    diff: t("panel.diff"),
-    terminal: t("panel.terminal"),
-    plan: t("panel.plan"),
+  const tabLabel = (tab: PanelTabSpec): string => {
+    if (tab.kind === "terminal") {
+      const ordinal = terminalTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.terminal")} ${ordinal}` : t("panel.terminal")
+    }
+    if (tab.kind === "browser") {
+      if (tab.title) return tab.title
+      if (tab.url) {
+        try {
+          return new URL(tab.url).host || tab.url
+        } catch {
+          return tab.url
+        }
+      }
+      const ordinal = browserTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.browser")} ${ordinal}` : t("panel.browser")
+    }
+    if (tab.kind === "blank") return t("panel.newTab")
+    if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
+    return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
-  // Terminals stay mounted once opened so switching tabs does not drop the attach.
-  const [terminalSeen, setTerminalSeen] = useState(tab === "terminal")
-  if (tab === "terminal" && !terminalSeen) setTerminalSeen(true)
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const closeMany = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return
+      if (onCloseTabs) {
+        onCloseTabs(ids)
+      } else {
+        for (const id of ids) onCloseTab(id)
+      }
+    },
+    [onCloseTab, onCloseTabs]
+  )
+  const copyText = useCallback(
+    (value: string) => {
+      void navigator.clipboard
+        ?.writeText(value)
+        .then(() => toast.success(t("common.copied")))
+        .catch(() => toast.error(t("common.copyFailed")))
+    },
+    [t]
+  )
+  useEffect(() => {
+    if (activeTab?.kind !== "browser") {
+      void getDesktopBridge()?.browser?.hideAll()
+    }
+  }, [activeTab?.kind])
+  useEffect(() => {
+    return () => {
+      void getDesktopBridge()?.browser?.hideAll()
+    }
+  }, [])
+  const edits = useMemo(() => conversationEdits(messages), [messages])
+  const newTabPageProps = {
+    tunnelManager,
+    device,
+    sessionId,
+    cwd,
+    messages,
+    control,
+    edits,
+    tabs,
+    activeTabId: activeId,
+    onActivateTab: onActivate,
+    onCloseTab,
+    onOpen: onOpenView,
+    onOpenPath,
+    onOpenSubagent,
+    onOpenBrowserUrl,
+  }
 
   return (
-    <aside className={cn("flex min-h-0 flex-col bg-background", className)}>
-      <div className="flex shrink-0 items-center gap-1 px-3 pt-3 pb-2">
-        <div role="tablist" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {PANEL_TABS.map((id) => {
-            const Icon = TAB_ICON[id]
+    <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
+      <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
+        <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
+          {tabs.map((tab, i) => {
+            const Icon = TAB_ICON[tab.kind]
+            const active = tab.id === activeId
+            const prev = tabs[i - 1]
+            // Chrome-style tab strip: a hairline between neighbours, none next to the active tab.
+            const divider = prev != null && prev.id !== activeId && tab.id !== activeId
             return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                onClick={() => onTab(id)}
+              <Fragment key={tab.id}>
+                {divider && <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />}
+                <div
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault()
+                    onCloseTab(tab.id)
+                  }
+                }}
+                onMouseDown={(e) => {
+                  // A middle press would otherwise start the browser's auto-scroll.
+                  if (e.button === 1) e.preventDefault()
+                }}
+                onContextMenu={(e) => {
+                  const otherIds = tabs.filter((item) => item.id !== tab.id).map((item) => item.id)
+                  const rightIds = tabs.slice(i + 1).map((item) => item.id)
+                  const allIds = tabs.map((item) => item.id)
+                  const bridge = getDesktopBridge()
+                  const hasBrowserUrl = tab.kind === "browser" && Boolean(tab.url && /^https?:\/\//i.test(tab.url))
+                  openContextMenu(e, [
+                    ...(tab.kind === "browser"
+                      ? [
+                          {
+                            id: "browser-reload",
+                            label: t("panel.browserReload"),
+                            icon: "refresh" as const,
+                            disabled: !bridge?.browser,
+                            onSelect: () => {
+                              onActivate(tab.id)
+                              void bridge?.browser?.reload(tab.id, false)
+                            },
+                          },
+                          hasBrowserUrl
+                            ? {
+                                id: "browser-open-external",
+                                label: t("panel.browserOpenExternal"),
+                                icon: "external-link" as const,
+                                onSelect: () => {
+                                  if (tab.url) {
+                                    if (bridge) void bridge.openExternal(tab.url)
+                                    else window.open(tab.url, "_blank", "noopener,noreferrer")
+                                  }
+                                },
+                              }
+                            : null,
+                          hasBrowserUrl
+                            ? {
+                                id: "browser-copy-url",
+                                label: t("panel.copyUrl"),
+                                icon: "link" as const,
+                                onSelect: () => {
+                                  if (tab.url) copyText(tab.url)
+                                },
+                              }
+                            : null,
+                          bridge?.browser
+                            ? {
+                                id: "browser-devtools",
+                                label: t("panel.browserDevTools"),
+                                icon: "wrench" as const,
+                                onSelect: () => {
+                                  onActivate(tab.id)
+                                  void bridge.browser?.toggleDevTools(tab.id)
+                                },
+                              }
+                            : null,
+                          { type: "separator" as const },
+                        ]
+                      : []),
+                    ...(tab.kind === "file" && tab.path
+                      ? [
+                          {
+                            id: "file-copy-path",
+                            label: t("panel.copyPath"),
+                            icon: "copy" as const,
+                            onSelect: () => {
+                              if (tab.path) copyText(tab.path)
+                            },
+                          },
+                          {
+                            id: "file-copy-name",
+                            label: t("panel.copyName"),
+                            icon: "file" as const,
+                            onSelect: () => {
+                              if (tab.path) copyText(tab.path.split(/[\\/]/).pop() ?? tab.path)
+                            },
+                          },
+                          { type: "separator" as const },
+                        ]
+                      : []),
+                    {
+                      id: "close-tab",
+                      label: t("panel.closeTab"),
+                      icon: "x",
+                      onSelect: () => onCloseTab(tab.id),
+                    },
+                    {
+                      id: "close-other-tabs",
+                      label: t("panel.closeOtherTabs"),
+                      icon: "x",
+                      disabled: otherIds.length === 0,
+                      onSelect: () => closeMany(otherIds),
+                    },
+                    {
+                      id: "close-tabs-right",
+                      label: t("panel.closeTabsToRight"),
+                      icon: "x",
+                      disabled: rightIds.length === 0,
+                      onSelect: () => closeMany(rightIds),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "close-all-tabs",
+                      label: t("panel.closeAllTabs"),
+                      icon: "x",
+                      onSelect: () => closeMany(allIds),
+                    },
+                  ])
+                }}
                 className={cn(
-                  "flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm text-muted-foreground transition-colors hover:text-foreground",
-                  tab === id && "bg-secondary text-foreground"
+                  "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
+                  active
+                    ? "bg-secondary text-foreground"
+                    : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
                 )}
               >
-                <Icon className="size-3.5" />
-                {label[id]}
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={(e) => {
+                    onActivate(tab.id)
+                    e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" })
+                  }}
+                  className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="hidden truncate @min-[22.5rem]/panel:inline">{tabLabel(tab)}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("panel.closeTab")}
+                  onClick={() => onCloseTab(tab.id)}
+                  className={cn(
+                    "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground",
+                    active ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 @max-[22.5rem]/panel:hidden"
+                  )}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </div>
+              </Fragment>
             )
           })}
         </div>
-        <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
-          <XIcon className="size-4" />
-        </Button>
+        <GlassPillGroup aria-label={t("conv.togglePanel")} className="ml-1">
+          <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
+            <PlusIcon className="size-4" />
+          </Button>
+          <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
+            <XIcon className="size-4" />
+          </Button>
+        </GlassPillGroup>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
-        {tab === "files" && (
-          <FileBrowser
-            tunnelManager={tunnelManager}
-            device={device}
-            initialPath={cwd}
-            openFile={openFile}
-            layout="stack"
-            className="min-h-0 flex-1"
-          />
+        {tabs.map((tab) => {
+          const active = tab.id === activeId
+          if (tab.kind === "terminal") {
+            // Every open terminal stays mounted, so switching tabs does not drop its attach.
+            return (
+              <div key={tab.id} className={cn("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
+                <ConversationTerminal
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  sessionId={sessionId}
+                  cwd={cwd}
+                  tabId={tab.id}
+                  active={active}
+                  terminalId={tab.terminalId}
+                  onTerminal={(terminalId) => onTerminal(tab.id, terminalId)}
+                  onMissingCwd={onMissingCwd}
+                  storageKey={terminalStorageKey(device?.id ?? "", sessionId, tab.id)}
+                  legacyKey={terminalStorageKey(device?.id ?? "", sessionId)}
+                />
+              </div>
+            )
+          }
+          if (!active) return null
+          if (tab.kind === "files") {
+            return (
+              <FileBrowser
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                initialPath={cwd}
+                onMissingInitialPath={onMissingCwd}
+                layout="stack"
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "file") {
+            return (
+              <FilePreview
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                path={tab.path ?? cwd ?? ""}
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "browser") {
+            return (
+              <SideBrowserView
+                key={tab.id}
+                tabId={tab.id}
+                initialUrl={tab.url}
+                tunnelManager={tunnelManager}
+                device={device}
+                onMetaChange={(patch) => onBrowserMeta?.(tab.id, patch)}
+                onOpenNewTab={(url) => onOpenBrowserUrl?.(url)}
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "subagent" && tab.subagentId) {
+            return (
+              <SubagentPanelView
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                sessionId={sessionId}
+                subagentId={tab.subagentId}
+                title={tab.title}
+                messages={messages}
+                threadEnv={threadEnv}
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "diff") {
+            return (
+              <ChangesTab
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                cwd={cwd}
+                messages={messages}
+                sessionStatus={control?.state}
+                onOpenPath={onOpenPath}
+                onMissingCwd={onMissingCwd}
+              />
+            )
+          }
+          return <PanelNewTab key={tab.id} {...newTabPageProps} currentTabId={tab.id} />
+        })}
+        {activeTab === null && (
+          <button
+            type="button"
+            onClick={onNewTab}
+            className="flex min-h-0 w-full flex-1 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl text-muted-foreground transition-colors hover:bg-surface-hover/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+          >
+            <PlusIcon className="size-6 stroke-[1.5]" aria-hidden />
+            <span className="text-xs">{t("panel.noTabs")}</span>
+          </button>
         )}
-        {tab === "diff" && (
-          <ChangesTab tunnelManager={tunnelManager} device={device} cwd={cwd} messages={messages} />
-        )}
-        {terminalSeen && (
-          <div className={cn("min-h-0 flex-1 flex-col", tab === "terminal" ? "flex" : "hidden")}>
-            <ConversationTerminal tunnelManager={tunnelManager} device={device} sessionId={sessionId} cwd={cwd} />
-          </div>
-        )}
-        {tab === "plan" && <PlanTab messages={messages} control={control} />}
       </div>
     </aside>
   )
@@ -164,14 +500,70 @@ function Counts({ add, del }: { add: number; del: number }) {
   )
 }
 
-function FileRow({ file, defaultOpen }: { file: DiffFile; defaultOpen?: boolean }) {
+function FileRow({
+  file,
+  cwd,
+  defaultOpen,
+  onOpenPath,
+}: {
+  file: DiffFile
+  cwd?: string
+  defaultOpen?: boolean
+  onOpenPath?: (path: string) => void
+}) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(Boolean(defaultOpen))
+  const fullPath =
+    file.path.startsWith("/") || file.path.startsWith("~") || !cwd
+      ? file.path
+      : cwd.endsWith("/") || cwd.endsWith("\\")
+        ? `${cwd}${file.path}`
+        : `${cwd}/${file.path}`
   return (
     <li className="rounded-2xl bg-card">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) =>
+          openContextMenu(e, [
+            {
+              id: "toggle",
+              label: open ? t("wb.collapse") : t("wb.expand"),
+              icon: open ? "chevron-down" : "chevron-right",
+              onSelect: () => setOpen((v) => !v),
+            },
+            onOpenPath
+              ? {
+                  id: "open-in-tab",
+                  label: t("panel.openInTab"),
+                  icon: "file",
+                  onSelect: () => onOpenPath(fullPath),
+                }
+              : null,
+            { type: "separator" },
+            {
+              id: "copy-path",
+              label: t("panel.copyPath"),
+              icon: "copy",
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(fullPath)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+            {
+              id: "copy-name",
+              label: t("panel.copyName"),
+              icon: "copy",
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(file.path.split(/[\\/]/).pop() ?? file.path)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+          ])
+        }
         className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
       >
         <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={file.path}>
@@ -189,13 +581,33 @@ function FileRow({ file, defaultOpen }: { file: DiffFile; defaultOpen?: boolean 
 }
 
 /** The edits this conversation's tool calls made, per file (from ToolPart.diffs). */
-function conversationEdits(messages: Message[]): DiffFile[] {
+export function conversationEdits(messages: Message[]): DiffFile[] {
   const byPath = new Map<string, DiffFile>()
   for (const m of messages) {
     if (m.role !== "assistant") continue
     const part = m.parts[0]
     if (part.type !== "tool") continue
     for (const d of (part as ToolPart).diffs ?? []) {
+      if (isUnifiedDiffPatch(d.old_text, d.new_text)) {
+        const parsed = parseUnifiedDiff(d.new_text)
+        if (parsed.length > 0) {
+          for (const pf of parsed) {
+            const key = pf.path || d.path
+            const file = byPath.get(key) ?? {
+              path: key,
+              status: pf.status,
+              additions: 0,
+              deletions: 0,
+              lines: [],
+            }
+            file.additions += pf.additions
+            file.deletions += pf.deletions
+            file.lines.push(...pf.lines)
+            byPath.set(key, file)
+          }
+          continue
+        }
+      }
       const rows = lineDiff(d.old_text ?? "", d.new_text)
       const counts = diffCounts(rows)
       const file = byPath.get(d.path) ?? {
@@ -217,36 +629,193 @@ function conversationEdits(messages: Message[]): DiffFile[] {
   return [...byPath.values()]
 }
 
-function ChangesTab({
+function UntrackedRow({
   tunnelManager,
   device,
   cwd,
-  messages,
+  relPath,
+  onOpenPath,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
-  cwd?: string
-  messages: Message[]
+  cwd: string
+  relPath: string
+  onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
-  const edits = useMemo(() => conversationEdits(messages), [messages])
-  const [git, setGit] = useState<{ repo: boolean; files: DiffFile[]; truncated?: boolean } | null>(null)
+  const [open, setOpen] = useState(false)
+  const [content, setContent] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const fullPath = cwd.endsWith("/") || cwd.endsWith("\\") ? `${cwd}${relPath}` : `${cwd}/${relPath}`
 
-  const load = useCallback(async () => {
-    if (!tunnelManager || !device || !cwd || device.presence !== "online") return
+  const toggle = async () => {
+    const next = !open
+    setOpen(next)
+    if (!next || content !== null || !tunnelManager || !device) return
     setLoading(true)
     setError(null)
     try {
-      const res = await tunnelManager.gitDiff(device, cwd)
-      setGit({ repo: res.is_repo, files: parseUnifiedDiff(res.diff ?? ""), truncated: res.truncated })
+      const res = await tunnelManager.readFile(device, fullPath, { maxBytes: 256 * 1024 })
+      setContent(res.encoding === "base64" ? t("panel.binary") : res.content)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
-  }, [cwd, device, tunnelManager])
+  }
+
+  return (
+    <li className="rounded-2xl bg-card">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => void toggle()}
+        onContextMenu={(e) =>
+          openContextMenu(e, [
+            {
+              id: "toggle",
+              label: open ? t("wb.collapse") : t("wb.expand"),
+              icon: open ? "chevron-down" : "chevron-right",
+              onSelect: () => void toggle(),
+            },
+            onOpenPath
+              ? {
+                  id: "open-in-tab",
+                  label: t("panel.openInTab"),
+                  icon: "file",
+                  onSelect: () => onOpenPath(fullPath),
+                }
+              : null,
+            { type: "separator" },
+            {
+              id: "copy-path",
+              label: t("panel.copyPath"),
+              icon: "copy",
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(fullPath)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+            {
+              id: "copy-name",
+              label: t("panel.copyName"),
+              icon: "copy",
+              onSelect: () =>
+                void navigator.clipboard
+                  ?.writeText(relPath.split(/[\\/]/).pop() ?? relPath)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed"))),
+            },
+          ])
+        }
+        className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
+      >
+        <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={relPath}>
+          {relPath}
+        </span>
+        <span className="shrink-0 font-mono text-xs text-success">U</span>
+      </button>
+      {open && (
+        <div className="px-2 pb-2">
+          {loading ? (
+            <p className="flex items-center gap-1.5 px-2 py-2 text-xs text-muted-foreground">
+              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              {t("common.loading")}
+            </p>
+          ) : error ? (
+            <p className="px-2 py-1 text-xs text-destructive">{error}</p>
+          ) : (
+            <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
+              <CodeBlockContent className="max-h-72 text-xs">
+                {(content ?? "").split("\n").map((line, idx) => (
+                  <CodeBlockLine key={idx} variant="added">
+                    {line}
+                  </CodeBlockLine>
+                ))}
+              </CodeBlockContent>
+            </CodeBlock>
+          )}
+        </div>
+      )}
+    </li>
+  )
+}
+
+function ChangesTab({
+  tunnelManager,
+  device,
+  cwd,
+  messages,
+  sessionStatus,
+  onOpenPath,
+  onMissingCwd,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  cwd?: string
+  messages: Message[]
+  sessionStatus?: Control["state"]
+  onOpenPath?: (path: string) => void
+  onMissingCwd?: (cwd: string) => void
+}) {
+  const { t } = useI18n()
+  const edits = useMemo(() => conversationEdits(messages), [messages])
+  const [overrideCwd, setOverrideCwd] = useState<{ base: string; target: string } | null>(null)
+  const activeCwd = overrideCwd && overrideCwd.base === (cwd ?? "") ? overrideCwd.target : cwd
+  const viewingMainRepo = Boolean(overrideCwd && overrideCwd.base === (cwd ?? ""))
+  const [git, setGit] = useState<{
+    repo: boolean
+    staged: DiffFile[]
+    unstaged: DiffFile[]
+    untracked: string[]
+    truncated: boolean
+  } | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [missingPath, setMissingPath] = useState<string | null>(null)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback(async () => {
+    if (!tunnelManager || !device || !activeCwd || device.presence !== "online") return
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setError(null)
+    setMissingPath(null)
+    try {
+      const [statusRes, unstagedRes, stagedRes] = await Promise.all([
+        tunnelManager.gitStatus(device, activeCwd).catch(() => null),
+        tunnelManager.gitDiff(device, activeCwd, { staged: false }),
+        tunnelManager.gitDiff(device, activeCwd, { staged: true }).catch(() => ({
+          is_repo: false,
+          diff: "",
+          truncated: false,
+        })),
+      ])
+      if (seq !== loadSeqRef.current) return
+      const isRepo = Boolean(statusRes?.is_repo ?? unstagedRes.is_repo)
+      const untracked = Array.isArray(statusRes?.untracked) ? statusRes.untracked : []
+      setGit({
+        repo: isRepo,
+        staged: parseUnifiedDiff(stagedRes.diff ?? ""),
+        unstaged: parseUnifiedDiff(unstagedRes.diff ?? ""),
+        untracked,
+        truncated: Boolean(unstagedRes.truncated || stagedRes.truncated),
+      })
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return
+      if (isMissingPathRpcError(err)) {
+        setGit(null)
+        setMissingPath(activeCwd)
+        if (!viewingMainRepo) onMissingCwd?.(activeCwd)
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
+    }
+  }, [activeCwd, device, onMissingCwd, tunnelManager, viewingMainRepo])
 
   useEffect(() => {
     let alive = true
@@ -258,6 +827,17 @@ function ChangesTab({
     }
   }, [load])
 
+  const prevStatusRef = useRef<Control["state"] | undefined>(sessionStatus)
+  useEffect(() => {
+    const prev = prevStatusRef.current
+    prevStatusRef.current = sessionStatus
+    if (prev === "running" && sessionStatus === "idle") {
+      void load()
+    }
+  }, [load, sessionStatus])
+
+  const totalCount = (git?.staged.length ?? 0) + (git?.unstaged.length ?? 0) + (git?.untracked.length ?? 0)
+
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
       {edits.length > 0 && (
@@ -265,37 +845,111 @@ function ChangesTab({
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>
           <ul className="space-y-1.5">
             {edits.map((f) => (
-              <FileRow key={f.path} file={f} />
+              <FileRow key={f.path} file={f} cwd={activeCwd} onOpenPath={onOpenPath} />
             ))}
           </ul>
         </section>
       )}
-      <section className="space-y-2">
+      <section className="space-y-3">
         <div className="flex items-center gap-2 px-1">
           <p className="flex-1 text-xs font-medium text-muted-foreground">
-            {git?.files.length ? t("panel.filesChanged", { count: git.files.length }) : t("panel.workingTree")}
+            {totalCount > 0 ? t("panel.filesChanged", { count: totalCount }) : t("panel.workingTree")}
           </p>
           <Button variant="ghost" size="icon-xs" aria-label={t("panel.loadDiff")} onClick={() => void load()}>
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>
-        {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+        {viewingMainRepo && activeCwd && (
+          <p className="truncate px-1 font-mono text-xs text-muted-foreground" title={activeCwd}>
+            {t("panel.viewingMainRepo", { path: tildePath(activeCwd) })}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="px-1 text-xs text-destructive">
+            {error}
+          </p>
+        )}
+        {missingPath && (
+          <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">
+            <div className="flex items-start gap-2.5">
+              <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {isWorktreePath(missingPath) ? t("panel.worktreeMissingTitle") : t("panel.cwdMissingTitle")}
+                </p>
+                <p className="text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                  {isWorktreePath(missingPath)
+                    ? t("panel.worktreeMissingDesc", { cwd: tildePath(missingPath) })
+                    : t("panel.cwdMissingDesc", { cwd: tildePath(missingPath) })}
+                </p>
+              </div>
+            </div>
+            {isWorktreePath(missingPath) && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setOverrideCwd({ base: cwd ?? "", target: projectCwdOf(missingPath) })}
+              >
+                {t("panel.openMainRepo", { name: projectName(projectCwdOf(missingPath)) })}
+              </Button>
+            )}
+          </div>
+        )}
         {!git && loading && (
           <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
             {t("common.loading")}
           </p>
         )}
+        {git?.truncated && (
+          <p className="rounded-xl bg-card px-3 py-2 text-xs text-warning">{t("panel.diffTruncated")}</p>
+        )}
         {git && !git.repo && <p className="px-1 text-xs text-muted-foreground">{t("panel.notRepo")}</p>}
-        {git?.repo && git.files.length === 0 && (
+        {git?.repo && totalCount === 0 && (
           <p className="px-1 text-xs text-muted-foreground">{t("panel.noChanges")}</p>
         )}
-        {git && git.files.length > 0 && (
-          <ul className="space-y-1.5">
-            {git.files.map((f) => (
-              <FileRow key={f.path} file={f} defaultOpen={git.files.length === 1} />
-            ))}
-          </ul>
+        {git && git.staged.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t("panel.stagedChanges", { count: git.staged.length })}
+            </p>
+            <ul className="space-y-1.5">
+              {git.staged.map((f) => (
+                <FileRow key={`staged:${f.path}`} file={f} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
+              ))}
+            </ul>
+          </div>
+        )}
+        {git && git.unstaged.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t("panel.unstagedChanges", { count: git.unstaged.length })}
+            </p>
+            <ul className="space-y-1.5">
+              {git.unstaged.map((f) => (
+                <FileRow key={`unstaged:${f.path}`} file={f} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
+              ))}
+            </ul>
+          </div>
+        )}
+        {git && git.untracked.length > 0 && activeCwd && (
+          <div className="space-y-1.5">
+            <p className="px-1 text-xs text-muted-foreground">
+              {t("panel.untrackedFiles", { count: git.untracked.length })}
+            </p>
+            <ul className="space-y-1.5">
+              {git.untracked.map((relPath) => (
+                <UntrackedRow
+                  key={`untracked:${relPath}`}
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  cwd={activeCwd}
+                  relPath={relPath}
+                  onOpenPath={onOpenPath}
+                />
+              ))}
+            </ul>
+          </div>
         )}
       </section>
     </div>
@@ -304,63 +958,167 @@ function ChangesTab({
 
 // ── Terminal ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const terminalKey = (deviceId: string, sessionId: string) => `aa-v3.conv-terminal.${deviceId}.${sessionId}`
+/**
+ * Where a terminal tab remembers the device terminal it attached: per conversation and per tab. Without `tabId` it is
+ * the key used before tabs existed, still read by a conversation's first terminal tab.
+ */
+const terminalStorageKey = (deviceId: string, sessionId: string, tabId?: string) =>
+  tabId ? `aa-v3.conv-terminal.${deviceId}.${sessionId}.${tabId}` : `aa-v3.conv-terminal.${deviceId}.${sessionId}`
 
-/** One terminal in the conversation's directory: the one opened here before (if it still runs), or a new one. */
+/** One terminal in the conversation's directory: the one this tab used before (if it still runs), or a new one. */
 function ConversationTerminal({
   tunnelManager,
   device,
   sessionId,
   cwd,
+  tabId,
+  active,
+  terminalId,
+  onTerminal,
+  onMissingCwd,
+  storageKey,
+  legacyKey,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   sessionId: string
   cwd?: string
+  tabId: string
+  /** True when this terminal tab is the active tab in the panel. */
+  active: boolean
+  /** The terminal saved with the conversation's tab on the device, if any. */
+  terminalId?: string
+  /** Report the terminal this tab now shows (null once it exits), so it can be saved with the tab. */
+  onTerminal: (terminalId: string | null) => void
+  onMissingCwd?: (cwd: string) => void
+  /** Where this tab remembers its terminal for this browser session. */
+  storageKey: string
+  /** The pre-tabs key for a conversation's first terminal, read when the tab has none yet. */
+  legacyKey?: string
 }) {
   const { t } = useI18n()
   const [info, setInfo] = useState<TerminalInfo | null>(null)
   const [created, setCreated] = useState(false)
+  const [exited, setExited] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [missingPath, setMissingPath] = useState<string | null>(null)
   const [label] = useState(() => (typeof navigator === "undefined" ? "Web" : clientLabel(navigator.userAgent)))
   const transport = useMemo(
     () => (tunnelManager && device ? createMeshTerminalTransport(tunnelManager, device) : null),
     [device, tunnelManager]
   )
 
-  // Re-attach the terminal this conversation used before, if it is still there.
+  const onTerminalRef = useRef(onTerminal)
+  const onMissingCwdRef = useRef(onMissingCwd)
+  const mountedRef = useRef(true)
+  const creatingRef = useRef(false)
+  const autoAttemptedKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    onTerminalRef.current = onTerminal
+    onMissingCwdRef.current = onMissingCwd
+  })
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const create = useCallback(
+    async (targetCwd = cwd) => {
+      if (!tunnelManager || !device || creatingRef.current) return
+      creatingRef.current = true
+      if (mountedRef.current) {
+        setBusy(true)
+        setError(null)
+        setMissingPath(null)
+      }
+      try {
+        const term = await tunnelManager.createTerminal(device, targetCwd ? { cwd: targetCwd } : undefined)
+        window.sessionStorage.setItem(storageKey, term.id)
+        if (mountedRef.current) {
+          setExited(false)
+          setCreated(true)
+          setInfo(term)
+        }
+        onTerminalRef.current(term.id)
+      } catch (err) {
+        if (!mountedRef.current) return
+        if (targetCwd && (isMissingCwdRpcError(err) || isMissingPathRpcError(err))) {
+          setMissingPath(targetCwd)
+          if (targetCwd === cwd) onMissingCwdRef.current?.(targetCwd)
+        } else {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        creatingRef.current = false
+        if (mountedRef.current) setBusy(false)
+      }
+    },
+    [cwd, device, storageKey, tunnelManager]
+  )
+
+  // Re-attach the terminal this tab used before (if still running), else automatically spawn one when active.
   useEffect(() => {
     if (!tunnelManager || !device || device.presence !== "online") return
+    if (info && !exited) return
     let alive = true
-    const saved = window.sessionStorage.getItem(terminalKey(device.id, sessionId))
-    if (!saved) return
+    const saved =
+      terminalId ??
+      window.sessionStorage.getItem(storageKey) ??
+      (legacyKey ? window.sessionStorage.getItem(legacyKey) : null)
+    const attemptKey = `${device.id}:${sessionId}:${tabId}`
+    const maybeAutoCreate = () => {
+      if (!active || exited || creatingRef.current || autoAttemptedKeyRef.current === attemptKey) return
+      autoAttemptedKeyRef.current = attemptKey
+      void create()
+    }
+    if (!saved) {
+      maybeAutoCreate()
+      return
+    }
+    setChecking(true)
     void tunnelManager
       .listTerminals(device)
       .then((res) => {
+        if (!alive) return
         const found = res.terminals.find((x) => x.id === saved && x.running)
-        if (alive && found) setInfo(found)
+        if (found) {
+          window.sessionStorage.setItem(storageKey, found.id)
+          setInfo(found)
+          if (found.id !== terminalId) onTerminalRef.current(found.id)
+        } else {
+          window.sessionStorage.removeItem(storageKey)
+          if (legacyKey && window.sessionStorage.getItem(legacyKey) === saved) {
+            window.sessionStorage.removeItem(legacyKey)
+          }
+          if (terminalId === saved) onTerminalRef.current(null)
+          maybeAutoCreate()
+        }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!alive) return
+        maybeAutoCreate()
+      })
+      .finally(() => {
+        if (alive) setChecking(false)
+      })
     return () => {
       alive = false
     }
-  }, [device, sessionId, tunnelManager])
+  }, [active, create, device, exited, info, legacyKey, sessionId, storageKey, tabId, terminalId, tunnelManager])
 
-  const create = async () => {
-    if (!tunnelManager || !device) return
-    setBusy(true)
-    setError(null)
-    try {
-      const term = await tunnelManager.createTerminal(device, cwd ? { cwd } : undefined)
-      window.sessionStorage.setItem(terminalKey(device.id, sessionId), term.id)
-      setCreated(true)
-      setInfo(term)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
+  const reopen = async () => {
+    if (device) {
+      window.sessionStorage.removeItem(storageKey)
+      if (legacyKey) window.sessionStorage.removeItem(legacyKey)
     }
+    onTerminalRef.current(null)
+    setInfo(null)
+    setExited(false)
+    await create()
   }
 
   if (!device || device.presence !== "online") {
@@ -369,99 +1127,80 @@ function ConversationTerminal({
   if (!info || !transport) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-        <SquareTerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
-        <p className="text-xs text-muted-foreground">{t("panel.terminalHint")}</p>
-        <Button size="sm" disabled={busy} onClick={() => void create()}>
-          {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
-          {t("devices.createTerminal")}
-        </Button>
-        {error && <p className="text-xs text-destructive">{error}</p>}
+        {missingPath ? (
+          <div role="alert" className="w-full max-w-xs space-y-3 rounded-2xl bg-card p-4 text-left">
+            <div className="flex items-start gap-2.5">
+              <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {isWorktreePath(missingPath) ? t("panel.worktreeMissingTitle") : t("panel.cwdMissingTitle")}
+                </p>
+                <p className="text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                  {isWorktreePath(missingPath)
+                    ? t("panel.worktreeMissingDesc", { cwd: tildePath(missingPath) })
+                    : t("panel.cwdMissingDesc", { cwd: tildePath(missingPath) })}
+                </p>
+              </div>
+            </div>
+            {isWorktreePath(missingPath) && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void create(projectCwdOf(missingPath))}
+              >
+                {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+                {t("panel.openTerminalInRepo", { name: projectName(projectCwdOf(missingPath)) })}
+              </Button>
+            )}
+          </div>
+        ) : busy || checking ? (
+          <>
+            <LoaderCircleIcon className="size-6 animate-spin stroke-[1.5] text-muted-foreground" />
+            <p className="text-xs text-muted-foreground">{t("panel.startingTerminal")}</p>
+          </>
+        ) : (
+          <>
+            <SquareTerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+            <p className="text-xs text-muted-foreground">{t("panel.terminalHint")}</p>
+            <Button size="sm" disabled={busy} onClick={() => void create()}>
+              {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+              {t("devices.createTerminal")}
+            </Button>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
       </div>
     )
   }
   return (
-    <TerminalView
-      key={info.id}
-      info={info}
-      transport={transport}
-      initialMode={created ? "control" : "view"}
-      label={label}
-      className="min-h-0 flex-1 [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1"
-    />
-  )
-}
-
-// ── Plan ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-function PlanTab({ messages, control }: { messages: Message[]; control: Control | null }) {
-  const { t } = useI18n()
-  const plan = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]
-      if (m.role === "assistant" && m.parts[0].type === "plan") return m.parts[0] as PlanPart
-    }
-    return null
-  }, [messages])
-  const background = control?.background ?? []
-  const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
-  return (
-    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
-      {plan ? (
-        <section className="space-y-2">
-          <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
-            {t("panel.planProgress", { done, total: plan.entries.length })}
-          </p>
-          <ul className="space-y-1 rounded-2xl bg-card p-2">
-            {plan.entries.map((e, i) => (
-              <li key={i} className="flex items-start gap-2.5 rounded-xl px-2 py-1.5 text-sm">
-                {e.status === "completed" ? (
-                  <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                ) : e.status === "in_progress" ? (
-                  <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-                ) : (
-                  <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span
-                  className={cn(
-                    "min-w-0 leading-relaxed",
-                    e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
-                  )}
-                >
-                  {e.content}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : (
-        <p className="px-1 pt-2 text-xs text-muted-foreground">{t("panel.noPlan")}</p>
-      )}
-      {background.length > 0 && (
-        <section className="space-y-2">
-          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
-          <ul className="space-y-1.5">
-            {background.map((b) => (
-              <li key={b.id} className="space-y-1 rounded-2xl bg-card px-3 py-2">
-                <div className="flex items-center gap-2 text-xs">
-                  {b.status === "running" ? (
-                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                  ) : (
-                    <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate font-mono">{b.title}</span>
-                  {b.exit_code != null && (
-                    <span className="text-xs tabular-nums text-muted-foreground">exit {b.exit_code}</span>
-                  )}
-                </div>
-                {b.output_tail && (
-                  <pre className="max-h-32 overflow-auto rounded-xl bg-background p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-                    {b.output_tail}
-                  </pre>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <TerminalView
+        key={info.id}
+        info={info}
+        transport={transport}
+        initialMode={created ? "control" : "view"}
+        label={label}
+        onExit={() => {
+          window.sessionStorage.removeItem(storageKey)
+          onTerminal(null)
+          setExited(true)
+        }}
+        fill
+        className="min-h-0 flex-1"
+      />
+      {exited && (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
+          <span>{t("panel.terminalExited")}</span>
+          <Button size="xs" variant="outline" disabled={busy} onClick={() => void reopen()}>
+            {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+            {t("panel.reopenTerminal")}
+          </Button>
+        </div>
       )}
     </div>
   )

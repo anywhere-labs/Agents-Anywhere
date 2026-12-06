@@ -141,6 +141,20 @@ describe("Browser IndexedDB local vault", () => {
     const afterReset = await vault.getDeviceTrust(accountId, "dev_pin_01")
     expect(afterReset).toBeNull()
   })
+
+  it("defaults orchesEnabled to true and persists toggling Orches off/on", async () => {
+    const initial = await vault.getPreferences()
+    expect(initial.orchesEnabled).toBe(true)
+
+    const disabled = await vault.updatePreferences({ orchesEnabled: false, assistantPrimary: false })
+    expect(disabled.orchesEnabled).toBe(false)
+    expect(disabled.assistantPrimary).toBe(false)
+    expect((await vault.getPreferences()).orchesEnabled).toBe(false)
+
+    const reenabled = await vault.updatePreferences({ orchesEnabled: true })
+    expect(reenabled.orchesEnabled).toBe(true)
+    expect((await vault.getPreferences()).orchesEnabled).toBe(true)
+  })
 })
 
 describe("SAS pairing trust pin & downgrade protection", () => {
@@ -197,5 +211,104 @@ describe("SAS pairing trust pin & downgrade protection", () => {
     const after = await vault.getDeviceTrust(accountId, "dev_pin_again")
     expect(after?.paired_at).toBe("2026-01-01T00:00:00.000Z")
     expect(after?.device_name_hint).toBe("Old name")
+  })
+
+  it("executes 4-stage SAS pairing: start awaits host Allow, poll reveals nonce_c and computes matching SAS code", async () => {
+    const devKey = await generateE2EKey()
+    const nonceD = Buffer.alloc(32, 0x42).toString("base64url")
+    let hostAllowed = false
+    let capturedStart: { pairingId: string; cPub: string; commit: string } | null = null
+    let revealedNonceC: string | null = null
+
+    const control = {
+      pairingStart: async (params: {
+        deviceId: string
+        pairingId: string
+        cPub: string
+        commit: string
+      }) => {
+        capturedStart = { pairingId: params.pairingId, cPub: params.cPub, commit: params.commit }
+        return {
+          device_id: params.deviceId,
+          status: "awaiting_allow" as const,
+          expires_at: new Date(Date.now() + 120_000).toISOString(),
+        }
+      },
+      pairingStatus: async (params: { deviceId: string; pairingId: string }) => {
+        if (!hostAllowed) {
+          return {
+            pairing_id: params.pairingId,
+            device_id: params.deviceId,
+            status: "awaiting_allow" as const,
+            expires_at: new Date(Date.now() + 120_000).toISOString(),
+            d_pub: null,
+            nonce_d: null,
+          }
+        }
+        return {
+          pairing_id: params.pairingId,
+          device_id: params.deviceId,
+          status: revealedNonceC ? ("approved" as const) : ("pending_reveal" as const),
+          expires_at: new Date(Date.now() + 120_000).toISOString(),
+          d_pub: devKey.publicKey,
+          nonce_d: nonceD,
+        }
+      },
+      pairingReveal: async (params: { deviceId: string; pairingId: string; nonceC: string }) => {
+        revealedNonceC = params.nonceC
+        return {
+          pairing_id: params.pairingId,
+          device_id: params.deviceId,
+          status: "awaiting_approval" as const,
+          expires_at: new Date(Date.now() + 120_000).toISOString(),
+          d_pub: devKey.publicKey,
+          nonce_d: nonceD,
+        }
+      },
+    } as unknown as ControlPlaneClient
+
+    const manager = new DeviceTunnelManager(accountId, control)
+    const started = await manager.startSasPairing(
+      { id: "dev_4stage", name: "Studio Linux" },
+      "Chrome · macOS"
+    )
+    expect(started.status).toBe("awaiting_allow")
+    expect(capturedStart).not.toBeNull()
+
+    // Stage 1: before host allows, poll stays awaiting_allow with no challenge and no reveal
+    const poll1 = await manager.pollSasPairingStatus("dev_4stage", started.pairingId)
+    expect(poll1.status).toBe("awaiting_allow")
+    expect(poll1.challenge).toBeUndefined()
+    expect(revealedNonceC).toBeNull()
+
+    // Stage 2 + 3: once host clicks Allow -> poll reveals nonce_c and returns matching SAS challenge
+    hostAllowed = true
+    const poll2 = await manager.pollSasPairingStatus("dev_4stage", started.pairingId)
+    expect(poll2.status).toBe("awaiting_approval")
+    expect(revealedNonceC).not.toBeNull()
+    expect(poll2.challenge).toBeDefined()
+
+    const expectedCommit = await computeSasCommit({
+      deviceId: "dev_4stage",
+      pairingId: started.pairingId,
+      clientPub: capturedStart!.cPub,
+      nonceC: revealedNonceC!,
+    })
+    expect(expectedCommit).toBe(capturedStart!.commit)
+
+    const expectedSas = await computeSasCode({
+      deviceId: "dev_4stage",
+      pairingId: started.pairingId,
+      clientPub: capturedStart!.cPub,
+      devicePub: devKey.publicKey,
+      nonceC: revealedNonceC!,
+      nonceD,
+    })
+    expect(poll2.challenge?.sasCode).toBe(expectedSas)
+
+    // Stage 4: subsequent poll observes host confirmation
+    const poll3 = await manager.pollSasPairingStatus("dev_4stage", started.pairingId)
+    expect(poll3.status).toBe("approved")
+    expect(poll3.challenge).toBeUndefined()
   })
 })

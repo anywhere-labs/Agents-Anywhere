@@ -1,0 +1,965 @@
+"use client"
+
+// Orches right side panel — mirrors `components/conversation/side-panel.tsx` and `panel-new-tab.tsx`
+// with Chrome-style capsule tabs, true empty-tabs state ("无标签页"), and hairline lists (`divide-y`) for:
+//   - Connected device conversations (auto-linked via AA /mcp or linked manually, with live session status)
+//   - Workspace files (`/workspace` VFS browse, create, Markdown preview, and full-height editing)
+
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
+import {
+  ChevronRightIcon,
+  CircleAlertIcon,
+  CloudIcon,
+  ExternalLinkIcon,
+  FilePlus2Icon,
+  FilesIcon,
+  FileTextIcon,
+  LaptopIcon,
+  LayoutListIcon,
+  Link2Icon,
+  LoaderCircleIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SaveIcon,
+  Trash2Icon,
+  Unlink2Icon,
+  XIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+
+import { Markdown } from "@/components/conversation/markdown"
+import { useI18n } from "@/components/i18n-provider"
+import { isImeComposing } from "@/lib/ui/ime"
+import { formatSize } from "@/lib/workbench/time"
+import { AgentIcon } from "@/components/workbench/agent-icon"
+import { isDeviceEncrypted, SessionStatusIndicator } from "@/components/workbench/device-status"
+import { Button } from "@/components/ui/button"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
+import { openContextMenu } from "@/lib/platform/context-menu"
+import { useAssistant } from "@/lib/state/assistant-context"
+import { useWorkbench } from "@/lib/state/workbench-context"
+import type { OrchesConnection } from "@/lib/storage/idb"
+import type { SessionSummary } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
+import { useDriveQuota } from "@/lib/workbench/device-info"
+import { deviceHref, sessionHref } from "@/lib/workbench/tree"
+
+export type OrchesPanelTabKind = "blank" | "connections" | "files" | "file"
+
+export interface OrchesPanelTab {
+  id: string
+  kind: OrchesPanelTabKind
+  path?: string
+}
+
+const TAB_ICON: Record<OrchesPanelTabKind, typeof FilesIcon> = {
+  blank: LayoutListIcon,
+  connections: Link2Icon,
+  files: FilesIcon,
+  file: FileTextIcon,
+}
+
+function fileBaseName(path: string): string {
+  const clean = path.replace(/\/+$/, "")
+  return clean.split("/").pop() || clean
+}
+
+function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(path)
+}
+
+function ConnectionStatusDot({ state, offline }: { state?: SessionSummary["state"]; offline: boolean }) {
+  return <SessionStatusIndicator state={state} offline={offline} showIdle />
+}
+
+export function OrchesSidePanel({
+  conversationId,
+  connections,
+  tabs,
+  activeId,
+  onActivate,
+  onCloseTab,
+  onCloseTabs,
+  onNewTab,
+  onOpenView,
+  onOpenFile,
+  onClose,
+  className,
+}: {
+  conversationId: string | null
+  connections: readonly OrchesConnection[]
+  tabs: readonly OrchesPanelTab[]
+  activeId: string | null
+  onActivate: (id: string) => void
+  onCloseTab: (id: string) => void
+  onCloseTabs?: (ids: readonly string[]) => void
+  onNewTab: () => void
+  onOpenView: (kind: "connections" | "files") => void
+  onOpenFile: (path: string) => void
+  onClose: () => void
+  className?: string
+}) {
+  const { t } = useI18n()
+  const router = useRouter()
+  const { activeAccount, devices, deviceTrusts, sessions } = useWorkbench()
+  const {
+    vfsFiles,
+    vfsSyncing,
+    writeVfsFile,
+    readVfsFile,
+    deleteVfsFile,
+    syncVfsWithDrive,
+    connectDeviceSession,
+    disconnectDeviceSession,
+  } = useAssistant()
+
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const closeMany = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return
+      if (onCloseTabs) {
+        onCloseTabs(ids)
+      } else {
+        for (const id of ids) onCloseTab(id)
+      }
+    },
+    [onCloseTab, onCloseTabs]
+  )
+  const copyText = useCallback(
+    (value: string) => {
+      void navigator.clipboard
+        ?.writeText(value)
+        .then(() => toast.success(t("common.copied")))
+        .catch(() => toast.error(t("common.copyFailed")))
+    },
+    [t]
+  )
+  const openConnectionContextMenu = (e: React.MouseEvent, conn: OrchesConnection) => {
+    openContextMenu(e, [
+      {
+        id: "open-conversation",
+        label: t("contextMenu.openConversation"),
+        icon: "message-square",
+        onSelect: () => router.push(sessionHref(conn.device_id, conn.session_id)),
+      },
+      {
+        id: "open-device",
+        label: t("conv.openDevice"),
+        icon: "laptop",
+        onSelect: () => router.push(deviceHref(conn.device_id)),
+      },
+      {
+        id: "copy-id",
+        label: t("conv.copyId"),
+        icon: "copy",
+        onSelect: () => copyText(conn.session_id),
+      },
+      ...(conversationId
+        ? [
+            { type: "separator" as const },
+            {
+              id: "unlink",
+              label: t("assistant.connectionsUnlink"),
+              icon: "unlink" as const,
+              destructive: true,
+              onSelect: () => void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id),
+            },
+          ]
+        : []),
+    ])
+  }
+
+  const deviceById = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices])
+  const sessionByKey = useMemo(
+    () => new Map(sessions.map((s) => [`${s.device_id}:${s.id}`, s])),
+    [sessions]
+  )
+
+  const linkableSessions = useMemo(() => {
+    const linked = new Set(connections.map((c) => `${c.device_id}:${c.session_id}`))
+    return sessions
+      .filter((s) => {
+        const dev = deviceById.get(s.device_id)
+        if (!dev || isDeviceEncrypted(dev, deviceTrusts[dev.id])) return false
+        return !linked.has(`${s.device_id}:${s.id}`)
+      })
+      .slice(0, 20)
+  }, [connections, deviceById, deviceTrusts, sessions])
+
+  const tabLabel = (tab: OrchesPanelTab): string => {
+    if (tab.kind === "blank") return t("panel.newTab")
+    if (tab.kind === "connections") return t("assistant.panelConnections")
+    if (tab.kind === "files") return t("assistant.panelFiles")
+    return tab.path ? fileBaseName(tab.path) : t("assistant.panelFiles")
+  }
+
+  return (
+    <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
+      {/* Chrome-style tab strip matching `SidePanel` */}
+      <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
+        <div role="tablist" aria-label={t("assistant.title")} className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
+          {tabs.map((tab, i) => {
+            const Icon = TAB_ICON[tab.kind]
+            const active = tab.id === activeId
+            const prev = tabs[i - 1]
+            const divider = prev != null && prev.id !== activeId && tab.id !== activeId
+            return (
+              <Fragment key={tab.id}>
+                {divider && <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />}
+                <div
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault()
+                      onCloseTab(tab.id)
+                    }
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault()
+                  }}
+                  onContextMenu={(e) => {
+                    const otherIds = tabs.filter((item) => item.id !== tab.id).map((item) => item.id)
+                    const rightIds = tabs.slice(i + 1).map((item) => item.id)
+                    const allIds = tabs.map((item) => item.id)
+                    openContextMenu(e, [
+                      ...(tab.kind === "file" && tab.path
+                        ? [
+                            {
+                              id: "copy-path",
+                              label: t("panel.copyPath"),
+                              icon: "copy" as const,
+                              onSelect: () => {
+                                if (tab.path) copyText(tab.path)
+                              },
+                            },
+                            {
+                              id: "copy-name",
+                              label: t("panel.copyName"),
+                              icon: "file" as const,
+                              onSelect: () => {
+                                if (tab.path) copyText(fileBaseName(tab.path))
+                              },
+                            },
+                            { type: "separator" as const },
+                          ]
+                        : []),
+                      {
+                        id: "close-tab",
+                        label: t("panel.closeTab"),
+                        icon: "x",
+                        onSelect: () => onCloseTab(tab.id),
+                      },
+                      {
+                        id: "close-other-tabs",
+                        label: t("panel.closeOtherTabs"),
+                        icon: "x",
+                        disabled: otherIds.length === 0,
+                        onSelect: () => closeMany(otherIds),
+                      },
+                      {
+                        id: "close-tabs-right",
+                        label: t("panel.closeTabsToRight"),
+                        icon: "x",
+                        disabled: rightIds.length === 0,
+                        onSelect: () => closeMany(rightIds),
+                      },
+                      { type: "separator" },
+                      {
+                        id: "close-all-tabs",
+                        label: t("panel.closeAllTabs"),
+                        icon: "x",
+                        onSelect: () => closeMany(allIds),
+                      },
+                    ])
+                  }}
+                  className={cn(
+                    "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
+                    active
+                      ? "bg-secondary text-foreground"
+                      : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                  )}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={(e) => {
+                      onActivate(tab.id)
+                      e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" })
+                    }}
+                    className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
+                  >
+                    <Icon className="size-3.5 shrink-0" />
+                    <span className="hidden truncate @min-[22.5rem]/panel:inline">{tabLabel(tab)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("panel.closeTab")}
+                    onClick={() => onCloseTab(tab.id)}
+                    className={cn(
+                      "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground",
+                      active ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100"
+                    )}
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                </div>
+              </Fragment>
+            )
+          })}
+        </div>
+        <GlassPillGroup aria-label={t("conv.togglePanel")} className="ml-1">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("panel.newTab")}
+            onClick={onNewTab}
+          >
+            <PlusIcon className="size-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("common.close")}
+            onClick={onClose}
+          >
+            <XIcon className="size-4" />
+          </Button>
+        </GlassPillGroup>
+      </div>
+
+      {/* Tab content or true empty-tabs state */}
+      {!activeTab ? (
+        <button
+          type="button"
+          onClick={onNewTab}
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-muted-foreground transition-colors hover:bg-surface-hover/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset"
+        >
+          <PlusIcon className="size-6 stroke-[1.5]" />
+          <span className="text-sm">{t("panel.noTabs")}</span>
+        </button>
+      ) : activeTab.kind === "blank" ? (
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pt-2 pb-6">
+          {/* Quick-open tiles matching `PanelNewTab` */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenView("connections")}
+              className="flex flex-col items-center justify-center gap-1.5 rounded-2xl bg-card px-3 py-4 text-center transition-colors hover:bg-surface-hover"
+            >
+              <Link2Icon className="size-5 stroke-[1.5] text-muted-foreground" />
+              <span className="text-xs font-medium text-foreground">{t("assistant.panelConnections")}</span>
+              <span className="text-[11px] tabular-nums text-muted-foreground">{connections.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenView("files")}
+              className="flex flex-col items-center justify-center gap-1.5 rounded-2xl bg-card px-3 py-4 text-center transition-colors hover:bg-surface-hover"
+            >
+              <FilesIcon className="size-5 stroke-[1.5] text-muted-foreground" />
+              <span className="text-xs font-medium text-foreground">{t("assistant.panelFiles")}</span>
+              <span className="text-[11px] tabular-nums text-muted-foreground">{vfsFiles.length}</span>
+            </button>
+          </div>
+
+          {/* Connected device conversations preview */}
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                {t("assistant.connectionsTitle")}{" "}
+                <span className="tabular-nums opacity-70">{connections.length}</span>
+              </h3>
+              {connections.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenView("connections")}
+                  className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {t("assistant.panelConnections")}
+                </button>
+              )}
+            </div>
+            {connections.length === 0 ? (
+              <p className="px-1 py-2 text-xs leading-relaxed text-muted-foreground">
+                {t("assistant.connectionsEmpty")}
+              </p>
+            ) : (
+              <ul className="flex flex-col divide-y divide-border/60">
+                {connections.slice(0, 6).map((conn) => {
+                  const dev = deviceById.get(conn.device_id)
+                  const live = sessionByKey.get(`${conn.device_id}:${conn.session_id}`)
+                  const offline = dev ? dev.presence !== "online" : true
+                  return (
+                    <li
+                      key={`${conn.device_id}:${conn.session_id}`}
+                      onContextMenu={(e) => openConnectionContextMenu(e, conn)}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => router.push(sessionHref(conn.device_id, conn.session_id))}
+                        className="flex h-9 w-full items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60"
+                      >
+                        {live?.agent ? (
+                          <AgentIcon agent={live.agent} className="size-3.5 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-foreground">
+                          {live?.title || conn.title || conn.session_id}
+                        </span>
+                        <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
+                          {dev?.name ?? conn.device_id}
+                        </span>
+                        <ConnectionStatusDot state={live?.state} offline={offline} />
+                        <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/60" />
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* Workspace files preview */}
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                {t("assistant.panelFiles")}{" "}
+                <span className="tabular-nums opacity-70">{vfsFiles.length}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => onOpenView("files")}
+                className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {t("assistant.vfsNewFile")}
+              </button>
+            </div>
+            {vfsFiles.length === 0 ? (
+              <p className="px-1 py-2 text-xs leading-relaxed text-muted-foreground">{t("assistant.vfsEmpty")}</p>
+            ) : (
+              <ul className="flex flex-col divide-y divide-border/60">
+                {vfsFiles.slice(0, 8).map((file) => (
+                  <li
+                    key={file.path}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        {
+                          id: "open-file",
+                          label: t("contextMenu.openFile"),
+                          icon: "file",
+                          onSelect: () => onOpenFile(file.path),
+                        },
+                        {
+                          id: "copy-path",
+                          label: t("panel.copyPath"),
+                          icon: "copy",
+                          onSelect: () => copyText(file.path),
+                        },
+                        {
+                          id: "copy-name",
+                          label: t("panel.copyName"),
+                          icon: "copy",
+                          onSelect: () => copyText(fileBaseName(file.path)),
+                        },
+                        { type: "separator" },
+                        {
+                          id: "delete",
+                          label: t("common.delete"),
+                          icon: "trash",
+                          destructive: true,
+                          onSelect: () => void deleteVfsFile(file.path),
+                        },
+                      ])
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenFile(file.path)}
+                      className="flex h-9 w-full items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60"
+                    >
+                      <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                        {formatSize(file.size)}
+                      </span>
+                      <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/60" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      ) : activeTab.kind === "connections" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("assistant.connectionsTitle")}{" "}
+              <span className="tabular-nums opacity-70">{connections.length}</span>
+            </span>
+            {conversationId && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button variant="outline" size="xs" className="gap-1">
+                      <PlusIcon className="size-3" />
+                      {t("assistant.connectionsLink")}
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end" className="max-h-72 w-72 overflow-y-auto">
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>{t("assistant.connectionsLink")}</DropdownMenuLabel>
+                    {linkableSessions.length === 0 ? (
+                      <p className="px-2 py-2 text-xs text-muted-foreground">
+                        {t("assistant.connectionsLinkNone")}
+                      </p>
+                    ) : (
+                      linkableSessions.map((s) => {
+                        const dev = deviceById.get(s.device_id)
+                        return (
+                          <DropdownMenuItem
+                            key={`${s.device_id}:${s.id}`}
+                            onClick={() =>
+                              void connectDeviceSession(conversationId, {
+                                device_id: s.device_id,
+                                session_id: s.id,
+                                title: s.title,
+                                created_by: "manual",
+                              })
+                            }
+                          >
+                            <AgentIcon agent={s.agent} className="size-3.5 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate">{s.title || t("wb.untitled")}</span>
+                            <span className="max-w-20 shrink-0 truncate text-xs text-muted-foreground">
+                              {dev?.name ?? s.device_id}
+                            </span>
+                          </DropdownMenuItem>
+                        )
+                      })
+                    )}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+            {connections.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-16 text-center">
+                <Link2Icon className="size-7 stroke-[1.5] text-muted-foreground" />
+                <p className="mt-3 text-sm font-medium text-foreground">{t("assistant.connectionsEmpty")}</p>
+                <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">
+                  {t("assistant.connectionsEmptyHint")}
+                </p>
+              </div>
+            ) : (
+              <ul className="flex flex-col divide-y divide-border/60">
+                {connections.map((conn) => {
+                  const dev = deviceById.get(conn.device_id)
+                  const live = sessionByKey.get(`${conn.device_id}:${conn.session_id}`)
+                  const offline = dev ? dev.presence !== "online" : true
+                  return (
+                    <li
+                      key={`${conn.device_id}:${conn.session_id}`}
+                      onContextMenu={(e) => openConnectionContextMenu(e, conn)}
+                      className="group/row flex h-11 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => router.push(sessionHref(conn.device_id, conn.session_id))}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        {live?.agent ? (
+                          <AgentIcon agent={live.agent} className="size-4 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[13px] font-medium text-foreground">
+                            {live?.title || conn.title || conn.session_id}
+                          </span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {dev?.name ?? conn.device_id} ·{" "}
+                            {conn.created_by === "auto"
+                              ? t("assistant.connectionsAuto")
+                              : t("assistant.connectionsManual")}
+                          </span>
+                        </span>
+                        <ConnectionStatusDot state={live?.state} offline={offline} />
+                      </button>
+                      {conversationId && (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t("assistant.connectionsUnlink")}
+                          title={t("assistant.connectionsUnlink")}
+                          className="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                          onClick={() =>
+                            void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id)
+                          }
+                        >
+                          <Unlink2Icon className="size-3.5" />
+                        </Button>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      ) : activeTab.kind === "files" ? (
+        <WorkspaceFilesTab
+          files={vfsFiles}
+          online={Boolean(activeAccount)}
+          syncing={vfsSyncing}
+          onOpenFile={onOpenFile}
+          onCreateFile={async (path) => {
+            const clean = path.trim()
+            if (!clean) return
+            const normalized = clean.startsWith("/") ? clean : `/workspace/${clean}`
+            await writeVfsFile(normalized, "")
+            onOpenFile(normalized)
+          }}
+          onDeleteFile={async (path) => {
+            await deleteVfsFile(path)
+          }}
+          onSyncDrive={async () => {
+            try {
+              const res = await syncVfsWithDrive()
+              toast.success(
+                t("assistant.vfsSyncedSummary", { uploaded: res.uploaded, downloaded: res.downloaded })
+              )
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : String(err))
+            }
+          }}
+        />
+      ) : (
+        <WorkspaceFileEditorTab
+          key={activeTab.path}
+          path={activeTab.path ?? "/workspace/untitled.md"}
+          readFile={readVfsFile}
+          writeFile={writeVfsFile}
+        />
+      )}
+    </aside>
+  )
+}
+
+function WorkspaceFilesTab({
+  files,
+  online,
+  syncing,
+  onOpenFile,
+  onCreateFile,
+  onDeleteFile,
+  onSyncDrive,
+}: {
+  files: readonly { path: string; size: number; synced: boolean }[]
+  online: boolean
+  syncing: boolean
+  onOpenFile: (path: string) => void
+  onCreateFile: (path: string) => Promise<void>
+  onDeleteFile: (path: string) => Promise<void>
+  onSyncDrive: () => Promise<void>
+}) {
+  const { t } = useI18n()
+  const driveQuota = useDriveQuota()
+  const driveEnabled = online && Boolean(driveQuota?.enabled)
+  const [newPath, setNewPath] = useState("")
+  const [creating, setCreating] = useState(false)
+
+  const handleCreate = async () => {
+    if (!newPath.trim() || creating) return
+    setCreating(true)
+    try {
+      await onCreateFile(newPath)
+      setNewPath("")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-col gap-2 px-4 py-2">
+        <div className="flex items-center gap-1.5">
+          <Input
+            value={newPath}
+            onChange={(e) => setNewPath(e.target.value)}
+            placeholder={t("assistant.fileCreatePlaceholder")}
+            className="h-8 font-mono text-xs"
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return
+              if (e.key === "Enter") {
+                e.preventDefault()
+                void handleCreate()
+              }
+            }}
+          />
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label={t("assistant.vfsNewFile")}
+            title={t("assistant.vfsNewFile")}
+            disabled={!newPath.trim() || creating}
+            onClick={() => void handleCreate()}
+          >
+            <FilePlus2Icon className="size-4" />
+          </Button>
+        </div>
+        {driveEnabled && (
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              variant="ghost"
+              size="xs"
+              className="gap-1.5 text-muted-foreground"
+              render={<Link href="/drive?path=%2FOrches" />}
+              nativeButton={false}
+            >
+              <CloudIcon className="size-3.5" />
+              <span>/Orches</span>
+              <ExternalLinkIcon className="size-3" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="gap-1.5 text-muted-foreground"
+              disabled={syncing}
+              onClick={() => void onSyncDrive()}
+            >
+              <RefreshCwIcon className={cn("size-3.5", syncing && "animate-spin")} />
+              {t("assistant.vfsSync")}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+        {files.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-16 text-center">
+            <FilesIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+            <p className="mt-3 text-sm font-medium text-foreground">{t("assistant.vfsEmpty")}</p>
+          </div>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border/60">
+            {files.map((file) => (
+              <li
+                key={file.path}
+                onContextMenu={(e) =>
+                  openContextMenu(e, [
+                    {
+                      id: "open-file",
+                      label: t("contextMenu.openFile"),
+                      icon: "file",
+                      onSelect: () => onOpenFile(file.path),
+                    },
+                    {
+                      id: "copy-path",
+                      label: t("panel.copyPath"),
+                      icon: "copy",
+                      onSelect: () =>
+                        void navigator.clipboard
+                          ?.writeText(file.path)
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed"))),
+                    },
+                    {
+                      id: "copy-name",
+                      label: t("panel.copyName"),
+                      icon: "copy",
+                      onSelect: () =>
+                        void navigator.clipboard
+                          ?.writeText(fileBaseName(file.path))
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed"))),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "delete",
+                      label: t("common.delete"),
+                      icon: "trash",
+                      destructive: true,
+                      onSelect: () => void onDeleteFile(file.path),
+                    },
+                  ])
+                }
+                className="group/row flex h-9 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenFile(file.path)}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {formatSize(file.size)}
+                  </span>
+                </button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("common.delete")}
+                  className="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                  onClick={() => void onDeleteFile(file.path)}
+                >
+                  <Trash2Icon className="size-3.5" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceFileEditorTab({
+  path,
+  readFile,
+  writeFile,
+}: {
+  path: string
+  readFile: (path: string) => Promise<string>
+  writeFile: (path: string, content: string) => Promise<unknown>
+}) {
+  const { t } = useI18n()
+  const markdown = isMarkdownPath(path)
+  const [loading, setLoading] = useState(true)
+  const [content, setContent] = useState("")
+  const [savedContent, setSavedContent] = useState("")
+  const [mode, setMode] = useState<"preview" | "edit">(markdown ? "preview" : "edit")
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    void readFile(path)
+      .then((text) => {
+        if (!alive) return
+        setContent(text)
+        setSavedContent(text)
+        if (!text.trim()) setMode("edit")
+      })
+      .catch(() => {
+        if (!alive) return
+        setContent("")
+        setSavedContent("")
+        setMode("edit")
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [path, readFile])
+
+  const dirty = content !== savedContent
+
+  const save = useCallback(async () => {
+    if (saving || !dirty) return
+    setSaving(true)
+    try {
+      await writeFile(path, content)
+      setSavedContent(content)
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }, [content, dirty, path, saving, t, writeFile])
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-2">
+        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={path}>
+          {path}
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {dirty && <span className="text-xs text-warning">{t("assistant.fileUnsaved")}</span>}
+          {markdown && (
+            <div className="flex items-center rounded-full bg-card p-0.5">
+              <button
+                type="button"
+                onClick={() => setMode("preview")}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-xs transition-colors",
+                  mode === "preview"
+                    ? "bg-secondary font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {t("assistant.filePreview")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("edit")}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-xs transition-colors",
+                  mode === "edit"
+                    ? "bg-secondary font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {t("assistant.fileEdit")}
+              </button>
+            </div>
+          )}
+          {mode === "edit" && (
+            <Button size="xs" disabled={!dirty || saving} onClick={() => void save()}>
+              <SaveIcon className="size-3" />
+              {saving ? t("common.saving") : t("common.save")}
+            </Button>
+          )}
+          {mode === "preview" && (
+            <Button variant="ghost" size="icon-xs" aria-label={t("assistant.fileEdit")} onClick={() => setMode("edit")}>
+              <PencilIcon className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <LoaderCircleIcon className="size-4 animate-spin" />
+          <span>{t("common.loading")}</span>
+        </div>
+      ) : mode === "preview" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 text-reading">
+          <Markdown>{content || `_${t("assistant.vfsEmpty")}_`}</Markdown>
+        </div>
+      ) : (
+        <textarea
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+              e.preventDefault()
+              void save()
+            }
+          }}
+          placeholder={t("assistant.vfsPlaceholder")}
+          spellCheck={false}
+          className="min-h-0 flex-1 resize-none bg-background px-4 py-3 font-mono text-xs leading-relaxed text-foreground outline-none"
+        />
+      )}
+    </div>
+  )
+}

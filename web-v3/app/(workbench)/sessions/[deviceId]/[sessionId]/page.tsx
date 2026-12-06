@@ -8,7 +8,6 @@
 // conversation are attached.
 // Behaviour follows AA v2 web-next mapped to aa.v3.Sessions: watch (snapshot then live), send with
 // delivery auto / queue / steer, answer, set_config, stop, rename, fork, compact, delete, unqueue, steer_queued.
-import { MeshCallError } from "meshcall/web"
 import { useRouter } from "next/navigation"
 import {
   useCallback,
@@ -18,7 +17,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
-import { LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
+import { LaptopIcon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -29,12 +28,14 @@ import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { QueueRows } from "@/components/conversation/queue-rows"
-import { SidePanel, type PanelTab } from "@/components/conversation/side-panel"
+import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
+import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
+import { clientAuthorOf } from "@/lib/workbench/authors"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -42,24 +43,50 @@ import {
   MessageScrollerItem,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { ProgressiveBlur } from "@/components/ui/progressive-blur"
+import { useSidebar } from "@/components/ui/sidebar"
+import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
+import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
+import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
+import { usePanelOpen } from "@/hooks/use-panel-open"
 import type { PanelWidthSpec } from "@/hooks/use-panel-width"
+import { formatCommandInvocationText } from "@/lib/aap/parts"
+import { AapClientError, type CommandInvocation, type SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
+import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
+import {
+  addBrowserTab,
+  addFileTab,
+  addPanelTab,
+  addSubagentTab,
+  closePanelTab,
+  mergeSessionPanelTabs,
+  navigatePanelTab,
+  readCachedSessionPanel,
+  setPanelTabBrowserMeta,
+  setPanelTabTerminalId,
+  toSessionLayout,
+  writeCachedSessionPanel,
+} from "@/lib/workbench/panel-tabs"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
-import { agentLabel, deviceHref, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
+import { agentLabel, deviceHref, isWorktreePath, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
+
+/** A fresh panel tab id: blank tabs and terminal tabs may be opened again and again. */
+const newPanelTabId = () => `tab:${crypto.randomUUID()}`
 
 const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
   <MessageScrollerItem data-turn-id={id} scrollAnchor={anchor}>
@@ -69,20 +96,20 @@ const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/** The side panel's width; it docks beside the thread only while the thread keeps `MIN_THREAD` px. */
-const PANEL_WIDTH: PanelWidthSpec = {
-  key: "aa.conversation.panel.width",
-  initial: 480,
-  min: 320,
-  max: () => 900,
-}
+/** The side panel's storage prefixes & bounds; both open state and width are remembered per session. */
+const PANEL_OPEN_KEY_PREFIX = "aa.conversation.panel.open"
+const PANEL_WIDTH_KEY_PREFIX = "aa.conversation.panel.width"
+const PANEL_WIDTH_INITIAL = 480
+const PANEL_WIDTH_MIN = 320
+const PANEL_WIDTH_MAX_FLOOR = 900
 const MIN_THREAD = 520
 
 export default function SessionWorkspacePage() {
   const params = useRouteParams<{ deviceId: string; sessionId: string }>("/sessions/[deviceId]/[sessionId]")
   const router = useRouter()
   const { t, locale } = useI18n()
-  const { activeAccount, clientIdentity, sessions, refreshSessions } = useWorkbench()
+  const { state: sidebarState } = useSidebar()
+  const { ready: workbenchReady, activeAccount, clientIdentity, sessions, isLocalDevice, refreshSessions } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const sessionId = decodeURIComponent(params.sessionId ?? "")
@@ -105,12 +132,27 @@ export default function SessionWorkspacePage() {
   const [pairOpen, setPairOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
+  const reloading = reloadingSessionId === sessionId
+  const activeSessionRef = useRef(sessionId)
+  useEffect(() => {
+    activeSessionRef.current = sessionId
+  }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const [openFile, setOpenFile] = useState<{ path: string; nonce: number } | null>(null)
+  const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
   // Rewinding drops a message and everything after it (and the agent's context): asked first. With `content`, the
   // prompt is sent again (regenerate).
-  const [rewindTarget, setRewindTarget] = useState<{ id: string; content?: string } | null>(null)
+  const [rewindTarget, setRewindTarget] = useState<{ id: string; content?: string; filesRestorable?: boolean } | null>(null)
+  const [rewindFiles, setRewindFiles] = useState(false)
+  const [missingCwdNotice, setMissingCwdNotice] = useState<{ sessionId: string; cwd: string } | null>(null)
+  const reportMissingCwd = useCallback(
+    (path: string) => {
+      if (!path) return
+      setMissingCwdNotice((prev) => (prev?.sessionId === sessionId && prev.cwd === path ? prev : { sessionId, cwd: path }))
+    },
+    [sessionId]
+  )
 
   const getScrollRoot = useCallback(() => viewportRef.current, [])
   useWindowTrimmer(store, getScrollRoot)
@@ -219,22 +261,59 @@ export default function SessionWorkspacePage() {
   const readOnly = !device || offline || Boolean(connectError)
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
 
+  // Mark unread sessions as read on Connector once opened while online.
+  const markedReadRef = useRef<string | null>(null)
+  useEffect(() => {
+    const key = `${deviceId}:${sessionId}`
+    if (!summary?.unread || !tunnelManager || !tunnelDevice || offline) return
+    if (markedReadRef.current === key) return
+    markedReadRef.current = key
+    void tunnelManager
+      .markSessionRead(tunnelDevice, sessionId, false)
+      .then(() => refreshSessions())
+      .catch(() => {
+        if (markedReadRef.current === key) markedReadRef.current = null
+      })
+  }, [deviceId, offline, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
+
+  const handleTogglePin = useCallback(() => {
+    const nextPinned = !pinned
+    const key = sessionKey({ device_id: deviceId, id: sessionId })
+    setPrefs((p) => ({ pins: toggleIn(p.pins, key, nextPinned) }))
+    if (tunnelManager && tunnelDevice && !offline) {
+      void tunnelManager
+        .setSessionPinned(tunnelDevice, sessionId, nextPinned)
+        .then(() => refreshSessions())
+        .catch(() => undefined)
+    }
+  }, [deviceId, offline, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
+
   // The sidebar's list is a fan-out snapshot: when this conversation's state or title changes, refresh it so its
   // running / waiting marks and title follow (the Connector's watch_list stream is not wired to the Web yet).
   const liveState = control?.state
   const liveTitle = session?.title
+  const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
   useEffect(() => {
     if (!liveState) return
+    const effectiveLiveState = liveBlockingCount > 0 ? "waiting" : liveState
+    if (
+      summary &&
+      effectiveLiveState === summary.state &&
+      (!liveTitle || liveTitle === summary.title)
+    ) {
+      return
+    }
     const timer = window.setTimeout(() => void refreshSessions(), 600)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveState, liveTitle, control?.pending.length])
+  }, [liveState, liveTitle, liveBlockingCount])
 
   // ── Attachments ──
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
   const drafts = useDraftAttachments({
     ports,
     sessionId,
+    cwd,
     encrypted,
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,
@@ -244,7 +323,20 @@ export default function SessionWorkspacePage() {
   // there, refuses new turns: say so, with the way to the device page where it is turned on or installed again.
   const showError = useCallback(
     (err: unknown) => {
-      const reason = err instanceof MeshCallError ? err.reason : undefined
+      const infoErr = inspectRpcError(err)
+      if (isMissingCwdRpcError(err)) {
+        const target =
+          typeof infoErr.details?.cwd === "string" && infoErr.details.cwd ? infoErr.details.cwd : (cwd ?? "")
+        if (target) reportMissingCwd(target)
+        const shown = target ? tildePath(target) : "—"
+        toast.error(
+          target && isWorktreePath(target)
+            ? t("conv.worktreeMissing", { cwd: shown })
+            : t("conv.cwdMissing", { cwd: shown })
+        )
+        return
+      }
+      const reason = infoErr.reason
       const text =
         reason === "agent_disabled"
           ? t("conv.agentDisabled")
@@ -256,27 +348,39 @@ export default function SessionWorkspacePage() {
                 ? signInText(t, agentName, signInNeeded(err))
                 : null
       if (text) toast.error(text, { action: { label: t("conv.openDevice"), onClick: () => router.push(deviceHref(deviceId)) } })
-      else toast.error(errorText(err))
+      else toast.error(infoErr.message)
     },
-    [agentName, deviceId, router, t]
+    [agentName, cwd, deviceId, reportMissingCwd, router, t]
   )
 
   // ── Sending ──
   const handleSubmit = useCallback(
-    async (text: string, delivery: Delivery): Promise<boolean> => {
+    async (text: string, delivery: Delivery, command?: CommandInvocation): Promise<boolean> => {
       if (!tunnelManager || !tunnelDevice) return false
       const refs = drafts.items.map((d) => d.ref).filter((r): r is NonNullable<typeof r> => Boolean(r))
       if (refs.length !== drafts.items.length) {
         toast.error(drafts.busy ? t("attach.busy") : t("attach.blocked"))
         return false
       }
+      const uploadedAttachments = refs.filter((r) => !r.isFileRef)
+      const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
       const clientMsgId = `msg_${crypto.randomUUID()}`
       const sentIds = drafts.items.map((d) => d.id)
+      const optimisticText = command ? formatCommandInvocationText(command) : text
       const parts: (ImagePart | FilePart | { type: "text"; text: string })[] = [
         ...refs.map((a) =>
-          a.mime.startsWith("image/") ? ({ type: "image", ...a } as const) : ({ type: "file", ...a } as const)
+          !a.isFileRef && a.mime.startsWith("image/")
+            ? ({ type: "image", path: a.path, mime: a.mime, name: a.name, size: a.size } as const)
+            : ({
+                type: "file",
+                path: a.path,
+                mime: a.mime,
+                name: a.name,
+                size: a.size,
+                ...(a.isFileRef ? { isFileRef: true as const } : {}),
+              } as const)
         ),
-        ...(text ? [{ type: "text" as const, text }] : []),
+        ...(optimisticText ? [{ type: "text" as const, text: optimisticText }] : []),
       ]
       store.addOutgoing({
         id: clientMsgId,
@@ -284,7 +388,6 @@ export default function SessionWorkspacePage() {
         done: true,
         role: "user",
         client_msg_id: clientMsgId,
-        // The Connector records who sent it; until the echo arrives this is the reader's own, shown as outgoing.
         created_at: new Date().toISOString(),
         parts,
       })
@@ -292,9 +395,11 @@ export default function SessionWorkspacePage() {
         await tunnelManager.sendMessage(tunnelDevice, {
           id: sessionId,
           client_msg_id: clientMsgId,
-          content: text || undefined,
+          content: command ? undefined : text || undefined,
+          ...(command ? { command } : {}),
           delivery,
-          attachments: refs.length ? refs : undefined,
+          attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
+          file_refs: fileRefs.length ? fileRefs : undefined,
         })
         drafts.clear(sentIds)
         return true
@@ -327,15 +432,15 @@ export default function SessionWorkspacePage() {
   }, [call, sessionId, tunnelDevice, tunnelManager])
 
   const runRewind = useCallback(
-    (target: { id: string; content?: string }) => {
+    (target: { id: string; content?: string }, mode: "conversation" | "both" = "conversation") => {
       if (!tunnelManager || !tunnelDevice) return
-      void call(() => tunnelManager.rewindSession(tunnelDevice, sessionId, target.id, target.content))
+      void call(() => tunnelManager.rewindSession(tunnelDevice, sessionId, target.id, target.content, mode))
     },
     [call, sessionId, tunnelDevice, tunnelManager]
   )
 
   const handleConfig = useCallback(
-    (configId: string, value: string) => {
+    (configId: string, value: SelectionValue) => {
       if (!tunnelManager || !tunnelDevice) return
       void call(async () => {
         const updated = await tunnelManager.setSessionConfig(tunnelDevice, sessionId, configId, value)
@@ -386,11 +491,67 @@ export default function SessionWorkspacePage() {
   )
   const canCompact = Boolean(control?.capabilities?.compact)
 
+  const reload = useCallback(async () => {
+    const effectiveState =
+      liveBlockingCount > 0 ? "waiting" : (control?.state ?? summary?.state)
+    if (
+      !tunnelManager ||
+      !tunnelDevice ||
+      readOnly ||
+      reloading ||
+      effectiveState === "running" ||
+      effectiveState === "waiting"
+    ) {
+      return
+    }
+    const targetSessionId = sessionId
+    setReloadingSessionId(targetSessionId)
+    try {
+      const res = await tunnelManager.reloadSession(tunnelDevice, targetSessionId)
+      if (activeSessionRef.current !== targetSessionId) return
+      setConnecting(true)
+      store.reset()
+      if (res.session) {
+        store.apply({ type: "session", session: res.session })
+      }
+      setRetryNonce((n) => n + 1)
+      void refreshSessions()
+      toast.success(res.notice || t("conv.reloaded"))
+    } catch (err) {
+      if (activeSessionRef.current !== targetSessionId) return
+      const infoErr = inspectRpcError(err)
+      if (infoErr.reason === "busy" || (err instanceof AapClientError && err.code === "busy")) {
+        toast.error(t("conv.reloadWhileRunning"))
+      } else {
+        showError(err)
+      }
+    } finally {
+      setReloadingSessionId((prev) => (prev === targetSessionId ? null : prev))
+    }
+  }, [
+    control?.state,
+    liveBlockingCount,
+    readOnly,
+    refreshSessions,
+    reloading,
+    sessionId,
+    showError,
+    store,
+    summary?.state,
+    t,
+    tunnelDevice,
+    tunnelManager,
+  ])
+
   const handleDelete = async () => {
     if (!tunnelManager || !tunnelDevice) return
     setDeleting(true)
     try {
       await tunnelManager.deleteSession(tunnelDevice, sessionId)
+      const deletedKey = `${deviceId}:${sessionId}`
+      if (prefs.pins.includes(deletedKey)) {
+        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== deletedKey) }))
+      }
       toast.success(t("conv.deleted"))
       setDeleteOpen(false)
       void refreshSessions()
@@ -441,23 +602,234 @@ export default function SessionWorkspacePage() {
   // The room the conversation has (the sidebar and Orches take theirs): the panel docks while the thread keeps
   // MIN_THREAD beside it, and lies over the thread when it would not.
   const [rowRef, rowWidth] = useElementWidth<HTMLDivElement>()
-  const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH.min
+  const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH_MIN
   const panelCap = panelDocked ? rowWidth - MIN_THREAD : Math.round(rowWidth * 0.88)
-  // Wide screens remember whether the panel is open; on phones it is a sheet opened on demand only.
+  // The tab set, open state and panel width are saved with the conversation on the device (plus per-session
+  // localStorage for instant zero-flash restore on refresh). On phones the panel is an on-demand bottom sheet.
   const [sheetOpen, setSheetOpen] = useState(false)
-  const panelOpen = isMobile ? sheetOpen : prefs.panel.open
-  const panelTab = (prefs.panel.tab as PanelTab) || "files"
+  const panelSessionKey = `${deviceId}:${sessionId}`
+  const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${panelSessionKey}`
+  const panelWidthSpec = useMemo<PanelWidthSpec>(
+    () => ({
+      key: `${PANEL_WIDTH_KEY_PREFIX}:${panelSessionKey}`,
+      initial: PANEL_WIDTH_INITIAL,
+      min: PANEL_WIDTH_MIN,
+      max: () =>
+        Math.max(
+          PANEL_WIDTH_MAX_FLOOR,
+          typeof window !== "undefined" ? Math.round(window.innerWidth * 0.7) : PANEL_WIDTH_MAX_FLOOR
+        ),
+    }),
+    [panelSessionKey]
+  )
+  const [panelDraft, setPanelDraft] = useState<{ key: string; tabs: PanelTabSpec[]; active: string | null } | null>(
+    null
+  )
+  const [panelWidthDraft, setPanelWidthDraft] = useState<{ key: string; width: number | null } | null>(null)
+  const [panelOpenDraft, setPanelOpenDraft] = useState<{ key: string; open: boolean } | null>(null)
+  const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
+  const remoteLayout = session?.layout ?? summary?.layout ?? null
+  const cachedPanel = useMemo(() => readCachedSessionPanel(panelSessionKey), [panelSessionKey])
+  const mergedSavedPanel = useMemo(
+    () => mergeSessionPanelTabs(remoteLayout, cachedPanel),
+    [cachedPanel, remoteLayout]
+  )
+  const savedPanelWidth =
+    panelWidthDraft?.key === panelSessionKey ? panelWidthDraft.width : (remoteLayout?.width ?? null)
+  const savedPanelOpen =
+    panelOpenDraft?.key === panelSessionKey ? panelOpenDraft.open : (remoteLayout?.open ?? null)
+  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey, {
+    fallbackOpen: savedPanelOpen,
+  })
+  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
+  const panelTabs = draft?.tabs ?? mergedSavedPanel.tabs
+  const preferredActive = draft?.active ?? mergedSavedPanel.active
+  const panelActiveId =
+    preferredActive && panelTabs.some((tab) => tab.id === preferredActive)
+      ? preferredActive
+      : (panelTabs[0]?.id ?? null)
+  useEffect(() => {
+    if (!remoteLayout || draft) return
+    writeCachedSessionPanel(panelSessionKey, mergedSavedPanel)
+  }, [draft, mergedSavedPanel, panelSessionKey, remoteLayout])
+  const persistPanel = useCallback(
+    (next: { tabs: PanelTabSpec[]; active: string | null; width?: number | null; open?: boolean }) => {
+      const tabs = next.tabs
+      const active = next.active && tabs.some((tab) => tab.id === next.active) ? next.active : (tabs[0]?.id ?? null)
+      const width = next.width !== undefined ? next.width : savedPanelWidth
+      const layoutOpen = isMobile
+        ? savedPanelOpen
+        : (next.open !== undefined ? next.open : desktopPanelOpen)
+      setPanelDraft({ key: panelSessionKey, tabs, active })
+      writeCachedSessionPanel(panelSessionKey, { tabs, active })
+      if (next.width !== undefined) {
+        setPanelWidthDraft({ key: panelSessionKey, width: next.width })
+      }
+      if (next.open !== undefined) {
+        if (!next.open) {
+          void getDesktopBridge()?.browser?.hideAll()
+        }
+        if (isMobile) {
+          setSheetOpen(next.open)
+        } else {
+          setPanelOpenDraft({ key: panelSessionKey, open: next.open })
+          setDesktopPanelOpen(next.open)
+        }
+      }
+      if (tunnelManager && tunnelDevice && !offline) {
+        void tunnelManager
+          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active, width, layoutOpen))
+          .catch(() => undefined)
+      }
+    },
+    [
+      desktopPanelOpen,
+      isMobile,
+      offline,
+      panelSessionKey,
+      savedPanelOpen,
+      savedPanelWidth,
+      sessionId,
+      setDesktopPanelOpen,
+      tunnelDevice,
+      tunnelManager,
+    ]
+  )
+  const handlePanelWidthCommit = useCallback(
+    (nextWidth: number) => {
+      persistPanel({ tabs: panelTabs, active: panelActiveId, width: nextWidth })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  const handlePanelWidthReset = useCallback(() => {
+    persistPanel({ tabs: panelTabs, active: panelActiveId, width: null })
+  }, [panelActiveId, panelTabs, persistPanel])
+  /** Open or close the panel (on phones, its sheet; on desktop, remembered per conversation). */
   const setPanel = useCallback(
-    (open: boolean, tab?: PanelTab) => {
+    (open: boolean) => {
+      if (!open) {
+        void getDesktopBridge()?.browser?.hideAll()
+      }
       if (isMobile) {
         setSheetOpen(open)
-        if (tab) setPrefs((p) => ({ panel: { open: p.panel.open, tab } }))
         return
       }
-      setPrefs((p) => ({ panel: { open, tab: tab ?? p.panel.tab } }))
+      persistPanel({ tabs: panelTabs, active: panelActiveId, open })
     },
-    [isMobile, setPrefs]
+    [isMobile, panelActiveId, panelTabs, persistPanel]
   )
+  /** Open a view from a new-tab page: navigate the active blank tab, else focus or open that view's tab. */
+  const openPanelView = useCallback(
+    (kind: PanelViewKind) => {
+      const active = panelTabs.find((tab) => tab.id === panelActiveId)
+      const next =
+        active && active.kind === "blank"
+          ? navigatePanelTab(panelTabs, active.id, kind)
+          : addPanelTab(panelTabs, panelActiveId, kind, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  const addBlankPanelTab = useCallback(() => {
+    const next = addPanelTab(panelTabs, panelActiveId, "blank", newPanelTabId)
+    persistPanel({ tabs: next.tabs, active: next.active })
+  }, [panelActiveId, panelTabs, persistPanel])
+  const closePanelTabFor = useCallback(
+    (id: string) => {
+      const tab = panelTabs.find((t) => t.id === id)
+      persistPanel(closePanelTab(panelTabs, panelActiveId, id))
+      // A terminal tab owns its device terminal: closing the tab ends it, the way closing the terminal did before.
+      if (tab?.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
+        void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
+      }
+      // A browser tab owns a native Desktop WebContentsView: destroy it on tab close.
+      if (tab?.kind === "browser") {
+        void getDesktopBridge()?.browser?.close(tab.id)
+      }
+    },
+    [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+  )
+  const closePanelTabsFor = useCallback(
+    (ids: readonly string[]) => {
+      const idSet = new Set(ids)
+      if (idSet.size === 0) return
+      const removed = panelTabs.filter((t) => idSet.has(t.id))
+      const remaining = panelTabs.filter((t) => !idSet.has(t.id))
+      const nextActive =
+        panelActiveId && !idSet.has(panelActiveId) ? panelActiveId : (remaining[0]?.id ?? null)
+      persistPanel({ tabs: remaining, active: nextActive })
+      for (const tab of removed) {
+        if (tab.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
+          void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
+        }
+        if (tab.kind === "browser") {
+          void getDesktopBridge()?.browser?.close(tab.id)
+        }
+      }
+    },
+    [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+  )
+  const openBrowserUrlInPanel = useCallback(
+    (url: string) => {
+      const next = addBrowserTab(panelTabs, panelActiveId, url, undefined, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  const setPanelTabBrowser = useCallback(
+    (tabId: string, patch: { url?: string; title?: string }) => {
+      const nextTabs = setPanelTabBrowserMeta(panelTabs, tabId, patch)
+      if (nextTabs === panelTabs) return
+      setPanelDraft({ key: panelSessionKey, tabs: nextTabs, active: panelActiveId })
+      writeCachedSessionPanel(panelSessionKey, { tabs: nextTabs, active: panelActiveId })
+    },
+    [panelActiveId, panelSessionKey, panelTabs]
+  )
+  const setPanelTabTerminal = useCallback(
+    (tabId: string, terminalId: string | null) => {
+      if (terminalId === (panelTabs.find((t) => t.id === tabId)?.terminalId ?? null)) return
+      persistPanel({ tabs: setPanelTabTerminalId(panelTabs, tabId, terminalId), active: panelActiveId })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  /** Open a path from the new-tab page's search in the Files view (relative paths resolve against the conversation). */
+  const openPathInPanel = useCallback(
+    (path: string) => {
+      let resolved = path
+      if (!resolved.startsWith("/") && !resolved.startsWith("~") && cwd) {
+        resolved = `${cwd}/${resolved.replace(/^\.\//, "")}`
+      }
+      pushRecentFile(deviceId, sessionId, resolved)
+      const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+    },
+    [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId]
+  )
+  /** Open a subagent timeline in a new side-panel tab, or focus the tab already showing it. */
+  const openSubagentInPanel = useCallback(
+    (subagentId: string, title?: string) => {
+      const next = addSubagentTab(panelTabs, panelActiveId, subagentId, title, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+    },
+    [panelActiveId, panelTabs, persistPanel]
+  )
+  // Keep stable refs for ThreadEnv callbacks so opening files/subagents from the thread always reads fresh tabs
+  // without forcing the entire thread to re-memoize whenever panel tabs change.
+  const panelOpenRef = useRef({ openPath: openPathInPanel, openSubagent: openSubagentInPanel })
+  useEffect(() => {
+    panelOpenRef.current = { openPath: openPathInPanel, openSubagent: openSubagentInPanel }
+  }, [openPathInPanel, openSubagentInPanel])
+
+  const caps = session?.capabilities
+  const canRename = caps?.rename ? caps.rename.available : true
+  const canDelete = caps?.delete ? caps.delete.available : true
+  const canFork = caps?.fork ? caps.fork.available : true
+  const canRewind = caps?.rewind ? caps.rewind.available : true
+  const canQueue = caps?.queue ? caps.queue.available : true
+  const canInterrupt = caps?.interrupt ? caps.interrupt.available : true
+  const canSetSelections = caps?.set_selections ? caps.set_selections.available : true
+  const canAttachImage = caps?.input_image ? caps.input_image.available : true
+  const canAttachFile = caps?.input_file ? caps.input_file.available : true
 
   const myName = activeAccount?.user.display_name ?? ""
   const myId = activeAccount?.user.id
@@ -469,6 +841,11 @@ export default function SessionWorkspacePage() {
       whoIs: (author) => {
         if (myId && author.includes(`user:${myId}`)) return null
         if (author.startsWith("e2e:")) return myPub && author.includes(myPub) ? null : pairedClientLabel
+        const client = clientAuthorOf(author, isDesktopApp() ? "desktop" : "web", clientIdentity?.clientId)
+        if (client) {
+          if (client.own) return null
+          return "key" in client.name ? t(client.name.key) : client.name.text
+        }
         return author
       },
       // Approvals are answered in the dock above the composer; the thread marks the waiting tool call.
@@ -479,10 +856,15 @@ export default function SessionWorkspacePage() {
         tunnelManager && tunnelDevice
           ? (path, mime) => loadDeviceImage(tunnelManager, tunnelDevice, path, mime)
           : undefined,
-      answer: (requestId, optionId) => {
+      answer: (requestId, optionId, input) => {
         if (!tunnelManager || !tunnelDevice) return
         void call(() =>
-          tunnelManager.answerApproval(tunnelDevice, { id: sessionId, request_id: requestId, option_id: optionId })
+          tunnelManager.interactSession(tunnelDevice, {
+            session_id: sessionId,
+            interaction_id: requestId,
+            action_id: optionId,
+            ...(input !== undefined ? { input } : {}),
+          })
         )
       },
       open: (target) => {
@@ -492,11 +874,9 @@ export default function SessionWorkspacePage() {
         }
         let path: string
         if (target.kind === "url") {
-          // Web links open in a new tab; a path the agent linked (absolute, ~/…, relative to the conversation's
-          // directory, or file://) opens in the side panel (client-experience-proposal §3.3).
           const url = target.url
           if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith("file:")) {
-            window.open(url, "_blank", "noopener,noreferrer")
+            openExternalUrl(url)
             return
           }
           let local = url.replace(/^file:\/\//, "")
@@ -510,44 +890,102 @@ export default function SessionWorkspacePage() {
         } else {
           path = target.path
         }
-        setOpenFile((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }))
-        setPanel(true, "files")
+        panelOpenRef.current.openPath(path)
+      },
+      openSubagent: (subagentId, title) => {
+        panelOpenRef.current.openSubagent(subagentId, title)
       },
       copy,
-      rewind: (messageId) => setRewindTarget({ id: messageId }),
-      regenerate: (messageId) => {
-        const s = store.get()
-        const index = s.messages.findIndex((m) => m.id === messageId)
-        const message = s.messages[index]
-        if (!message || message.role !== "user") return
-        const content = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")
-        if (!content.trim()) return
-        // The agent restarts without the earlier turns: say so first when there are any.
-        if (index > 0 || s.has_more) setRewindTarget({ id: messageId, content })
-        else runRewind({ id: messageId, content })
-      },
-      fork: forkAt,
+      rewind: canRewind
+        ? (messageId, filesRestorable) => {
+            setRewindFiles(false)
+            setRewindTarget({ id: messageId, filesRestorable })
+          }
+        : undefined,
+      regenerate: canRewind
+        ? (messageId) => {
+            const s = store.get()
+            const index = s.messages.findIndex((m) => m.id === messageId)
+            const message = s.messages[index]
+            if (!message || message.role !== "user") return
+            const content = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")
+            if (!content.trim()) return
+            if (index > 0 || s.has_more) {
+              setRewindFiles(false)
+              setRewindTarget({ id: messageId, content, filesRestorable: message.files_restorable })
+            } else {
+              runRewind({ id: messageId, content }, "conversation")
+            }
+          }
+        : undefined,
+      fork: canFork ? forkAt : undefined,
+      getSlot:
+        tunnelManager && tunnelDevice
+          ? (slotId) => tunnelManager.getSlot(tunnelDevice, sessionId, slotId)
+          : undefined,
+      watchSlot:
+        tunnelManager && tunnelDevice
+          ? (slotId, signal) => tunnelManager.watchSlot(tunnelDevice, sessionId, slotId, signal)
+          : undefined,
+      sessionMeta: session
+        ? { id: session.id, agent: session.agent, cwd: session.cwd, title: session.title }
+        : undefined,
     }),
-    [call, copy, cwd, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, setPanel, store, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, copy, cwd, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
   )
 
   const commands = useMemo<ComposerCommand[]>(() => {
     const list: ComposerCommand[] = []
-    if (canCompact) list.push({ name: "compact", description: t("composer.cmdCompact"), run: (arg) => compact(arg || undefined) })
-    list.push({
-      name: "rename",
-      description: t("composer.cmdRename"),
-      run: async (arg) => {
-        if (arg) await rename(arg)
-      },
-    })
-    if (lastAssistantId) list.push({ name: "fork", description: t("composer.cmdFork"), run: () => forkAt(lastAssistantId) })
-    if (running) list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
+    const seen = new Set<string>()
+    for (const cmd of session?.commands ?? []) {
+      if (cmd.disabled) continue
+      const cmdName = cmd.name.replace(/^\//, "")
+      if (!cmdName || seen.has(cmdName.toLowerCase())) continue
+      seen.add(cmdName.toLowerCase())
+      list.push({
+        name: cmdName,
+        description: cmd.description ?? "",
+        ...(cmd.execution !== "action" ? { allowAttachments: true } : {}),
+        run: async (arg, delivery) => {
+          if (!tunnelManager || !tunnelDevice) return false
+          if (cmd.execution === "action") {
+            const res = await call(() =>
+              tunnelManager.runSessionCommand(tunnelDevice, sessionId, cmd.id, arg || undefined)
+            )
+            if (res) {
+              toast.success(res.notice || t("composer.commandDone"))
+              return true
+            }
+            return false
+          }
+          return handleSubmit("", delivery, { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) })
+        },
+      })
+    }
+    if (canCompact && !seen.has("compact")) {
+      list.push({ name: "compact", description: t("composer.cmdCompact"), run: (arg) => compact(arg || undefined) })
+    }
+    if (canRename && !seen.has("rename")) {
+      list.push({
+        name: "rename",
+        description: t("composer.cmdRename"),
+        run: async (arg) => {
+          if (arg) await rename(arg)
+        },
+      })
+    }
+    if (canFork && lastAssistantId && !seen.has("fork")) {
+      list.push({ name: "fork", description: t("composer.cmdFork"), run: () => forkAt(lastAssistantId) })
+    }
+    if (running && canInterrupt && !seen.has("stop")) {
+      list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
+    }
     return list
-  }, [canCompact, compact, forkAt, handleStop, lastAssistantId, rename, running, t])
+  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
+  const blockingPendingCount = pending.filter((p) => p.blocking !== false).length
   const queueActions = {
     onSteer: (q: QueuedMessage) =>
       tunnelManager && tunnelDevice && void call(() => tunnelManager.steerQueued(tunnelDevice, sessionId, q.client_msg_id)),
@@ -558,8 +996,18 @@ export default function SessionWorkspacePage() {
       void call(async () => {
         await tunnelManager.cancelQueued(tunnelDevice, sessionId, q.client_msg_id)
         setInject((prev) => ({ text: q.content, nonce: (prev?.nonce ?? 0) + 1 }))
-        // Its files are already on the device: they come back as ready chips.
-        if (q.attachments?.length) drafts.restore(q.attachments.map(({ path, name, mime, size }) => ({ path, name, mime, size })))
+        // Its files are already on the device: they come back as ready chips (preserving device file_ref flags).
+        if (q.attachments?.length) {
+          drafts.restore(
+            q.attachments.map((att) => ({
+              path: att.path,
+              name: att.name,
+              mime: att.mime,
+              size: att.size,
+              ...(att.type === "file" && att.isFileRef ? { isFileRef: true } : {}),
+            }))
+          )
+        }
       })
     },
   }
@@ -577,10 +1025,23 @@ export default function SessionWorkspacePage() {
       cwd={cwd}
       messages={timeline.messages}
       control={control}
-      tab={panelTab}
-      onTab={(tab) => setPanel(true, tab)}
+      threadEnv={threadEnv}
+      tabs={panelTabs}
+      activeId={panelActiveId}
+      onActivate={(id) => {
+        persistPanel({ tabs: panelTabs, active: id, open: true })
+      }}
+      onCloseTab={closePanelTabFor}
+      onCloseTabs={closePanelTabsFor}
+      onNewTab={addBlankPanelTab}
+      onOpenView={openPanelView}
+      onOpenPath={openPathInPanel}
+      onOpenSubagent={openSubagentInPanel}
+      onOpenBrowserUrl={openBrowserUrlInPanel}
+      onBrowserMeta={setPanelTabBrowser}
+      onTerminal={setPanelTabTerminal}
+      onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}
-      openFile={openFile}
       className="h-full"
     />
   )
@@ -593,6 +1054,33 @@ export default function SessionWorkspacePage() {
   const centered =
     !connecting && noMessages && loadState === "ready" && !offline && !connectError && !timeline.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
+
+  if (!device && workbenchReady) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <header
+          className={cn(
+            "desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4",
+            !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+          )}
+        >
+          <SidebarReopen />
+        </header>
+        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-14 text-center">
+          <LaptopIcon className="size-8 stroke-[1.5] text-muted-foreground" />
+          <h2 className="mt-4 text-base font-semibold text-foreground">
+            {t("conv.deviceUnavailableTitle")}
+          </h2>
+          <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+            {t("conv.deviceUnavailableDesc")}
+          </p>
+          <Button size="sm" className="mt-5" onClick={() => router.push("/")}>
+            {t("conv.backToWorkbench")}
+          </Button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <>
@@ -608,18 +1096,22 @@ export default function SessionWorkspacePage() {
             cwd={cwd}
             state={control?.state ?? summary?.state}
             encrypted={encrypted}
-            paired={Boolean(trust)}
+            paired={Boolean(trust || isLocalDevice(deviceId))}
             pinned={pinned}
             panelOpen={panelOpen}
             onTogglePanel={() => setPanel(!panelOpen)}
             canCompact={canCompact}
-            pendingCount={pending.length}
+            canRename={canRename}
+            canDelete={canDelete}
+            reloading={reloading}
+            pendingCount={blockingPendingCount}
             readOnly={readOnly}
             actions={{
               rename,
-              togglePin: () => setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey({ device_id: deviceId, id: sessionId })) })),
-              fork: lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
+              togglePin: handleTogglePin,
+              fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
               compact: () => compact(),
+              reload: () => void reload(),
               details: () => setDetailsOpen(true),
               copyId: () => copy(sessionId),
               exportJson,
@@ -627,60 +1119,68 @@ export default function SessionWorkspacePage() {
             }}
           />
 
-          {offline && !noMessages && (
-            <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
-              <p className="rounded-full bg-card px-4 py-2 text-xs text-muted-foreground">{t("conv.offlineReadOnly")}</p>
-            </div>
-          )}
+          {((offline && !noMessages) ||
+            (!offline && missingCwdNotice?.sessionId === sessionId) ||
+            (control?.load?.state === "failed" && !noMessages)) && (
+            <div className="pointer-events-none absolute inset-x-0 top-14 z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
+              {offline && !noMessages && (
+                <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
+                  {t("conv.offlineReadOnly")}
+                </p>
+              )}
 
-          {control?.load?.state === "failed" && !noMessages && (
-            <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
-              <p className="rounded-full bg-card px-4 py-2 text-xs text-muted-foreground">
-                {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
-              </p>
+              {!offline && missingCwdNotice?.sessionId === sessionId && (
+                <div role="status">
+                  <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs leading-relaxed wrap-break-word text-muted-foreground shadow-xs backdrop-blur-md">
+                    {isWorktreePath(missingCwdNotice.cwd)
+                      ? t("conv.worktreeMissing", { cwd: tildePath(missingCwdNotice.cwd) })
+                      : t("conv.cwdMissing", { cwd: tildePath(missingCwdNotice.cwd) })}
+                  </p>
+                </div>
+              )}
+
+              {control?.load?.state === "failed" && !noMessages && (
+                <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
+                  {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
+                </p>
+              )}
             </div>
           )}
 
           {connectError?.code === "e2e_not_paired" ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
-                <LockIcon className="mx-auto size-8 text-warning" />
-                <div className="space-y-1.5">
-                  <h2 className="font-heading text-lg font-semibold text-foreground">{t("devices.unpaired")}</h2>
-                  <p className="text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
-                </div>
-                <Button onClick={() => setPairOpen(true)}>{t("devices.pair")}</Button>
-              </div>
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <LockIcon className="size-8 stroke-[1.5] text-warning" />
+              <h2 className="mt-4 text-base font-semibold text-foreground">{t("devices.unpaired")}</h2>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
+              <Button size="sm" className="mt-5" onClick={() => setPairOpen(true)}>{t("devices.pair")}</Button>
             </div>
           ) : connectError && timeline.messages.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
-                <p className="text-sm font-medium text-foreground">
-                  {connectError.code === "e2e_required_locally" ? t("devices.locallyLockedError") : connectError.message}
-                </p>
-                <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
-                  <RefreshCwIcon className="size-3.5" />
-                  {t("common.refresh")}
-                </Button>
-              </div>
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <p className="max-w-md text-sm font-medium text-foreground">
+                {connectError.code === "e2e_required_locally"
+                  ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
+                  : connectError.message}
+              </p>
+              <Button variant="outline" size="sm" className="mt-4" onClick={() => setRetryNonce((n) => n + 1)}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("common.refresh")}
+              </Button>
             </div>
-          ) : control?.load?.state === "failed" && noMessages ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="w-full max-w-md space-y-4 rounded-card bg-card p-6 text-center">
-                <p className="text-sm font-medium text-foreground">{t("conv.loadFailedTitle")}</p>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
-                </p>
-                <Button variant="outline" size="sm" onClick={() => setRetryNonce((n) => n + 1)}>
-                  <RefreshCwIcon className="size-3.5" />
-                  {t("common.refresh")}
-                </Button>
-              </div>
+          ) : !connecting && control?.load?.state === "failed" && noMessages ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <p className="text-base font-semibold text-foreground">{t("conv.loadFailedTitle")}</p>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+                {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
+              </p>
+              <Button variant="outline" size="sm" className="mt-5" onClick={() => setRetryNonce((n) => n + 1)}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("common.refresh")}
+              </Button>
             </div>
           ) : (
             <>
               {centered ? (
-                <div key="greeting" className="flex min-h-0 flex-1 flex-col items-center justify-end px-6 pb-8 text-center">
+                <div key="greeting" className="flex min-h-0 flex-1 flex-col items-center justify-end px-6 pt-16 pb-8 text-center">
                   <p className="font-heading text-2xl font-semibold tracking-tight text-foreground">{t("conv.emptyTitle")}</p>
                   <p className="mt-2 max-w-md text-sm text-muted-foreground">
                     {t("conv.emptyHint", {
@@ -694,7 +1194,7 @@ export default function SessionWorkspacePage() {
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
                   <MessageScroller className="min-h-0 flex-1">
-                    <MessageScrollerViewport ref={viewportRef} className="px-4 pt-4 sm:px-6">
+                    <MessageScrollerViewport ref={viewportRef} className="scroll-pt-18 px-4 pt-18 sm:px-6">
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
                         {timeline.loadingOlder && (
                           <div className="flex justify-center py-2">
@@ -716,7 +1216,7 @@ export default function SessionWorkspacePage() {
                             {offline ? t("conv.offlineEmpty") : t("common.loading")}
                           </p>
                         ) : (
-                          <Thread state={timeline} Item={WebThreadItem} showQueued={false} />
+                          <Thread state={timeline} Item={WebThreadItem} showQueued={false} detail={prefs.detail ?? "normal"} />
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
@@ -732,15 +1232,16 @@ export default function SessionWorkspacePage() {
                 className={cn(
                   "px-3 pb-3 sm:px-6 sm:pb-4",
                   // Over the thread, which scrolls under it; the see-through room around the box lets clicks through.
-                  centered ? "shrink-0" : "pointer-events-none absolute inset-x-0 bottom-0 z-10 *:pointer-events-auto"
+                  centered ? "shrink-0" : "pointer-events-none absolute inset-x-0 bottom-0 z-10"
                 )}
               >
-                <div className="mx-auto w-full max-w-3xl">
+                {!centered && <ProgressiveBlur direction="bottom" />}
+                <div className={cn("relative mx-auto w-full max-w-3xl", !centered && "pointer-events-auto")}>
                   {connectError && (
-                    <div className="mb-2 flex items-center gap-2 rounded-full bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
+                    <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
                       <span className="min-w-0 flex-1 truncate text-muted-foreground">
                         {connectError.code === "e2e_required_locally"
-                          ? t("devices.locallyLockedError")
+                          ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
                           : t("conv.connectionLost", { error: connectError.message })}
                       </span>
                       <Button
@@ -754,48 +1255,86 @@ export default function SessionWorkspacePage() {
                       </Button>
                     </div>
                   )}
-                  <ApprovalDock
-                    pending={pending}
-                    messages={timeline.messages}
-                    agent={agentName || "Agent"}
-                    disabled={readOnly}
-                    onAnswer={async (requestId, optionId) => {
-                      if (!tunnelManager || !tunnelDevice) return
-                      await call(() =>
-                        tunnelManager.answerApproval(tunnelDevice, {
-                          id: sessionId,
-                          request_id: requestId,
-                          option_id: optionId,
-                        })
-                      )
-                    }}
-                  />
-                  <Composer
-                    agent={agentName || "Agent"}
-                    config={session?.config ?? []}
-                    configLoading={!session}
-                    onConfig={handleConfig}
-                    running={running}
-                    steer={control?.steer ?? "interrupt"}
-                    disabled={readOnly}
-                    placeholder={placeholder}
-                    drafts={drafts}
-                    draftKey={`${deviceId}:${sessionId}`}
-                    inject={inject}
-                    commands={commands}
-                    context={<ContextMeter usage={control?.usage} />}
-                    above={
+                  {(() => {
+                    const hasBlockingApproval = pending.some((p) => p.blocking !== false)
+                    const queueTray = (
                       <QueueRows
                         queued={queued}
                         canSteer={(control?.steer ?? "interrupt") !== "none"}
                         disabled={readOnly}
+                        className={hasBlockingApproval && pending.length > 1 ? "mb-3 rounded-b-2xl border-b" : undefined}
                         {...queueActions}
                       />
+                    )
+                    const approvalDock = (
+                      <ApprovalDock
+                        pending={pending}
+                        messages={timeline.messages}
+                        agent={agentName || "Agent"}
+                        disabled={readOnly}
+                        className={hasBlockingApproval ? undefined : "mb-2"}
+                        onOpenSlot={(slotId) => {
+                          const title = control?.slots?.find((s) => s.id === slotId)?.title
+                          openSubagentInPanel(slotId, title)
+                        }}
+                        onAnswer={async (requestId, optionId, input) => {
+                          if (!tunnelManager || !tunnelDevice) return
+                          await call(() =>
+                            tunnelManager.interactSession(tunnelDevice, {
+                              session_id: sessionId,
+                              interaction_id: requestId,
+                              action_id: optionId,
+                              ...(input !== undefined ? { input } : {}),
+                            })
+                          )
+                        }}
+                      />
+                    )
+                    if (hasBlockingApproval) {
+                      return (
+                        <>
+                          {queueTray}
+                          {approvalDock}
+                        </>
+                      )
                     }
-                    onSubmit={handleSubmit}
-                    onStop={handleStop}
-                    autoFocus={centered}
-                  />
+                    return (
+                      <>
+                        {approvalDock}
+                        <Composer
+                          agent={agentName || "Agent"}
+                          config={session?.config ?? []}
+                          configLoading={!session}
+                          onConfig={handleConfig}
+                          usageContext={{
+                            tunnelManager,
+                            device: tunnelDevice,
+                            agentId,
+                            supported: Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage),
+                          }}
+                          running={running}
+                          steer={control?.steer ?? "interrupt"}
+                          defaultRunningDelivery={prefs.sendWhileRunning ?? "queue"}
+                          disabled={readOnly}
+                          placeholder={placeholder}
+                          drafts={drafts}
+                          draftKey={`${deviceId}:${sessionId}`}
+                          inject={inject}
+                          commands={commands}
+                          canAttachImage={canAttachImage}
+                          canAttachFile={canAttachFile}
+                          canQueue={canQueue}
+                          canSetSelections={canSetSelections}
+                          onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
+                          context={<ContextMeter usage={control?.usage} />}
+                          above={queueTray}
+                          onSubmit={handleSubmit}
+                          onStop={canInterrupt ? handleStop : undefined}
+                          autoFocus={centered}
+                        />
+                      </>
+                    )
+                  })()}
                 </div>
               </div>
               {centered && <div key="below" aria-hidden className={cn("min-h-0 flex-[1.3]")} />}
@@ -807,8 +1346,11 @@ export default function SessionWorkspacePage() {
         {!isMobile && rowWidth > 0 && (
           <Dock
             open={panelOpen}
-            spec={PANEL_WIDTH}
+            spec={panelWidthSpec}
             cap={panelCap}
+            fallbackWidth={savedPanelWidth}
+            onWidthCommit={handlePanelWidthCommit}
+            onWidthReset={handlePanelWidthReset}
             overlay={!panelDocked}
             resizeLabel={t("shell.resizePanel")}
             resizeTitle={t("shell.resizeHint")}
@@ -819,12 +1361,13 @@ export default function SessionWorkspacePage() {
       </div>
 
       {isMobile && (
-        <Sheet open={panelOpen} onOpenChange={(open) => setPanel(open)}>
-          <SheetContent side="bottom" showCloseButton={false} className="data-[side=bottom]:h-[85svh] rounded-t-card p-0">
-            <SheetTitle className="sr-only">{t("conv.togglePanel")}</SheetTitle>
-            {panel}
-          </SheetContent>
-        </Sheet>
+        <MobilePanelSheet
+          open={panelOpen}
+          onOpenChange={(open) => setPanel(open)}
+          title={t("conv.togglePanel")}
+        >
+          {panel}
+        </MobilePanelSheet>
       )}
 
       <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
@@ -870,21 +1413,60 @@ export default function SessionWorkspacePage() {
         onConfirm={() => void handleDelete()}
       />
 
-      <ConfirmDialog
+      <Dialog
         open={rewindTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRewindTarget(null)
         }}
-        title={rewindTarget?.content ? t("conv.regenerateTitle") : t("conv.rewindTitle")}
-        description={rewindTarget?.content ? t("conv.regenerateDesc") : t("conv.rewindDesc")}
-        confirmLabel={rewindTarget?.content ? t("conv.regenerate") : t("conv.rewind")}
-        cancelLabel={t("common.cancel")}
-        destructive={!rewindTarget?.content}
-        onConfirm={() => {
-          const target = rewindTarget
-          setRewindTarget(null)
-          if (target) runRewind(target)
-        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{rewindTarget?.content ? t("conv.regenerateTitle") : t("conv.rewindTitle")}</DialogTitle>
+            <DialogDescription>
+              {rewindTarget?.content ? t("conv.regenerateDesc") : t("conv.rewindDesc")}
+            </DialogDescription>
+          </DialogHeader>
+          {rewindTarget?.filesRestorable && (
+            <label className="flex items-start gap-2.5 rounded-2xl bg-card px-3.5 py-3 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rewindFiles}
+                onChange={(e) => setRewindFiles(e.target.checked)}
+                className="mt-1 size-4 accent-foreground"
+              />
+              <span className="min-w-0 space-y-0.5">
+                <span className="block font-medium text-foreground">{t("aap.rewindFilesOption")}</span>
+                <span className="block text-xs text-muted-foreground">{t("aap.rewindFilesHint")}</span>
+              </span>
+            </label>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setRewindTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant={rewindTarget?.content ? "default" : "destructive"}
+              onClick={() => {
+                const target = rewindTarget
+                const mode = target?.filesRestorable && rewindFiles ? "both" : "conversation"
+                setRewindTarget(null)
+                if (target) runRewind(target, mode)
+              }}
+            >
+              {rewindTarget?.content ? t("conv.regenerate") : t("conv.rewind")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <DeviceFilePickerDialog
+        open={deviceFileOpen}
+        onOpenChange={setDeviceFileOpen}
+        tunnelManager={tunnelManager}
+        device={tunnelDevice}
+        deviceName={device?.name ?? deviceId}
+        start={cwd}
+        onPick={(file) => drafts.addFileRef(file.path, file.name, file.size)}
       />
 
       <PairDeviceDialog

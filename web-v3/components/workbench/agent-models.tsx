@@ -1,13 +1,9 @@
 "use client"
 
-// The 「模型与订阅」 section of an agent's settings: how much of its subscription it has used (Claude Code, Codex: read
-// on the device with the agent's own sign-in), and which model provider it answers through when Agents Anywhere starts
-// it — its own configuration, or one of the providers the user keeps in CC Switch (https://github.com/farion1231/cc-switch),
-// which can be added, changed and removed here too. Choosing one reaches only the processes Agents Anywhere starts: the
-// agent's own configuration (and the agent in a terminal) keeps what CC Switch has in use. Keys never leave the device.
+// The 「模型与订阅」 section of an agent's settings: subscription usage windows read from the device's own sign-in,
+// and CC Switch model providers (switching updates CC Switch + the agent's real native config globally).
 
 import { useCallback, useEffect, useState } from "react"
-import { MeshCallError } from "meshcall/web"
 import { CheckIcon, LoaderCircleIcon, PencilIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -16,10 +12,13 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { AgentEntry, AgentUpdate, DeviceRecord, ModelProvider, ProviderList, SubscriptionUsage } from "@/lib/types/v3"
+import type { AgentEntry, DeviceRecord, ModelProvider, ProviderList } from "@/lib/types/v3"
 import { isGatewayUrl } from "@/lib/workbench/agents"
+import { formatUsageReset, subscriptionUsageCache, usageWindowKey, useSubscriptionUsage } from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -33,7 +32,7 @@ export function AgentModels({
   name,
   entry,
   online,
-  update,
+  onProviderSwitched,
   onSignIn,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -42,16 +41,41 @@ export function AgentModels({
   name: string
   entry: AgentEntry
   online: boolean
-  /** Change the agent; resolves with it (null: refused, already said). */
-  update: (patch: Omit<AgentUpdate, "id">) => Promise<AgentEntry | null>
+  /** Called after CC Switch active provider changes so parent state refreshes. */
+  onProviderSwitched?: (providerId: string | null) => void
   /** Sign in to the agent again (its subscription's sign-in has run out); absent when it cannot be done here. */
   onSignIn?: () => void
 }) {
+  const [usageNonce, setUsageNonce] = useState(0)
+
+  const handleSwitched = (providerId: string | null) => {
+    if (device) subscriptionUsageCache.invalidate(tunnelManager, device.id, agentId)
+    setUsageNonce((n) => n + 1)
+    onProviderSwitched?.(providerId)
+  }
+
   return (
     <>
-      {entry.usage && <UsageGroup tunnelManager={tunnelManager} device={device} agentId={agentId} name={name} online={online} onSignIn={onSignIn} />}
+      {entry.usage && (
+        <UsageGroup
+          tunnelManager={tunnelManager}
+          device={device}
+          agentId={agentId}
+          name={name}
+          online={online}
+          refreshNonce={usageNonce}
+          onSignIn={onSignIn}
+        />
+      )}
       {entry.cc_switch && (
-        <ProvidersGroup tunnelManager={tunnelManager} device={device} agentId={agentId} name={name} entry={entry} online={online} update={update} />
+        <ProvidersGroup
+          tunnelManager={tunnelManager}
+          device={device}
+          agentId={agentId}
+          entry={entry}
+          online={online}
+          onSwitched={handleSwitched}
+        />
       )}
     </>
   )
@@ -59,22 +83,13 @@ export function AgentModels({
 
 // ── Subscription usage ───────────────────────────────────────────────────────────────────────────────────────────
 
-const WINDOW_KEYS = {
-  five_hour: "models.window.fiveHour",
-  seven_day: "models.window.week",
-  seven_day_opus: "models.window.weekOpus",
-  seven_day_sonnet: "models.window.weekSonnet",
-  seven_day_fable: "models.window.weekFable",
-  "30_day": "models.window.month",
-} as const
-const windowKey = (name: string) => (name in WINDOW_KEYS ? WINDOW_KEYS[name as keyof typeof WINDOW_KEYS] : undefined)
-
 function UsageGroup({
   tunnelManager,
   device,
   agentId,
   name,
   online,
+  refreshNonce,
   onSignIn,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -82,56 +97,41 @@ function UsageGroup({
   agentId: string
   name: string
   online: boolean
+  refreshNonce: number
   onSignIn?: () => void
 }) {
   const { t, locale } = useI18n()
-  const [usage, setUsage] = useState<SubscriptionUsage | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  const load = useCallback(
-    async (refresh: boolean) => {
-      if (!tunnelManager || !device || !online) return
-      setLoading(true)
-      try {
-        setUsage(await tunnelManager.subscriptionUsage(device, agentId, refresh))
-        setFailure(null)
-      } catch (err) {
-        setFailure(err instanceof Error ? err.message : String(err))
-      } finally {
-        setLoading(false)
-      }
-    },
-    [agentId, device, online, tunnelManager]
-  )
-  useEffect(() => {
-    queueMicrotask(() => void load(false))
-  }, [load])
-
-  // From when it was read: what it says holds for that moment.
-  const resetsIn = (iso: string, now: number) => {
-    const ms = Date.parse(iso) - now
-    if (!Number.isFinite(ms) || ms <= 0) return null
-    const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
-    const minutes = Math.round(ms / 60_000)
-    const when =
-      minutes >= 2 * 24 * 60 ? rtf.format(Math.round(minutes / 1440), "day") : minutes >= 60 ? rtf.format(Math.round(minutes / 60), "hour") : rtf.format(Math.max(1, minutes), "minute")
-    return t("models.resetsIn", { when })
-  }
+  const { usage, loading, error: failure, refresh } = useSubscriptionUsage({
+    tunnelManager,
+    device,
+    agentId,
+    enabled: online,
+    refreshNonce,
+  })
 
   let body: React.ReactNode
   if (failure) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
   else if (!usage) {
     body = (
-      <p className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
-        <LoaderCircleIcon className="size-3.5 animate-spin" />
-        {t("common.loading")}
-      </p>
+      <>
+        <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
+          <span className="sr-only">{t("common.loading")}</span>
+          <Skeleton className="h-4 w-12 rounded-full bg-foreground/10" />
+          <Skeleton className="h-4 w-10 rounded-full bg-foreground/10" />
+        </div>
+        <div aria-hidden="true" className="space-y-2 py-3">
+          <div className="flex items-baseline justify-between gap-4">
+            <Skeleton className="h-4 w-14 rounded-full bg-foreground/10" />
+            <Skeleton className="h-3.5 w-28 rounded-full bg-foreground/10" />
+          </div>
+          <Skeleton className="h-1.5 w-full rounded-full bg-foreground/10" />
+        </div>
+      </>
     )
   } else if (usage.status === "signed_out") body = <p className="py-3 text-sm text-muted-foreground">{t("models.signedOut", { agent: name })}</p>
   else if (usage.status === "expired") {
     body = (
-      <Row label={t("models.expired")} hint={t("models.expiredHint", { agent: name })}>
+      <Row label={t("models.expired")}>
         {onSignIn && (
           <Button variant="outline" size="sm" disabled={!online} onClick={onSignIn}>
             {t("agentSignIn.action")}
@@ -144,14 +144,21 @@ function UsageGroup({
   else {
     body = (
       <>
-        {usage.plan && <Row label={t("models.plan")}><span className="text-sm text-muted-foreground">{usage.plan}</span></Row>}
+        {usage.plan && (
+          <Row label={t("models.plan")}>
+            <span className="text-sm text-muted-foreground">{usage.plan}</span>
+          </Row>
+        )}
         {usage.windows.map((window) => {
           const percent = Math.min(100, Math.max(0, window.used_percent))
-          const resets = window.resets_at ? resetsIn(window.resets_at, usage.queried_at) : null
+          const resets = window.resets_at
+            ? formatUsageReset(window.resets_at, usage.queried_at, locale, (when) => t("models.resetsIn", { when }))
+            : null
+          const key = usageWindowKey(window.name)
           return (
             <div key={window.name} className="space-y-2 py-3">
               <div className="flex items-baseline justify-between gap-4 text-sm">
-                <span className="text-foreground">{windowKey(window.name) ? t(windowKey(window.name)!) : window.name}</span>
+                <span className="text-foreground">{key ? t(key) : window.name}</span>
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {t("models.used", { percent: Math.round(percent) })}
                   {resets ? ` · ${resets}` : ""}
@@ -191,9 +198,8 @@ function UsageGroup({
   return (
     <Group
       title={t("models.usage")}
-      description={t("models.usageHint", { agent: name })}
       action={
-        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void load(true)}>
+        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void refresh()}>
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
       }
@@ -203,7 +209,7 @@ function UsageGroup({
   )
 }
 
-// ── CC Switch's providers ────────────────────────────────────────────────────────────────────────────────────────
+// ── CC Switch providers (global switch) ──────────────────────────────────────────────────────────────────────────
 
 type Editing = { provider: ModelProvider | null } | null
 
@@ -211,23 +217,21 @@ function ProvidersGroup({
   tunnelManager,
   device,
   agentId,
-  name,
   entry,
   online,
-  update,
+  onSwitched,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   agentId: string
-  name: string
   entry: AgentEntry
   online: boolean
-  update: (patch: Omit<AgentUpdate, "id">) => Promise<AgentEntry | null>
+  onSwitched: (providerId: string | null) => void
 }) {
   const { t } = useI18n()
   const [list, setList] = useState<ProviderList | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [choosing, setChoosing] = useState<string | null>(null)
+  const [switching, setSwitching] = useState<string | null>(null)
   const [editing, setEditing] = useState<Editing>(null)
   const [removing, setRemoving] = useState<ModelProvider | null>(null)
   const [busy, setBusy] = useState(false)
@@ -245,16 +249,23 @@ function ProvidersGroup({
     queueMicrotask(() => void load())
   }, [load])
 
-  const selected = entry.cc_switch?.provider?.id ?? list?.selected ?? null
-  const current = list?.providers.find((p) => p.current)
-  const choices = list?.providers.filter((p) => !p.official) ?? []
+  const selected = list ? (list.selected ?? null) : (entry.cc_switch?.provider?.id ?? null)
+  const hasOfficialRow = list?.providers.some((p) => p.official) ?? false
 
   const choose = async (providerId: string) => {
-    if (providerId === (selected ?? "")) return
-    setChoosing(providerId)
-    const next = await update({ provider: providerId })
-    setChoosing(null)
-    if (next) toast.success(next.running > 0 ? t("agent.savedRestart") : t("common.saved"))
+    const targetId = providerId === "" ? null : providerId
+    if (targetId === selected || !tunnelManager || !device) return
+    setSwitching(providerId)
+    try {
+      const res = await tunnelManager.switchProvider(device, agentId, targetId, true)
+      await load()
+      onSwitched(res.provider_id)
+      toast.success(t("models.switched"))
+    } catch (err) {
+      toast.error(providerError(err, t))
+    } finally {
+      setSwitching(null)
+    }
   }
 
   const remove = async () => {
@@ -280,32 +291,21 @@ function ProvidersGroup({
     </p>
   )
 
-  if (entry.cc_switch && !entry.cc_switch.available && !list?.available) {
-    return (
-      <Group title={t("models.providers")}>
-        <Card>
-          <p className="py-3 text-sm text-muted-foreground">{t("models.noCcSwitch")}</p>
-        </Card>
-        {poweredBy}
-      </Group>
-    )
-  }
-
-  const option = (key: string, label: string, hint: string | undefined, active: boolean, actions?: React.ReactNode, warn = false) => (
+  const option = (key: string, label: string, hint: string | undefined, active: boolean, actions?: React.ReactNode) => (
     <div key={key} className="flex items-center gap-2 py-1.5">
       <button
         type="button"
         role="radio"
         aria-checked={active}
-        disabled={!online || choosing !== null}
+        disabled={!online || switching !== null}
         onClick={() => void choose(key)}
         className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left disabled:opacity-60"
       >
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate text-sm", warn ? "text-destructive" : "text-foreground")}>{label}</span>
+          <span className="block truncate text-sm text-foreground">{label}</span>
           {hint && <span className="block truncate text-xs text-muted-foreground">{hint}</span>}
         </span>
-        {choosing === key ? (
+        {switching === key ? (
           <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
         ) : (
           active && <CheckIcon className="size-4 shrink-0 text-foreground" />
@@ -318,9 +318,8 @@ function ProvidersGroup({
   return (
     <Group
       title={t("models.providers")}
-      description={t("models.providersHint", { agent: name })}
       action={
-        <Button variant="ghost" size="xs" disabled={!online || !list?.available} onClick={() => setEditing({ provider: null })}>
+        <Button variant="ghost" size="xs" disabled={!online} onClick={() => setEditing({ provider: null })}>
           {t("models.add")}
         </Button>
       }
@@ -329,40 +328,53 @@ function ProvidersGroup({
         {failure ? (
           <p className="py-3 text-sm text-muted-foreground">{failure}</p>
         ) : !list ? (
-          <p className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
-            {t("common.loading")}
-          </p>
+          <div role="status" aria-busy="true" className="divide-y divide-border">
+            <span className="sr-only">{t("common.loading")}</span>
+            <div aria-hidden="true" className="space-y-1.5 py-3">
+              <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
+              <Skeleton className="h-3 w-24 rounded-full bg-foreground/10" />
+            </div>
+            <div aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
+              <div className="space-y-1.5">
+                <Skeleton className="h-4 w-24 rounded-full bg-foreground/10" />
+                <Skeleton className="h-3 w-44 rounded-full bg-foreground/10" />
+              </div>
+              <Skeleton className="size-4 rounded-full bg-foreground/10" />
+            </div>
+          </div>
+        ) : !list.available && list.providers.length === 0 ? (
+          <p className="py-3 text-sm text-muted-foreground">{t("models.noCcSwitch")}</p>
         ) : (
           <div role="radiogroup" aria-label={t("models.providers")} className="divide-y divide-border">
-            {option(
-              "",
-              t("models.own", { agent: name }),
-              current ? (current.official ? t("models.ownOfficial") : t("models.ownCurrent", { provider: current.name })) : undefined,
-              selected === null
-            )}
-            {selected !== null && !list.providers.some((p) => p.id === selected) &&
-              option(selected, t("models.gone"), t("models.goneHint"), true, undefined, true)}
-            {choices.map((provider) =>
+            {!hasOfficialRow && option("", t("models.official"), undefined, selected === null)}
+            {list.providers.map((provider) =>
               option(
                 provider.id,
                 provider.name,
-                [provider.base_url, provider.model, provider.current ? t("models.currentTag") : undefined].filter(Boolean).join(" · "),
+                provider.official ? undefined : [provider.base_url, provider.model].filter(Boolean).join(" · ") || undefined,
                 provider.id === selected,
-                <span className="flex shrink-0 items-center">
-                  <Button variant="ghost" size="icon-xs" aria-label={t("models.edit", { name: provider.name })} disabled={!online} onClick={() => setEditing({ provider })}>
-                    <PencilIcon className="size-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("models.remove", { name: provider.name })}
-                    disabled={!online || provider.current || provider.id === selected}
-                    onClick={() => setRemoving(provider)}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </span>
+                provider.official ? undefined : (
+                  <span className="flex shrink-0 items-center">
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("models.edit", { name: provider.name })}
+                      disabled={!online}
+                      onClick={() => setEditing({ provider })}
+                    >
+                      <PencilIcon className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("models.remove", { name: provider.name })}
+                      disabled={!online || provider.current || provider.id === selected}
+                      onClick={() => setRemoving(provider)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </span>
+                )
               )
             )}
           </div>
@@ -380,6 +392,7 @@ function ProvidersGroup({
             const saved = await tunnelManager.saveProvider(device, { id: agentId, ...input })
             setEditing(null)
             await load()
+            if (saved.current) onSwitched(saved.id)
             toast.success(t("common.saved"))
             return saved
           } catch (err) {
@@ -406,10 +419,15 @@ function ProvidersGroup({
 }
 
 function providerError(err: unknown, t: ReturnType<typeof useI18n>["t"]): string {
-  const reason = err instanceof MeshCallError ? err.reason : undefined
+  const { reason, message } = inspectRpcError(err)
   if (reason === "provider_in_use") return t("models.inUse")
   if (reason === "provider_current") return t("models.isCurrent")
-  return err instanceof Error ? err.message : String(err)
+  if (reason === "provider_official") return t("models.providerOfficial")
+  if (reason === "cc_switch_proxy_active") return t("models.proxyActive")
+  if (reason === "cc_switch_missing") return t("models.ccSwitchMissing")
+  if (reason === "cc_switch_unreadable") return t("models.ccSwitchUnreadable")
+  if (reason === "provider_invalid") return t("models.providerInvalid")
+  return message
 }
 
 function ProviderDialog({
@@ -464,7 +482,7 @@ function ProviderDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{provider ? t("models.editTitle") : t("models.addTitle")}</DialogTitle>
-          <DialogDescription>{t("models.dialogDesc")}</DialogDescription>
+          <DialogDescription className="sr-only">{provider ? t("models.editTitle") : t("models.addTitle")}</DialogDescription>
         </DialogHeader>
         <form
           className="space-y-4"
@@ -473,11 +491,30 @@ function ProviderDialog({
             void submit()
           }}
         >
-          {field("provider-name", t("models.name"), <Input id="provider-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={128} autoComplete="off" autoFocus />)}
+          {field(
+            "provider-name",
+            t("models.name"),
+            <Input
+              id="provider-name"
+              value={form.name}
+              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+              maxLength={128}
+              autoComplete="off"
+              autoFocus
+            />
+          )}
           {field(
             "provider-url",
             t("gateway.url"),
-            <Input id="provider-url" value={form.url} onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))} placeholder="https://api.example.com" className="font-mono text-sm" spellCheck={false} autoComplete="off" />
+            <Input
+              id="provider-url"
+              value={form.url}
+              onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
+              placeholder="https://api.example.com"
+              className="font-mono text-sm"
+              spellCheck={false}
+              autoComplete="off"
+            />
           )}
           {field(
             "provider-key",
@@ -495,7 +532,14 @@ function ProviderDialog({
           {field(
             "provider-model",
             t("gateway.modelOptional"),
-            <Input id="provider-model" value={form.model} onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))} className="font-mono text-sm" spellCheck={false} autoComplete="off" />
+            <Input
+              id="provider-model"
+              value={form.model}
+              onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+              className="font-mono text-sm"
+              spellCheck={false}
+              autoComplete="off"
+            />
           )}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>

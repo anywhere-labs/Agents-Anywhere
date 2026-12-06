@@ -16,10 +16,13 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentInstallDialog } from "@/components/workbench/agent-install-dialog"
 import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
+import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -77,6 +80,7 @@ export function DeviceAgents({
     }
     try {
       state.put(await tunnelManager.updateAgent(device, { id, enabled }))
+      void deviceInfoCache.load(tunnelManager, device, true)
     } catch (err) {
       if (before) state.put(before)
       toast.error(err instanceof Error ? err.message : String(err))
@@ -132,7 +136,7 @@ export function DeviceAgents({
       {!online ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{t("newConv.offline")}</p>
       ) : loading ? (
-        <p className="px-2 py-2 text-sm text-muted-foreground">{t("newConv.loadingAgents")}</p>
+        <AgentListSkeleton />
       ) : usable.length === 0 ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{more.length > 0 ? t("device.noInstalledAgents") : t("newConv.noAgents")}</p>
       ) : (
@@ -201,6 +205,7 @@ export function DeviceAgents({
           onRemoved={() => {
             state.drop(settings.id)
             setSettings(null)
+            if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
           }}
         />
       )}      <AgentInstallDialog
@@ -227,15 +232,40 @@ export function DeviceAgents({
           state.put(entry)
           setAdding(false)
           setSettings({ id: entry.id, name: entry.name, check: true })
+          if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
         }}
       />
     </section>
   )
 }
 
+/**
+ * Placeholder rows shaped like the agents that will replace them, while the device is asked which ones it has.
+ * The count and widths are fixed so the list does not jump between re-renders.
+ */
+function AgentListSkeleton() {
+  const { t } = useI18n()
+  return (
+    <div role="status" aria-live="polite">
+      <span className="sr-only">{t("newConv.loadingAgents")}</span>
+      <ul className="flex flex-col" aria-hidden="true">
+        {["w-20", "w-14", "w-24", "w-16"].map((width) => (
+          <li key={width} className="flex min-h-12 items-center gap-3 px-2 py-2">
+            <Skeleton className="size-5 shrink-0 rounded-md" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skeleton className={cn("h-3.5 rounded", width)} />
+              <Skeleton className="h-3 w-12 rounded" />
+            </div>
+            <Skeleton className="h-5 w-11 shrink-0 rounded-full" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /** An agent that is there: its state, settings, a restart and its switch. */
-function UsableAgent({
-  agent: a,
+function UsableAgent({  agent: a,
   online,
   restarting,
   onOpen,
@@ -273,7 +303,37 @@ function UsableAgent({
   ].join(" · ")
 
   return (
-    <li className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover">
+    <li
+      onContextMenu={(e) =>
+        openContextMenu(e, [
+          {
+            id: "settings",
+            label: t("contextMenu.agentSettings"),
+            icon: "settings",
+            onSelect: onSettings,
+          },
+          entry && a.installed && a.enabled
+            ? {
+                id: "restart",
+                label: t("contextMenu.restartAgent"),
+                icon: "refresh",
+                disabled: !online || restarting,
+                onSelect: onRestart,
+              }
+            : null,
+          entry && a.installed
+            ? {
+                id: "toggle",
+                label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
+                icon: "power",
+                disabled: !online,
+                onSelect: () => onToggle(!entry.enabled),
+              }
+            : null,
+        ])
+      }
+      className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover"
+    >
       <button
         type="button"
         onClick={onOpen}

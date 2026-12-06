@@ -2,9 +2,18 @@
 
 // The admin console: anywhere-ui's console template (ConsoleShell — wordmark switcher, grouped nav, account switcher
 // at the bottom), separate from the workbench. Only admins get in; everyone else goes back to the workbench.
-import { ArrowLeftIcon, CloudIcon, LayoutDashboardIcon } from "lucide-react"
+import {
+  ArrowLeftIcon,
+  BarChart3Icon,
+  CloudIcon,
+  GlobeIcon,
+  LaptopIcon,
+  ScrollTextIcon,
+  SlidersHorizontalIcon,
+  UsersIcon,
+} from "lucide-react"
 import { useRouter } from "next/navigation"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 
 import { ConsoleShell } from "@/components/console/console-shell"
 import { AccountSwitcher } from "@/components/console/console-sidebar"
@@ -12,13 +21,23 @@ import type { NavGroup } from "@/components/console/nav"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { SidebarMenu, SidebarMenuItem } from "@/components/ui/sidebar"
-import { ADMIN_DRIVE, ADMIN_HOME } from "@/lib/admin/paths"
+import { SignInDialog } from "@/components/workbench/sign-in-dialog"
+import {
+  ADMIN_AUDIT,
+  ADMIN_DEVICES,
+  ADMIN_DRIVE,
+  ADMIN_HOME,
+  ADMIN_PREVIEWS,
+  ADMIN_SETTINGS,
+  ADMIN_USERS,
+} from "@/lib/admin/paths"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { t } = useI18n()
   const router = useRouter()
   const { ready, accounts, activeAccount, switchAccount, signOutAccount, signOutAllAccounts } = useWorkbench()
+  const [addAccountOpen, setAddAccountOpen] = useState(false)
   const isAdmin = activeAccount?.user.role === "admin"
 
   useEffect(() => {
@@ -33,8 +52,18 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     {
       label: t("admin.navGroup"),
       items: [
-        { title: t("admin.nav.overview"), href: ADMIN_HOME, icon: LayoutDashboardIcon },
+        { title: t("admin.nav.overview"), href: ADMIN_HOME, icon: BarChart3Icon },
+      ],
+    },
+    {
+      label: t("admin.navManageGroup"),
+      items: [
+        { title: t("admin.nav.users"), href: ADMIN_USERS, icon: UsersIcon },
+        { title: t("admin.nav.devices"), href: ADMIN_DEVICES, icon: LaptopIcon },
         { title: t("admin.nav.drive"), href: ADMIN_DRIVE, icon: CloudIcon },
+        { title: t("admin.nav.previews"), href: ADMIN_PREVIEWS, icon: GlobeIcon },
+        { title: t("admin.nav.audit"), href: ADMIN_AUDIT, icon: ScrollTextIcon },
+        { title: t("admin.nav.settings"), href: ADMIN_SETTINGS, icon: SlidersHorizontalIcon },
       ],
     },
   ]
@@ -58,7 +87,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 active: a.accountId === activeAccount.accountId,
               }))}
               onSwitch={(id) => void switchAccount(id)}
-              onAddAccount={() => router.push("/sign-in?add=1")}
+              onAddAccount={() => setAddAccountOpen(true)}
               onSignOut={() => void signOutAccount()}
               onSignOutAll={accounts.length > 1 ? () => void signOutAllAccounts() : undefined}
               labels={{
@@ -74,6 +103,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       }
     >
       {children}
+      <SignInDialog
+        open={addAccountOpen}
+        onOpenChange={setAddAccountOpen}
+        addAccount
+        returnTo={ADMIN_HOME}
+      />
     </ConsoleShell>
   )
 }

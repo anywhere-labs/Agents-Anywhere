@@ -1,0 +1,86 @@
+"use client"
+
+// Synchronizes Desktop Electron host state with the web-v3 renderer on EVERY route (including /sign-in & /claim):
+//   - Tags `<html data-desktop-platform="...">` so frameless drag regions & macOS traffic-light insets activate.
+//   - Syncs Light/Dark/System theme (`next-themes`) and locale (`useI18n`) into `DesktopSettings` (`nativeTheme` + menus).
+//   - Consumes buffered cold-start deep links (`consumePendingDeepLinks`) and handles live `onDeepLink` events globally
+//     (so OIDC / Tokens Anywhere callbacks work even while on `/sign-in`).
+//   - Surfaces cross-device SAS brute-force lockout alerts pushed on `pairings.onEvent`.
+
+import { useRouter } from "next/navigation"
+import { useTheme } from "next-themes"
+import { useEffect } from "react"
+import { toast } from "sonner"
+
+import { useI18n } from "@/components/i18n-provider"
+import { getDesktopBridge, type DesktopThemeMode } from "@/lib/platform/desktop"
+
+export function DesktopHostSync() {
+  const router = useRouter()
+  const { theme } = useTheme()
+  const { locale, t } = useI18n()
+
+  // Tag desktop platform immediately so frameless drag regions & macOS traffic-light padding apply cleanly.
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+    document.documentElement.dataset.desktopPlatform = bridge.platform
+    return () => {
+      delete document.documentElement.dataset.desktopPlatform
+    }
+  }, [])
+
+  // Sync theme and locale changes to Electron main process (`nativeTheme`, native menus, tray, dialogs).
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge?.settings.update) return
+    const normalizedTheme: DesktopThemeMode =
+      theme === "light" || theme === "dark" || theme === "system" ? theme : "dark"
+    void bridge.settings
+      .update({
+        theme: normalizedTheme,
+        locale: locale === "en" ? "en" : "zh-CN",
+      })
+      .catch(() => undefined)
+  }, [theme, locale])
+
+  // Global deep-link listener + cold-start queue drain (`agents-anywhere://...`).
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+    let alive = true
+    const navigate = (route: string) => {
+      if (!alive || !route || !route.startsWith("/")) return
+      router.push(route)
+    }
+    const unsub = bridge.onDeepLink(navigate)
+    if (bridge.consumePendingDeepLinks) {
+      void bridge
+        .consumePendingDeepLinks()
+        .then((queued) => {
+          if (!alive || queued.length === 0) return
+          const latest = queued[queued.length - 1]
+          if (latest) navigate(latest)
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      alive = false
+      unsub()
+    }
+  }, [router])
+
+  // Surface SAS brute-force lockout security alerts globally.
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+    return bridge.pairings.onEvent((ev) => {
+      if (ev.type === "lockout") {
+        const minutes = Math.max(1, Math.ceil((ev.retry_after_seconds ?? 600) / 60))
+        toast.warning(t("desktop.sasLockoutToast", { minutes }))
+      }
+    })
+  }, [t])
+
+  return null
+}

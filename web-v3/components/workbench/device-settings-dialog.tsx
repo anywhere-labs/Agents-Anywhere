@@ -1,27 +1,37 @@
 "use client"
 
-// A device's settings (the gear on its page), in the split dialog settings use: 通用 (its name, what it is, deleting it),
-// 权限 (MCP, on normal devices) and 加密 (how this client reaches it: an encrypted device and its pairing, this browser's
-// pinned key, the clients paired with it; a normal device says it is not encrypted and how to turn that on).
+// A device's settings (the gear on its page), in the split dialog settings use:
+// - General: name, idle sleep, sidebar sort mode, default workspace folder, hardware info, delete/unbind
+// - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
+// - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
 import { useCallback, useEffect, useState } from "react"
-import { LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyableValue } from "@/components/console/copyable-value"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
+import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
+import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
+import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
+import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
+import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 export type DeviceSection = "general" | "permissions" | "encryption"
+
+const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
 export function DeviceSettingsDialog({
   open,
@@ -32,6 +42,7 @@ export function DeviceSettingsDialog({
   tunnelManager,
   device,
   encrypted,
+  isLocal = false,
   trust,
   fingerprint,
   settings,
@@ -50,7 +61,8 @@ export function DeviceSettingsDialog({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   encrypted: boolean
-  /** This browser's pinned key of the device (paired). */
+  isLocal?: boolean
+  /** This client's pinned key of the device (paired). */
   trust: { device_pub: string } | null
   fingerprint: string | null
   settings: DeviceSettings | null
@@ -59,12 +71,17 @@ export function DeviceSettingsDialog({
   onSettings: (settings: DeviceSettings) => void
   onPair: () => void
   onUnpin: () => Promise<void>
-  onDelete: () => void
+  onDelete?: () => void
 }) {
   const { t } = useI18n()
+  const { preferences, updatePreferences, refreshDeviceProjects, refreshDesktopState } = useWorkbench()
   const online = device?.presence === "online"
+  const deviceColorId = device ? preferences.deviceColors?.[device.id] : undefined
+  const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
+  const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
+  const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
   const [pairedClients, setPairedClients] = useState<PairedClientEntry[]>([])
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
@@ -90,11 +107,12 @@ export function DeviceSettingsDialog({
     }
   }
 
+  const canReadPaired = Boolean(trust || isLocal)
   const loadPaired = useCallback(async () => {
-    if (!tunnelManager || !device || !online || !encrypted || !trust) return
+    if (!tunnelManager || !device || !online || !encrypted || !canReadPaired) return
     const paired = await tunnelManager.listPairedClients(device).catch(() => ({ clients: [] }))
     setPairedClients(paired.clients)
-  }, [device, encrypted, online, trust, tunnelManager])
+  }, [canReadPaired, device, encrypted, online, tunnelManager])
 
   useEffect(() => {
     if (!open || shown !== "encryption") return
@@ -116,7 +134,27 @@ export function DeviceSettingsDialog({
     void call(() => onRename(next), t("common.saved"))
   }
 
+  const idleSleepLabel = (seconds: number | null) => {
+    if (seconds == null || seconds === 0) return t("device.idleSleepNever")
+    if (seconds % 3600 === 0) return t("device.idleSleepHours", { count: seconds / 3600 })
+    return t("device.idleSleepMinutes", { count: Math.max(1, Math.round(seconds / 60)) })
+  }
+
+  const idleSleepChoices = (() => {
+    const cur = settings?.idle_sleep_seconds ?? null
+    const base = cur != null && cur > 0 && !IDLE_SLEEP_OPTIONS.includes(cur) ? [...IDLE_SLEEP_OPTIONS, cur] : IDLE_SLEEP_OPTIONS
+    return base
+      .toSorted((a, b) => {
+        if (a == null && b == null) return 0
+        if (a == null) return 1
+        if (b == null) return -1
+        return a - b
+      })
+      .map((s) => ({ value: s == null ? "never" : String(s), label: idleSleepLabel(s) }))
+  })()
+
   const desktop = isDesktopApp()
+  const bridge = desktop ? getDesktopBridge() : null
 
   return (
     <>
@@ -145,11 +183,119 @@ export function DeviceSettingsDialog({
                       onChange={(e) => setDraftName(e.target.value)}
                       onBlur={saveName}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur()
+                        if (isImeComposing(e)) return
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur()
+                        }
                       }}
                       autoComplete="off"
                     />
                   </div>
+                  {device && (
+                    <Row label={t("device.color")} hint={t("device.colorHint")}>
+                      <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={t("device.color")}>
+                        {DEVICE_COLOR_PALETTE.map((swatch) => {
+                          const selected = activeColor.id === swatch.id
+                          return (
+                            <button
+                              key={swatch.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              aria-label={swatch.id}
+                              onClick={() =>
+                                void updatePreferences({
+                                  deviceColors: { ...(preferences.deviceColors ?? {}), [device.id]: swatch.id },
+                                })
+                              }
+                              className={cn(
+                                "flex size-6 items-center justify-center rounded-full transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                                selected && "ring-2 ring-foreground/60 ring-offset-2 ring-offset-card"
+                              )}
+                            >
+                              <span className={cn("size-3.5 rounded-full", swatch.dotClass)} />
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </Row>
+                  )}
+                  {settings && (
+                    <>
+                      <Row label={t("device.idleSleep")} hint={t("device.idleSleepHint")}>
+                        <DropdownSelect
+                          value={settings.idle_sleep_seconds == null || settings.idle_sleep_seconds === 0 ? "never" : String(settings.idle_sleep_seconds)}
+                          options={idleSleepChoices}
+                          disabled={!online || !tunnelManager || !device}
+                          onChange={(val) =>
+                            void call(async () => {
+                              if (!tunnelManager || !device) return
+                              const nextVal = val === "never" ? null : Number(val)
+                              onSettings(await tunnelManager.updateDeviceSettings(device, { idle_sleep_seconds: nextVal }))
+                            }, t("common.saved"))
+                          }
+                          label={t("device.idleSleep")}
+                          align="end"
+                        />
+                      </Row>
+                      <Row label={t("device.sortMode")} hint={t("device.sortModeHint")}>
+                        <DropdownSelect
+                          value={settings.sort_mode ?? "recent"}
+                          options={[
+                            { value: "recent", label: t("device.sortRecent") },
+                            { value: "manual", label: t("device.sortManual") },
+                          ]}
+                          disabled={!online || !tunnelManager || !device}
+                          onChange={(val) =>
+                            void call(async () => {
+                              if (!tunnelManager || !device) return
+                              onSettings(
+                                await tunnelManager.updateDeviceSettings(device, {
+                                  sort_mode: val === "manual" ? "manual" : "recent",
+                                })
+                              )
+                              void refreshDeviceProjects(device.id)
+                            }, t("common.saved"))
+                          }
+                          label={t("device.sortMode")}
+                          align="end"
+                        />
+                      </Row>
+                      <Row
+                        label={t("device.defaultCwd")}
+                        hint={
+                          settings.default_cwd ? tildePath(settings.default_cwd) : t("device.defaultCwdUnset")
+                        }
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {settings.default_cwd && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!online || !tunnelManager || !device}
+                              onClick={() =>
+                                void call(async () => {
+                                  if (!tunnelManager || !device) return
+                                  onSettings(await tunnelManager.updateDeviceSettings(device, { default_cwd: null }))
+                                }, t("common.saved"))
+                              }
+                            >
+                              {t("device.clear")}
+                            </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!online || !tunnelManager || !device}
+                            onClick={() => setFolderOpen(true)}
+                          >
+                            <FolderIcon className="size-3.5" />
+                            {t("device.chooseFolder")}
+                          </Button>
+                        </div>
+                      </Row>
+                    </>
+                  )}
                 </Card>
               </Group>
               <Group title={t("device.info")}>
@@ -157,35 +303,49 @@ export function DeviceSettingsDialog({
                   <DetailList items={details} />
                 </div>
               </Group>
-              <Group>
-                <Card>
-                  <Row label={t("device.delete")} hint={t("devices.deleteConfirmDesc")}>
-                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
-                      <Trash2Icon className="size-3.5" />
-                      {t("common.delete")}
-                    </Button>
-                  </Row>
-                </Card>
-              </Group>
+              {onDelete && (
+                <Group>
+                  <Card>
+                    <Row
+                      label={isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                      hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
+                    >
+                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
+                        <Trash2Icon className="size-3.5" />
+                        {isLocal ? t("desktop.unbindDevice") : t("common.delete")}
+                      </Button>
+                    </Row>
+                  </Card>
+                </Group>
+              )}
             </>
           )}
 
           {shown === "permissions" && settings && (
             <Group>
               <Card>
-                <Row label={t("devices.allowMcp")} hint={t("devices.allowMcpDesc")}>
-                  <Switch
-                    checked={settings.allow_mcp}
+                {isLocal && bridge ? (
+                  <LocalMcpRows
+                    bridge={bridge}
+                    allowMcp={settings.allow_mcp}
                     disabled={!online}
-                    aria-label={t("devices.allowMcp")}
-                    onCheckedChange={(checked) =>
-                      void call(async () => {
-                        if (!tunnelManager || !device) return
-                        onSettings(await tunnelManager.updateDeviceSettings(device, { allow_mcp: Boolean(checked) }))
-                      }, t("common.saved"))
-                    }
+                    defaultDetailsOpen
+                    onToggle={async (checked) => {
+                      await bridge.auth.setMcp(checked)
+                      await refreshDesktopState()
+                      if (tunnelManager && device) {
+                        onSettings(await tunnelManager.getDeviceSettings(device))
+                      }
+                      toast.success(t("common.saved"))
+                    }}
                   />
-                </Row>
+                ) : (
+                  <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
+                    <span className="text-sm text-muted-foreground">
+                      {settings.allow_mcp ? t("device.allowMcpEnabled") : t("device.allowMcpDisabled")}
+                    </span>
+                  </Row>
+                )}
               </Card>
             </Group>
           )}
@@ -202,26 +362,33 @@ export function DeviceSettingsDialog({
             <>
               <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
                 <Card>
-                  <Row
-                    label={trust ? t("e2ee.paired") : t("devices.unpaired")}
-                    hint={trust ? t("e2ee.pairedHint") : t("devices.unpairedHint")}
-                  >
-                    <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
-                      {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
-                    </Button>
-                  </Row>
-                  {trust && (
+                  {isLocal ? (
+                    <Row label={t("desktop.localTrusted")} hint={t("desktop.localTrustedHint")} />
+                  ) : (
+                    <Row
+                      label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
+                      hint={trust ? t(desktop ? "e2ee.pairedHintDesktop" : "e2ee.pairedHint") : t("devices.unpairedHint")}
+                    >
+                      <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
+                        {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
+                      </Button>
+                    </Row>
+                  )}
+                  {(trust || fingerprint) && (
                     <div className="py-3">
                       <CopyableValue
                         label={t("devices.pairFingerprint")}
-                        value={fingerprint ?? trust.device_pub}
+                        value={fingerprint ?? trust?.device_pub ?? ""}
                         copyLabel={t("common.copy")}
                         copyFailedLabel={t("common.copyFailed")}
                       />
                     </div>
                   )}
-                  {trust && (
-                    <Row label={t("device.removePin")} hint={t("e2ee.removePinHint")}>
+                  {trust && !isLocal && (
+                    <Row
+                      label={t("device.removePin")}
+                      hint={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+                    >
                       <Button variant="outline" size="sm" onClick={() => setUnpinOpen(true)}>
                         {t("common.delete")}
                       </Button>
@@ -230,7 +397,7 @@ export function DeviceSettingsDialog({
                 </Card>
               </Group>
 
-              {trust && (
+              {canReadPaired && (
                 <Group title={t("devices.pairedClients")}>
                   <Card>
                     {pairedClients.length === 0 ? (
@@ -242,13 +409,7 @@ export function DeviceSettingsDialog({
                             variant="outline"
                             size="sm"
                             disabled={!online}
-                            onClick={() =>
-                              void call(async () => {
-                                if (!tunnelManager || !device) return
-                                await tunnelManager.revokePairedClient(device, client.client_pub)
-                                setPairedClients((prev) => prev.filter((c) => c.client_pub !== client.client_pub))
-                              }, t("common.saved"))
-                            }
+                            onClick={() => setRevokeTarget(client)}
                           >
                             {t("e2ee.revoke")}
                           </Button>
@@ -263,11 +424,26 @@ export function DeviceSettingsDialog({
         </div>
       </SplitDialog>
 
+      <FolderPickerDialog
+        open={folderOpen}
+        onOpenChange={setFolderOpen}
+        tunnelManager={tunnelManager}
+        device={device}
+        start={settings?.default_cwd ?? undefined}
+        onPick={(path) => {
+          setFolderOpen(false)
+          void call(async () => {
+            if (!tunnelManager || !device) return
+            onSettings(await tunnelManager.updateDeviceSettings(device, { default_cwd: path }))
+          }, t("common.saved"))
+        }}
+      />
+
       <ConfirmDialog
         open={unpinOpen}
         onOpenChange={setUnpinOpen}
         title={t("device.removePin")}
-        description={t("e2ee.removePinHint")}
+        description={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         destructive
@@ -275,6 +451,28 @@ export function DeviceSettingsDialog({
           await onUnpin()
           setUnpinOpen(false)
           toast.success(t("common.saved"))
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRevokeTarget(null)
+        }}
+        title={t("desktop.revokeClientConfirmTitle", {
+          name: revokeTarget?.label || revokeTarget?.platform || "",
+        })}
+        description={t("desktop.revokeClientConfirmDesc")}
+        confirmLabel={t("e2ee.revoke")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        onConfirm={async () => {
+          if (!revokeTarget || !tunnelManager || !device) return
+          const target = revokeTarget
+          await call(async () => {
+            await tunnelManager.revokePairedClient(device, target.client_pub)
+            setPairedClients((prev) => prev.filter((c) => c.client_pub !== target.client_pub))
+          }, t("common.saved"))
+          setRevokeTarget(null)
         }}
       />
     </>

@@ -23,8 +23,8 @@ export function SignInShell({
   footer?: React.ReactNode
 }) {
   return (
-    <div className="flex min-h-svh flex-col">
-      <header className="flex items-center justify-between p-4">
+    <div className="flex min-h-dvh flex-col">
+      <header className="desktop-drag desktop-mac-standalone-header desktop-win-header-end flex h-14 shrink-0 items-center justify-between px-4">
         <Link
           href={homeHref}
           className="inline-flex h-8 items-center rounded-full px-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -33,7 +33,7 @@ export function SignInShell({
         </Link>
         {headerEnd}
       </header>
-      <main className="flex flex-1 animate-in items-center justify-center px-6 py-8 duration-700 fade-in slide-in-from-bottom-3 motion-reduce:animate-none">
+      <main className="flex flex-1 items-center justify-center px-6 py-8">
         {children}
       </main>
       {/* Balances the header height so centred content stays optically centred. */}

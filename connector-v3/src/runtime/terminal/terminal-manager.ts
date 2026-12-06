@@ -9,6 +9,7 @@ import serializeModule from "@xterm/addon-serialize";
 import headlessModule from "@xterm/headless";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import { findExecutable } from "../../common/executable.js";
 
 const HeadlessTerminalCtor =
   (headlessModule as unknown as { Terminal?: typeof headlessModule.Terminal }).Terminal ??
@@ -1371,28 +1372,7 @@ function defaultShell(): string {
 }
 
 function resolveExecutable(command: string, pathEnv: string | undefined): string | undefined {
-  const isFile = (candidate: string): boolean => {
-    try {
-      if (!fs.statSync(candidate).isFile()) return false;
-      if (!IS_WINDOWS) fs.accessSync(candidate, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const exts = IS_WINDOWS
-    ? ["", ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)]
-    : [""];
-  const withExt = (base: string) => exts.map((ext) => base + ext).find(isFile);
-  if (command.includes("/") || (IS_WINDOWS && command.includes("\\"))) {
-    return withExt(path.resolve(command));
-  }
-  for (const dir of (pathEnv ?? "").split(path.delimiter)) {
-    if (!dir) continue;
-    const found = withExt(path.join(dir, command));
-    if (found) return found;
-  }
-  return undefined;
+  return findExecutable([command], { pathEnv: pathEnv ?? "" });
 }
 
 function resolveCwd(input: string | undefined): string {

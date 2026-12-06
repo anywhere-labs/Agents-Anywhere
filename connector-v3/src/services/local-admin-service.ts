@@ -9,7 +9,7 @@ import {
   type RpcContext,
 } from "meshcall";
 
-import { getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { assertX25519PublicKey, getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import { localClientPrincipal, resolveLocalClientScopes } from "../host/local-router-host.js";
 import type {
@@ -63,6 +63,8 @@ export const LocalAdminStatusSchema = z
     device_id: z.string().nullable(),
     device_name: z.string().nullable(),
     allow_mcp: z.boolean(),
+    /** Loopback Streamable HTTP MCP URL (`http://127.0.0.1:<port>/mcp`) while local MCP is active, else `null`. */
+    mcp_url: z.string().nullable(),
     e2e_public_key: z.string().nullable(),
     connection: LocalAdminConnectionSchema,
     last_error: z.string().nullable(),
@@ -115,6 +117,12 @@ export const LocalAdminLoginStateSchema = z
   })
   .meta({ id: "LocalAdminLoginState" });
 
+export const LocalAdminLoginCancelResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+  })
+  .meta({ id: "LocalAdminLoginCancelResponse" });
+
 export const LocalAdminAccessTokenSchema = z
   .object({
     access_token: z.string(),
@@ -142,8 +150,22 @@ export const LocalAdminShutdownResponseSchema = z
 export const LocalAdminMcpResponseSchema = z
   .object({
     allow_mcp: z.boolean(),
+    mcp_url: z.string().nullable(),
   })
   .meta({ id: "LocalAdminMcpResponse" });
+
+export const LocalAdminLocalMcpConfigSchema = z
+  .object({
+    allow_mcp: z.boolean(),
+    mode: DeviceModeSchema.nullable(),
+    url: z.string().nullable(),
+    token: z.string().nullable(),
+    data_dir: z.string(),
+    stdio_command: z.string(),
+    stdio_args: z.array(z.string()),
+    stdio_env: z.record(z.string(), z.string()),
+  })
+  .meta({ id: "LocalAdminLocalMcpConfig" });
 
 export const LocalAdminLocalTunnelSchema = z
   .object({
@@ -169,6 +191,7 @@ export const LocalAdminLocalTokenSchema = z
   .meta({ id: "LocalAdminLocalToken" });
 
 export const SasPairingStatusSchema = z.enum([
+  "awaiting_allow",
   "pending_reveal",
   "awaiting_approval",
   "approved",
@@ -241,9 +264,11 @@ export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
 export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
 export type LocalAdminLoginStart = z.infer<typeof LocalAdminLoginStartSchema>;
 export type LocalAdminLoginState = z.infer<typeof LocalAdminLoginStateSchema>;
+export type LocalAdminLoginCancelResponse = z.infer<typeof LocalAdminLoginCancelResponseSchema>;
 export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
 export type LocalAdminLocalTunnel = z.infer<typeof LocalAdminLocalTunnelSchema>;
 export type LocalAdminLocalToken = z.infer<typeof LocalAdminLocalTokenSchema>;
+export type LocalAdminLocalMcpConfig = z.infer<typeof LocalAdminLocalMcpConfigSchema>;
 export type LocalAdminAccessLevel = z.infer<typeof LocalAdminAccessLevelSchema>;
 
 // ── controller ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -275,6 +300,8 @@ export interface LocalAdminController {
   loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart>;
   /** One poll of the pending login (`status: "none"` when there is none). */
   loginPoll(): Promise<LocalAdminLoginState>;
+  /** Cancel any in-progress pending login and stop background polling. */
+  loginCancel(): Promise<{ cancelled: boolean }> | { cancelled: boolean };
   /** Poll until a terminal state; must end (or throw) when `signal` aborts. */
   watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState>;
   /** Auto-refreshed full user token. Only called while logged in. */
@@ -286,8 +313,12 @@ export interface LocalAdminController {
   goOnline(input: { mode?: DeviceMode }): Promise<void>;
   goOffline(): Promise<void>;
   switchMode(mode: DeviceMode): Promise<void>;
-  /** Returns the new `allow_mcp`. Only called for an enrolled profile (never `true` in encrypted mode). */
+  /** Returns the new `allow_mcp`. Works offline (`mode === null`) and in normal mode; never `true` in encrypted mode. */
   setMcp(allow: boolean): Promise<boolean>;
+  /** Local MCP endpoint + Bearer token + stdio launcher configuration (admin-only). */
+  getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
+  /** Rotate the local MCP Bearer token and return the updated local MCP configuration. */
+  rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
 
   // local access
   openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
@@ -352,15 +383,8 @@ function failedPrecondition(reason: string, message: string): MeshCallError {
   return new MeshCallError("failed_precondition", message, { retryable: false, details: { reason } });
 }
 
-const CLIENT_PUB_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
-
 function assertClientPubKey(value: string): string {
-  if (!CLIENT_PUB_KEY_RE.test(value) || Buffer.from(value, "base64url").byteLength !== 32) {
-    throw new InvalidArgumentError("client_pub_key must be a base64url-encoded 32-byte X25519 public key", {
-      details: { field: "client_pub_key", reason: "invalid_client_pub_key" },
-    });
-  }
-  return value;
+  return assertX25519PublicKey(value, { field: "client_pub_key", reason: "invalid_client_pub_key" });
 }
 
 /** Single-consumer async queue bridging a push-based subscription to an async generator. */
@@ -583,6 +607,17 @@ export class LocalAdminService {
     return this.controller.loginPoll();
   }
 
+  @mutates({
+    description:
+      "Cancel any pending Device Flow login, clearing the pending code and ending active login_watch streams.",
+    idempotent: true,
+    output: LocalAdminLoginCancelResponseSchema,
+  })
+  async login_cancel(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.loginCancel();
+  }
+
   @stream({
     description:
       "Stream login progress until the pending login is approved, denied or expired (the stream ends after the terminal state).",
@@ -686,7 +721,8 @@ export class LocalAdminService {
   }
 
   @mutates({
-    description: "Allow or deny MCP / control-plane direct access to this device (normal mode only).",
+    description:
+      "Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).",
     idempotent: true,
     input: {
       allow: z.boolean(),
@@ -696,11 +732,32 @@ export class LocalAdminService {
   async set_mcp(allow: boolean, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
     const status = await this.controller.getStatus();
-    if (status.mode === null) throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; use online");
     if (allow && status.mode === "encrypted") {
       throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
     }
-    return { allow_mcp: await this.controller.setMcp(allow) };
+    const next = await this.controller.setMcp(allow);
+    const updated = await this.controller.getStatus();
+    return { allow_mcp: next, mcp_url: updated.mcp_url };
+  }
+
+  @query({
+    description:
+      "Return the local MCP Streamable HTTP endpoint, Bearer token, and stdio command configuration for external clients and Orches.",
+    output: LocalAdminLocalMcpConfigSchema,
+  })
+  async get_local_mcp(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.getLocalMcpConfig();
+  }
+
+  @mutates({
+    description: "Rotate the local MCP Bearer token and return the updated local MCP configuration.",
+    idempotent: false,
+    output: LocalAdminLocalMcpConfigSchema,
+  })
+  async rotate_local_mcp_token(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.rotateLocalMcpToken();
   }
 
   // ── local access ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -795,10 +852,10 @@ export class LocalAdminService {
 
   @mutates({
     description:
-      "Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.",
+      "Allow, approve, or reject a SAS pairing as the local user. Allow unlocks key exchange (pending_reveal); approve while awaiting_approval adds the client to the allow-list (optional sas_code must match).",
     input: {
       pairing_id: z.string().min(1).max(256),
-      decision: z.enum(["approve", "reject"]),
+      decision: z.enum(["allow", "approve", "reject"]),
       sas_code: z.string().min(1).max(32).optional(),
     },
     output: LocalAdminResolvePairingResponseSchema,

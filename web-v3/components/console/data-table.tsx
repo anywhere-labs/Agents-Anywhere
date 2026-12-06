@@ -37,6 +37,7 @@ export function DataTable<T>({
   formatError = defaultFormatError,
   empty,
   onRowClick,
+  onRowContextMenu,
   rowClassName,
   className,
 }: {
@@ -50,6 +51,7 @@ export function DataTable<T>({
   empty: React.ComponentProps<typeof EmptyState>
   /** Opens a row, e.g. its details; buttons inside cells stop the click. */
   onRowClick?: (row: T) => void
+  onRowContextMenu?: (row: T, event: React.MouseEvent<HTMLTableRowElement>) => void
   rowClassName?: (row: T) => string | undefined
   className?: string
 }) {
@@ -87,6 +89,7 @@ export function DataTable<T>({
           <TableRow
             key={rowId(row)}
             onClick={onRowClick ? () => onRowClick(row) : undefined}
+            onContextMenu={onRowContextMenu ? (event) => onRowContextMenu(row, event) : undefined}
             className={cn("h-14", onRowClick && "cursor-pointer", rowClassName?.(row))}
           >
             {columns.map((column) => (

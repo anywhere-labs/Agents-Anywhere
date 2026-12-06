@@ -5,7 +5,9 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  APP_CSP,
   controlProxyTarget,
+  isLoopbackOrLinkLocalHost,
   mapDynamicSegments,
   proxyRequest,
   resolveStaticFile,
@@ -79,6 +81,9 @@ test("serveStatic sets security headers, immutable cache for _next/static, and f
   const page = await serveStatic(root, "/devices/claim");
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("cache-control"), "no-cache");
+  assert.equal(page.headers.get("content-security-policy"), APP_CSP);
+  // Regression guard: meshcall's Ajv2020 schema compiler requires 'unsafe-eval' on trusted app://aa/
+  assert.match(APP_CSP, /'unsafe-eval'/);
   assert.equal(await page.text(), "<h1>Static Device Claim</h1>");
 
   // Empty dir (before web-v3 exists) serves diagnostic fallback HTML on `/`.
@@ -86,6 +91,7 @@ test("serveStatic sets security headers, immutable cache for _next/static, and f
   t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
   const fallback = await serveStatic(emptyDir, "/", fallbackPageHtml());
   assert.equal(fallback.status, 200);
+  assert.equal(fallback.headers.get("content-security-policy"), APP_CSP);
   assert.match(await fallback.text(), /window\.aaDesktop/);
   assert.equal((await serveStatic(emptyDir, "/missing", fallbackPageHtml())).status, 404);
 });
@@ -99,6 +105,27 @@ test("controlProxyTarget and proxyRequest forward control-plane calls and strip 
     controlProxyTarget(new URL("app://aa/api/remote?url=https%3A%2F%2Fother.test%2Fauth%2Fme"), ""),
     "https://other.test/auth/me",
   );
+  assert.equal(
+    controlProxyTarget(
+      new URL("app://aa/api/remote?url=https%3A%2F%2Fallowed.test%2Fauth%2Fme"),
+      "",
+      { isAllowedRemoteOrigin: (origin) => origin === "https://allowed.test" },
+    ),
+    "https://allowed.test/auth/me",
+  );
+  assert.throws(
+    () =>
+      controlProxyTarget(
+        new URL("app://aa/api/remote?url=http%3A%2F%2F127.0.0.1%3A11434%2Fapi%2Ftags"),
+        "https://aa.example.test",
+        { isAllowedRemoteOrigin: (origin) => origin === "https://aa.example.test" },
+      ),
+    /not allowed/,
+  );
+  assert.equal(isLoopbackOrLinkLocalHost("127.0.0.1"), true);
+  assert.equal(isLoopbackOrLinkLocalHost("localhost"), true);
+  assert.equal(isLoopbackOrLinkLocalHost("169.254.169.254"), true);
+  assert.equal(isLoopbackOrLinkLocalHost("aa.example.test"), false);
   assert.equal(controlProxyTarget(new URL("app://aa/settings"), "https://aa.example.test"), null);
   assert.throws(() => controlProxyTarget(new URL("app://aa/api/control/me"), ""), /not set/);
   assert.throws(() => controlProxyTarget(new URL("app://aa/api/remote?url=file:///etc/passwd"), ""), /invalid proxy target/);

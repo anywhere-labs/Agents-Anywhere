@@ -7,21 +7,23 @@
 // composer before anything is sent (starting with the ones last used with this agent). The conversation is created
 // when the first message is sent (create takes the started agent over, with the options picked here), its attachments
 // are uploaded into it, the message is sent, and the page moves into the conversation.
-import { MeshCallError } from "meshcall/web"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useMemo, useState } from "react"
 import {
   BotIcon,
   ChevronDownIcon,
   FolderIcon,
+  HomeIcon,
   LaptopIcon,
   LoaderCircleIcon,
+  MessageSquareDashedIcon,
   PlusIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from "@/components/conversation/attachments"
-import { Composer, writeDraft } from "@/components/conversation/composer"
+import { Composer, writeDraft, type ComposerCommand } from "@/components/conversation/composer"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
@@ -37,16 +39,28 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
+import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { formatCommandInvocationText } from "@/lib/aap/parts"
+import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
+import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
 import type { SignInMethod } from "@/lib/types/v3"
 import { signInText } from "@/lib/workbench/sign-in"
-import { agentLabel, deviceProjects, projectName, sessionHref, tildePath } from "@/lib/workbench/tree"
+import {
+  agentLabel,
+  deviceHref,
+  deviceProjects,
+  formatProjectDisplayName,
+  isHomeDirectory,
+  sessionHref,
+  tildePath,
+} from "@/lib/workbench/tree"
 import { titleFromMessage } from "@/lib/workbench/title"
 
 const CHIP =
@@ -56,13 +70,20 @@ function NewConversationInner() {
   const { t } = useI18n()
   const router = useRouter()
   const search = useSearchParams()
-  const { activeAccount, devices, sessions, refreshSessions, meshConnected, meshError } = useWorkbench()
+  const { activeAccount, devices, deviceProjectsMap, sessions, refreshSessions, meshConnected, meshError } = useWorkbench()
   const { openRegisterDevice } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const last = prefs.lastStart
 
-  // Device: ?device=, else the last one used (if still here and online), else the first online device.
-  const [pickedDevice, setPickedDevice] = useState<string | null>(search.get("device"))
+  const searchKey = search.toString()
+  const searchDevice = search.get("device")
+  const searchAgent = search.get("agent")
+  const searchCwd = search.get("cwd")
+
+  // Device: user pick for current link, else ?device=, else the last one used (if still here and online), else the first online device.
+  const [pickedDeviceState, setPickedDeviceState] = useState<{ key: string; value: string } | null>(null)
+  const pickedDevice = pickedDeviceState?.key === searchKey ? pickedDeviceState.value : searchDevice
+  const setPickedDevice = (value: string) => setPickedDeviceState({ key: searchKey, value })
   const deviceId = useMemo(() => {
     const lastOnline = devices.some((d) => d.id === last?.deviceId && d.presence === "online") ? last?.deviceId : null
     const candidates = [pickedDevice, lastOnline, devices.find((d) => d.presence === "online")?.id, devices[0]?.id]
@@ -71,11 +92,19 @@ function NewConversationInner() {
   const { device, tunnelDevice, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const runtimes = useMemo(() => info.status?.runtimes ?? [], [info.status?.runtimes])
 
-  // Agent: ?agent=, else the last one used on this device, else the device's first.
-  const [pickedAgent, setPickedAgent] = useState<{ device: string | null; agent: string } | null>(() => {
-    const a = search.get("agent")
-    return a ? { device: search.get("device"), agent: a } : null
-  })
+  // Agent: user pick for current link, else ?agent=, else the last one used on this device, else the device's first.
+  const [pickedAgentState, setPickedAgentState] = useState<{ key: string; device: string | null; agent: string } | null>(null)
+  const pickedAgent = useMemo(
+    () =>
+      pickedAgentState?.key === searchKey
+        ? pickedAgentState
+        : searchAgent
+          ? { device: searchDevice, agent: searchAgent }
+          : null,
+    [pickedAgentState, searchAgent, searchDevice, searchKey]
+  )
+  const setPickedAgent = (next: { device: string | null; agent: string }) =>
+    setPickedAgentState({ key: searchKey, ...next })
   const agent = useMemo(() => {
     const ids = runtimes.map((r) => r.id)
     const candidates = [
@@ -86,29 +115,59 @@ function NewConversationInner() {
     return candidates.find((a) => a && ids.includes(a)) ?? null
   }, [deviceId, last?.agentByDevice, pickedAgent, runtimes])
 
-  // Directory: picked, else ?cwd=, else the last one used on this device; null = home.
-  const [pickedCwd, setPickedCwd] = useState<{ device: string | null; cwd: string | null } | null>(() => {
-    const c = search.get("cwd")
-    return c ? { device: search.get("device"), cwd: c } : null
-  })
+  // Directory: user pick for current link, else ?cwd=, else the last one used on this device; null = no project (temporary chat under AA user dir).
+  const [pickedCwdState, setPickedCwdState] = useState<{ key: string; device: string | null; cwd: string | null } | null>(null)
+  const pickedCwd =
+    pickedCwdState?.key === searchKey
+      ? pickedCwdState
+      : searchCwd
+        ? { device: searchDevice, cwd: searchCwd }
+        : null
+  const setPickedCwd = (next: { device: string | null; cwd: string | null }) =>
+    setPickedCwdState({ key: searchKey, ...next })
   const cwd =
     pickedCwd && (pickedCwd.device === null || pickedCwd.device === deviceId)
       ? pickedCwd.cwd
       : deviceId
         ? (last?.cwdByDevice?.[deviceId] ?? null)
         : null
+  const activeDeviceIds = useMemo(() => (deviceId ? [deviceId] : []), [deviceId])
+  const tempContext = useTemporarySessionContext(activeDeviceIds)
   const recent = useMemo(
-    () => deviceProjects(sessions.filter((s) => s.device_id === deviceId)),
-    [deviceId, sessions]
+    () =>
+      deviceProjects(
+        sessions.filter((s) => s.device_id === deviceId),
+        [],
+        deviceId ? (deviceProjectsMap[deviceId] ?? []) : [],
+        tempContext,
+        {
+          deviceId: deviceId ?? undefined,
+          sortMode: info.settings?.sort_mode ?? "recent",
+        }
+      ),
+    [deviceId, deviceProjectsMap, info.settings?.sort_mode, sessions, tempContext]
+  )
+  const selectedProjectName = useMemo(
+    () =>
+      cwd
+        ? formatProjectDisplayName(
+            cwd,
+            recent.find((p) => p.cwd === cwd)?.name,
+            t("newConv.homeDirectory")
+          )
+        : null,
+    [cwd, recent, t]
   )
   const [dirMenuOpen, setDirMenuOpen] = useState(false)
   const [browseOpen, setBrowseOpen] = useState(false)
+  const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [starting, setStarting] = useState(false)
 
   const quota = useDriveQuota()
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
   const drafts = useDraftAttachments({
     ports,
+    cwd: cwd ?? undefined,
     encrypted,
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,
@@ -130,7 +189,7 @@ function NewConversationInner() {
   })
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
-  const [picked, setPicked] = useState<{ key: string | null; values: Record<string, string> }>({ key: null, values: {} })
+  const [picked, setPicked] = useState<{ key: string | null; values: Record<string, SelectionValue> }>({ key: null, values: {} })
   const ownPicks = useMemo(() => (picked.key === agentKey ? picked.values : {}), [agentKey, picked])
   const shownConfig = useMemo(
     () => (prep.status === "ready" ? withPicks(prep.prepared.config, ownPicks) : []),
@@ -148,60 +207,79 @@ function NewConversationInner() {
     return true
   }
 
-  const start = async (text: string): Promise<boolean> => {
+  const start = async (text: string, command?: CommandInvocation): Promise<boolean> => {
     if (!tunnelManager || !tunnelDevice || !agent || !deviceId) return false
     setStarting(true)
     let created: string | null = null
+    const fallbackText = command ? formatCommandInvocationText(command) : text
     try {
-      // Take the started agent over; still starting: wait for it (preparing again joins the start in progress).
-      let prepared = prep.status === "ready" ? prep.prepared : null
-      if (prep.status === "starting") {
-        prepared = await tunnelManager.prepareSession(tunnelDevice, { agent, ...(cwd ? { cwd } : {}) }).catch(() => null)
-      }
-      // With a started agent only what differs from its options is sent; otherwise (a start that failed) what was
-      // picked here. The device starts from the agent's newest settings either way.
-      const config = prepared ? changedPicks(prepared.config, withPicks(prepared.config, ownPicks)) : ownPicks
-      const title = titleFromMessage(text)
+      const prepared = prep.status === "ready" ? prep.prepared : null
+      const config: Record<string, SelectionValue> = prepared
+        ? changedPicks(prepared.config, withPicks(prepared.config, ownPicks))
+        : { ...ownPicks }
+      const title = titleFromMessage(fallbackText)
+      const needsUpload = drafts.items.some((d) => !d.ref)
+      const readyFileRefs = drafts.items
+        .map((d) => d.ref)
+        .filter((r): r is NonNullable<typeof r> => Boolean(r?.isFileRef))
+        .map((r) => ({ path: r.path, label: r.name }))
+      const canSingleRpc = !needsUpload && (Boolean(text) || Boolean(command) || readyFileRefs.length > 0)
+
       const session = await tunnelManager.createSession(tunnelDevice, {
         agent,
         ...(title ? { title } : {}),
         ...(cwd ? { cwd } : {}),
-        ...(prepared ? { prepared_id: prepared.prepared_id } : {}),
         ...(Object.keys(config).length ? { config } : {}),
+        ...(canSingleRpc
+          ? {
+              initial_send: {
+                client_msg_id: `msg_${crypto.randomUUID()}`,
+                content: command ? undefined : text || undefined,
+                ...(command ? { command } : {}),
+                file_refs: readyFileRefs.length ? readyFileRefs : undefined,
+                delivery: "auto",
+              },
+            }
+          : {}),
       })
       created = session.id
       setPrefs((p) => ({ lastStart: rememberStart(p.lastStart, deviceId, agent, cwd) }))
-      const refs = drafts.items.length ? await drafts.upload(session.id) : []
-      if (refs === null) {
-        // Its attachments did not all go: open it with the text kept, to add the files again there.
-        toast.error(t("attach.blocked"))
-        return handOver(session.id, text)
-      }
-      if (text || refs.length) {
-        await tunnelManager.sendMessage(tunnelDevice, {
-          id: session.id,
-          client_msg_id: `msg_${crypto.randomUUID()}`,
-          content: text || undefined,
-          delivery: "auto",
-          attachments: refs.length ? refs : undefined,
-        })
+
+      if (!canSingleRpc) {
+        const refs = drafts.items.length ? await drafts.upload(session.id) : []
+        if (refs === null) {
+          toast.error(t("attach.blocked"))
+          return handOver(session.id, fallbackText)
+        }
+        const uploadedAttachments = refs.filter((r) => !r.isFileRef)
+        const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
+        if (text || command || uploadedAttachments.length || fileRefs.length) {
+          await tunnelManager.sendMessage(tunnelDevice, {
+            id: session.id,
+            client_msg_id: `msg_${crypto.randomUUID()}`,
+            content: command ? undefined : text || undefined,
+            ...(command ? { command } : {}),
+            delivery: "auto",
+            attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
+            file_refs: fileRefs.length ? fileRefs : undefined,
+          })
+        }
       }
       drafts.clear()
       void refreshSessions()
       router.push(sessionHref(deviceId, session.id))
       return true
     } catch (err) {
+      const errInfo = inspectRpcError(err)
       const error =
-        err instanceof MeshCallError && err.reason === "agent_disabled"
+        errInfo.reason === "agent_disabled"
           ? t("newConv.agentDisabled", { agent: agentName })
-          : err instanceof MeshCallError && err.reason === "agent_not_installed"
+          : errInfo.reason === "agent_not_installed"
             ? t("newConv.agentNotInstalled", { agent: agentName })
-            : err instanceof Error
-              ? err.message
-              : String(err)
+            : errInfo.message
       if (created) {
         toast.error(t("newConv.sendFailed", { error }))
-        return handOver(created, text)
+        return handOver(created, fallbackText)
       }
       toast.error(t("newConv.failed", { error }))
       return false
@@ -209,6 +287,25 @@ function NewConversationInner() {
       setStarting(false)
     }
   }
+
+  const startCommands = useMemo<ComposerCommand[]>(() => {
+    if (prep.status !== "ready" || !prep.prepared.commands?.length) return []
+    const list: ComposerCommand[] = []
+    const seen = new Set<string>()
+    for (const cmd of prep.prepared.commands) {
+      if (cmd.disabled || cmd.execution === "action") continue
+      const cmdName = cmd.name.replace(/^\//, "")
+      if (!cmdName || seen.has(cmdName.toLowerCase())) continue
+      seen.add(cmdName.toLowerCase())
+      list.push({
+        name: cmdName,
+        description: cmd.description ?? "",
+        allowAttachments: true,
+        run: (arg) => start("", { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) }),
+      })
+    }
+    return list
+  }, [prep, start])
 
   if (devices.length === 0) {
     return (
@@ -253,7 +350,7 @@ function NewConversationInner() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" {...drop.handlers}>
       <DropOverlay show={drop.over} />
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 py-10 sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-20 pb-10 sm:px-6 md:pt-10">
         <div className="space-y-1.5 text-center">
           <h1 className="font-heading text-2xl font-semibold tracking-tight">{t("newConv.title")}</h1>
           <p className="text-sm text-muted-foreground">{t("newConv.subtitle")}</p>
@@ -328,14 +425,26 @@ function NewConversationInner() {
             <PopoverTrigger
               render={<Button variant="outline" className={CHIP} disabled={!online} aria-label={t("newConv.directory")} />}
             >
-              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate" title={cwd ?? "~"}>
-                {cwd ? projectName(cwd) : t("newConv.homeDirectory")}
+              {cwd === null ? (
+                <MessageSquareDashedIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : isHomeDirectory(cwd) ? (
+                <HomeIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="truncate" title={cwd ?? t("newConv.noProject")}>
+                {cwd === null ? t("newConv.noProject") : selectedProjectName}
               </span>
-              {cwd && <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>}
+              {cwd && !isHomeDirectory(cwd) && (
+                <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>
+              )}
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
             </PopoverTrigger>
-            <PopoverContent align="center" className="w-80 gap-0 p-1.5">
+            <PopoverContent
+              align="center"
+              sideOffset={8}
+              className="max-h-[min(23rem,calc(var(--available-height)-0.75rem))] w-80 max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-1.5"
+            >
               <DirectoryOptions
                 value={cwd}
                 recent={recent}
@@ -353,23 +462,30 @@ function NewConversationInner() {
         </div>
 
         {notice && (
-          <p className="text-center text-sm leading-relaxed text-muted-foreground">
-            {notice}
-            {signInMethods.length > 0 && agent && (
-              <button
-                type="button"
-                onClick={() => setSignIn({ id: agent, name: agentName, methods: signInMethods })}
-                className="ml-2 font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {t("agentSignIn.action")}
-              </button>
+          <div className="flex flex-col items-center gap-2 text-center">
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {notice}
+              {signInMethods.length > 0 && agent && (
+                <button
+                  type="button"
+                  onClick={() => setSignIn({ id: agent, name: agentName, methods: signInMethods })}
+                  className="ml-2 font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  {t("agentSignIn.action")}
+                </button>
+              )}
+              {onRetry && (
+                <button type="button" onClick={onRetry} className="ml-2 font-medium text-foreground underline-offset-4 hover:underline">
+                  {t("wb.retry")}
+                </button>
+              )}
+            </p>
+            {online && info.status && runtimes.length === 0 && device && (
+              <Button size="sm" variant="outline" render={<Link href={deviceHref(device.id)} />} nativeButton={false}>
+                {t("newConv.manageAgents", { device: device.name })}
+              </Button>
             )}
-            {onRetry && (
-              <button type="button" onClick={onRetry} className="ml-2 font-medium text-foreground underline-offset-4 hover:underline">
-                {t("wb.retry")}
-              </button>
-            )}
-          </p>
+          </div>
         )}
 
         <Composer
@@ -377,11 +493,19 @@ function NewConversationInner() {
           config={shownConfig}
           configLoading={prep.status === "starting"}
           onConfig={(id, value) => setPicked({ key: agentKey, values: { ...ownPicks, [id]: value } })}
+          usageContext={{
+            tunnelManager,
+            device: tunnelDevice,
+            agentId: agent ?? "",
+            supported: Boolean(runtimes.find((r) => r.id === agent)?.usage),
+          }}
+          commands={startCommands}
           disabled={!ready || starting}
           autoFocus
           placeholder={starting ? t("newConv.starting") : t("newConv.placeholder", { agent: agentName })}
           drafts={drafts}
           draftKey="new"
+          onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
           onSubmit={(text) => start(text)}
         />
         {starting && (
@@ -400,6 +524,15 @@ function NewConversationInner() {
         start={cwd ?? undefined}
         onPick={(path) => setPickedCwd({ device: deviceId, cwd: path })}
       />
+      <DeviceFilePickerDialog
+        open={deviceFileOpen}
+        onOpenChange={setDeviceFileOpen}
+        tunnelManager={tunnelManager}
+        device={tunnelDevice}
+        deviceName={device?.name ?? deviceId ?? ""}
+        start={cwd ?? undefined}
+        onPick={(file) => drafts.addFileRef(file.path, file.name, file.size)}
+      />
       <AgentSignInDialog
         target={signIn}
         onClose={() => setSignIn(null)}
@@ -411,17 +544,11 @@ function NewConversationInner() {
   )
 }
 
-/** Another `/new?device=…&agent=…` (⌘K, a device page) is a fresh launcher: its choices come from the link. */
-function NewConversationFromLink() {
-  const search = useSearchParams()
-  return <NewConversationInner key={search.toString()} />
-}
-
 /** The launcher, with `useSearchParams` behind a Suspense boundary (static prerendering needs one). */
 export function NewConversation() {
   return (
     <Suspense fallback={<FullPageSpinner />}>
-      <NewConversationFromLink />
+      <NewConversationInner />
     </Suspense>
   )
 }

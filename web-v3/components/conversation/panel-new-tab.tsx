@@ -1,0 +1,948 @@
+"use client"
+
+// A blank panel tab: the side panel's "new tab" page. Like a browser's, it offers a search box, the views this
+// conversation can open (files, changes, terminal) and — below them — what the session holds so far: the agent's plan,
+// checklists, artifacts, command logs and background tasks. Tab kinds are the views; this page is the overview.
+
+import { useEffect, useMemo, useState } from "react"
+import {
+  BotIcon,
+  ChevronRightIcon,
+  CircleCheckIcon,
+  CircleDotIcon,
+  CircleIcon,
+  FileDiffIcon,
+  FileTextIcon,
+  FilesIcon,
+  GitBranchIcon,
+  GlobeIcon,
+  LayoutListIcon,
+  LoaderCircleIcon,
+  ScrollTextIcon,
+  SearchIcon,
+  SquareTerminalIcon,
+  XIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+
+import { Markdown } from "@/components/conversation/markdown"
+import { useI18n } from "@/components/i18n-provider"
+import { useSlotWatch } from "@/lib/aap/use-slot-watch"
+import type { SlotSummary } from "@/lib/aap/web-client"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
+import { getDesktopBridge } from "@/lib/platform/desktop"
+import { openContextMenu } from "@/lib/platform/context-menu"
+import { isImeComposing } from "@/lib/ui/ime"
+import { cn } from "@/lib/utils"
+import {
+  browserTabOrdinal,
+  isUrlLikeQuery,
+  terminalTabOrdinal,
+  type PanelTabSpec,
+  type PanelViewKind,
+} from "@/lib/workbench/panel-tabs"
+import { readRecentFiles, type RecentFile } from "@/lib/workbench/recent-files"
+import type { DiffFile } from "@/lib/workbench/unified-diff"
+
+type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+
+export function PanelNewTab({
+  tunnelManager,
+  device,
+  sessionId,
+  cwd,
+  messages,
+  control,
+  edits,
+  tabs,
+  activeTabId,
+  currentTabId,
+  onActivateTab,
+  onCloseTab,
+  onOpen,
+  onOpenPath,
+  onOpenSubagent,
+  onOpenBrowserUrl,
+  className,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  cwd?: string
+  messages: Message[]
+  control: Control | null
+  /** The files this conversation's tool calls changed. */
+  edits?: readonly DiffFile[]
+  /** The panel's tabs, so this page can list the others. */
+  tabs: readonly PanelTabSpec[]
+  activeTabId: string | null
+  /** This new-tab page's own tab, left out of the list. */
+  currentTabId: string | null
+  onActivateTab: (id: string) => void
+  onCloseTab: (id: string) => void
+  onOpen: (kind: "files" | "diff" | "terminal" | "browser") => void
+  onOpenPath: (path: string) => void
+  onOpenSubagent?: (subagentId: string, title?: string) => void
+  onOpenBrowserUrl?: (url: string) => void
+  className?: string
+}) {
+  const { t, locale } = useI18n()
+  const hasDesktopBrowser = Boolean(getDesktopBridge()?.browser)
+  const [query, setQuery] = useState("")
+  const q = query.trim()
+  const urlLike = hasDesktopBrowser && isUrlLikeQuery(q)
+  const pathLike =
+    !urlLike && q !== "" && (q.startsWith("/") || q.startsWith("~") || q.startsWith("./") || q.includes("/"))
+  const entries = [
+    { kind: "files" as const, label: t("panel.files"), Icon: FilesIcon },
+    { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
+    { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
+    ...(hasDesktopBrowser ? [{ kind: "browser" as const, label: t("panel.browser"), Icon: GlobeIcon }] : []),
+  ]
+  const tabIcon = (kind: PanelViewKind) =>
+    kind === "blank"
+      ? LayoutListIcon
+      : kind === "files"
+        ? FilesIcon
+        : kind === "diff"
+          ? FileDiffIcon
+          : kind === "terminal"
+            ? SquareTerminalIcon
+            : kind === "browser"
+              ? GlobeIcon
+              : kind === "subagent"
+                ? BotIcon
+                : FileTextIcon
+  const tabLabel = (tab: PanelTabSpec): string => {
+    if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
+    if (tab.kind === "browser") {
+      if (tab.title) return tab.title
+      if (tab.url) {
+        try {
+          return new URL(tab.url).host || tab.url
+        } catch {
+          return tab.url
+        }
+      }
+      const ordinal = browserTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.browser")} ${ordinal}` : t("panel.browser")
+    }
+    if (tab.kind === "blank") return t("panel.newTab")
+    if (tab.kind === "terminal") {
+      const ordinal = terminalTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.terminal")} ${ordinal}` : t("panel.terminal")
+    }
+    return tab.kind === "files" ? t("panel.files") : t("panel.diff")
+  }
+  const matching = q && !pathLike && !urlLike ? entries.filter((e) => e.label.toLowerCase().includes(q.toLowerCase())) : entries
+
+  const submit = () => {
+    if (urlLike && onOpenBrowserUrl) onOpenBrowserUrl(q)
+    else if (pathLike) onOpenPath(q)
+    else if (matching[0]) onOpen(matching[0].kind)
+  }
+
+  // A real search over the conversation's directory: the device walks it and returns name matches (bounded there).
+  const [hits, setHits] = useState<{ entries: { name: string; path: string; is_dir: boolean }[]; truncated: boolean } | null>(null)
+  const [searching, setSearching] = useState(false)
+  useEffect(() => {
+    if (!q || pathLike || urlLike) {
+      setHits(null)
+      setSearching(false)
+      return
+    }
+    if (!tunnelManager || !device || device.presence !== "online") {
+      setHits(null)
+      return
+    }
+    let alive = true
+    const timer = window.setTimeout(() => {
+      setSearching(true)
+      void tunnelManager
+        .searchFiles(device, cwd ?? "~", q)
+        .then((res) => {
+          if (alive) setHits({ entries: res.entries.filter((e) => !e.is_dir), truncated: res.truncated })
+        })
+        .catch(() => {
+          if (alive) setHits({ entries: [], truncated: false })
+        })
+        .finally(() => {
+          if (alive) setSearching(false)
+        })
+    }, 250)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [cwd, device, pathLike, q, tunnelManager, urlLike])
+
+  const recent: RecentFile[] = useMemo(
+    () => (device ? readRecentFiles(device.id, sessionId) : []),
+    [device, sessionId]
+  )
+  const [git, setGit] = useState<{
+    branch: string | null
+    clean: boolean
+    staged: string[]
+    modified: string[]
+    untracked: string[]
+    conflicted: string[]
+  } | null>(null)
+  useEffect(() => {
+    if (!tunnelManager || !device || device.presence !== "online" || !cwd) return
+    let alive = true
+    void tunnelManager
+      .gitStatus(device, cwd)
+      .then((res) => {
+        if (!alive || !res.is_repo) return
+        setGit({
+          branch: res.branch,
+          clean: res.clean,
+          staged: res.staged ?? [],
+          modified: res.modified ?? [],
+          untracked: res.untracked ?? [],
+          conflicted: res.conflicted ?? [],
+        })
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [cwd, device, tunnelManager])
+
+  return (
+    <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pt-3 pb-2", className)}>
+      <label className="relative block shrink-0">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return
+            if (e.key === "Enter") {
+              e.preventDefault()
+              submit()
+            } else if (e.key === "Escape") {
+              setQuery("")
+            }
+          }}
+          placeholder={t("panel.searchPlaceholder")}
+          aria-label={t("panel.searchPlaceholder")}
+          spellCheck={false}
+          className="h-9 w-full rounded-full bg-secondary/50 pr-3 pl-9 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
+        />
+      </label>
+
+      {q === "" ? (
+        // Shortcuts, like a browser's new-tab page: the views this panel can show.
+        <section
+          className={cn(
+            "grid shrink-0 gap-2 @max-[23rem]/panel:grid-cols-1 @max-[23rem]/panel:gap-1.5",
+            entries.length >= 4 ? "grid-cols-2 @min-[26rem]/panel:grid-cols-4" : "grid-cols-3"
+          )}
+        >
+          {entries.map(({ kind, label, Icon }) => (
+            <button
+              key={kind}
+              type="button"
+              onClick={() => onOpen(kind)}
+              className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl bg-card py-4 text-xs text-foreground transition-colors hover:bg-secondary/60 focus-visible:bg-secondary/60 focus-visible:outline-none @max-[23rem]/panel:flex-row @max-[23rem]/panel:justify-start @max-[23rem]/panel:gap-2.5 @max-[23rem]/panel:px-3.5 @max-[23rem]/panel:py-2.5"
+            >
+              <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+              <span className="max-w-full truncate">{label}</span>
+            </button>
+          ))}
+        </section>
+      ) : (
+        <section className="shrink-0">
+          <p className="px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+            {t("panel.openGroup")}
+          </p>
+          <ul className="divide-y divide-border/60">
+            {urlLike && onOpenBrowserUrl && (
+              <li>
+                <EntryRow Icon={GlobeIcon} label={t("panel.openUrl", { url: q })} onClick={() => onOpenBrowserUrl(q)} mono />
+              </li>
+            )}
+            {pathLike && (
+              <li>
+                <EntryRow Icon={FilesIcon} label={t("panel.openPath", { path: q })} onClick={() => onOpenPath(q)} mono />
+              </li>
+            )}
+            {matching.map(({ kind, label, Icon }) => (
+              <li key={kind}>
+                <EntryRow Icon={Icon} label={label} onClick={() => onOpen(kind)} />
+              </li>
+            ))}
+            {matching.length === 0 && !pathLike && !urlLike && (
+              <li className="px-3.5 py-2.5 text-xs text-muted-foreground">{t("panel.nothingMatches")}</li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {q !== "" && !pathLike && !urlLike && (
+        <section className="shrink-0">
+          <p className="flex items-center gap-1.5 px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+            {t("panel.files")}
+            {searching ? (
+              <LoaderCircleIcon className="size-3 animate-spin" />
+            ) : (
+              hits && <span className="tabular-nums text-muted-foreground/60">{hits.entries.length}{hits.truncated ? "+" : ""}</span>
+            )}
+          </p>
+          <ul className="divide-y divide-border/60">
+            {hits?.entries.map((hit) => {
+              const dir = hit.path.slice(0, Math.max(0, hit.path.lastIndexOf("/"))) || hit.path
+              return (
+                <li
+                  key={hit.path}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      {
+                        id: "open",
+                        label: t("contextMenu.openFile"),
+                        icon: "file",
+                        onSelect: () => onOpenPath(hit.path),
+                      },
+                      {
+                        id: "copy-path",
+                        label: t("panel.copyPath"),
+                        icon: "copy",
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(hit.path)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                      {
+                        id: "copy-name",
+                        label: t("panel.copyName"),
+                        icon: "copy",
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(hit.name)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                    ])
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenPath(hit.path)}
+                    title={hit.path}
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                  >
+                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="shrink-0 max-w-[55%] truncate font-mono">{hit.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/70">{dir}</span>
+                  </button>
+                </li>
+              )
+            })}
+            {!searching && hits && hits.entries.length === 0 && (
+              <li className="px-3.5 py-2.5 text-xs text-muted-foreground">{t("panel.nothingMatches")}</li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {tabs.some((tab) => tab.id !== currentTabId) && (
+        <section className="space-y-1">
+          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.openTabs")}</p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {tabs
+              .filter((tab) => tab.id !== currentTabId)
+              .slice(0, 6)
+              .map((tab) => {
+                const Icon = tabIcon(tab.kind)
+                return (
+                  <li
+                    key={tab.id}
+                    className="group/row"
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        {
+                          id: "activate",
+                          label: t("drive.open"),
+                          icon: "folder-open",
+                          onSelect: () => onActivateTab(tab.id),
+                        },
+                        ...(tab.kind === "file" && tab.path
+                          ? [
+                              {
+                                id: "copy-path",
+                                label: t("panel.copyPath"),
+                                icon: "copy" as const,
+                                onSelect: () => {
+                                  if (tab.path) {
+                                    void navigator.clipboard
+                                      ?.writeText(tab.path)
+                                      .then(() => toast.success(t("common.copied")))
+                                      .catch(() => toast.error(t("common.copyFailed")))
+                                  }
+                                },
+                              },
+                            ]
+                          : []),
+                        ...(tab.kind === "browser" && tab.url
+                          ? [
+                              {
+                                id: "copy-url",
+                                label: t("panel.copyUrl"),
+                                icon: "link" as const,
+                                onSelect: () => {
+                                  if (tab.url) {
+                                    void navigator.clipboard
+                                      ?.writeText(tab.url)
+                                      .then(() => toast.success(t("common.copied")))
+                                      .catch(() => toast.error(t("common.copyFailed")))
+                                  }
+                                },
+                              },
+                            ]
+                          : []),
+                        { type: "separator" },
+                        {
+                          id: "close",
+                          label: t("panel.closeTab"),
+                          icon: "x",
+                          onSelect: () => onCloseTab(tab.id),
+                        },
+                      ])
+                    }
+                  >
+                    <div
+                      data-active={tab.id === activeTabId || undefined}
+                      className="flex h-9 items-center transition-colors hover:bg-surface-hover/60 data-active:bg-secondary/30"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onActivateTab(tab.id)}
+                        onAuxClick={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault()
+                            onCloseTab(tab.id)
+                          }
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) e.preventDefault()
+                        }}
+                        className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
+                      >
+                        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1 truncate">{tabLabel(tab)}</span>
+                        {tab.id === activeTabId && <span aria-hidden className="size-1 shrink-0 rounded-full bg-foreground/50" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t("panel.closeTab")}
+                        onClick={() => onCloseTab(tab.id)}
+                        className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-background/70 hover:text-foreground focus-visible:opacity-100"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+          </ul>
+        </section>
+      )}
+
+      {recent.length > 0 && (
+        <section className="space-y-1">
+          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.recentFiles")}</p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {recent.slice(0, 6).map((f) => {
+              const name = f.path.split("/").pop() ?? f.path
+              const dir = f.path.slice(0, Math.max(0, f.path.lastIndexOf("/"))) || f.path
+              return (
+                <li
+                  key={f.path}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      {
+                        id: "open",
+                        label: t("contextMenu.openFile"),
+                        icon: "file",
+                        onSelect: () => onOpenPath(f.path),
+                      },
+                      {
+                        id: "copy-path",
+                        label: t("panel.copyPath"),
+                        icon: "copy",
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(f.path)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                      {
+                        id: "copy-name",
+                        label: t("panel.copyName"),
+                        icon: "copy",
+                        onSelect: () =>
+                          void navigator.clipboard
+                            ?.writeText(name)
+                            .then(() => toast.success(t("common.copied")))
+                            .catch(() => toast.error(t("common.copyFailed"))),
+                      },
+                    ])
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenPath(f.path)}
+                    title={f.path}
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                  >
+                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="shrink-0 max-w-[55%] truncate font-mono">{name}</span>
+                    <span className="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/70">{dir}</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
+      {git && (
+        <section className="space-y-1">
+          <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+            <GitBranchIcon className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{git.branch ?? "git"}</span>
+            {!git.clean && (
+              <span className="tabular-nums text-muted-foreground/60">
+                {git.staged.length + git.modified.length + git.untracked.length + git.conflicted.length}
+              </span>
+            )}
+          </p>
+          {git.clean ? (
+            <p className="px-2 text-[11px] text-muted-foreground/70">{t("panel.noChanges")}</p>
+          ) : (
+            <ul className="flex flex-col divide-y divide-border/60">
+              {[
+                ...git.conflicted.map((p) => ["!", p] as const),
+                ...git.staged.map((p) => ["S", p] as const),
+                ...git.modified.map((p) => ["M", p] as const),
+                ...git.untracked.map((p) => ["U", p] as const),
+              ]
+                .slice(0, 6)
+                .map(([flag, filePath]) => (
+                  <li key={`${flag}:${filePath}`}>
+                    <button
+                      type="button"
+                      onClick={() => onOpen("diff")}
+                      title={filePath}
+                      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                    >
+                      <span className="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">
+                        {flag}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-mono">{filePath}</span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <SessionOverview
+        tunnelManager={tunnelManager}
+        device={device}
+        sessionId={sessionId}
+        messages={messages}
+        control={control}
+        onOpenSubagent={onOpenSubagent}
+      />
+
+      {edits && edits.length > 0 && (
+        <section className="space-y-1.5">
+          <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+            {t("panel.conversationEdits")}
+            <span className="tabular-nums text-muted-foreground/60">{edits.length}</span>
+          </p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {edits.slice(0, 6).map((f) => (
+              <li key={f.path}>
+                <button
+                  type="button"
+                  onClick={() => onOpen("diff")}
+                  title={f.path}
+                  className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                >
+                  <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
+                  <span className="shrink-0 font-mono tabular-nums">
+                    <span className="text-success">+{f.additions}</span>{" "}
+                    <span className="text-destructive">−{f.deletions}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+            {edits.length > 6 && (
+              <li className="px-1 py-2 text-[11px] text-muted-foreground">
+                {t("panel.moreChangedFiles", { count: edits.length - 6 })}
+              </li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {cwd && (
+        <p
+          className="mt-auto truncate px-1.5 pt-1 font-mono text-[11px] text-muted-foreground/70"
+          title={cwd}
+        >
+          {cwd}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function EntryRow({
+  Icon,
+  label,
+  onClick,
+  mono,
+}: {
+  Icon: typeof FilesIcon
+  label: string
+  onClick: () => void
+  mono?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] text-foreground transition-colors hover:bg-secondary/50 focus-visible:bg-secondary/50 focus-visible:outline-none"
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" />
+      <span className={cn("min-w-0 flex-1 truncate", mono && "font-mono text-xs")}>{label}</span>
+    </button>
+  )
+}
+
+function SessionOverview({
+  tunnelManager,
+  device,
+  sessionId,
+  messages,
+  control,
+  onOpenSubagent,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  messages: Message[]
+  control: Control | null
+  onOpenSubagent?: (subagentId: string, title?: string) => void
+}) {
+  const { t } = useI18n()
+  const plan = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.role === "assistant" && m.parts[0].type === "plan") return m.parts[0] as PlanPart
+    }
+    return null
+  }, [messages])
+  const slots = control?.slots ?? []
+  const timelines = useMemo(() => slots.filter((s) => s.kind === "timeline"), [slots])
+  const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
+  const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
+  const logs = useMemo(() => slots.filter((s) => s.kind === "log"), [slots])
+  const background = control?.background ?? []
+  const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
+
+  if (!plan && slots.length === 0 && background.length === 0) return null
+
+  return (
+    <>
+      {plan && (
+        <section className="space-y-1.5">
+          <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
+            {t("panel.planProgress", { done, total: plan.entries.length })}
+          </p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {plan.entries.map((e, i) => (
+              <li key={i} className="flex items-start gap-2 px-1 py-2 text-[13px]">
+                {e.status === "completed" ? (
+                  <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                ) : e.status === "in_progress" ? (
+                  <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+                ) : (
+                  <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                )}
+                <span
+                  className={cn(
+                    "min-w-0 leading-relaxed",
+                    e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+                  )}
+                >
+                  {e.content}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {timelines.length > 0 && onOpenSubagent && (
+        <section className="space-y-1.5">
+          <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+            {t("panel.subagents")}
+            <span className="tabular-nums text-muted-foreground/60">{timelines.length}</span>
+          </p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {timelines.map((slot) => (
+              <li key={slot.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpenSubagent(slot.id, slot.title || undefined)}
+                  className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                >
+                  {slot.status === "running" ? (
+                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                  ) : (
+                    <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{slot.title || t("conv.subagentFallback")}</span>
+                  {slot.summary && (
+                    <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground tabular-nums">
+                      {slot.summary}
+                    </span>
+                  )}
+                  <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <SlotGroup title={t("panel.tasks")} slots={checklists} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      <SlotGroup title={t("panel.artifacts")} slots={documents} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      {background.length > 0 && (
+        <section className="space-y-1.5">
+          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {background.map((b) => (
+              <li key={b.id} className="space-y-1.5 px-1 py-2">
+                <div className="flex items-center gap-2 text-[13px]">
+                  {b.status === "running" ? (
+                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                  ) : (
+                    <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate font-mono">{b.title}</span>
+                  {b.exit_code != null && (
+                    <span className="text-xs tabular-nums text-muted-foreground">exit {b.exit_code}</span>
+                  )}
+                </div>
+                {b.output_tail && (
+                  <pre className="max-h-32 overflow-auto rounded-xl bg-card p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                    {b.output_tail}
+                  </pre>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+function SlotCard({
+  tunnelManager,
+  device,
+  sessionId,
+  slot,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+  slot: SlotSummary
+}) {
+  const { t } = useI18n()
+  // Documents and logs open on demand: a session may hold dozens of artifacts and hundreds of task logs, and the
+  // new-tab page should stay a list of what exists until one is asked for.
+  const [open, setOpen] = useState(false)
+
+  const watchSlotFn = useMemo(
+    () =>
+      tunnelManager && device && device.presence === "online"
+        ? (id: string, signal?: AbortSignal) => tunnelManager.watchSlot(device, sessionId, id, signal)
+        : undefined,
+    [device, sessionId, tunnelManager]
+  )
+  const getSlotFn = useMemo(
+    () =>
+      tunnelManager && device && device.presence === "online"
+        ? (id: string) => tunnelManager.getSlot(device, sessionId, id)
+        : undefined,
+    [device, sessionId, tunnelManager]
+  )
+  const { snapshot: snap } = useSlotWatch({
+    slotId: slot.id,
+    enabled: Boolean(watchSlotFn),
+    watchSlot: watchSlotFn,
+    getSlot: getSlotFn,
+    resetKey: `${device?.id ?? ""}:${sessionId}`,
+  })
+
+  if (!snap) {
+    if (slot.kind === "checklist") {
+      return (
+        <div className="flex h-9 items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
+          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
+          <span className="min-w-0 truncate">{slot.title}</span>
+        </div>
+      )
+    }
+    return (
+      <li>
+        <div className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-[13px] text-muted-foreground">
+          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
+          <span className={cn("min-w-0 flex-1 truncate", slot.kind === "log" && "font-mono")}>
+            {slot.title || (slot.kind === "log" ? t("aap.slotLogs") : t("aap.planDocument"))}
+          </span>
+        </div>
+      </li>
+    )
+  }
+
+  if (snap.kind === "checklist") {
+    const doneCount = snap.entries.filter((e) => e.status === "completed").length
+    return (
+      <div className="space-y-1.5">
+        <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
+          {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
+        </p>
+        <ul className="flex flex-col divide-y divide-border/60">
+          {snap.entries.map((e, i) => (
+            <li key={e.id ?? i} className="flex items-start gap-2 px-1 py-2 text-[13px]">
+              {e.status === "completed" ? (
+                <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              ) : e.status === "in_progress" ? (
+                <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+              ) : (
+                <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span
+                className={cn(
+                  "min-w-0 leading-relaxed",
+                  e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+                )}
+              >
+                {e.text}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+
+  if (snap.kind === "document") {
+    return (
+      <li>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+        >
+          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
+          {slot.summary && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>}
+          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        </button>
+        {open && (
+          <div className="pb-2">
+            <div className="rounded-xl bg-card/60 px-2.5 py-2 text-xs">
+              <Markdown size="compact">{snap.content}</Markdown>
+            </div>
+          </div>
+        )}
+      </li>
+    )
+  }
+
+  if (snap.kind === "log") {
+    return (
+      <li>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+        >
+          {slot.status === "running" ? (
+            <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+          ) : (
+            <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
+          {snap.exit_code != null && (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {snap.exit_code}</span>
+          )}
+          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        </button>
+        {open && (
+          <div className="pb-2">
+            <pre className="max-h-56 overflow-auto rounded-xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+              {snap.text}
+            </pre>
+          </div>
+        )}
+      </li>
+    )
+  }
+
+  return null
+}
+
+function SlotGroup({
+  title,
+  slots,
+  tunnelManager,
+  device,
+  sessionId,
+}: {
+  title: string
+  slots: SlotSummary[]
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  sessionId: string
+}) {
+  if (slots.length === 0) return null
+  const isChecklist = slots[0]?.kind === "checklist"
+  return (
+    <section className="space-y-1.5">
+      <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+        {title}
+        <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
+      </p>
+      {isChecklist ? (
+        <div className="space-y-3">
+          {slots.map((slot) => (
+            <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+          ))}
+        </div>
+      ) : (
+        <ul className="flex flex-col divide-y divide-border/60">
+          {slots.map((slot) => (
+            <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}

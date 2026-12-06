@@ -99,3 +99,24 @@ test("LogStore rotates segments, enforces strict segment retention cap, supports
   const nextEntry = reopened.info("host", "after restart");
   assert.equal(nextEntry.seq, page1.entries[page1.entries.length - 1]!.seq + 1);
 });
+
+test("LogStore matches source filter as case-insensitive substring in list and subscribe", (t) => {
+  const dir = makeTempDir(t);
+  const logs = new LogStore(dir);
+  const subMatches: LogEntry[] = [];
+  const unsub = logs.subscribe({ source: "AGENTS" }, (entry) => subMatches.push(entry));
+  logs.info("agents.codex", "codex started");
+  logs.info("host.core", "host ready");
+  logs.warn("aap.agents.hub", "hub warning");
+  unsub();
+
+  const listed = logs.list({ source: "agents" });
+  assert.deepEqual(
+    listed.entries.map((e) => e.source),
+    ["agents.codex", "aap.agents.hub"],
+  );
+  assert.deepEqual(
+    subMatches.map((e) => e.source),
+    ["agents.codex", "aap.agents.hub"],
+  );
+});

@@ -1,49 +1,18 @@
 import { ChevronRight } from "lucide-react"
-import { ViewTransition } from "react"
 
-/** Transition type for links that go one level deeper (list -> editor / section). */
+/** Transition type constants kept for call-site compatibility (page switches are instant). */
 export const NAV_FORWARD = "nav-forward"
-/** Transition type for links that return one level up (editor / section -> list). */
 export const NAV_BACK = "nav-back"
-
-/**
- * Transition type for moves that must not animate: links in the phone's
- * navigation drawer, where view transition snapshots would show the arriving
- * page through the closing drawer.
- */
 export const NAV_STILL = "nav-still"
 
-const directions = {
-  [NAV_FORWARD]: NAV_FORWARD,
-  [NAV_BACK]: NAV_BACK,
-  [NAV_STILL]: "none",
-  default: "none",
-}
-
-/**
- * Wraps a console frame or content area in React `<ViewTransition>`:
- * - `arrival="enter"`: fades the whole console up into view (`console-enter`).
- * - `arrival="rise"`: gently lifts each arriving page (`page-rise`).
- * - `NAV_FORWARD` / `NAV_BACK`: directional horizontal slide between sections.
- */
+/** Pass-through container (page transitions disabled for instant, flicker-free route switching). */
 export function PageTransition({
-  arrival,
   children,
 }: {
-  arrival?: "rise" | "enter"
+  arrival?: "fade" | "rise" | "enter"
   children: React.ReactNode
 }) {
-  return (
-    <ViewTransition
-      enter={
-        arrival ? { ...directions, default: `nav-${arrival}` } : directions
-      }
-      exit={directions}
-      default="none"
-    >
-      {children}
-    </ViewTransition>
-  )
+  return <>{children}</>
 }
 
 function defaultNavLevel(path: string) {

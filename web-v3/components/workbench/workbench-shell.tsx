@@ -12,8 +12,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { SearchIcon } from "lucide-react"
 
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
-import { PageTransition } from "@/components/console/page-transition"
-import { useRevealInTransition } from "@/components/console/use-reveal-in-transition"
 import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
@@ -26,18 +24,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { RegisterDeviceDialog } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
-import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
+import { isMacPlatform, ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
+import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import { WorkbenchSidebar } from "@/components/workbench/workbench-sidebar"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
+import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -64,33 +66,80 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const router = useRouter()
   const pathname = usePathname()
-  const hideMobileBar = pathname.startsWith("/sessions/")
-  const { ready, activeAccount } = useWorkbench()
+  const { ready, activeAccount, preferences } = useWorkbench()
   const desktopMode = isDesktopApp()
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
 
   const {
-    pendingToolConfirm,
-    answerToolConfirm,
     conflict,
     resolveConflictKeepLocal,
     resolveConflictUseCloud,
   } = useAssistant()
 
   const [registerOpen, setRegisterOpen] = useState(false)
-  const [pairOpen, setPairOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
+  const [signInOpen, setSignInOpen] = useState(false)
+  const [signInAddAccount, setSignInAddAccount] = useState(false)
+  const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
+  const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
 
   const lastNonOrchesPathRef = useRef<string>("/")
-  const onOrchesRoute = pathname === "/orches" || pathname === "/assistant"
+  const orchesEnabled = preferences.orchesEnabled !== false
+  const assistantPrimary = orchesEnabled && preferences.assistantPrimary
+  const onOrchesRoute =
+    pathname === "/orches" ||
+    pathname.startsWith("/orches/") ||
+    pathname === "/assistant" ||
+    (assistantPrimary && pathname === "/")
+  const isNewConversationRoute =
+    pathname === "/new" || (pathname === "/" && !assistantPrimary)
+  const hideMobileBar =
+    pathname.startsWith("/sessions/") ||
+    onOrchesRoute
   useEffect(() => {
     if (!onOrchesRoute) {
       lastNonOrchesPathRef.current = pathname || "/"
     }
   }, [onOrchesRoute, pathname])
+
+  // Close the floating Orches sheet when entering a dedicated Orches or new-conversation route, or when disabled.
+  const [lastOrchesResetPath, setLastOrchesResetPath] = useState(pathname)
+  if (pathname !== lastOrchesResetPath) {
+    setLastOrchesResetPath(pathname)
+    if (orchesSheetOpen && (onOrchesRoute || isNewConversationRoute)) {
+      setOrchesSheetOpen(false)
+    }
+  }
+  const [prevOrchesEnabled, setPrevOrchesEnabled] = useState(orchesEnabled)
+  if (orchesEnabled !== prevOrchesEnabled) {
+    setPrevOrchesEnabled(orchesEnabled)
+    if (!orchesEnabled && orchesSheetOpen) {
+      setOrchesSheetOpen(false)
+    }
+  }
+
+  // Leave /orches routes automatically if Orches is turned off (keeping SettingsDialog open if active).
+  useEffect(() => {
+    if (!orchesEnabled && (pathname === "/orches" || pathname.startsWith("/orches/"))) {
+      router.replace("/")
+    }
+  }, [orchesEnabled, pathname, router])
+
+  const toggleOrches = useCallback(() => {
+    if (!orchesEnabled) return
+    if (onOrchesRoute) {
+      setOrchesSheetOpen(false)
+      router.push(lastNonOrchesPathRef.current || "/")
+    } else if (isNewConversationRoute) {
+      setOrchesSheetOpen(false)
+      router.push("/orches")
+    } else {
+      setOrchesSheetOpen((open) => !open)
+    }
+  }, [isNewConversationRoute, onOrchesRoute, orchesEnabled, router])
 
   const onSettingsRoute = pathname === "/settings"
   const [wasOnSettingsRoute, setWasOnSettingsRoute] = useState(false)
@@ -102,6 +151,34 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setSettingsOpen(true)
     }
   }
+
+  // Open a settings section (`?settings=<section>`) or the sign-in dialog (`?sign-in=1` / `?sign-in=add`) via URL query.
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const url = new URL(window.location.href)
+    const rawSettings = url.searchParams.get("settings")
+    const rawSignIn = url.searchParams.get("sign-in")
+    if (!rawSettings && !rawSignIn) return
+    if (rawSettings) {
+      const sec = settingsSectionFrom(rawSettings) ?? "general"
+      queueMicrotask(() => {
+        setSettingsSection(sec)
+        setSettingsOpen(true)
+      })
+      url.searchParams.delete("settings")
+    }
+    if (rawSignIn) {
+      const next = safeNextPath(url.searchParams.get("next"))
+      queueMicrotask(() => {
+        setSignInAddAccount(rawSignIn === "add")
+        setSignInNextPath(next)
+        setSignInOpen(true)
+      })
+      url.searchParams.delete("sign-in")
+      url.searchParams.delete("next")
+    }
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
+  }, [pathname])
 
   const [sidebarOpen, setSidebarOpenState] = useState(storedSidebarOpen)
   const setSidebarOpen = useCallback((open: boolean) => {
@@ -125,16 +202,15 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
   }, [ready, activeAccount, desktopMode, router])
 
-  // Desktop deep-link routing (`agents-anywhere://...`, including Tokens Anywhere OAuth callbacks).
+  // Desktop menu `Cmd+,` opens SettingsDialog in-place without navigating away from current conversation.
   useEffect(() => {
     const bridge = getDesktopBridge()
-    if (!bridge) return
-    return bridge.onDeepLink((route) => {
-      if (route && route.startsWith("/")) {
-        router.push(route)
-      }
+    if (!bridge?.onOpenSettings) return
+    return bridge.onOpenSettings(() => {
+      setSettingsSection(null)
+      setSettingsOpen(true)
     })
-  }, [router])
+  }, [])
 
   // Workbench-wide keys: ⌘K search, ⌘J jump to /orches (or back), ⌘⇧O new conversation, ⌘/ shortcuts, ⌘, settings.
   useEffect(() => {
@@ -145,13 +221,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       if (key === "k" && !e.shiftKey) {
         e.preventDefault()
         setPaletteOpen((v) => !v)
-      } else if (key === "j" && !e.shiftKey) {
+      } else if (key === "j" && !e.shiftKey && orchesEnabled) {
         e.preventDefault()
-        if (onOrchesRoute) {
-          router.push(lastNonOrchesPathRef.current || "/")
-        } else {
-          router.push("/orches")
-        }
+        toggleOrches()
       } else if (key === "o" && e.shiftKey) {
         e.preventDefault()
         router.push("/new")
@@ -166,24 +238,30 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [onOrchesRoute, router])
+  }, [orchesEnabled, router, toggleOrches])
 
   const ui = useMemo<WorkbenchUi>(
     () => ({
       openPalette: () => setPaletteOpen(true),
       openRegisterDevice: () => setRegisterOpen(true),
-      openPairDevice: () => setPairOpen(true),
       openSettings: (section?: SettingsSection) => {
         setSettingsSection(section ?? null)
         setSettingsOpen(true)
       },
+      openSignIn: (opts) => {
+        setSignInAddAccount(Boolean(opts?.addAccount))
+        setSignInNextPath(null)
+        setSignInOpen(true)
+      },
+      orchesEnabled,
+      orchesSheetOpen: orchesEnabled && orchesSheetOpen,
+      toggleOrches,
+      closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    []
+    [orchesEnabled, orchesSheetOpen, toggleOrches]
   )
 
-  const revealed = useRevealInTransition(canRenderWorkbench)
-
-  if (!canRenderWorkbench || !revealed) {
+  if (!canRenderWorkbench) {
     return <FullPageSpinner label={t("common.loading")} />
   }
 
@@ -194,7 +272,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         onOpenChange={setSidebarOpen}
         data-resizing={sidebarResizing ? "true" : undefined}
         style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
-        className="relative h-svh overflow-hidden"
+        className="relative h-dvh overflow-hidden"
       >
         <WorkbenchSidebar
           resize={{
@@ -209,46 +287,95 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         />
 
         <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-          {!hideMobileBar && (
-            <div className="flex shrink-0 items-center justify-between border-b md:hidden">
-              <CollapsedNavBar openLabel={t("shell.openNavigation")} />
-              <div className="flex items-center gap-1 pr-3">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("wb.search")}
-                  onClick={() => setPaletteOpen(true)}
-                >
-                  <SearchIcon className="size-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("shell.quickAssistant")}
-                  aria-pressed={onOrchesRoute}
-                  onClick={() =>
-                    router.push(onOrchesRoute ? lastNonOrchesPathRef.current || "/" : "/orches")
-                  }
-                >
-                  <OrchesIcon className="size-4" />
-                </Button>
-              </div>
-            </div>
-          )}
-
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            {!hideMobileBar && <SidebarReopen floating />}
-            <PageTransition key={pathname} arrival="rise">
-              {children}
-            </PageTransition>
+            {!hideMobileBar && (
+              <>
+                <CollapsedNavBar
+                  overlay
+                  openLabel={t("shell.openNavigation")}
+                  actions={
+                    <GlassPillGroup aria-label={t("wb.search")}>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("wb.search")}
+                        onClick={() => setPaletteOpen(true)}
+                      >
+                        <SearchIcon className="size-4" />
+                      </Button>
+                      {orchesEnabled && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("shell.quickAssistant")}
+                          aria-pressed={onOrchesRoute || orchesSheetOpen}
+                          onClick={toggleOrches}
+                        >
+                          <OrchesIcon className="size-4" />
+                        </Button>
+                      )}
+                    </GlassPillGroup>
+                  }
+                />
+                <div
+                  aria-hidden="true"
+                  className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
+                />
+                <SidebarReopen floating />
+                <GlassPillGroup
+                  aria-label={orchesEnabled ? t("shell.quickAssistant") : t("wb.search")}
+                  className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
+                >
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("wb.search")}
+                          onClick={() => setPaletteOpen(true)}
+                        />
+                      }
+                    >
+                      <SearchIcon className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {t("wb.search")} · {isMacPlatform() ? "⌘K" : "Ctrl+K"}
+                    </TooltipContent>
+                  </Tooltip>
+                  {orchesEnabled && (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t("shell.quickAssistant")}
+                            aria-pressed={onOrchesRoute || orchesSheetOpen}
+                            onClick={toggleOrches}
+                          />
+                        }
+                      >
+                        <OrchesIcon className="size-4" />
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                </GlassPillGroup>
+              </>
+            )}
+            {children}
           </div>
         </SidebarInset>
+
+        {orchesEnabled && <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />}
 
         <CommandPalette
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
           onRegisterDevice={() => setRegisterOpen(true)}
-          onPairDevice={() => setPairOpen(true)}
           onShortcuts={() => setShortcutsOpen(true)}
         />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -261,65 +388,29 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           section={settingsSection}
           onSection={setSettingsSection}
         />
+        <SignInDialog
+          open={signInOpen}
+          onOpenChange={(open) => {
+            setSignInOpen(open)
+            if (!open) setSignInNextPath(null)
+          }}
+          addAccount={signInAddAccount}
+          returnTo={signInNextPath ?? (pathname || "/")}
+          onSignedIn={() => {
+            if (signInNextPath) {
+              const dest = signInNextPath
+              setSignInNextPath(null)
+              router.push(dest)
+            }
+          }}
+        />
 
         {/* Global Desktop SAS Pairing Approval Modal */}
         {desktopMode && <SasApprovalDialog />}
 
-        {/* Global Orches `beforeToolCall` High-Risk Confirmation Dialog */}
-        <Dialog
-          open={Boolean(pendingToolConfirm)}
-          onOpenChange={(open) => {
-            if (!open) answerToolConfirm(false)
-          }}
-        >
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("assistant.toolConfirmTitle")}</DialogTitle>
-              <DialogDescription>{t("assistant.toolConfirmDesc")}</DialogDescription>
-            </DialogHeader>
-            {pendingToolConfirm && (
-              <div className="space-y-2 rounded-xl bg-background p-4 text-xs">
-                <div className="font-mono font-semibold text-foreground">
-                  {pendingToolConfirm.name}
-                </div>
-                {typeof pendingToolConfirm.args.code === "string" ? (
-                  <>
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-foreground">
-                      {pendingToolConfirm.args.code}
-                    </pre>
-                    {Object.keys(pendingToolConfirm.args).some((k) => k !== "code") && (
-                      <pre className="max-h-32 overflow-auto whitespace-pre-wrap font-mono text-muted-foreground">
-                        {JSON.stringify(
-                          Object.fromEntries(
-                            Object.entries(pendingToolConfirm.args).filter(([k]) => k !== "code")
-                          ),
-                          null,
-                          2
-                        )}
-                      </pre>
-                    )}
-                  </>
-                ) : (
-                  <pre className="max-h-52 overflow-auto whitespace-pre-wrap font-mono text-muted-foreground">
-                    {JSON.stringify(pendingToolConfirm.args, null, 2)}
-                  </pre>
-                )}
-              </div>
-            )}
-            <DialogFooter>
-              <Button variant="outline" onClick={() => answerToolConfirm(false)}>
-                {t("assistant.toolDeny")}
-              </Button>
-              <Button onClick={() => answerToolConfirm(true)}>
-                {t("assistant.toolApprove")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
         {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
-        <Dialog open={Boolean(conflict)} onOpenChange={() => undefined}>
-          <DialogContent className="sm:max-w-md">
+        <Dialog open={orchesEnabled && Boolean(conflict)} onOpenChange={() => undefined}>
+          <DialogContent showCloseButton={false} className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>{t("assistant.conflictTitle")}</DialogTitle>
               <DialogDescription>{t("assistant.conflictDesc")}</DialogDescription>
@@ -327,11 +418,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
             {conflict && (
               <div className="space-y-1.5 rounded-xl bg-background p-4 text-xs">
                 <div>
-                  <span className="text-muted-foreground">Local: </span>
+                  <span className="text-muted-foreground">{t("assistant.conflictLocal")}: </span>
                   <span className="font-medium text-foreground">{conflict.localTitle}</span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">Cloud: </span>
+                  <span className="text-muted-foreground">{t("assistant.conflictCloud")}: </span>
                   <span className="font-medium text-foreground">{conflict.cloudTitle}</span>
                 </div>
               </div>
@@ -348,7 +439,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         </Dialog>
 
         <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
-        <PairDeviceDialog open={pairOpen} onOpenChange={setPairOpen} />
       </SidebarProvider>
     </WorkbenchUiContext.Provider>
   )

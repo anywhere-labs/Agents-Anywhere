@@ -26,6 +26,8 @@ import {
   LocalAdminClient,
   type LocalAdminAccessToken,
   type LocalAdminAuthStatus,
+  type LocalAdminLocalMcpConfig,
+  type LocalAdminLoginCancelResponse,
   type LocalAdminLoginStart,
   type LocalAdminLoginState,
   type LocalAdminLogoutResponse,
@@ -110,6 +112,8 @@ export interface ConnectorSupervisorOptions {
   onConflict?: (conflict: DesktopConflictInfo) => void;
   /** Invoked once per new `awaiting_approval` SAS pairing (for native notifications / window raise). */
   onPairingApprovalNeeded?: (pairing: LocalAdminPairing) => void;
+  /** Invoked when SAS brute-force lockout is triggered on this device. */
+  onPairingLockout?: (event: Extract<LocalAdminPairingEvent, { type: "lockout" }>) => void;
   /** Invoked when user chooses `"quit"` during conflict resolution. */
   onQuitRequested?: () => void;
   /** Invoked to open the browser during `loginStart` when `openBrowser !== false`. */
@@ -173,7 +177,7 @@ function readLock(dataDir: string): ConnectorLockFile | null {
 }
 
 function isActivePairing(p: LocalAdminPairing): boolean {
-  return p.status === "pending_reveal" || p.status === "awaiting_approval";
+  return p.status === "awaiting_allow" || p.status === "pending_reveal" || p.status === "awaiting_approval";
 }
 
 function parseStderrStructuredError(stderr: string): Record<string, unknown> | null {
@@ -208,8 +212,10 @@ export class ConnectorSupervisor extends EventEmitter {
   #watchAbort: AbortController | null = null;
   #loginWatchAbort: AbortController | null = null;
   #refreshTimer: NodeJS.Timeout | null = null;
+  #refreshRetryAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
   #restartAttempts = 0;
+  #conflictLockNonce: string | null = null;
 
   #generation = 0;
   #stopping = false;
@@ -494,6 +500,7 @@ export class ConnectorSupervisor extends EventEmitter {
       if (e.exitCode === 5 || e.structured?.code === "lock_held_unresponsive") {
         const lock = readLock(this.dataDir);
         const pid = typeof e.structured?.pid === "number" ? e.structured.pid : lock?.pid;
+        this.#conflictLockNonce = lock?.instance_nonce ?? null;
         const conflict: DesktopConflictInfo = {
           kind: "unresponsive_lock",
           ...(pid !== undefined ? { pid } : {}),
@@ -657,6 +664,8 @@ export class ConnectorSupervisor extends EventEmitter {
           const rest = this.#pendingPairings.filter((p) => p.pairing_id !== updated.pairing_id);
           this.#pendingPairings = isActivePairing(updated) ? [...rest, updated] : rest;
           this.#maybeNotifyPairing(updated);
+        } else if (ev.type === "lockout") {
+          this.options.onPairingLockout?.(ev);
         }
         this.emit("pairingEvent", ev);
         this.#emitState();
@@ -667,7 +676,7 @@ export class ConnectorSupervisor extends EventEmitter {
   }
 
   #maybeNotifyPairing(pairing: LocalAdminPairing): void {
-    if (pairing.status !== "awaiting_approval" || !pairing.sas_code) return;
+    if (pairing.status !== "awaiting_allow" && pairing.status !== "awaiting_approval") return;
     if (this.#notifiedPairingIds.has(pairing.pairing_id)) return;
     this.#notifiedPairingIds.add(pairing.pairing_id);
     this.options.onPairingApprovalNeeded?.(pairing);
@@ -680,16 +689,47 @@ export class ConnectorSupervisor extends EventEmitter {
     }
     const conn = this.#localConnection;
     if (!conn || this.#stopping || generation !== this.#generation) return;
-    const msUntilRefresh = Math.max(
-      10_000,
-      Date.parse(conn.expiresAt) - Date.now() - LOCAL_TUNNEL_REFRESH_MARGIN_MS,
-    );
+    const targetWallMs = Date.parse(conn.expiresAt) - LOCAL_TUNNEL_REFRESH_MARGIN_MS;
+    const msUntilRefresh = Math.max(10_000, targetWallMs - Date.now());
     this.#refreshTimer = setTimeout(() => {
       this.#refreshTimer = null;
       if (this.#stopping || generation !== this.#generation) return;
-      void this.#refreshLocalConnectionInternal(generation).catch(() => undefined);
+      // Re-check wall clock on timer fire (setTimeout is monotonic; OS sleep/clock skew can fire early).
+      const remaining = targetWallMs - Date.now();
+      if (remaining > 1_000) {
+        this.#scheduleTunnelRefresh(generation);
+        return;
+      }
+      void this.#refreshLocalConnectionInternal(generation).catch(() => {
+        if (this.#stopping || generation !== this.#generation) return;
+        this.#refreshRetryAttempts += 1;
+        const retryMs = Math.min(BACKOFF_MAX_MS, BACKOFF_INITIAL_MS * 2 ** Math.min(this.#refreshRetryAttempts - 1, 5));
+        this.#refreshTimer = setTimeout(() => {
+          this.#refreshTimer = null;
+          if (!this.#stopping && generation === this.#generation) {
+            this.#scheduleTunnelRefresh(generation);
+          }
+        }, retryMs);
+        this.#refreshTimer.unref();
+      });
     }, Math.min(msUntilRefresh, 2_147_000_000));
     this.#refreshTimer.unref();
+  }
+
+  /** Re-evaluates tunnel expiry against the wall clock (e.g. after OS sleep/wake). */
+  checkTunnelFreshness(): void {
+    if (this.#stopping || !this.#localConnection || !this.#localAdmin) return;
+    const generation = this.#generation;
+    const targetWallMs = Date.parse(this.#localConnection.expiresAt) - LOCAL_TUNNEL_REFRESH_MARGIN_MS;
+    if (!Number.isFinite(targetWallMs) || Date.now() >= targetWallMs) {
+      void this.#refreshLocalConnectionInternal(generation).catch(() => {
+        if (!this.#stopping && generation === this.#generation) {
+          this.#scheduleTunnelRefresh(generation);
+        }
+      });
+    } else {
+      this.#scheduleTunnelRefresh(generation);
+    }
   }
 
   async #refreshLocalConnectionInternal(generation: number): Promise<DesktopLocalConnection> {
@@ -704,6 +744,7 @@ export class ConnectorSupervisor extends EventEmitter {
         expiresAt: tun.expires_at,
       };
     }
+    this.#refreshRetryAttempts = 0;
     this.#localConnection = {
       routerUrl: tun.router_url,
       httpUrl: tun.http_url,
@@ -733,7 +774,7 @@ export class ConnectorSupervisor extends EventEmitter {
         if (conflict.kind === "incompatible_version") {
           await this.#shutdownExistingForReplace();
         } else if (conflict.kind === "unresponsive_lock" && conflict.pid) {
-          await this.#killUnresponsivePid(conflict.pid);
+          await this.#killUnresponsivePid(conflict.pid, this.#conflictLockNonce ?? undefined);
         }
       }
       this.#stopping = false;
@@ -771,8 +812,12 @@ export class ConnectorSupervisor extends EventEmitter {
     }
   }
 
-  async #killUnresponsivePid(pid: number): Promise<void> {
+  async #killUnresponsivePid(pid: number, expectedNonce?: string): Promise<void> {
     if (pid === process.pid || !isPidAlive(pid)) return;
+    // Re-read connector.lock to prevent PID-reuse races if the stale process exited while the dialog was open.
+    const currentLock = readLock(this.dataDir);
+    if (!currentLock || currentLock.pid !== pid) return;
+    if (expectedNonce && currentLock.instance_nonce !== expectedNonce) return;
     try {
       process.kill(pid, "SIGTERM");
     } catch {
@@ -782,6 +827,10 @@ export class ConnectorSupervisor extends EventEmitter {
     while (Date.now() < softDeadline) {
       if (!isPidAlive(pid)) return;
       await delay(50);
+    }
+    const stillHeld = readLock(this.dataDir);
+    if (!stillHeld || stillHeld.pid !== pid || (expectedNonce && stillHeld.instance_nonce !== expectedNonce)) {
+      return;
     }
     try {
       process.kill(pid, "SIGKILL");
@@ -945,6 +994,19 @@ export class ConnectorSupervisor extends EventEmitter {
     return res;
   }
 
+  async loginCancel(): Promise<LocalAdminLoginCancelResponse> {
+    this.#loginWatchAbort?.abort();
+    this.#loginWatchAbort = null;
+    const admin = this.#requireAdmin();
+    const res = await admin.login_cancel();
+    const fresh = await admin.status().catch(() => null);
+    if (fresh) {
+      this.#status = fresh;
+      this.#emitState();
+    }
+    return res;
+  }
+
   async getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken> {
     return this.#requireAdmin().get_access_token(minValiditySeconds);
   }
@@ -1004,6 +1066,16 @@ export class ConnectorSupervisor extends EventEmitter {
     return res;
   }
 
+  async getLocalMcp(): Promise<LocalAdminLocalMcpConfig> {
+    const admin = this.#requireAdmin();
+    return admin.get_local_mcp();
+  }
+
+  async rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> {
+    const admin = this.#requireAdmin();
+    return admin.rotate_local_mcp_token();
+  }
+
   async listPairings(includeTerminal = false): Promise<LocalAdminPairing[]> {
     const res = await this.#requireAdmin().list_pairings(includeTerminal);
     return res.pairings;
@@ -1011,7 +1083,7 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async resolvePairing(input: {
     pairingId: string;
-    decision: "approve" | "reject";
+    decision: "allow" | "approve" | "reject";
     sasCode?: string;
   }): Promise<LocalAdminResolvePairingResponse> {
     return this.#requireAdmin().resolve_pairing(input.pairingId, input.decision, input.sasCode);

@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 
 import { MeshCallError } from "meshcall";
 
+import { inheritedEnv } from "../../common/child-env.js";
 import { ensureSecureDirSync, writeAtomicFileSync } from "../../common/paths.js";
 
 export type DevicePlatform = "macos" | "linux" | "windows";
@@ -303,22 +304,117 @@ export async function fsList(dirPath: string, opts: FsListOptions = {}): Promise
   };
 }
 
+export interface FsSearchResult {
+  root: string;
+  entries: FsEntry[];
+  truncated: boolean;
+}
+
+export interface FsSearchOptions {
+  showHidden?: boolean;
+  maxResults?: number;
+}
+
+const FS_SEARCH_MAX_RESULTS = 50;
+const FS_SEARCH_MAX_VISITED = 20000;
+const FS_SEARCH_MAX_DEPTH = 12;
+/** Heavy directories that are almost never what someone is searching for by hand. */
+const FS_SEARCH_SKIP_DIRS: ReadonlySet<string> = new Set([
+  ".git",
+  "node_modules",
+  ".venv",
+  "venv",
+  "dist",
+  "build",
+  "target",
+  ".next",
+  ".turbo",
+  ".cache",
+  "__pycache__",
+  ".mypy_cache",
+  ".pytest_cache",
+]);
+
+/**
+ * Find files and directories whose name contains `query`, breadth-first under `cwd`. Bounded by depth, visited
+ * entries and results so a search over a home directory stays fast; heavy build and VCS folders are not entered.
+ */
+export async function fsSearch(
+  cwd: string,
+  query: string,
+  opts: FsSearchOptions = {},
+): Promise<FsSearchResult> {
+  const root = resolveUserPath(cwd);
+  const needle = query.trim().toLowerCase();
+  if (!needle) return { root, entries: [], truncated: false };
+  const showHidden = opts.showHidden ?? false;
+  const maxResults = requirePositiveInt(opts.maxResults ?? FS_SEARCH_MAX_RESULTS, "maxResults");
+
+  const results: FsEntry[] = [];
+  let visited = 0;
+  let truncated = false;
+  const queue: { dir: string; depth: number }[] = [{ dir: root, depth: 0 }];
+  while (queue.length > 0 && !truncated) {
+    const { dir, depth } = queue.shift()!;
+    let dirents: Dirent[];
+    try {
+      dirents = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const d of dirents) {
+      if (visited >= FS_SEARCH_MAX_VISITED) {
+        truncated = true;
+        break;
+      }
+      if (!showHidden && d.name.startsWith(".")) continue;
+      visited += 1;
+      if (d.name.toLowerCase().includes(needle)) {
+        results.push(await describeDirEntry(dir, d));
+        if (results.length >= maxResults) {
+          truncated = true;
+          break;
+        }
+      }
+      if (d.isDirectory() && depth < FS_SEARCH_MAX_DEPTH && !FS_SEARCH_SKIP_DIRS.has(d.name)) {
+        queue.push({ dir: path.join(dir, d.name), depth: depth + 1 });
+      }
+    }
+  }
+  results.sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
+  return { root, entries: results, truncated };
+}
+
 export interface FsReadResult {
   path: string;
   encoding: "utf8" | "base64";
   content: string;
   size_bytes: number;
+  offset_bytes: number;
   bytes_read: number;
   truncated: boolean;
+  eof: boolean;
   mtime: string;
 }
 
-export async function fsRead(filePath: string, maxBytes?: number): Promise<FsReadResult> {
+export async function fsRead(
+  filePath: string,
+  maxBytes?: number,
+  offsetBytes?: number,
+): Promise<FsReadResult> {
   const target = resolveUserPath(filePath);
   const effectiveCap =
     maxBytes === undefined
       ? MAX_FS_READ_BYTES
       : Math.min(requirePositiveInt(maxBytes, "max_bytes"), MAX_FS_READ_BYTES);
+  const offset = offsetBytes ?? 0;
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new DeviceOpsError("invalid_argument", "offset_bytes must be a non-negative integer");
+  }
 
   let stat: Stats;
   try {
@@ -334,7 +430,8 @@ export async function fsRead(filePath: string, maxBytes?: number): Promise<FsRea
     throw new DeviceOpsError("not_a_regular_file", `not a regular file: ${target}`);
   }
 
-  const toRead = Math.min(effectiveCap, stat.size);
+  const remaining = Math.max(0, stat.size - offset);
+  const toRead = Math.min(effectiveCap, remaining);
   const buffer = Buffer.alloc(toRead);
   let bytesRead = 0;
 
@@ -347,7 +444,7 @@ export async function fsRead(filePath: string, maxBytes?: number): Promise<FsRea
     }
     try {
       while (bytesRead < toRead) {
-        const res = await handle.read(buffer, bytesRead, toRead - bytesRead, bytesRead);
+        const res = await handle.read(buffer, bytesRead, toRead - bytesRead, offset + bytesRead);
         if (res.bytesRead === 0) break;
         bytesRead += res.bytesRead;
       }
@@ -357,14 +454,19 @@ export async function fsRead(filePath: string, maxBytes?: number): Promise<FsRea
   }
 
   const slice = buffer.subarray(0, bytesRead);
-  const utf8 = decodeUtf8Text(slice);
+  // Chunk reads after byte 0 are always encoded as base64 so binary/UTF-8 multi-byte chunk boundaries stay lossless.
+  const utf8 = offset === 0 ? decodeUtf8Text(slice) : null;
+  const endOffset = offset + bytesRead;
+  const eof = endOffset >= stat.size;
   return {
     path: target,
     encoding: utf8 === null ? "base64" : "utf8",
     content: utf8 ?? slice.toString("base64"),
     size_bytes: stat.size,
+    offset_bytes: offset,
     bytes_read: bytesRead,
-    truncated: bytesRead < stat.size,
+    truncated: !eof,
+    eof,
     mtime: stat.mtime.toISOString(),
   };
 }
@@ -527,7 +629,7 @@ function runGit(cwd: string, args: readonly string[], maxBytes: number): Promise
         timeout: GIT_TIMEOUT_MS,
         windowsHide: true,
         env: {
-          ...process.env,
+          ...inheritedEnv(),
           GIT_OPTIONAL_LOCKS: "0",
           GIT_TERMINAL_PROMPT: "0",
           GIT_PAGER: "cat",
@@ -820,6 +922,7 @@ export interface SaveAttachmentOptions {
   filename: string;
   dataBase64: string;
   sessionId?: string;
+  cwd?: string;
   maxBytes?: number;
 }
 
@@ -835,9 +938,10 @@ export async function saveAttachment(
 
   const safeName = sanitizeFileName(opts.filename);
   const safeSession = sanitizeSessionSegment(opts.sessionId);
-  const baseDir = safeSession
-    ? path.join(path.resolve(dataDir), "attachments", safeSession)
+  const rootDir = opts.cwd
+    ? path.join(resolveUserPath(opts.cwd), ".agents-anywhere", "attachments")
     : path.join(path.resolve(dataDir), "attachments");
+  const baseDir = safeSession ? path.join(rootDir, safeSession) : rootDir;
   const uniquePrefix = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
   const target = path.join(baseDir, `${uniquePrefix}-${safeName}`);
 

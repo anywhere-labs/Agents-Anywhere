@@ -1,9 +1,12 @@
 // What the thread needs from whoever hosts it (the web app, or the native app through the bridge). The thread itself
-// never talks to a network: answering, opening, copying, rewinding and forking all go out through here.
+// never talks to a network: answering, opening, copying, rewinding, forking, and slot subscriptions go out through here.
 import { createContext, useContext } from 'react'
+import type { ControlsConfig } from 'streamdown'
+import type { SlotSnapshot, SlotWatchEvent } from '@/lib/aap/web-client'
+import type { Session } from '@/lib/types/v3'
+
 /** `drive`: a `drive:/…` reference from a reply (assistant-and-files-proposal §6.3); the web app opens its drive page. */
 export type OpenTarget = { kind: 'url'; url: string } | { kind: 'file'; path: string; line?: number } | { kind: 'drive'; ref: string }
-import type { ControlsConfig } from 'streamdown'
 
 export interface ThreadEnv {
   /** The reader's account name: answers by them read "你". */
@@ -23,13 +26,19 @@ export interface ThreadEnv {
    * an object URL, or null when it cannot be read. The web reads them over the tunnel; mobile uses `imageSrc` only.
    */
   loadImage?: (path: string, mime: string) => Promise<string | null>
-  answer: (request_id: string, option_id: string) => void
+  answer: (request_id: string, option_id: string, input?: unknown) => void
   open: (target: OpenTarget) => void
+  /** Open a subagent's timeline in the host's side panel (when omitted, e.g. mobile embed, it expands inline). */
+  openSubagent?: (subagentId: string, title?: string) => void
   copy: (text: string) => void
-  rewind?: (message_id: string) => void
+  rewind?: (message_id: string, filesRestorable?: boolean) => void
   /** Ask for the last reply again: the host resends the prompt `message_id` (a rewind with the same text). */
   regenerate?: (message_id: string) => void
   fork?: (message_id: string) => void
+  /** Optional AAP v0.1 slot reader/watcher for expanding Subagent timeline slots live. */
+  getSlot?: (slotId: string) => Promise<SlotSnapshot>
+  watchSlot?: (slotId: string, signal?: AbortSignal) => AsyncIterable<SlotWatchEvent>
+  sessionMeta?: Pick<Session, 'id' | 'agent' | 'cwd' | 'title'>
   haptic?: (style: 'light' | 'medium' | 'success') => void
   /** Streamdown's table / diagram buttons. The renderer turns fullscreen off (native has its own sheets). */
   markdownControls?: ControlsConfig

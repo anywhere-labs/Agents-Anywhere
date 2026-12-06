@@ -379,6 +379,26 @@
             "$ref": "#/definitions/ConfigOption"
           }
         },
+        "capabilities": {
+          "$ref": "#/definitions/SessionCapabilitiesView"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CommandDescriptorView"
+          }
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionLayout"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Side panel layout saved with this conversation on the device (from `aa/layout`)."
+        },
         "forked_from": {
           "type": "object",
           "properties": {
@@ -431,8 +451,28 @@
         "category": {
           "type": "string"
         },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "single",
+            "multi",
+            "toggle"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "disabled_reason": {
+          "type": "string"
+        },
         "current": {
           "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "options": {
           "type": "array",
@@ -466,6 +506,199 @@
         "options"
       ]
     },
+    "SessionCapabilitiesView": {
+      "type": "object",
+      "properties": {
+        "send": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "steer": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "queue": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "interrupt": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "rename": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "delete": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "fork": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "rewind": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "set_selections": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "run_command": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "input_image": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "input_audio": {
+          "$ref": "#/definitions/CapabilityStateView"
+        },
+        "input_file": {
+          "$ref": "#/definitions/CapabilityStateView"
+        }
+      },
+      "required": [
+        "send",
+        "steer",
+        "queue",
+        "interrupt",
+        "rename",
+        "delete",
+        "fork",
+        "rewind",
+        "set_selections",
+        "run_command",
+        "input_image",
+        "input_audio",
+        "input_file"
+      ],
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/CapabilityStateView"
+          },
+          {
+            "not": {}
+          }
+        ]
+      }
+    },
+    "CapabilityStateView": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "supported",
+        "available"
+      ]
+    },
+    "CommandDescriptorView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "execution": {
+          "type": "string",
+          "enum": [
+            "turn",
+            "action"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "none",
+                "optional",
+                "required"
+              ]
+            },
+            "placeholder": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ]
+    },
+    "SessionLayout": {
+      "type": "object",
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SessionLayoutTab"
+          }
+        },
+        "active": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "tabs",
+        "active"
+      ]
+    },
+    "SessionLayoutTab": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "blank",
+            "files",
+            "diff",
+            "terminal",
+            "file",
+            "subagent"
+          ]
+        },
+        "terminal_id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "subagent_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ]
+    },
     "Message": {
       "anyOf": [
         {
@@ -492,6 +725,9 @@
           "type": "string",
           "const": "user"
         },
+        "turn_id": {
+          "$ref": "#/definitions/ID"
+        },
         "created_at": {
           "$ref": "#/definitions/Instant"
         },
@@ -506,6 +742,9 @@
           "const": true
         },
         "rewindable": {
+          "type": "boolean"
+        },
+        "files_restorable": {
           "type": "boolean"
         },
         "parts": {
@@ -599,6 +838,10 @@
         },
         "size": {
           "type": "number"
+        },
+        "isFileRef": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [
@@ -757,6 +1000,9 @@
               "path"
             ]
           }
+        },
+        "resolved_by": {
+          "type": "string"
         }
       },
       "required": [
@@ -997,6 +1243,12 @@
             "$ref": "#/definitions/BackgroundTask"
           }
         },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SlotSummaryView"
+          }
+        },
         "usage": {
           "$ref": "#/definitions/ContextUsage"
         },
@@ -1054,10 +1306,67 @@
         "title": {
           "type": "string"
         },
+        "summary": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "slot_id": {
+          "$ref": "#/definitions/ID"
+        },
+        "badge": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "tone": {
+              "type": "string",
+              "enum": [
+                "default",
+                "accent",
+                "success",
+                "warning",
+                "danger"
+              ]
+            }
+          },
+          "required": [
+            "label"
+          ]
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ]
+          }
+        },
         "options": {
           "type": "array",
           "items": {
             "$ref": "#/definitions/PermissionOption"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/InteractionActionView"
           }
         }
       },
@@ -1095,6 +1404,247 @@
         "allow_always",
         "reject_once",
         "reject_always"
+      ]
+    },
+    "InteractionActionView": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "button"
+            },
+            "label": {
+              "type": "string"
+            },
+            "tone": {
+              "$ref": "#/definitions/InteractionToneView"
+            },
+            "confirm": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "label"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "text_input"
+            },
+            "label": {
+              "type": "string"
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "initial_value": {
+              "type": "string"
+            },
+            "submit_label": {
+              "type": "string"
+            },
+            "multiline": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "label"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "form"
+            },
+            "label": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FormFieldView"
+              }
+            },
+            "submit_label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "label",
+            "fields"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "open_url"
+            },
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "confirm_label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "label",
+            "url"
+          ]
+        }
+      ]
+    },
+    "InteractionToneView": {
+      "type": "string",
+      "enum": [
+        "default",
+        "accent",
+        "success",
+        "warning",
+        "danger"
+      ]
+    },
+    "FormFieldView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "input": {
+          "$ref": "#/definitions/FormFieldInputView"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "input"
+      ]
+    },
+    "FormFieldInputView": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "secret": {
+              "type": "boolean"
+            },
+            "default_value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "single_select"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SelectChoiceView"
+              }
+            },
+            "allow_custom": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "multi_select"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SelectChoiceView"
+              }
+            },
+            "allow_custom": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "options"
+          ]
+        }
+      ]
+    },
+    "SelectChoiceView": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
       ]
     },
     "AnsweredRequest": {
@@ -1200,6 +1750,60 @@
         "title",
         "status",
         "started_at"
+      ]
+    },
+    "SlotSummaryView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "timeline",
+            "document",
+            "checklist",
+            "log"
+          ]
+        },
+        "role": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "running",
+            "waiting_interaction",
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "parent_turn_id": {
+          "type": "string"
+        },
+        "parent_item_id": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "role",
+        "title",
+        "status",
+        "updated_at"
       ]
     },
     "ContextUsage": {

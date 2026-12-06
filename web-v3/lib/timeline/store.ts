@@ -42,7 +42,9 @@ function startsTurn(list: Message[], i: number): boolean {
   if (m.role === "user") return !m.steered
   if (i === 0) return true
   const prev = list[i - 1]
-  return prev.role === "assistant" ? prev.turn_id !== m.turn_id : prev.id !== m.turn_id
+  return prev.role === "assistant"
+    ? prev.turn_id !== m.turn_id
+    : (prev.turn_id ?? prev.id) !== m.turn_id
 }
 
 export function headCut(list: Message[], limit: number, protectedSeq = Infinity): number {
@@ -80,7 +82,12 @@ function rememberRequests(
 ): Record<string, PendingRequest> {
   if (!control?.pending.length) return requests
   const next = { ...requests }
-  for (const p of control.pending) next[p.request_id] = p
+  for (const p of control.pending) {
+    next[p.request_id] = p
+    if (p.tool_call_id && p.tool_call_id !== p.request_id) {
+      next[p.tool_call_id] = p
+    }
+  }
   return next
 }
 

@@ -4,6 +4,7 @@
 //   - Arbitrary external Streamable HTTP MCP servers
 //   - Unified high-risk / write tool classification for `beforeToolCall` confirmation
 
+import { createDesktopProxyFetch } from "@/lib/platform/desktop"
 import type { AssistantMcpServerConfig } from "@/lib/storage/idb"
 
 export interface McpToolSpec {
@@ -89,7 +90,8 @@ async function postRpc<T>(
   params: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<{ result: T; response: Response }> {
-  const res = await fetch(server.url, {
+  const fetcher = createDesktopProxyFetch() ?? fetch
+  const res = await fetcher(server.url, {
     method: "POST",
     signal,
     headers: baseHeaders(server, session),
@@ -128,7 +130,8 @@ async function openSession(
     protocolVersion: typeof result.protocolVersion === "string" ? result.protocolVersion : MCP_PROTOCOL_VERSION,
   }
   // A notification: no id, no JSON-RPC reply (servers answer 202).
-  await fetch(server.url, {
+  const fetcher = createDesktopProxyFetch() ?? fetch
+  await fetcher(server.url, {
     method: "POST",
     signal,
     headers: baseHeaders(server, session),
@@ -208,7 +211,7 @@ export interface ToolConfirmationInfo {
 }
 
 const VFS_READ_ONLY = new Set(["vfs_ls", "vfs_read", "vfs_grep"])
-const AA_READ_ONLY = new Set(["list_devices", "list_sessions", "read_session"])
+const AA_READ_ONLY = new Set(["list_devices", "list_agents", "list_sessions", "read_session"])
 
 /**
  * Whether a tool call needs explicit user confirmation (`beforeToolCall`, docs/v3/assistant-and-files-proposal.md §3).

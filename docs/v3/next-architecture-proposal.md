@@ -229,12 +229,12 @@ dataDir/
 
 | 步骤 | 方向 | 内容 |
 | --- | --- | --- |
-| 1. `pairing_start` | `C → D` | `pairing_id`（C 生成的 128-bit 随机数）、`c_pub`、`client_label`（设备名/浏览器、平台）、**承诺** `commit = SHA-256("aa-v3/sas/commit" ‖ device_id ‖ pairing_id ‖ c_pub ‖ nonce_c)`，其中 `nonce_c` 为 32 字节随机数，**此时不发送**（哈希输入各变长字段统一采用 `uint32be(byte_len) ‖ utf8_bytes` 长度前缀编码，公钥与随机数为定长 32 字节原始字节，消除拼接边界歧义） |
-| 2. 响应 | `D → C` | `device_id`、`d_pub`、`nonce_d`（32 字节随机数，明文） |
-| 3. `pairing_reveal` | `C → D` | `nonce_c`；D 重新计算并校验 `commit`，不一致立即作废该 `pairing_id` 并计入失败次数 |
-| 4. 计算核对码 | 双方各自 | `sas = SHA-256("aa-v3/sas/code" ‖ device_id ‖ pairing_id ‖ c_pub ‖ d_pub ‖ nonce_c ‖ nonce_d)`（同上长度前缀编码），取前 40 bit 编码为 8 位 Crockford Base32，按 `XXXX-XXXX` 展示 |
-| 5. 双端人工确认 | — | C 端用户核对后点「确认一致」，C 才信任 `d_pub`；D 端 Desktop 弹窗（或 CLI `pair approve <id>`）展示同一核对码与 `client_label`，经 `LocalAdmin/resolve_pairing` 同意后才把 `c_pub` 写入 `state.db` 中该档案的 `paired_clients` 表 |
-| 6. 建立隧道 | `C ↔ D` | C 以 `d_pub` 发起 `Noise_IK_25519_AESGCM_SHA256`；首次握手成功即配对完成（`pairing_status` 仅用于 UI 提示设备侧是否已点同意，不作为信任依据） |
+| 1. `pairing_start` | `C → D` | `pairing_id`（C 生成的 128-bit 随机数）、`c_pub`、`client_label`（设备名/浏览器、平台）、**承诺** `commit = SHA-256("aa-v3/sas/commit" ‖ device_id ‖ pairing_id ‖ c_pub ‖ nonce_c)`，其中 `nonce_c` 为 32 字节随机数，**此时不发送**（哈希输入各变长字段统一采用 `uint32be(byte_len) ‖ utf8_bytes` 长度前缀编码，公钥与随机数为定长 32 字节原始字节，消除拼接边界歧义）。D 进入 `awaiting_allow` 状态并向本机弹出「收到配对请求」确认，**此时不交换公钥随机数、也不显示验证码** |
+| 2. 被控端允许 | `D` 本机 | D 端 Desktop 弹窗（或 CLI `pair allow <id>`）经 `LocalAdmin/resolve_pairing(decision="allow")` 同意开始配对后，D 生成 32 字节 `nonce_d` 并将状态推进至 `pending_reveal`（仍不写入 `paired_clients`），随后经 `pairing_status` 向 C 返回 `d_pub` 与 `nonce_d` |
+| 3. `pairing_reveal` | `C → D` | C 校验 `d_pub` 后发送 `nonce_c`；D 重新计算并校验 `commit`，不一致立即作废该 `pairing_id` 并计入失败次数；通过后状态推进至 `awaiting_approval` |
+| 4. 计算核对码 | 双方各自 | `sas = SHA-256("aa-v3/sas/code" ‖ device_id ‖ pairing_id ‖ c_pub ‖ d_pub ‖ nonce_c ‖ nonce_d)`（同上长度前缀编码），取前 40 bit 编码为 8 位 Crockford Base32，两端同时按 `XXXX-XXXX` 展示 |
+| 5. 双端再次确认 | — | 两端比对验证码一致后分别再次点击确认：C 端点击「验证码一致，确认」后信任 `d_pub`；D 端点击「验证码一致，确认配对」（或 CLI `pair approve <id> --code XXXX-XXXX`）经 `LocalAdmin/resolve_pairing(decision="approve")` 同意后才把 `c_pub` 写入 `state.db` 中该档案的 `paired_clients` 表 |
+| 6. 建立隧道 | `C ↔ D` | 两端确认完成后，C 以 `d_pub` 发起 `Noise_IK_25519_AESGCM_SHA256`；首次握手成功即配对完成（`pairing_status` 仅用于 UI 提示设备侧进度，不作为信任依据） |
 
 **安全要点**：
 - **承诺先于对方随机数且绑定目标设备**：C 在看到 `nonce_d` 之前就已锁定 `device_id`、`c_pub` 与 `nonce_c`，D 发出 `nonce_d` 时不知道 `nonce_c`，中间人既无法跨设备转发，也无法预先挑选随机数凑出两边相同的核对码；单次尝试的成功概率为 2⁻⁴⁰。
@@ -315,7 +315,7 @@ dataDir/
   - 拿到 `Mesh` 之后，会话、终端、文件浏览/引用、Agent 管理、日志面板、端口预览全部 **100% 同一套前端代码**。
 - **核心交互与去原型化页面**：
   1. **Desktop「这台电脑」**：离线即用；点击登录走单点 OAuth 授权；首次登录该 `(server, account)` 弹出清晰的无默认二选一引导（是否上线？端到端加密 vs 普通模式）；彻底移除 `pairSelf`、二维码、`aa-pair://`。
-  2. **跨设备 SAS 配对**：客户端点「请求配对」→ 自动 Commit-Reveal 交换 → 两端同时展示大号 **`K7M2-9P4X`** 安全核对码 → 客户端点「确认一致」+ 设备端 Desktop 全局审批弹窗点「同意配对」→ 立即建 `Noise_IK` 隧道（无界面 CLI 指引折叠在客户端弹窗底部次要位置）。
+  2. **跨设备四阶段 SAS 配对**：客户端点「请求配对」→ 被控端 Desktop 弹窗（或 CLI `pair allow`）先点击「允许配对」→ 双方自动完成 Commit-Reveal 交换并同时展示大号 **`K7M2-9P4X`** 验证码 → 比对一致后两端各自再次点击确认 → 立即建立 `Noise_IK` 隧道（无界面 CLI 指引折叠在客户端弹窗底部次要位置）。
   3. **设备认领页 `/claim`**（顶层静态路由，不与 `/devices/[deviceId]` 冲突）：支持 `?code=XXXX-XXXX` 预填与手输 8 位码，清晰展示 `device` / `full` 授权级别与来源信息。
   4. **统一设备日志面板（`aa.v3.Logs`）**、**统一端口预览面板（`aa.v3.Previews`）**、**对话内远程/本地 FS 文件选择器（直接引用被控设备路径）**、**管理后台 `/admin/previews`**。
 

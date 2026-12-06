@@ -1,14 +1,29 @@
-// The workbench hierarchy (docs/v3/client-experience-proposal.md §1): device → agent → project (cwd) → conversation.
-// A project is only a working directory: conversations of different agents in the same directory share it, and its
-// name is the directory's last segment. Framework-free so the sidebar, ⌘K and the device page agree on one shape.
+// The workbench hierarchy (spec §7): Device → Persistent Project (cwd) → Conversation (with Agent icon).
+// Framework-free so the sidebar, ⌘K and the device page agree on one shape.
 
-import type { SessionSummary } from "@/lib/types/v3"
+import type { DeviceRecord, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+
+export type SortMode = "recent" | "manual"
 
 export interface ProjectNode {
   /** `${deviceId}:${cwd}` */
   key: string
   cwd: string
   name: string
+  sessions: SessionSummary[]
+  updated_at: string
+}
+
+export interface DeviceProjectGroup {
+  /** Persistent project record id when registered on Connector (`aa.v3.Device/list_projects`). */
+  id?: string
+  /** `${deviceId}:${cwd}` */
+  key: string
+  cwd: string
+  name: string
+  pinned: boolean
+  sort_key: string
+  archived: boolean
   sessions: SessionSummary[]
   updated_at: string
 }
@@ -41,18 +56,339 @@ export function agentLabel(agent: string, runtimes?: { id: string; name: string 
   return agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : agent
 }
 
+/** True when `cwd` represents the user's home directory (`~`, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>`). */
+export function isHomeDirectory(cwd: string | null | undefined): boolean {
+  if (!cwd) return false
+  const trimmed = cwd.trim().replace(/[\\/]+$/, "")
+  if (!trimmed) return false
+  if (trimmed === "~") return true
+  return (
+    /^(\/Users|\/home)\/[^/]+$/.test(trimmed) ||
+    /^[A-Za-z]:[\\/]Users[\\/][^\\/]+$/i.test(trimmed)
+  )
+}
+
 /** The project name for a working directory: its last path segment ("~" for a home directory). */
 export function projectName(cwd: string): string {
-  const trimmed = cwd.replace(/[\\/]+$/, "")
-  if (!trimmed || trimmed === "~") return "~"
-  if (/^(\/Users|\/home)\/[^/]+$/.test(trimmed) || /^[A-Za-z]:\\Users\\[^\\]+$/.test(trimmed)) return "~"
+  const trimmed = cwd.trim().replace(/[\\/]+$/, "")
+  if (!trimmed || isHomeDirectory(trimmed)) return "~"
   const parts = trimmed.split(/[\\/]/)
   return parts[parts.length - 1] || trimmed
 }
 
+/**
+ * Display label for a project directory: respects custom project names, maps home directory (`~`)
+ * to `homeLabel` when provided (e.g. `t("newConv.homeDirectory")`), otherwise falls back to `projectName(cwd)`.
+ */
+export function formatProjectDisplayName(
+  cwd: string,
+  customName?: string | null,
+  homeLabel?: string
+): string {
+  const name = customName?.trim()
+  if (name && !(isHomeDirectory(cwd) && name === "~")) return name
+  if (isHomeDirectory(cwd)) return homeLabel ?? "~"
+  return projectName(cwd)
+}
+
 /** A path with the home directory written as `~`. */
 export function tildePath(path: string): string {
-  return path.replace(/^(\/Users|\/home)\/[^/]+/, "~")
+  return path.replace(/^(\/Users|\/home)\/[^/]+/, "~").replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+/i, "~")
+}
+
+/** Offline fallback temporary conversation subdirectories matching Connector's `AGENT_CATALOG`. */
+export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["~/Documents/Claude", "~/.claude"],
+  "claude-code": ["~/Documents/Claude", "~/.claude"],
+  codex: ["~/Documents/Codex", "~/.codex"],
+  antigravity: ["~/Documents/antigravity", "~/.gemini/antigravity"],
+  pi: ["~/.pi"],
+  amp: ["~/.amp"],
+  auggie: ["~/.augment"],
+  copilot: ["~/.copilot"],
+  cursor: ["~/.cursor"],
+  opencode: ["~/.opencode"],
+  qwen: ["~/.qwen"],
+  kimi: ["~/.kimi-code"],
+  goose: ["~/.config/goose"],
+  kilo: ["~/.kilocode"],
+}
+
+export interface TemporarySessionContext {
+  deviceScratchRoots?: Record<string, string | undefined>
+  deviceAgentScratchDirs?: Record<string, Record<string, readonly string[] | undefined> | undefined>
+}
+
+function normalizeSlashPath(raw: string): string {
+  const replaced = raw.trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "")
+  const macNormalized = replaced.replace(/^\/private\/(tmp|var)(?=\/|$)/, "/$1")
+  return /^[A-Za-z]:\//.test(macNormalized) ? macNormalized.toLowerCase() : macNormalized
+}
+
+function normalizeTildeSlashPath(raw: string): string {
+  const slash = normalizeSlashPath(raw)
+  return slash
+    .replace(/^(\/Users|\/home)\/[^/]+(?=\/|$)/, "~")
+    .replace(/^[a-z]:\/users\/[^/]+(?=\/|$)/i, "~")
+}
+
+/** Boundary-safe containment check: true if `target` equals `parent` or sits inside it. Never treats `/` or `~` as recursive. */
+export function isPathWithin(target: string, parent: string): boolean {
+  const rawTarget = normalizeSlashPath(target)
+  const rawParent = normalizeSlashPath(parent)
+  if (!rawTarget || !rawParent || rawParent === "/") return false
+
+  const tildeParent = normalizeTildeSlashPath(rawParent)
+  if (tildeParent === "~") return false
+
+  if (rawParent.startsWith("~/")) {
+    const tildeTarget = normalizeTildeSlashPath(rawTarget)
+    return tildeTarget === tildeParent || tildeTarget.startsWith(`${tildeParent}/`)
+  }
+  if (rawTarget === rawParent || rawTarget.startsWith(`${rawParent}/`)) {
+    return true
+  }
+  // Fallback tilde match when one side came from a different user path spelling (e.g. offline cache)
+  const tildeTarget = normalizeTildeSlashPath(rawTarget)
+  if (tildeTarget.startsWith("~/") && tildeParent.startsWith("~/")) {
+    return tildeTarget === tildeParent || tildeTarget.startsWith(`${tildeParent}/`)
+  }
+  return false
+}
+
+/**
+ * A throwaway checkout, as the Connector defines one: the OS temp directory, or an agent worktree such as
+ * `<repo>/.claude/worktrees/<name>`. Sessions that ran there are temporary conversations, never projects.
+ */
+export function isThrowawayPath(cwd: string): boolean {
+  const slash = normalizeSlashPath(cwd.trim())
+  if (!slash || slash === "/") return true
+  // os.tmpdir() on each platform: macOS hands out /private/var/folders/…/T and symlinks /tmp there, Linux uses
+  // /tmp and /var/tmp, Windows %TEMP% under AppData\Local\Temp. A path inside one of them is never a project.
+  return (
+    /^(?:\/private)?\/tmp(?:\/|$)/.test(slash) ||
+    /^(?:\/private)?\/var\/tmp(?:\/|$)/.test(slash) ||
+    /^(?:\/private)?\/var\/folders(?:\/|$)/.test(slash) ||
+    /\/appdata\/local\/temp(?:\/|$)/i.test(slash)
+  )
+}
+
+const WORKTREE_PATH_RE = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i
+
+/**
+ * The directory a conversation is grouped under: a worktree (`<repo>/.claude/worktrees/<name>`, or another agent's
+ * dot dir) is a checkout of its repository, so its sessions belong to `<repo>` — not to a project of their own, and
+ * not to temporary conversations.
+ */
+export function projectCwdOf(cwd: string): string {
+  const trimmed = cwd.trim()
+  if (!trimmed) return ""
+  const slashPreservingCase = trimmed
+    .replace(/[\\/]+/g, "/")
+    .replace(/\/+$/, "")
+    .replace(/^\/private\/(tmp|var)(?=\/|$)/, "/$1")
+  const match = WORKTREE_PATH_RE.exec(slashPreservingCase)
+  if (match?.[1]) {
+    const useBackslash = /^[A-Za-z]:\\/.test(trimmed) && !trimmed.includes("/")
+    return useBackslash ? match[1].replace(/\//g, "\\") : match[1]
+  }
+  if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed
+  return trimmed.replace(/[\\/]+$/, "")
+}
+
+/** True when `cwd` sits inside an agent git worktree such as `<repo>/.claude/worktrees/<name>`. */
+export function isWorktreePath(cwd: string): boolean {
+  const trimmed = cwd.trim()
+  if (!trimmed) return false
+  return Boolean(WORKTREE_PATH_RE.exec(normalizeSlashPath(trimmed))?.[1])
+}
+
+function isScratchPathForDevice(
+  deviceId: string,
+  cwd: string,
+  agent: string | undefined,
+  tempContext?: TemporarySessionContext
+): boolean {
+  const trimmed = cwd.trim()
+  if (!trimmed) return true
+  const deviceRoot = tempContext?.deviceScratchRoots?.[deviceId]
+  if (deviceRoot && isPathWithin(trimmed, deviceRoot)) return true
+  if (isPathWithin(trimmed, "~/.agents-anywhere/workspaces")) return true
+  const slash = normalizeSlashPath(trimmed)
+  if (/\/connector-v3\/workspaces(?:\/|$)/.test(slash)) return true
+
+  const deviceAgents = tempContext?.deviceAgentScratchDirs?.[deviceId]
+  const hasDeviceAgents = Boolean(deviceAgents && Object.keys(deviceAgents).length > 0)
+  if (agent) {
+    const live = hasDeviceAgents ? deviceAgents?.[agent] : undefined
+    const dirs = live !== undefined ? live : (DEFAULT_AGENT_SCRATCH_DIRS[agent.toLowerCase()] ?? [])
+    return dirs.some((d) => isPathWithin(trimmed, d))
+  }
+  if (hasDeviceAgents && deviceAgents) {
+    for (const dirs of Object.values(deviceAgents)) {
+      if (dirs?.some((d) => isPathWithin(trimmed, d))) return true
+    }
+    return false
+  }
+  for (const dirs of Object.values(DEFAULT_AGENT_SCRATCH_DIRS)) {
+    if (dirs.some((d) => isPathWithin(trimmed, d))) return true
+  }
+  return false
+}
+
+/**
+ * Given any raw working directory (`cwd`), applies the unified project-path rules to produce either:
+ * - the single canonical project path it belongs to (e.g. rewriting agent worktrees `<repo>/.claude/worktrees/<name>`
+ *   to `<repo>` and stripping trailing slashes), or
+ * - `null` when it does not belong to any project (empty, OS temp / throwaway path, AA scratch workspace, or agent
+ *   scratch directory — unless explicitly added or pinned in `explicitManualCwds`).
+ *
+ * Every view that classifies, groups, or counts projects (sidebar, device overview, device conversations,
+ * new-conversation picker, command palette) derives project membership exclusively from this resolved path.
+ */
+export function resolveProjectCwd(
+  rawCwd: string | undefined | null,
+  options: {
+    deviceId: string
+    agent?: string
+    tempContext?: TemporarySessionContext
+    explicitManualCwds?: ReadonlySet<string>
+  }
+): string | null {
+  const trimmed = rawCwd?.trim() ?? ""
+  if (!trimmed) return null
+  const project = projectCwdOf(trimmed)
+  if (!project) return null
+  if (options.explicitManualCwds?.has(trimmed) || options.explicitManualCwds?.has(project)) {
+    return project
+  }
+  if (isThrowawayPath(trimmed) || isThrowawayPath(project)) return null
+  if (
+    isScratchPathForDevice(options.deviceId, trimmed, options.agent, options.tempContext) ||
+    isScratchPathForDevice(options.deviceId, project, options.agent, options.tempContext)
+  ) {
+    return null
+  }
+  return project
+}
+
+/**
+ * Whether a conversation is a temporary (scratch) conversation that belongs under Recent instead of Projects:
+ * simply `resolveProjectCwd(...) === null`.
+ */
+export function isTemporarySession(
+  session: Pick<SessionSummary, "device_id" | "agent" | "cwd">,
+  tempContext?: TemporarySessionContext,
+  explicitManualCwds?: ReadonlySet<string>
+): boolean {
+  return (
+    resolveProjectCwd(session.cwd, {
+      deviceId: session.device_id,
+      agent: session.agent,
+      tempContext,
+      explicitManualCwds,
+    }) === null
+  )
+}
+
+export function explicitProjectCwdSet(records: readonly ProjectRecordView[] | undefined): Set<string> {
+  const out = new Set<string>()
+  if (!records) return out
+  for (const rec of records) {
+    if (rec.archived || !rec.cwd) continue
+    if (rec.pinned || rec.manual !== false) {
+      const trimmed = rec.cwd.trim()
+      if (trimmed) {
+        out.add(trimmed)
+        const canonical = projectCwdOf(trimmed)
+        if (canonical) out.add(canonical)
+      }
+    }
+  }
+  return out
+}
+
+interface CanonicalProjectRecord {
+  id: string
+  cwd: string
+  name: string
+  pinned: boolean
+  manuallyCreated: boolean
+  sort_key: string
+  updated_at: string
+  fallbackUpdatedAt: string
+  exactMatch: boolean
+}
+
+function collectCanonicalProjectRecords(
+  deviceId: string,
+  records: readonly ProjectRecordView[],
+  tempContext?: TemporarySessionContext
+): {
+  byCwd: Map<string, CanonicalProjectRecord>
+  archivedCwds: Set<string>
+  explicitManualCwds: Set<string>
+} {
+  const explicitManualCwds = explicitProjectCwdSet(records)
+  const archivedCwds = new Set<string>()
+  const byCwd = new Map<string, CanonicalProjectRecord>()
+
+  for (const rec of records) {
+    if (!rec.cwd) continue
+    const worktree = isWorktreePath(rec.cwd)
+    const cwd = resolveProjectCwd(rec.cwd, { deviceId, tempContext, explicitManualCwds })
+    if (rec.archived) {
+      if (!worktree && cwd) archivedCwds.add(cwd)
+      continue
+    }
+    if (!cwd) continue
+    if (!rec.pinned && rec.manual === false && worktree) continue
+
+    const exactMatch = normalizeSlashPath(rec.cwd) === normalizeSlashPath(cwd)
+    const candidate: CanonicalProjectRecord = {
+      id: rec.id,
+      cwd,
+      name: exactMatch ? rec.name || projectName(cwd) : projectName(cwd),
+      pinned: rec.pinned,
+      manuallyCreated: rec.manual !== false,
+      sort_key: rec.sort_key,
+      updated_at: rec.manual === false ? "" : rec.updated_at,
+      fallbackUpdatedAt: rec.updated_at,
+      exactMatch,
+    }
+
+    const prev = byCwd.get(cwd)
+    if (!prev) {
+      byCwd.set(cwd, candidate)
+      continue
+    }
+    const candidateWins =
+      (candidate.exactMatch && !prev.exactMatch) ||
+      (candidate.exactMatch === prev.exactMatch && candidate.pinned && !prev.pinned) ||
+      (candidate.exactMatch === prev.exactMatch &&
+        candidate.pinned === prev.pinned &&
+        candidate.manuallyCreated &&
+        !prev.manuallyCreated) ||
+      (candidate.exactMatch === prev.exactMatch &&
+        candidate.pinned === prev.pinned &&
+        candidate.manuallyCreated === prev.manuallyCreated &&
+        candidate.fallbackUpdatedAt > prev.fallbackUpdatedAt)
+    if (candidateWins) {
+      byCwd.set(cwd, {
+        ...candidate,
+        pinned: candidate.pinned || prev.pinned,
+        manuallyCreated: candidate.manuallyCreated || prev.manuallyCreated,
+      })
+    } else {
+      byCwd.set(cwd, {
+        ...prev,
+        pinned: prev.pinned || candidate.pinned,
+        manuallyCreated: prev.manuallyCreated || candidate.manuallyCreated,
+      })
+    }
+  }
+
+  return { byCwd, archivedCwds, explicitManualCwds }
 }
 
 const newer = (a: string, b: string) => (a > b ? a : b)
@@ -66,10 +402,11 @@ export function buildDeviceTree(sessions: SessionSummary[]): AgentNode[] {
   for (const s of sessions) {
     let projects = agents.get(s.agent)
     if (!projects) agents.set(s.agent, (projects = new Map()))
-    const key = `${s.device_id}:${s.cwd}`
+    const cwd = projectCwdOf(s.cwd)
+    const key = `${s.device_id}:${cwd}`
     let project = projects.get(key)
     if (!project) {
-      project = { key, cwd: s.cwd, name: projectName(s.cwd), sessions: [], updated_at: s.updated_at }
+      project = { key, cwd, name: projectName(cwd), sessions: [], updated_at: s.updated_at }
       projects.set(key, project)
     }
     project.sessions.push(s)
@@ -90,14 +427,272 @@ export function buildDeviceTree(sessions: SessionSummary[]): AgentNode[] {
   return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 }
 
-/** Every project of one device (all agents together), newest first: the directory picker's suggestions. */
-export function deviceProjects(sessions: SessionSummary[], extra: string[] = []): { cwd: string; name: string }[] {
-  const seen = new Map<string, string>()
-  for (const s of [...sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-    if (s.cwd && !seen.has(s.cwd)) seen.set(s.cwd, s.updated_at)
+function compareSortKey(a: string | undefined, b: string | undefined): number {
+  const sa = a ?? ""
+  const sb = b ?? ""
+  if (sa < sb) return -1
+  if (sa > sb) return 1
+  return 0
+}
+
+/** Sort sessions inside a project or device: pinned first, then manual `sort_key` or `updated_at` desc. */
+export function sortDeviceSessions(
+  sessions: readonly SessionSummary[],
+  sortMode: SortMode = "recent",
+  localPins?: ReadonlySet<string>
+): SessionSummary[] {
+  const isPinned = (s: SessionSummary) => s.pinned || Boolean(localPins?.has(sessionKey(s)))
+  return sessions.toSorted((a, b) => {
+    const pa = isPinned(a)
+    const pb = isPinned(b)
+    if (pa !== pb) return pa ? -1 : 1
+    if (sortMode === "manual") {
+      if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+        return compareSortKey(a.sort_key, b.sort_key)
+      }
+      if (a.sort_key && !b.sort_key) return -1
+      if (!a.sort_key && b.sort_key) return 1
+    }
+    return b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id)
+  })
+}
+
+/**
+ * Spec §7 Device → Persistent Project → Session hierarchy.
+ * Merges `aa.v3.Device/list_projects` records with any unrecorded session `cwd`s so both empty added folders and
+ * existing conversations appear in one consistent tree.
+ */
+export function buildProjectGroups(
+  deviceId: string,
+  sessions: readonly SessionSummary[],
+  records: readonly ProjectRecordView[] = [],
+  sortMode: SortMode = "recent",
+  localPins?: ReadonlySet<string>,
+  tempContext?: TemporarySessionContext
+): DeviceProjectGroup[] {
+  const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+    deviceId,
+    records,
+    tempContext
+  )
+  const byCwd = new Map<string, DeviceProjectGroup & { manuallyCreated: boolean; fallbackUpdatedAt: string }>()
+  for (const [cwd, rec] of recordMap) {
+    byCwd.set(cwd, {
+      id: rec.id,
+      key: `${deviceId}:${cwd}`,
+      cwd,
+      name: rec.name,
+      pinned: rec.pinned,
+      sort_key: rec.sort_key,
+      archived: false,
+      sessions: [],
+      updated_at: rec.updated_at,
+      manuallyCreated: rec.manuallyCreated,
+      fallbackUpdatedAt: rec.fallbackUpdatedAt,
+    })
   }
-  for (const cwd of extra) if (cwd && !seen.has(cwd)) seen.set(cwd, "")
-  return [...seen.keys()].map((cwd) => ({ cwd, name: projectName(cwd) }))
+
+  for (const s of sessions) {
+    const cwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id || deviceId,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds,
+    })
+    if (!cwd) continue
+    let group = byCwd.get(cwd)
+    if (!group) {
+      if (archivedCwds.has(cwd) && !sessionIsActiveWork(s)) continue
+      group = {
+        key: `${deviceId}:${cwd}`,
+        cwd,
+        name: projectName(cwd),
+        pinned: false,
+        sort_key: "",
+        archived: false,
+        sessions: [],
+        updated_at: s.updated_at,
+        manuallyCreated: false,
+        fallbackUpdatedAt: "",
+      }
+      byCwd.set(cwd, group)
+    }
+    group.sessions.push(s)
+    group.updated_at = newer(group.updated_at, s.updated_at)
+  }
+
+  const list: DeviceProjectGroup[] = []
+  for (const g of byCwd.values()) {
+    if (!g.manuallyCreated && !g.pinned && g.sessions.length === 0) continue
+    list.push({
+      ...(g.id ? { id: g.id } : {}),
+      key: g.key,
+      cwd: g.cwd,
+      name: g.name,
+      pinned: g.pinned,
+      sort_key: g.sort_key,
+      archived: g.archived,
+      sessions: sortDeviceSessions(g.sessions, sortMode, localPins),
+      updated_at: g.updated_at || g.fallbackUpdatedAt,
+    })
+  }
+  return list.toSorted((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    if (sortMode === "manual") {
+      if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+        return compareSortKey(a.sort_key, b.sort_key)
+      }
+      if (a.sort_key && !b.sort_key) return -1
+      if (!a.sort_key && b.sort_key) return 1
+    }
+    return b.updated_at.localeCompare(a.updated_at) || a.name.localeCompare(b.name)
+  })
+}
+
+interface ProjectOrderLike {
+  pinned: boolean
+  sort_key: string
+  hasRunning?: boolean
+  emptyManual?: boolean
+  updated_at: string
+  name: string
+  tieKey: string
+}
+
+function compareProjectOrder(a: ProjectOrderLike, b: ProjectOrderLike, sortMode: SortMode): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+  if (sortMode === "manual") {
+    if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+      return compareSortKey(a.sort_key, b.sort_key)
+    }
+    if (a.sort_key && !b.sort_key) return -1
+    if (!a.sort_key && b.sort_key) return 1
+  }
+  if (Boolean(a.hasRunning) !== Boolean(b.hasRunning)) return a.hasRunning ? -1 : 1
+  if (a.hasRunning) return compareSortKey(a.tieKey, b.tieKey)
+  if (Boolean(a.emptyManual) !== Boolean(b.emptyManual)) return a.emptyManual ? -1 : 1
+  return (
+    b.updated_at.localeCompare(a.updated_at) ||
+    a.name.localeCompare(b.name) ||
+    compareSortKey(a.tieKey, b.tieKey)
+  )
+}
+
+/**
+ * Every visible project of one device, aligned 1:1 with `WorkbenchSidebar` (`buildFilteredProjectGroups`):
+ * pinned projects first, then ordered by device `sortMode` (`manual` sort_key or merged latest session `updated_at` desc),
+ * excluding archived projects and empty auto-generated (`manual: false`) records.
+ */
+export function deviceProjects(
+  sessions: SessionSummary[],
+  extra: string[] = [],
+  records: readonly ProjectRecordView[] = [],
+  tempContext?: TemporarySessionContext,
+  options?: { deviceId?: string; sortMode?: SortMode }
+): { cwd: string; name: string; pinned?: boolean }[] {
+  const deviceId = options?.deviceId ?? sessions[0]?.device_id ?? ""
+  const sortMode = options?.sortMode ?? "recent"
+  const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+    deviceId,
+    records,
+    tempContext
+  )
+
+  type Entry = {
+    cwd: string
+    name: string
+    pinned: boolean
+    manuallyCreated: boolean
+    sort_key: string
+    updated_at: string
+    hasSession: boolean
+    hasRunning: boolean
+  }
+
+  const byCwd = new Map<string, Entry>()
+  for (const [cwd, rec] of recordMap) {
+    byCwd.set(cwd, {
+      cwd,
+      name: rec.name,
+      pinned: rec.pinned,
+      manuallyCreated: rec.manuallyCreated,
+      sort_key: rec.sort_key,
+      updated_at: rec.updated_at,
+      hasSession: false,
+      hasRunning: false,
+    })
+  }
+
+  for (const s of sessions) {
+    const cwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id || deviceId,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds,
+    })
+    if (!cwd) continue
+    const active = sessionIsActiveWork(s)
+    let entry = byCwd.get(cwd)
+    if (!entry) {
+      if (archivedCwds.has(cwd) && !active) continue
+      entry = {
+        cwd,
+        name: projectName(cwd),
+        pinned: false,
+        manuallyCreated: false,
+        sort_key: "",
+        updated_at: s.updated_at,
+        hasSession: true,
+        hasRunning: active,
+      }
+      byCwd.set(cwd, entry)
+    } else {
+      entry.hasSession = true
+      if (active) entry.hasRunning = true
+      entry.updated_at = newer(entry.updated_at, s.updated_at)
+    }
+  }
+
+  const visible = [...byCwd.values()]
+    .filter((entry) => entry.manuallyCreated || entry.pinned || entry.hasSession)
+    .toSorted((a, b) =>
+      compareProjectOrder(
+        {
+          pinned: a.pinned,
+          sort_key: a.sort_key,
+          hasRunning: a.hasRunning,
+          emptyManual: a.manuallyCreated && !a.hasSession,
+          updated_at: a.updated_at,
+          name: a.name,
+          tieKey: a.cwd,
+        },
+        {
+          pinned: b.pinned,
+          sort_key: b.sort_key,
+          hasRunning: b.hasRunning,
+          emptyManual: b.manuallyCreated && !b.hasSession,
+          updated_at: b.updated_at,
+          name: b.name,
+          tieKey: b.cwd,
+        },
+        sortMode
+      )
+    )
+
+  const seen = new Set(visible.map((entry) => entry.cwd))
+  const out: { cwd: string; name: string; pinned?: boolean }[] = visible.map((entry) => ({
+    cwd: entry.cwd,
+    name: entry.name,
+    pinned: entry.pinned || undefined,
+  }))
+  for (const raw of extra) {
+    const cwd = resolveProjectCwd(raw, { deviceId, tempContext, explicitManualCwds })
+    if (cwd && !seen.has(cwd)) {
+      seen.add(cwd)
+      out.push({ cwd, name: projectName(cwd) })
+    }
+  }
+  return out
 }
 
 export const sessionKey = (s: Pick<SessionSummary, "device_id" | "id">) => `${s.device_id}:${s.id}`
@@ -114,4 +709,382 @@ export function matchesQuery(query: string, ...haystack: (string | undefined | n
   if (!words.length) return true
   const text = haystack.filter(Boolean).join(" ").toLowerCase()
   return words.every((w) => text.includes(w))
+}
+
+// ── Cross-Device AA v2-Style Sidebar Model ─────────────────────────────────────────────────────────
+
+export interface SidebarFilter {
+  deviceId: string
+  agent: string
+}
+
+export const DEFAULT_SIDEBAR_FILTER: SidebarFilter = {
+  deviceId: "all",
+  agent: "all",
+}
+
+export interface ProjectAgentSummary {
+  agent: string
+  label: string
+  count: number
+}
+
+export interface CrossDeviceProjectGroup {
+  deviceId: string
+  deviceName: string
+  deviceOnline: boolean
+  /** Persistent project record id when registered on Connector (`aa.v3.Device/list_projects`). */
+  id?: string
+  /** `${deviceId}:${cwd}` */
+  key: string
+  cwd: string
+  name: string
+  pinned: boolean
+  manuallyCreated: boolean
+  sort_key: string
+  /** Non-pinned sessions in this project matching the active filter (pinned sessions live in Pinned). */
+  sessions: SessionSummary[]
+  /** Agent counts across all sessions in this project matching the active filter. */
+  agents: ProjectAgentSummary[]
+  hasRunning: boolean
+  updated_at: string
+}
+
+export interface SidebarSectionsModel {
+  pinnedProjects: CrossDeviceProjectGroup[]
+  regularProjects: CrossDeviceProjectGroup[]
+  pinnedSessions: SessionSummary[]
+  recentSessions: SessionSummary[]
+  hiddenByFilter: boolean
+}
+
+function sessionIsActiveWork(s: SessionSummary): boolean {
+  return s.state === "running" || s.state === "waiting"
+}
+
+function sortSessionsByActivity(sessions: readonly SessionSummary[]): SessionSummary[] {
+  return sessions.toSorted(
+    (a, b) =>
+      Number(sessionIsActiveWork(b)) - Number(sessionIsActiveWork(a)) ||
+      b.updated_at.localeCompare(a.updated_at) ||
+      a.id.localeCompare(b.id)
+  )
+}
+
+function sortCrossDeviceProjects(
+  groups: readonly CrossDeviceProjectGroup[],
+  singleDeviceManual: boolean
+): CrossDeviceProjectGroup[] {
+  return groups.toSorted((a, b) =>
+    compareProjectOrder(
+      {
+        pinned: a.pinned,
+        sort_key: a.sort_key,
+        hasRunning: a.hasRunning,
+        emptyManual: a.manuallyCreated && a.sessions.length === 0 && a.agents.length === 0,
+        updated_at: a.updated_at,
+        name: a.name,
+        tieKey: a.key,
+      },
+      {
+        pinned: b.pinned,
+        sort_key: b.sort_key,
+        hasRunning: b.hasRunning,
+        emptyManual: b.manuallyCreated && b.sessions.length === 0 && b.agents.length === 0,
+        updated_at: b.updated_at,
+        name: b.name,
+        tieKey: b.key,
+      },
+      singleDeviceManual ? "manual" : "recent"
+    )
+  )
+}
+
+function buildFilteredProjectGroups(args: {
+  devices: readonly Pick<DeviceRecord, "id" | "name" | "presence">[]
+  sessions: readonly SessionSummary[]
+  deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>
+  deviceSortModes: Record<string, SortMode | undefined>
+  localPins: ReadonlySet<string>
+  filter: SidebarFilter
+  excludedDeviceIds: ReadonlySet<string>
+  tempContext?: TemporarySessionContext
+}): {
+  pinnedProjects: CrossDeviceProjectGroup[]
+  regularProjects: CrossDeviceProjectGroup[]
+} {
+  const { devices, sessions, deviceProjectsMap, deviceSortModes, localPins, filter, excludedDeviceIds, tempContext } = args
+  const deviceById = new Map(devices.map((d) => [d.id, d]))
+  const isPinnedSession = (s: SessionSummary) => s.pinned || localPins.has(sessionKey(s))
+  const explicitManualByDevice = new Map<string, Set<string>>()
+
+  type DraftGroup = {
+    deviceId: string
+    deviceName: string
+    deviceOnline: boolean
+    id?: string
+    key: string
+    cwd: string
+    name: string
+    pinned: boolean
+    manuallyCreated: boolean
+    sort_key: string
+    allDeviceProjectSessions: SessionSummary[]
+    updated_at: string
+  }
+
+  const byKey = new Map<string, DraftGroup>()
+  const archivedKeys = new Set<string>()
+
+  for (const dev of devices) {
+    if (excludedDeviceIds.has(dev.id)) continue
+    const records = deviceProjectsMap[dev.id] ?? []
+    const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+      dev.id,
+      records,
+      tempContext
+    )
+    explicitManualByDevice.set(dev.id, explicitManualCwds)
+    for (const cwd of archivedCwds) {
+      archivedKeys.add(`${dev.id}:${cwd}`)
+    }
+    for (const [cwd, rec] of recordMap) {
+      const key = `${dev.id}:${cwd}`
+      byKey.set(key, {
+        deviceId: dev.id,
+        deviceName: dev.name,
+        deviceOnline: dev.presence === "online",
+        id: rec.id,
+        key,
+        cwd,
+        name: rec.name,
+        pinned: rec.pinned,
+        manuallyCreated: rec.manuallyCreated,
+        sort_key: rec.sort_key,
+        allDeviceProjectSessions: [],
+        updated_at: rec.updated_at,
+      })
+    }
+  }
+
+  for (const s of sessions) {
+    if (excludedDeviceIds.has(s.device_id)) continue
+    const dev = deviceById.get(s.device_id)
+    if (!dev) continue
+    const project = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds: explicitManualByDevice.get(s.device_id),
+    })
+    if (!project) continue
+    const key = `${s.device_id}:${project}`
+    let group = byKey.get(key)
+    if (!group) {
+      if (archivedKeys.has(key) && !sessionIsActiveWork(s)) continue
+      group = {
+        deviceId: s.device_id,
+        deviceName: dev.name,
+        deviceOnline: dev.presence === "online",
+        key,
+        cwd: project,
+        name: projectName(project),
+        pinned: false,
+        manuallyCreated: false,
+        sort_key: "",
+        allDeviceProjectSessions: [],
+        updated_at: s.updated_at,
+      }
+      byKey.set(key, group)
+    }
+    group.allDeviceProjectSessions.push(s)
+    group.updated_at = newer(group.updated_at, s.updated_at)
+  }
+
+  const visible: CrossDeviceProjectGroup[] = []
+  for (const g of byKey.values()) {
+    if (filter.deviceId !== "all" && g.deviceId !== filter.deviceId) continue
+    const matchingAll =
+      filter.agent === "all"
+        ? g.allDeviceProjectSessions
+        : g.allDeviceProjectSessions.filter((s) => s.agent === filter.agent)
+    if (filter.agent !== "all" && matchingAll.length === 0) continue
+
+    const sortMode = deviceSortModes[g.deviceId] ?? "recent"
+    const regularSessions = sortDeviceSessions(
+      matchingAll.filter((s) => !isPinnedSession(s)),
+      sortMode,
+      localPins
+    )
+
+    const isVisible =
+      g.pinned || g.manuallyCreated
+        ? filter.agent === "all" || matchingAll.length > 0
+        : matchingAll.length > 0
+    if (!isVisible) continue
+
+    const agentCounts = new Map<string, number>()
+    for (const s of matchingAll) {
+      agentCounts.set(s.agent, (agentCounts.get(s.agent) ?? 0) + 1)
+    }
+    const agents: ProjectAgentSummary[] = [...agentCounts.entries()]
+      .map(([agent, count]) => ({ agent, label: agentLabel(agent), count }))
+      .toSorted((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+
+    visible.push({
+      deviceId: g.deviceId,
+      deviceName: g.deviceName,
+      deviceOnline: g.deviceOnline,
+      id: g.id,
+      key: g.key,
+      cwd: g.cwd,
+      name: g.name,
+      pinned: g.pinned,
+      manuallyCreated: g.manuallyCreated,
+      sort_key: g.sort_key,
+      sessions: regularSessions,
+      agents,
+      hasRunning: matchingAll.some(sessionIsActiveWork),
+      updated_at:
+        matchingAll.reduce((acc, s) => newer(acc, s.updated_at), g.manuallyCreated ? g.updated_at : "") ||
+        g.updated_at,
+    })
+  }
+
+  const visibleDeviceIds = new Set(visible.map((g) => g.deviceId))
+  const singleVisibleDeviceId =
+    filter.deviceId !== "all"
+      ? filter.deviceId
+      : visibleDeviceIds.size === 1
+        ? [...visibleDeviceIds][0]
+        : null
+  const singleDeviceManual =
+    singleVisibleDeviceId !== null && (deviceSortModes[singleVisibleDeviceId] ?? "recent") === "manual"
+  return {
+    pinnedProjects: sortCrossDeviceProjects(
+      visible.filter((g) => g.pinned),
+      singleDeviceManual
+    ),
+    regularProjects: sortCrossDeviceProjects(
+      visible.filter((g) => !g.pinned),
+      singleDeviceManual
+    ),
+  }
+}
+
+/**
+ * AA v2-aligned default-mode sidebar selector:
+ * - Pinned: pinned projects + pinned sessions (not duplicated inside Projects / Recent)
+ * - Projects: regular projects across paired/local devices, filterable by device/agent
+ * - Recent: non-pinned temporary conversations (empty cwd, AA workspaces, or agent scratch subdirectories)
+ */
+export function buildSidebarSections(args: {
+  devices: readonly Pick<DeviceRecord, "id" | "name" | "presence">[]
+  sessions: readonly SessionSummary[]
+  deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>
+  deviceSortModes?: Record<string, SortMode | undefined>
+  localPins?: ReadonlySet<string>
+  filter?: SidebarFilter
+  excludedDeviceIds?: ReadonlySet<string>
+  tempContext?: TemporarySessionContext
+}): SidebarSectionsModel {
+  const localPins = args.localPins ?? new Set<string>()
+  const filter = args.filter ?? DEFAULT_SIDEBAR_FILTER
+  const deviceSortModes = args.deviceSortModes ?? {}
+  const excludedDeviceIds = args.excludedDeviceIds ?? new Set<string>()
+  const isPinnedSession = (s: SessionSummary) => s.pinned || localPins.has(sessionKey(s))
+
+  const { pinnedProjects, regularProjects } = buildFilteredProjectGroups({
+    devices: args.devices,
+    sessions: args.sessions,
+    deviceProjectsMap: args.deviceProjectsMap,
+    deviceSortModes,
+    localPins,
+    filter,
+    excludedDeviceIds,
+    tempContext: args.tempContext,
+  })
+
+  const filterActive = filter.deviceId !== "all" || filter.agent !== "all"
+  const hiddenByFilter =
+    filterActive &&
+    regularProjects.length === 0 &&
+    buildFilteredProjectGroups({
+      devices: args.devices,
+      sessions: args.sessions,
+      deviceProjectsMap: args.deviceProjectsMap,
+      deviceSortModes,
+      localPins,
+      filter: DEFAULT_SIDEBAR_FILTER,
+      excludedDeviceIds,
+      tempContext: args.tempContext,
+    }).regularProjects.length > 0
+
+  const knownDeviceIds = new Set(args.devices.map((d) => d.id))
+  const explicitManualByDevice = new Map<string, Set<string>>()
+  for (const dev of args.devices) {
+    explicitManualByDevice.set(dev.id, explicitProjectCwdSet(args.deviceProjectsMap[dev.id]))
+  }
+  const matchesFilter = (s: SessionSummary) =>
+    knownDeviceIds.has(s.device_id) &&
+    !excludedDeviceIds.has(s.device_id) &&
+    (filter.deviceId === "all" || s.device_id === filter.deviceId) &&
+    (filter.agent === "all" || s.agent === filter.agent)
+
+  const pinnedSessions = sortSessionsByActivity(
+    args.sessions.filter((s) => matchesFilter(s) && isPinnedSession(s))
+  )
+  const recentSessions = sortSessionsByActivity(
+    args.sessions.filter(
+      (s) =>
+        matchesFilter(s) &&
+        !isPinnedSession(s) &&
+        isTemporarySession(s, args.tempContext, explicitManualByDevice.get(s.device_id))
+    )
+  )
+
+  return {
+    pinnedProjects,
+    regularProjects,
+    pinnedSessions,
+    recentSessions,
+    hiddenByFilter,
+  }
+}
+
+/** Cap a sidebar session list while keeping the currently open session visible. */
+export function capSidebarSessions<T extends Pick<SessionSummary, "id" | "device_id">>(
+  items: readonly T[],
+  {
+    expanded,
+    activeKey = null,
+    limit = 8,
+  }: {
+    expanded: boolean
+    activeKey?: string | null
+    limit?: number
+  }
+): { visible: T[]; hiddenCount: number } {
+  if (expanded || items.length <= limit) {
+    return { visible: [...items], hiddenCount: 0 }
+  }
+  const visible = items.slice(0, limit)
+  const hidden = items.slice(limit)
+  const active = activeKey ? hidden.find((s) => sessionKey(s) === activeKey) : undefined
+  if (active) visible.push(active)
+  return { visible, hiddenCount: hidden.length - (active ? 1 : 0) }
+}
+
+/**
+ * Whether a device is a remote encrypted device whose projects & conversations live behind its own
+ * dedicated E2EE mesh tunnel (not in the global Page 1 sidebar).
+ * Desktop's own local Connector (`is_local` / `isLocalDevice`) speaks loopback `127.0.0.1` and stays on Page 1.
+ */
+export function isRemoteEncryptedDevice(
+  dev: Pick<DeviceRecord, "id" | "mode_hint" | "is_local">,
+  opts: { isLocalDevice?: (id: string) => boolean; hasTrust?: boolean } = {}
+): boolean {
+  const local = Boolean(dev.is_local || opts.isLocalDevice?.(dev.id))
+  if (local) return false
+  return dev.mode_hint === "encrypted" || Boolean(opts.hasTrust)
 }

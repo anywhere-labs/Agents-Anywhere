@@ -2,12 +2,17 @@ import os from "node:os";
 
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
-import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { canonicalizePath, resolveScratchWorkspacesDir } from "../common/paths.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
 import {
   DeviceModeSchema,
   ProjectRecordSchema,
+  sanitizeSessionLayout,
+  SessionLayoutSchema,
   SortModeSchema,
   WorkbenchSessionMetaSchema,
+  type SessionLayout,
   type SortMode,
 } from "../contracts/timeline-types.js";
 import {
@@ -15,9 +20,11 @@ import {
   fetchDriveFile,
   fsList,
   fsRead,
+  fsSearch,
   fsWrite,
   gitDiff,
   gitStatus,
+  MAX_FS_READ_BYTES,
   resolveUserPath,
   saveAttachment,
   toDeviceMeshCallError,
@@ -29,6 +36,7 @@ export const DeviceSettingsSchema = z
     idle_sleep_seconds: z.number().int().nonnegative().nullable(),
     sort_mode: SortModeSchema,
     default_cwd: z.string().nullable(),
+    device_name: z.string().nullable(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -40,9 +48,14 @@ export const DeviceInfoSchema = z
     arch: z.string(),
     hostname: z.string(),
     os_release: z.string(),
+    node_version: z.string(),
+    uptime_seconds: z.number().int().nonnegative(),
+    max_rpc_file_bytes: z.number().int().positive(),
     connector_version: z.string(),
     mode: DeviceModeSchema.nullable(),
     allow_mcp: z.boolean(),
+    /** Root directory under AA's user directory where no-project temporary conversations get their cwd. */
+    scratch_root: z.string(),
     settings: DeviceSettingsSchema,
   })
   .meta({ id: "DeviceInfo" });
@@ -81,14 +94,24 @@ export const FsListResponseSchema = z
   })
   .meta({ id: "FsListResponse" });
 
+export const FsSearchResponseSchema = z
+  .object({
+    root: z.string(),
+    entries: z.array(FsEntrySchema),
+    truncated: z.boolean(),
+  })
+  .meta({ id: "FsSearchResponse" });
+
 export const FsReadResponseSchema = z
   .object({
     path: z.string(),
     encoding: z.enum(["utf8", "base64"]),
     content: z.string(),
     size_bytes: z.number().int().nonnegative(),
+    offset_bytes: z.number().int().nonnegative(),
     bytes_read: z.number().int().nonnegative(),
     truncated: z.boolean(),
+    eof: z.boolean(),
     mtime: z.string(),
   })
   .meta({ id: "FsReadResponse" });
@@ -182,35 +205,8 @@ export interface DeviceServiceOptions {
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   onRevokeClient?: (clientPubKey: string, profileId: string) => void | Promise<void>;
   onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  onSettingsChanged?: () => void | Promise<void>;
   fetchImpl?: typeof fetch;
-}
-
-function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
-  if (ctx.e2e?.peerKey) {
-    return {
-      surface: "remote",
-      kind: "remote_e2e_client",
-      clientId: `e2e:${ctx.e2e.peerKey}`,
-      e2ePeerKey: ctx.e2e.peerKey,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
-    };
-  }
-  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
-  if (principal) {
-    return {
-      surface: ctx.tunnel ? "remote" : "local",
-      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
-      clientId: `principal:${principal}`,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      tokenPrincipal: principal,
-    };
-  }
-  return {
-    surface: "local",
-    kind: "local_client",
-    clientId: "local:default",
-  };
 }
 
 @service("aa.v3.Device", {
@@ -229,16 +225,18 @@ export class DeviceService {
     profileId: string,
   ) => void | Promise<void>;
   private readonly onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  private readonly onSettingsChanged?: () => void | Promise<void>;
   private readonly fetchImpl?: typeof fetch;
 
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
     this.dataDir = options.dataDir;
-    this.connectorVersion = options.connectorVersion ?? "3.0.0-alpha.1";
+    this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
     this.deviceName = options.deviceName;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.onRevokeClient = options.onRevokeClient;
     this.onSessionMetaChanged = options.onSessionMetaChanged;
+    this.onSettingsChanged = options.onSettingsChanged;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -263,30 +261,36 @@ export class DeviceService {
 
     return {
       device_id: binding?.deviceId ?? this.stateDb.getMachineId(),
-      device_name: binding?.deviceName ?? this.deviceName ?? os.hostname(),
+      device_name: settings.deviceName ?? binding?.deviceName ?? this.deviceName ?? os.hostname(),
       platform: devicePlatform(),
       arch: process.arch,
       hostname: os.hostname(),
       os_release: os.release(),
+      node_version: process.version,
+      uptime_seconds: Math.max(0, Math.floor(process.uptime())),
+      max_rpc_file_bytes: MAX_FS_READ_BYTES,
       connector_version: this.connectorVersion,
       mode: binding?.mode ?? null,
-      allow_mcp: binding?.allowMcp ?? false,
+      allow_mcp: this.stateDb.getEffectiveAllowMcp(binding),
+      scratch_root: resolveScratchWorkspacesDir(this.dataDir),
       settings: {
         idle_sleep_seconds: settings.idleSleepSeconds,
         sort_mode: settings.sortMode,
         default_cwd: settings.defaultCwd,
+        device_name: settings.deviceName,
       },
     };
   }
 
   @mutates({
     description:
-      "Update device global settings such as idle sleep duration, list sort mode, and default working directory.",
+      "Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.",
     idempotent: true,
     input: {
       idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
       sort_mode: SortModeSchema.optional(),
       default_cwd: z.string().nullable().optional(),
+      device_name: z.string().trim().min(1).max(120).nullable().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -294,6 +298,7 @@ export class DeviceService {
     idle_sleep_seconds: number | null | undefined,
     sort_mode: SortMode | undefined,
     default_cwd: string | null | undefined,
+    device_name: string | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -308,11 +313,16 @@ export class DeviceService {
         ...(idle_sleep_seconds !== undefined ? { idleSleepSeconds: idle_sleep_seconds } : {}),
         ...(sort_mode !== undefined ? { sortMode: sort_mode } : {}),
         ...(normalizedCwd !== undefined ? { defaultCwd: normalizedCwd } : {}),
+        ...(device_name !== undefined ? { deviceName: device_name } : {}),
       });
+      if (this.onSettingsChanged) {
+        await this.onSettingsChanged();
+      }
       return {
         idle_sleep_seconds: updated.idleSleepSeconds,
         sort_mode: updated.sortMode,
         default_cwd: updated.defaultCwd,
+        device_name: updated.deviceName,
       };
     } catch (err) {
       throw toDeviceMeshCallError(err);
@@ -353,8 +363,8 @@ export class DeviceService {
   async ensure_project(cwd: string, name: string | undefined, ctx: RpcContext) {
     this.assertWriteAllowed(ctx);
     try {
-      const resolved = resolveUserPath(cwd);
-      return this.stateDb.ensureProjectForCwd(resolved, name);
+      const resolved = canonicalizePath(resolveUserPath(cwd));
+      return this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }
@@ -418,6 +428,9 @@ export class DeviceService {
           retryable: false,
           details: { reason: "project_not_found", id },
         });
+      }
+      if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
+        this.stateDb.updateSettings({ sortMode: "manual" });
       }
       return updated;
     } catch (err) {
@@ -489,6 +502,9 @@ export class DeviceService {
           details: { reason: "session_not_found", session_id },
         });
       }
+      if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
+        this.stateDb.updateSettings({ sortMode: "manual" });
+      }
       if (this.onSessionMetaChanged) {
         await this.onSessionMetaChanged(session_id);
       }
@@ -523,6 +539,31 @@ export class DeviceService {
     return updated;
   }
 
+  @mutates({
+    description:
+      "Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      layout: SessionLayoutSchema,
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async set_session_layout(session_id: string, layout: SessionLayout, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const updated = this.stateDb.updateSessionMeta(session_id, { layout: sanitizeSessionLayout(layout) });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
   @query({
     description: "List files and subdirectories in a directory on this device.",
     input: {
@@ -541,16 +582,45 @@ export class DeviceService {
 
   @query({
     description:
-      "Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.",
+      "Search this device for files and directories whose name contains the query, under a directory (bounded depth and result count; heavy folders such as node_modules and .git are skipped).",
+    input: {
+      cwd: z.string().min(1),
+      query: z.string().min(1),
+      max_results: z.number().int().positive().optional(),
+    },
+    output: FsSearchResponseSchema,
+  })
+  async fs_search(
+    cwd: string,
+    query: string,
+    max_results: number | undefined,
+    _ctx: RpcContext,
+  ) {
+    try {
+      return await fsSearch(cwd, query, { maxResults: max_results });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.",
     input: {
       file_path: z.string().min(1),
       max_bytes: z.number().int().positive().optional(),
+      offset_bytes: z.number().int().nonnegative().optional(),
     },
     output: FsReadResponseSchema,
   })
-  async fs_read(file_path: string, max_bytes: number | undefined, _ctx: RpcContext) {
+  async fs_read(
+    file_path: string,
+    max_bytes: number | undefined,
+    offset_bytes: number | undefined,
+    _ctx: RpcContext,
+  ) {
     try {
-      return await fsRead(file_path, max_bytes);
+      return await fsRead(file_path, max_bytes, offset_bytes);
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }
@@ -622,11 +692,12 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.",
+      "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
     input: {
       filename: z.string().min(1),
       data_base64: z.string(),
       session_id: z.string().min(1).optional(),
+      cwd: z.string().min(1).optional(),
     },
     output: SavedFileResponseSchema,
   })
@@ -634,6 +705,7 @@ export class DeviceService {
     filename: string,
     data_base64: string,
     session_id: string | undefined,
+    cwd: string | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -642,6 +714,7 @@ export class DeviceService {
         filename,
         dataBase64: data_base64,
         ...(session_id !== undefined ? { sessionId: session_id } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
       });
     } catch (err) {
       throw toDeviceMeshCallError(err);

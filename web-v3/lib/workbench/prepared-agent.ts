@@ -1,14 +1,11 @@
 "use client"
 
-// The new-conversation page's agent, started ahead of the first message (aa.v3.Sessions/prepare, client-experience-
-// proposal §2.6): as soon as a device, an agent and a directory are chosen the Connector starts the agent, so its
-// model, permission and thinking options can be picked before anything is sent, and a first `npx` download happens
-// while the user types. While the page stays open the agent is kept (prepared again before it would expire); the
-// first message's create takes it over with `prepared_id`. A Connector without `prepare` (older than it) starts the
-// agent at create, as before.
+// Inspects an agent's context (`aap.v1.Agents/inspect_context`) ahead of the first message on `/new`,
+// so its selections (model, mode, thinking) and slash commands can be chosen before creating the session.
 import { useEffect, useState } from "react"
-import { DeadlineExceededError, MeshCallError } from "meshcall/web"
 
+import type { SelectionValue } from "@/lib/aap/web-client"
+import { inspectRpcError, isDeadlineExceeded, isMethodNotFound } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { ConfigOption, DeviceRecord, PreparedAgent } from "@/lib/types/v3"
 import { signInNeeded, type SignInNeeded } from "@/lib/workbench/sign-in"
@@ -17,14 +14,11 @@ export type PrepareState =
   | { status: "idle" }
   | { status: "starting" }
   | { status: "ready"; prepared: PreparedAgent }
-  /** The Connector predates `prepare`: the options appear once the conversation has started. */
+  /** The Connector predates context inspection: options appear once the conversation has started. */
   | { status: "unsupported" }
   | { status: "failed"; reason: string; message: string; signIn: SignInNeeded | null }
 
 type Keyed = PrepareState & { key: string }
-
-/** Prepare again this long before the agent would be closed. */
-const RENEW_BEFORE_MS = 60_000
 
 export function usePreparedAgent({
   tunnelManager,
@@ -53,24 +47,23 @@ export function usePreparedAgent({
         const prepared = await tunnelManager.prepareSession(device, { agent, ...(cwd ? { cwd } : {}) })
         if (cancelled) return
         setResult({ key, status: "ready", prepared })
-        const renewIn = Date.parse(prepared.expires_at) - Date.now() - RENEW_BEFORE_MS
-        timer = window.setTimeout(() => void run(), Math.max(15_000, Number.isFinite(renewIn) ? renewIn : 15_000))
       } catch (err) {
         if (cancelled) return
         // Still starting (a first download): ask again, which joins the start in progress.
-        if (err instanceof DeadlineExceededError) {
+        if (isDeadlineExceeded(err)) {
           timer = window.setTimeout(() => void run(), 0)
           return
         }
-        if (err instanceof MeshCallError && err.code === "method_not_found") {
+        const info = inspectRpcError(err)
+        if (isMethodNotFound(err) || info.aapCode === "unsupported_capability") {
           setResult({ key, status: "unsupported" })
           return
         }
         setResult({
           key,
           status: "failed",
-          reason: err instanceof MeshCallError ? (err.reason ?? err.code) : "error",
-          message: err instanceof Error ? err.message : String(err),
+          reason: info.reason ?? info.aapCode ?? info.code ?? "error",
+          message: info.message,
           signIn: signInNeeded(err),
         })
       }
@@ -86,24 +79,67 @@ export function usePreparedAgent({
   return { state, retry: () => setAttempt((n) => n + 1) }
 }
 
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
 /**
  * The options to show before the conversation exists: the prepared agent's, with the user's picks (and, for options
  * they have not touched here, what they last used with this agent on this device) in place of the agent's defaults.
- * Only values the agent offers are applied.
+ * Supports single, multi, and toggle selections; only values the agent offers are applied.
  */
-export function withPicks(config: ConfigOption[], picks: Record<string, string>): ConfigOption[] {
+export function withPicks(
+  config: ConfigOption[],
+  picks: Record<string, SelectionValue>
+): ConfigOption[] {
   return config.map((o) => {
     const v = picks[o.id]
-    return v !== undefined && v !== o.current && o.options.some((x) => x.value === v) ? { ...o, current: v } : o
+    if (v === undefined) return o
+    if (o.kind === "multi") {
+      if (!Array.isArray(v)) return o
+      const allowed = new Set(o.options.map((x) => x.value))
+      const filtered = v.filter((item) => allowed.has(item))
+      const prev = o.values ?? (o.current ? [o.current] : [])
+      return arraysEqual(filtered, prev)
+        ? o
+        : { ...o, values: filtered, current: filtered.join(",") }
+    }
+    if (o.kind === "toggle") {
+      const boolVal =
+        typeof v === "boolean"
+          ? v
+          : v === "true"
+            ? true
+            : v === "false"
+              ? false
+              : null
+      if (boolVal === null) return o
+      const nextCurrent = boolVal ? "true" : "false"
+      return nextCurrent !== o.current ? { ...o, current: nextCurrent } : o
+    }
+    if (typeof v !== "string") return o
+    return v !== o.current && o.options.some((x) => x.value === v) ? { ...o, current: v } : o
   })
 }
 
 /** What create should change: the picks that differ from what the prepared agent already has. */
-export function changedPicks(config: ConfigOption[], shown: ConfigOption[]): Record<string, string> {
-  const out: Record<string, string> = {}
+export function changedPicks(
+  config: ConfigOption[],
+  shown: ConfigOption[]
+): Record<string, SelectionValue> {
+  const out: Record<string, SelectionValue> = {}
   for (const o of shown) {
     const was = config.find((x) => x.id === o.id)
-    if (was && was.current !== o.current) out[o.id] = o.current
+    if (!was) continue
+    if (o.kind === "multi") {
+      const prev = was.values ?? (was.current ? [was.current] : [])
+      const next = o.values ?? (o.current ? [o.current] : [])
+      if (!arraysEqual(prev, next)) out[o.id] = next
+    } else if (o.kind === "toggle") {
+      if (was.current !== o.current) out[o.id] = o.current === "true"
+    } else if (was.current !== o.current) {
+      out[o.id] = o.current
+    }
   }
   return out
 }

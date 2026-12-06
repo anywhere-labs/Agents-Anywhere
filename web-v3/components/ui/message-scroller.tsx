@@ -3,8 +3,14 @@
 import * as React from "react"
 import { ArrowDownIcon } from "lucide-react"
 
+import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
+import { GLASS_PILL_SURFACE } from "@/components/ui/glass-pill"
 import { cn } from "@/lib/utils"
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+}
 
 interface ScrollerCtx {
   atEnd: boolean
@@ -42,34 +48,28 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const stickToEndRef = React.useRef(true)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
+  // The first item in view and where it sits; content that changes size above it must not move it (see settle).
+  const anchorRef = React.useRef<{ key?: string; node: HTMLElement; top: number } | null>(null)
 
-  const registerViewport = React.useCallback((node: HTMLDivElement | null) => {
-    viewportRef.current = node
-  }, [])
-
-  const onViewportScroll = React.useCallback((el: HTMLDivElement) => {
-    const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-    stickToEndRef.current = nearEnd
-    setAtEnd(nearEnd)
-    setScrollable(el.scrollHeight - el.clientHeight > 24)
-  }, [])
-
-  const scrollToEnd = React.useCallback((smooth = true) => {
+  const captureAnchor = React.useCallback(() => {
     const el = viewportRef.current
     if (!el) return
-    stickToEndRef.current = true
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" })
-    setAtEnd(true)
+    const top = el.getBoundingClientRect().top
+    anchorRef.current = null
+    for (const node of el.querySelectorAll<HTMLElement>('[data-slot="message-scroller-item"]')) {
+      const r = node.getBoundingClientRect()
+      if (r.bottom <= top + 1) continue
+      anchorRef.current = { key: node.dataset.turnId, node, top: r.top - top }
+      return
+    }
   }, [])
 
-  const scrollToStart = React.useCallback((smooth = true) => {
-    const el = viewportRef.current
-    if (!el) return
-    stickToEndRef.current = false
-    el.scrollTo({ top: 0, behavior: smooth ? "smooth" : "auto" })
-  }, [])
-
-  const onContentMutated = React.useCallback(() => {
+  /**
+   * After the content changed size: stay at the end, or hold the reader's place. The browser anchors on its own, but
+   * not while a fling is running — scrolling fast up is exactly when it lets go — so the item in view is put back
+   * where it was on every resize (an older page inserted above, a lazily drawn turn taking its real height, a trim).
+   */
+  const settle = React.useCallback(() => {
     const el = viewportRef.current
     if (!el) return
     const isScrollable = el.scrollHeight - el.clientHeight > 24
@@ -78,9 +78,46 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       el.scrollTop = el.scrollHeight
       setAtEnd(true)
     } else {
-      const near = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-      setAtEnd(near)
+      const a = anchorRef.current
+      const node = a ? (a.key ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`) : a.node.isConnected ? a.node : null) : null
+      if (a && node) {
+        const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top
+        if (Math.abs(delta) > 0.5) el.scrollTop += delta
+      }
+      setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
     }
+    captureAnchor()
+  }, [captureAnchor])
+
+  const registerViewport = React.useCallback((node: HTMLDivElement | null) => {
+    viewportRef.current = node
+  }, [])
+
+  const onViewportScroll = React.useCallback(
+    (el: HTMLDivElement) => {
+      const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+      stickToEndRef.current = nearEnd
+      setAtEnd(nearEnd)
+      setScrollable(el.scrollHeight - el.clientHeight > 24)
+      captureAnchor()
+    },
+    [captureAnchor]
+  )
+
+  const scrollToEnd = React.useCallback((smooth = true) => {
+    const el = viewportRef.current
+    if (!el) return
+    stickToEndRef.current = true
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
+    setAtEnd(true)
+    anchorRef.current = null
+  }, [])
+
+  const scrollToStart = React.useCallback((smooth = true) => {
+    const el = viewportRef.current
+    if (!el) return
+    stickToEndRef.current = false
+    el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
   }, [])
 
   const value = React.useMemo<ScrollerCtx>(
@@ -89,11 +126,11 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       scrollable,
       scrollToEnd,
       scrollToStart,
-      onContentMutated,
+      onContentMutated: settle,
       registerViewport,
       onViewportScroll,
     }),
-    [atEnd, scrollable, scrollToEnd, scrollToStart, onContentMutated, registerViewport, onViewportScroll]
+    [atEnd, scrollable, scrollToEnd, scrollToStart, settle, registerViewport, onViewportScroll]
   )
 
   return (
@@ -224,6 +261,7 @@ function MessageScrollerButton({
   children?: React.ReactNode
 }) {
   const ctx = React.useContext(MessageScrollerContext)
+  const { t } = useI18n()
   const active = direction === "end" ? Boolean(ctx && ctx.scrollable && !ctx.atEnd) : false
 
   return (
@@ -232,10 +270,14 @@ function MessageScrollerButton({
       data-slot="message-scroller-button"
       data-direction={direction}
       data-active={active ? "true" : "false"}
+      inert={!active || undefined}
+      tabIndex={active ? 0 : -1}
+      aria-hidden={!active || undefined}
       variant={variant}
       size={size}
       className={cn(
-        "absolute left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-popover text-foreground shadow-sm transition-all duration-200 hover:bg-muted",
+        "absolute left-1/2 z-20 -translate-x-1/2 rounded-full transition-all duration-200 hover:bg-popover/92 dark:hover:bg-popover/85 motion-reduce:transition-none",
+        GLASS_PILL_SURFACE,
         direction === "end" ? "bottom-4" : "top-4 [&_svg]:rotate-180",
         active
           ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
@@ -253,7 +295,7 @@ function MessageScrollerButton({
         <>
           <ArrowDownIcon className="size-4" />
           <span className="sr-only">
-            {direction === "end" ? "Scroll to end" : "Scroll to start"}
+            {direction === "end" ? t("ui.scrollToEnd") : t("ui.scrollToStart")}
           </span>
         </>
       )}

@@ -12,6 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import os from "node:os";
+import path from "node:path";
 
 import {
   generateE2EKey,
@@ -23,8 +24,9 @@ import {
 } from "meshcall";
 import type { RunningServer } from "meshcall";
 
-import { canonicalizeServerUrl, computeProfileId } from "../common/paths.js";
+import { canonicalizeServerUrl, computeProfileId, resolveDataDir } from "../common/paths.js";
 import { devicePlatform } from "../runtime/device/device-ops.js";
+import { DEFAULT_LOCAL_MCP_PORT, LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
 import { TerminalManager } from "../runtime/terminal/terminal-manager.js";
 import { PreviewManager, type FrpcRunner } from "../runtime/preview/preview-manager.js";
 import { AGENT_CATALOG } from "../runtime/agents/agent-catalog.js";
@@ -60,6 +62,7 @@ import {
   type LocalAdminAuthStatus,
   type LocalAdminController,
   type LocalAdminLocalClientOptions,
+  type LocalAdminLocalMcpConfig,
   type LocalAdminLocalToken,
   type LocalAdminLocalTunnel,
   type LocalAdminLoginStart,
@@ -86,7 +89,8 @@ import {
 import { CloudClient, CloudHttpError, isDeviceIdConflict, PresenceLoop, type RouterTokenEntry, type PresenceSnapshot } from "./cloud-client.js";
 import { LocalRouterHost } from "./local-router-host.js";
 
-export const CONNECTOR_VERSION = "3.0.0-alpha.1";
+import { CONNECTOR_VERSION } from "../common/version.js";
+export { CONNECTOR_VERSION };
 
 const ADMIN_TOKEN_TTL_SECONDS = 29 * 24 * 3600;
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
@@ -100,6 +104,8 @@ export interface ConnectorHostOptions {
   connectorVersion?: string;
   host?: string;
   port?: number;
+  /** Preferred loopback port for the local Streamable HTTP MCP server (`0` = ephemeral). */
+  mcpPort?: number;
   routerBinaryPath?: string;
   httpCorsOrigins?: string[];
   frpcRunner?: FrpcRunner;
@@ -235,6 +241,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #cloud!: CloudClient;
   #hub!: MultiAgentAapHub;
   #router!: LocalRouterHost;
+  #localMcp: LocalMcpHttpServer | null = null;
 
   #localAdminService!: LocalAdminService;
   #deviceAdminService!: DeviceAdminService;
@@ -262,6 +269,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #connection: Connection = "offline";
   #lastError: string | null = null;
   #pendingLogin: PendingLogin | null = null;
+  #loginWatchAborts = new Set<AbortController>();
   #statusListeners = new Set<(s: LocalAdminStatus) => void>();
   #adminToken = "";
   #readyPayload: ConnectorReadyPayload | null = null;
@@ -360,6 +368,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#hub = new MultiAgentAapHub({
         stateDb: this.#stateDb,
         cacheDb: this.#cacheDb,
+        dataDir: this.dataDir,
         logStore: this.#logStore,
         ccSwitch: this.#ccSwitch,
         catalog: AGENT_CATALOG,
@@ -369,18 +378,34 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
       this.#buildServices();
 
+      this.#localMcp = new LocalMcpHttpServer({
+        dataDir: this.dataDir,
+        connectorVersion: this.connectorVersion,
+        stateDb: this.#stateDb,
+        hub: this.#hub,
+        getDeviceId: () => this.#activeInstanceId(),
+        getDeviceName: () => this.#activeDeviceName(),
+        getMode: () => this.#activeProfile()?.binding?.mode ?? null,
+        isMcpAllowed: () => this.#effectiveAllowMcp(),
+        getToken: () => this.#stateDb.getOrCreateLocalMcpToken(),
+        httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
+        preferredPort: this.#resolveLocalMcpPort(),
+        onLog: (level, message, fields) => this.#log(level, message, fields),
+      });
+
       this.#router = new LocalRouterHost({
         dataDir: this.dataDir,
         ...(this.options.host ? { host: this.options.host } : {}),
         ...(this.options.port !== undefined ? { port: this.options.port } : {}),
         ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
-        ...(this.options.httpCorsOrigins ? { httpCorsOrigins: this.options.httpCorsOrigins } : {}),
+        httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
       });
       await this.#router.start();
       await this.#mountLocalAdmin();
       await this.#mountLocalBusiness();
 
       this.#hub.start();
+      await this.#syncLocalMcpServer();
 
       const admin = await this.#router.issueAdminToken(ADMIN_TOKEN_TTL_SECONDS);
       this.#adminToken = admin.token;
@@ -451,7 +476,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     // Let any in-flight state-changing operation bail out before the routers go away.
     await quiet(() => this.#mutex);
     await quiet(() => this.#disconnectRemoteInternal());
-    await quiet(() => (this.#previews as unknown as { dispose?: () => Promise<void> | void }).dispose?.());
+    await quiet(() => this.#localMcp?.stop());
+    await quiet(() => this.#previews?.disposeAll());
     await quiet(() => this.#terminals?.disposeAll());
     await quiet(() => this.#hub?.dispose());
     await quiet(() => this.#unmountLocalBusiness());
@@ -492,6 +518,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#gate.revokeClient(profileId, clientPubKey);
       },
       onSessionMetaChanged: (sessionId) => this.#hub.notifySessionMetaChanged(sessionId),
+      onSettingsChanged: () => {
+        this.#localMcp?.refreshDiscovery();
+        this.#emitStatus();
+      },
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });
     const logs = new LogsService({ logStore: this.#logStore, resolveCaller });
@@ -514,6 +544,65 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   #activeInstanceId(): string {
     return this.#activeProfile()?.binding?.deviceId ?? this.#stateDb.getMachineId();
+  }
+
+  #activeDeviceName(): string {
+    return (
+      this.#stateDb.getSettings().deviceName ??
+      this.#activeProfile()?.binding?.deviceName ??
+      this.options.deviceName ??
+      os.hostname()
+    );
+  }
+
+  #effectiveAllowMcp(): boolean {
+    return this.#stateDb.getEffectiveAllowMcp(this.#activeProfile()?.binding ?? null);
+  }
+
+  #resolveLocalMcpPort(): number {
+    if (this.options.mcpPort !== undefined) return this.options.mcpPort;
+    if (this.options.skipLock || this.options.port !== undefined) return 0;
+    const rawEnv = process.env.AA_LOCAL_MCP_PORT?.trim();
+    if (rawEnv) {
+      const parsed = Number.parseInt(rawEnv, 10);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) return parsed;
+    }
+    return DEFAULT_LOCAL_MCP_PORT;
+  }
+
+  async #syncLocalMcpServer(): Promise<void> {
+    if (!this.#localMcp) return;
+    if (!this.#stopping && this.#effectiveAllowMcp()) {
+      await this.#localMcp.start();
+    } else {
+      await this.#localMcp.stop();
+    }
+  }
+
+  #buildLocalMcpConfig(): LocalAdminLocalMcpConfig {
+    const allowMcp = this.#effectiveAllowMcp();
+    const mode = this.#activeProfile()?.binding?.mode ?? null;
+    const defaultDir = resolveDataDir();
+    const extraDirArgs = path.resolve(this.dataDir) !== path.resolve(defaultDir) ? ["--data-dir", this.dataDir] : [];
+    const argvEntry = process.argv[1] ? path.resolve(process.argv[1]) : "";
+    const hasScriptEntry = /\.(?:[cm]?js)$/i.test(argvEntry);
+    const stdioCommand = hasScriptEntry ? process.execPath : "aa-connector";
+    const stdioArgs = hasScriptEntry
+      ? [argvEntry, "mcp", "serve", ...extraDirArgs]
+      : ["mcp", "serve", ...extraDirArgs];
+    const stdioEnv: Record<string, string> =
+      hasScriptEntry && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
+
+    return {
+      allow_mcp: allowMcp,
+      mode,
+      url: allowMcp ? (this.#localMcp?.url ?? null) : null,
+      token: allowMcp ? this.#stateDb.getOrCreateLocalMcpToken() : null,
+      data_dir: this.dataDir,
+      stdio_command: stdioCommand,
+      stdio_args: stdioArgs,
+      stdio_env: stdioEnv,
+    };
   }
 
   async #mountLocalAdmin(): Promise<void> {
@@ -664,8 +753,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       server_url: profile?.serverUrl ?? null,
       user: profile?.auth ? { id: profile.userId, ...(profile.auth.user.email ? { email: profile.auth.user.email } : {}), ...(profile.auth.user.name ? { name: profile.auth.user.name } : {}) } : null,
       device_id: binding?.deviceId ?? null,
-      device_name: binding?.deviceName ?? null,
-      allow_mcp: binding?.allowMcp ?? false,
+      device_name: this.#stateDb.getSettings().deviceName ?? binding?.deviceName ?? this.options.deviceName ?? null,
+      allow_mcp: this.#effectiveAllowMcp(),
+      mcp_url: this.#localMcp?.url ?? null,
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: this.#connection,
       last_error: this.#lastError,
@@ -812,16 +902,42 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     });
   }
 
-  async *watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState> {
-    let last: string | null = null;
-    while (!signal.aborted) {
-      const state = await this.loginPoll();
-      if (state.status !== last) {
-        last = state.status;
-        yield state;
+  async loginCancel(): Promise<{ cancelled: boolean }> {
+    return this.#exclusive(async () => {
+      const hadPending = this.#pendingLogin !== null;
+      this.#pendingLogin = null;
+      this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+      for (const ac of [...this.#loginWatchAborts]) {
+        ac.abort();
       }
-      if (state.status === "approved" || state.status === "denied" || state.status === "expired" || state.status === "none") return;
-      await sleep((state.interval_seconds ?? 5) * 1000, signal);
+      this.#loginWatchAborts.clear();
+      if (hadPending) {
+        this.#emitStatus();
+      }
+      return { cancelled: hadPending };
+    });
+  }
+
+  async *watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState> {
+    const localAbort = new AbortController();
+    const onParentAbort = () => localAbort.abort();
+    signal.addEventListener("abort", onParentAbort, { once: true });
+    this.#loginWatchAborts.add(localAbort);
+    try {
+      let last: string | null = null;
+      while (!localAbort.signal.aborted) {
+        const state = await this.loginPoll();
+        if (localAbort.signal.aborted) return;
+        if (state.status !== last) {
+          last = state.status;
+          yield state;
+        }
+        if (state.status === "approved" || state.status === "denied" || state.status === "expired" || state.status === "none") return;
+        await sleep((state.interval_seconds ?? 5) * 1000, localAbort.signal);
+      }
+    } finally {
+      signal.removeEventListener("abort", onParentAbort);
+      this.#loginWatchAborts.delete(localAbort);
     }
   }
 
@@ -866,6 +982,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
       this.#routerToken = null;
       await this.#syncLocalInstance();
+      await this.#syncLocalMcpServer();
       this.#setConnection("offline");
       return { loggedOut: true, unbound };
     });
@@ -918,15 +1035,17 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           deviceSecret: registered.device_secret,
           e2ePublicKey: keys.publicKey,
           e2ePrivateKey: keys.privateKey,
-          allowMcp: false,
+          allowMcp: input.mode === "normal" ? this.#stateDb.getSettings().allowMcp : false,
           deviceName,
         });
         await this.#syncLocalInstance();
+        await this.#syncLocalMcpServer();
       } else {
         this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
           ...profile.binding,
           enrollOnline: true,
         });
+        await this.#syncLocalMcpServer();
       }
       await this.#connectRemoteInternal(true);
     });
@@ -959,8 +1078,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,
         mode,
-        allowMcp: mode === "encrypted" ? false : binding.allowMcp,
+        allowMcp: mode === "normal",
       });
+      if (mode === "normal") {
+        this.#stateDb.updateSettings({ allowMcp: true });
+      }
       if (profile.auth) {
         const fresh = await this.#freshAuth(profile).catch(() => profile);
         await this.#cloud
@@ -970,6 +1092,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           })
           .catch((error) => this.#log("warn", `device mode update failed: ${String(error)}`));
       }
+      await this.#syncLocalMcpServer();
       this.#emitStatus();
       if (wasConnected || binding.enrollOnline) await this.#connectRemoteInternal(true);
     });
@@ -977,15 +1100,49 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async setMcp(allow: boolean): Promise<boolean> {
     return this.#exclusive(async () => {
-      const profile = this.#requireProfile();
-      const binding = profile.binding;
-      if (!binding) {
-        throw new MeshCallError("failed_precondition", "Device is not enrolled", { retryable: false, details: { reason: "not_enrolled" } });
+      const profile = this.#activeProfile();
+      const binding = profile?.binding ?? null;
+      if (binding?.mode === "encrypted") {
+        if (allow) {
+          throw new MeshCallError("failed_precondition", "MCP access is never allowed in encrypted mode", {
+            retryable: false,
+            details: { reason: "mcp_requires_normal_mode" },
+          });
+        }
+        await this.#syncLocalMcpServer();
+        this.#emitStatus();
+        return false;
       }
-      const next = binding.mode === "encrypted" ? false : allow;
-      this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, { ...binding, allowMcp: next });
+      if (profile && binding) {
+        this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+          ...binding,
+          allowMcp: allow,
+        });
+      }
+      this.#stateDb.updateSettings({ allowMcp: allow });
+      await this.#syncLocalMcpServer();
       this.#emitStatus();
-      return next;
+      return this.#effectiveAllowMcp();
+    });
+  }
+
+  async getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> {
+    return this.#exclusive(async () => {
+      if (this.#effectiveAllowMcp() && this.#localMcp && !this.#localMcp.isRunning) {
+        await this.#syncLocalMcpServer();
+      }
+      return this.#buildLocalMcpConfig();
+    });
+  }
+
+  async rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> {
+    return this.#exclusive(async () => {
+      this.#stateDb.rotateLocalMcpToken();
+      if (this.#effectiveAllowMcp()) {
+        await this.#syncLocalMcpServer();
+        this.#localMcp?.refreshDiscovery();
+      }
+      return this.#buildLocalMcpConfig();
     });
   }
 
@@ -1230,12 +1387,21 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async renameDevice(deviceName: string): Promise<void> {
     await this.#exclusive(async () => {
-      const profile = this.#requireProfile();
-      if (!profile.binding) return;
-      this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, { ...profile.binding, deviceName });
+      const trimmed = deviceName.trim();
+      if (!trimmed) return;
+      if (this.#stateDb.getSettings().deviceName !== null) {
+        this.#stateDb.updateSettings({ deviceName: trimmed });
+      }
+      const profile = this.#activeProfile();
+      if (!profile?.binding) {
+        this.#stateDb.updateSettings({ deviceName: trimmed });
+        this.#emitStatus();
+        return;
+      }
+      this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, { ...profile.binding, deviceName: trimmed });
       if (profile.auth) {
         const fresh = await this.#freshAuth(profile).catch(() => profile);
-        await this.#cloud.updateDevice(profile.serverUrl, fresh.auth!.accessToken, profile.binding.deviceId, { name: deviceName }).catch(() => undefined);
+        await this.#cloud.updateDevice(profile.serverUrl, fresh.auth!.accessToken, profile.binding.deviceId, { name: trimmed }).catch(() => undefined);
       }
       this.#presence?.reportNow();
       this.#emitStatus();

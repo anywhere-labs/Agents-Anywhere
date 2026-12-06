@@ -10,6 +10,8 @@
 import type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -26,6 +28,8 @@ import type { DeviceMode, TrustTier } from "@/lib/types/v3"
 export type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -78,8 +82,135 @@ export interface DesktopStateSnapshot {
   dataDir: string
 }
 
+export type DesktopThemeMode = "dark" | "light" | "system"
+export type DesktopLocale = "zh-CN" | "en"
+
+export interface DesktopWindowBounds {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  maximized?: boolean
+}
+
 export interface DesktopSettings {
   controlUrl: string
+  theme?: DesktopThemeMode
+  locale?: DesktopLocale
+  windowBounds?: DesktopWindowBounds
+  localOnlyProfiles?: string[]
+}
+
+export interface SideBrowserBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type SideBrowserViewportPreset = "responsive" | "mobile" | "tablet"
+
+export interface SideBrowserTabState {
+  tabId: string
+  url: string
+  title: string
+  faviconUrl: string | null
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  devToolsOpen: boolean
+  lastError: string | null
+}
+
+export interface SideBrowserLayoutSync {
+  activeTabId: string | null
+  bounds: SideBrowserBounds | null
+  visible: boolean
+  viewportPreset?: SideBrowserViewportPreset
+}
+
+export type SideBrowserEvent =
+  | { type: "state"; state: SideBrowserTabState }
+  | { type: "open-tab"; sourceTabId: string; url: string }
+
+export type NativeContextMenuIcon =
+  | "pin"
+  | "pin-off"
+  | "arrow-up"
+  | "arrow-down"
+  | "arrow-left"
+  | "arrow-right"
+  | "pencil"
+  | "copy"
+  | "laptop"
+  | "trash"
+  | "archive"
+  | "archive-restore"
+  | "plus"
+  | "square-pen"
+  | "folder"
+  | "folder-open"
+  | "folder-input"
+  | "file"
+  | "download"
+  | "link"
+  | "unlink"
+  | "external-link"
+  | "globe"
+  | "lock"
+  | "refresh"
+  | "x"
+  | "terminal"
+  | "code"
+  | "git-fork"
+  | "shrink"
+  | "info"
+  | "settings"
+  | "undo"
+  | "redo"
+  | "scissors"
+  | "clipboard-paste"
+  | "check-square"
+  | "eraser"
+  | "send"
+  | "shield"
+  | "ban"
+  | "check-circle"
+  | "image"
+  | "power"
+  | "chevron-down"
+  | "chevron-right"
+  | "message-square"
+  | "wrench"
+
+export type NativeContextMenuRole =
+  | "undo"
+  | "redo"
+  | "cut"
+  | "copy"
+  | "paste"
+  | "pasteAndMatchStyle"
+  | "selectAll"
+
+export type NativeContextMenuItem =
+  | { type: "separator" }
+  | {
+      type?: "normal" | "checkbox" | "radio"
+      id: string
+      label: string
+      icon?: NativeContextMenuIcon
+      destructive?: boolean
+      enabled?: boolean
+      checked?: boolean
+      accelerator?: string
+      role?: NativeContextMenuRole
+      submenu?: NativeContextMenuItem[]
+    }
+
+export interface NativeContextMenuPosition {
+  x?: number
+  y?: number
+  usePosition?: boolean
 }
 
 export interface DesktopBridge {
@@ -108,6 +239,7 @@ export interface DesktopBridge {
       watch?: boolean
     }): Promise<LocalAdminLoginStart>
     loginPoll(): Promise<LocalAdminLoginState>
+    loginCancel?: () => Promise<LocalAdminLoginCancelResponse>
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>
     logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse>
     enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus>
@@ -115,12 +247,14 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>
+    getLocalMcp?: () => Promise<LocalAdminLocalMcpConfig>
+    rotateLocalMcpToken?: () => Promise<LocalAdminLocalMcpConfig>
   }
   readonly pairings: {
     list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>
     resolve(input: {
       pairingId: string
-      decision: "approve" | "reject"
+      decision: "allow" | "approve" | "reject"
       sasCode?: string
     }): Promise<LocalAdminResolvePairingResponse>
     listClients(): Promise<PairedClientsListResponse>
@@ -130,9 +264,34 @@ export interface DesktopBridge {
   readonly settings: {
     get(): Promise<DesktopSettings>
     setControlUrl(url: string): Promise<DesktopSettings>
+    update?: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>
+  }
+  readonly network?: {
+    allowRemoteOrigin(urlOrOrigin: string): Promise<void>
+    allowWsEndpoint(url: string): Promise<void>
+  }
+  readonly browser?: {
+    open(tabId: string, url?: string): Promise<SideBrowserTabState>
+    getState(tabId: string): Promise<SideBrowserTabState | null>
+    syncLayout(input: SideBrowserLayoutSync): Promise<void>
+    freeze(tabId: string): Promise<string | null>
+    goBack(tabId: string): Promise<SideBrowserTabState | null>
+    goForward(tabId: string): Promise<SideBrowserTabState | null>
+    reload(tabId: string, ignoreCache?: boolean): Promise<SideBrowserTabState | null>
+    stop(tabId: string): Promise<SideBrowserTabState | null>
+    toggleDevTools(tabId: string): Promise<SideBrowserTabState | null>
+    close(tabId: string): Promise<void>
+    hideAll(): Promise<void>
+    onEvent(listener: (event: SideBrowserEvent) => void): () => void
   }
   openExternal(url: string): Promise<void>
+  showContextMenu?: (
+    items: readonly NativeContextMenuItem[],
+    pos?: NativeContextMenuPosition,
+  ) => Promise<string | null>
   onDeepLink(listener: (route: string) => void): () => void
+  consumePendingDeepLinks?: () => Promise<string[]>
+  onOpenSettings?: (listener: () => void) => () => void
 }
 
 declare global {
@@ -156,6 +315,16 @@ export function isDesktopApp(): boolean {
   return getDesktopBridge() !== null
 }
 
+/** Open an external URL via Electron shell in Desktop, or a safe new tab in the browser. */
+export function openExternalUrl(url: string): void {
+  const bridge = getDesktopBridge()
+  if (bridge) {
+    void bridge.openExternal(url)
+    return
+  }
+  window.open(url, "_blank", "noopener,noreferrer")
+}
+
 /** Trust tier of this client for pinned E2EE devices: the desktop bundle is verified, a browser is not. */
 export function clientTrustTier(): TrustTier {
   return isDesktopApp() ? "verified_app" : "web_browser"
@@ -176,25 +345,119 @@ export function controlFetchUrl(url: string): string {
   return `/api/remote?url=${encodeURIComponent(url)}`
 }
 
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.startsWith("127.") ||
+      host.startsWith("169.254.") ||
+      host.startsWith("fe80:")
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Fetch wrapper for Desktop (`app://aa/`): routes non-loopback `http(s)` requests through the Electron
+ * main-process reverse proxy (`/api/remote?url=...`) after registering the origin, avoiding CORS blocks
+ * against Tokens Anywhere, BYOK LLM providers, and external Streamable HTTP MCP servers. Loopback URLs
+ * (e.g. local Ollama/vLLM) pass straight through to `globalThis.fetch` so SSRF guards are respected.
+ * Returns `undefined` in a normal web browser.
+ */
+export function createDesktopProxyFetch(): typeof globalThis.fetch | undefined {
+  if (!isDesktopApp()) return undefined
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+    if (!/^https?:\/\//i.test(rawUrl) || isLoopbackUrl(rawUrl)) {
+      return globalThis.fetch(input, init)
+    }
+    await ensureDesktopAllowedOrigin(rawUrl)
+    const proxied = controlFetchUrl(rawUrl)
+    if (input instanceof Request) {
+      const headers = new Headers(input.headers)
+      if (init?.headers) {
+        new Headers(init.headers).forEach((v, k) => headers.set(k, v))
+      }
+      const method = init?.method ?? input.method
+      const body =
+        init?.body !== undefined
+          ? init.body
+          : method !== "GET" && method !== "HEAD"
+            ? await input.clone().arrayBuffer()
+            : undefined
+      return globalThis.fetch(proxied, {
+        ...init,
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: init?.signal ?? input.signal,
+      })
+    }
+    return globalThis.fetch(proxied, init)
+  }) as typeof globalThis.fetch
+}
+
+export async function ensureDesktopAllowedOrigin(url: string): Promise<void> {
+  const bridge = getDesktopBridge()
+  if (!bridge?.network?.allowRemoteOrigin || !/^https?:\/\//i.test(url)) return
+  await bridge.network.allowRemoteOrigin(url).catch(() => undefined)
+}
+
+export async function ensureDesktopAllowedWs(url: string): Promise<void> {
+  const bridge = getDesktopBridge()
+  if (!bridge?.network?.allowWsEndpoint || !/^wss?:\/\//i.test(url)) return
+  await bridge.network.allowWsEndpoint(url).catch(() => undefined)
+}
+
 // ── Secrets ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Marker left in IndexedDB where the real value lives in the OS keychain. */
 export const KEYCHAIN_PLACEHOLDER = "@aa-desktop-keychain"
+/** Marker left in IndexedDB when Desktop OS keychain is unavailable (held in memory only, never plaintext on disk). */
+export const EPHEMERAL_SECRET_PLACEHOLDER = "@aa-desktop-ephemeral"
+
+const ephemeralDesktopSecrets = new Map<string, string>()
 
 /**
  * Move `value` into the OS keychain under `key` and return what IndexedDB should keep instead.
- * Without the desktop bridge (or when the keychain is unavailable) the value itself is returned.
+ * On Desktop when the OS keychain is unavailable (e.g. Linux `basic_text` refused per spec §2),
+ * secrets are NEVER written to IndexedDB in plaintext — they live only in process memory for this session.
+ * In a standard browser (`!bridge`), IndexedDB stores the value directly.
  */
 export async function sealSecret(key: string, value: string | null | undefined): Promise<string | null> {
   if (value === null || value === undefined || value === "") return value ?? null
   const bridge = getDesktopBridge()
-  if (!bridge || !(await bridge.secureStore.available().catch(() => false))) return value
+  if (!bridge) return value
+  const available = await bridge.secureStore.available().catch(() => false)
+  if (!available) {
+    ephemeralDesktopSecrets.set(key, value)
+    return EPHEMERAL_SECRET_PLACEHOLDER
+  }
+  ephemeralDesktopSecrets.delete(key)
   await bridge.secureStore.set(key, value)
   return KEYCHAIN_PLACEHOLDER
 }
 
-/** Resolve a value written by `sealSecret`. */
+/**
+ * Resolve a value written by `sealSecret`.
+ * Throws if the Desktop OS keychain fails to decrypt or is temporarily locked so callers do NOT mistake
+ * transient keychain failures for a missing key and wipe paired device trust.
+ */
 export async function openSecret(key: string, stored: string | null | undefined): Promise<string | null> {
+  if (stored === EPHEMERAL_SECRET_PLACEHOLDER) {
+    return ephemeralDesktopSecrets.get(key) ?? null
+  }
   if (stored !== KEYCHAIN_PLACEHOLDER) return stored ?? null
   const bridge = getDesktopBridge()
   if (!bridge) return null
@@ -202,6 +465,7 @@ export async function openSecret(key: string, stored: string | null | undefined)
 }
 
 export async function forgetSecret(key: string): Promise<void> {
+  ephemeralDesktopSecrets.delete(key)
   const bridge = getDesktopBridge()
   if (bridge) await bridge.secureStore.delete(key).catch(() => undefined)
 }

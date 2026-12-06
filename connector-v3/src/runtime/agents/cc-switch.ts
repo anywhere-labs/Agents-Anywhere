@@ -1,19 +1,15 @@
 /**
  * Model providers kept by CC Switch (https://github.com/farion1231/cc-switch, MIT, © Jason Young), read from and
- * written to its database on the device (`~/.cc-switch/cc-switch.db`), so the providers the user already keeps there
- * are the ones Agents Anywhere offers, and one added here shows up there.
+ * written to its database on the device (`~/.cc-switch/cc-switch.db`), with full live-config switching matching CC
+ * Switch Desktop: switching a provider updates `is_current` in SQLite, updates `~/.cc-switch/settings.json`'s device
+ * pointer, and atomically patches the agent's real native configuration (`~/.claude/settings.json`,
+ * `~/.codex/config.toml` + `auth.json`, or `~/.gemini/config/config.json`) while preserving all user settings.
  *
- * Only rows of its `providers` table are touched: never which provider is current (`is_current`), its other tables,
- * its settings or `live-state.json`, the database's journal mode or its schema. Choosing a provider for an agent in
- * Agents Anywhere reaches only the processes Agents Anywhere starts (in their environment): the agent's own
- * configuration, and with it the agent in the user's terminal, keeps what CC Switch wrote.
- *
- * A provider is kept per app in the app's own configuration format (`settings_config`): Claude Code's `{env}`,
- * Codex's `{auth, config}` with `config` the text of a `config.toml`. Read as CC Switch reads them.
+ * Refuses to overwrite live files while CC Switch's local proxy takeover is active for that app.
  */
 
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
@@ -22,8 +18,8 @@ import { installSqliteWarningFilter } from "../../common/warnings.js";
 
 installSqliteWarningFilter();
 
-/** The agents whose CC Switch providers can be used here, by agent id: CC Switch's app of each. */
-export const CC_SWITCH_APPS = { claude: "claude", codex: "codex" } as const;
+/** The agents whose CC Switch providers can be managed here, by agent id → CC Switch `app_type`. */
+export const CC_SWITCH_APPS = { claude: "claude", codex: "codex", antigravity: "agy" } as const;
 export type CcSwitchApp = (typeof CC_SWITCH_APPS)[keyof typeof CC_SWITCH_APPS];
 
 export function ccSwitchAppOf(agentId: string): CcSwitchApp | undefined {
@@ -65,9 +61,15 @@ export interface CcSwitchLaunchEnv {
   error?: string;
 }
 
+export interface CcSwitchSwitchResult {
+  providerId: string | null;
+  provider: CcSwitchProvider | null;
+}
+
 export type CcSwitchErrorReason =
   | "cc_switch_missing"
   | "cc_switch_unreadable"
+  | "cc_switch_proxy_active"
   | "provider_not_found"
   | "provider_official"
   | "provider_current"
@@ -81,6 +83,20 @@ export class CcSwitchError extends Error {
     super(message);
     this.name = "CcSwitchError";
   }
+}
+
+export interface CcSwitchStoreOptions {
+  /** Override `~/.claude` directory (default: `$CLAUDE_CONFIG_DIR` or `~/.claude`). */
+  claudeDir?: string;
+  /** Override `~/.codex` directory (default: `$CODEX_HOME` or `~/.codex`). */
+  codexHome?: string;
+  /** Override `~/.gemini/config/config.json` path. */
+  agyConfigPath?: string;
+  /**
+   * Delay (ms) before sweeping empty-string hot-unset tombstones from Claude's `settings.json` so open Claude Code
+   * sessions immediately drop removed env vars. Set to `0` for immediate clean writes (default: `5000`).
+   */
+  tombstoneMs?: number;
 }
 
 interface ProviderRow {
@@ -97,11 +113,18 @@ interface Target {
   baseUrl?: string;
   apiKey?: string;
   model?: string;
-  /** Claude Code: its variables besides the address, key and model (timeouts, models of each size, …). */
+  /** Extra variables besides the address, key and model. */
   env?: Record<string, string>;
 }
 
 const IS_POSIX = process.platform !== "win32";
+const GOOGLE_GEMINI_API_URL = "https://generativelanguage.googleapis.com";
+
+const SETTINGS_POINTER_KEY: Record<CcSwitchApp, string> = {
+  claude: "currentProviderClaude",
+  codex: "currentProviderCodex",
+  agy: "currentProviderAgy",
+};
 
 /** The `providers` table as CC Switch keeps it (what a new database made here gets, so CC Switch can adopt it). */
 const CREATE_PROVIDERS_SQL = `
@@ -128,13 +151,146 @@ const CREATE_PROVIDERS_SQL = `
   );
 `;
 
+// ── Claude Code floor / exclusive / hot-unset keys (matching farion1231/cc-switch) ───────────────────────────────
+
+const CLAUDE_FLOOR_TOP = new Set([
+  "apiKeyHelper",
+  "apiBaseUrl",
+  "primaryModel",
+  "smallFastModel",
+  "apiKey",
+  "model",
+  "fallbackModel",
+  "modelOverrides",
+  "modelPicker",
+  "advisorModel",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "gcpAuthRefresh",
+]);
+
+const CLAUDE_PROTOCOL_SELECTORS = new Set([
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_GATEWAY",
+  "CLAUDE_CODE_USE_MANTLE",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+]);
+
+const CLAUDE_FLOOR_ENV_PREFIXES = ["ANTHROPIC_", "AWS_", "VERTEX_REGION_"] as const;
+
+const CLAUDE_FLOOR_ENV_KEYS = new Set([
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLOUD_ML_REGION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+  "CLAUDE_CODE_OAUTH_SCOPES",
+  "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+]);
+
+const CLAUDE_EXCLUSIVE_ENV = new Set([
+  "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+  "CLAUDE_CODE_DISABLE_ARTIFACT",
+  "ENABLE_TOOL_SEARCH",
+  "CLAUDE_CODE_DISABLE_THINKING",
+  "DISABLE_INTERLEAVED_THINKING",
+  "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT",
+  "CLAUDE_CODE_EXTRA_BODY",
+  "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING",
+  "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+  "CLAUDE_CODE_AUTO_MODE_SERVER",
+  "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+  "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+  "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+  "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+  "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
+  "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+]);
+
+const CLAUDE_HOT_UNSET_ENV = new Set([
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+]);
+
+function isClaudeFloorEnv(key: string): boolean {
+  return (
+    CLAUDE_FLOOR_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+    CLAUDE_PROTOCOL_SELECTORS.has(key) ||
+    CLAUDE_FLOOR_ENV_KEYS.has(key) ||
+    (key.startsWith("CLAUDE_CODE_SKIP_") && key.endsWith("_AUTH"))
+  );
+}
+
+// ── Codex floor / exclusive keys (matching farion1231/cc-switch) ─────────────────────────────────────────────────
+
+const CODEX_FLOOR_TOP = new Set([
+  "model_provider",
+  "openai_base_url",
+  "model",
+  "review_model",
+  "model_reasoning_effort",
+  "plan_mode_reasoning_effort",
+  "disable_response_storage",
+  "model_catalog_json",
+  "experimental_bearer_token",
+  "base_url",
+  "wire_api",
+]);
+
+const CODEX_ROW_TOP_FIELDS = ["model", "review_model", "model_reasoning_effort", "plan_mode_reasoning_effort"] as const;
+
+const CODEX_EXCLUSIVE_TOP = new Set([
+  "web_search",
+  "model_context_window",
+  "model_auto_compact_token_limit",
+  "model_supports_reasoning_summaries",
+  "model_verbosity",
+]);
+
+// ── Store ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
 export class CcSwitchStore {
   readonly dir: string;
   readonly dbPath: string;
+  readonly settingsPath: string;
+  readonly liveStatePath: string;
+  readonly codexStashPath: string;
+  private readonly claudeDirOpt: string | undefined;
+  private readonly codexHomeOpt: string | undefined;
+  private readonly agyConfigPathOpt: string | undefined;
+  private readonly tombstoneMs: number;
+  private claudeWriteGen = 0;
 
-  constructor(dir: string = path.join(os.homedir(), ".cc-switch")) {
+  constructor(dir: string = path.join(os.homedir(), ".cc-switch"), options: CcSwitchStoreOptions = {}) {
     this.dir = dir;
     this.dbPath = path.join(dir, "cc-switch.db");
+    this.settingsPath = path.join(dir, "settings.json");
+    this.liveStatePath = path.join(dir, "live-state.json");
+    this.codexStashPath = path.join(dir, "codex-login-stash.json");
+    this.claudeDirOpt = options.claudeDir;
+    this.codexHomeOpt = options.codexHome;
+    this.agyConfigPathOpt = options.agyConfigPath;
+    this.tombstoneMs = options.tombstoneMs ?? 5_000;
   }
 
   /** CC Switch has kept providers on this device. */
@@ -142,33 +298,94 @@ export class CcSwitchStore {
     return existsSync(this.dbPath);
   }
 
+  /** The currently active provider id for `app` (local `settings.json` pointer first, fallback to DB `is_current`). */
+  currentId(app: CcSwitchApp): string | undefined {
+    if (!this.available) return undefined;
+    return this.#read((db) => this.#currentIdIn(db, app));
+  }
+
   /** The app's providers; a device without CC Switch has none (`available: false`, never an error). */
   list(app: CcSwitchApp): CcSwitchList {
     if (!this.available) return { available: false, providers: [] };
     return {
       available: true,
-      providers: this.#read((db) =>
-        (
-          db
-            .prepare(
-              "SELECT id, name, settings_config, website_url, category, is_current FROM providers WHERE app_type = ? ORDER BY COALESCE(sort_index, 2147483647), created_at, name",
-            )
-            .all(app) as unknown as ProviderRow[]
-        ).map((row) => toProvider(app, row)),
-      ),
+      providers: this.#read((db) => {
+        const activeId = this.#currentIdIn(db, app);
+        const rows = db
+          .prepare(
+            "SELECT id, name, settings_config, website_url, category, is_current FROM providers WHERE app_type = ? ORDER BY COALESCE(sort_index, 2147483647), created_at, name",
+          )
+          .all(app) as unknown as ProviderRow[];
+        return rows.map((row) => toProvider(app, row, activeId));
+      }),
     };
   }
 
   /** One provider as the client sees it. */
   get(app: CcSwitchApp, id: string): CcSwitchProvider | undefined {
     if (!this.available) return undefined;
-    const row = this.#read((db) => this.#rowIn(db, app, id));
-    return row ? toProvider(app, row) : undefined;
+    return this.#read((db) => {
+      const row = this.#rowIn(db, app, id);
+      if (!row) return undefined;
+      return toProvider(app, row, this.#currentIdIn(db, app));
+    });
   }
 
   /**
-   * The environment of a process of the app started through the provider (`error` when it cannot be used). Reaches
-   * only processes this connector starts.
+   * Switch `app` globally to `id` (or `null` for official/native login), matching CC Switch Desktop:
+   * guards against active local proxy takeover, atomically patches the agent's live config on disk while keeping all
+   * user settings intact, updates `providers.is_current` in SQLite, and syncs `~/.cc-switch/settings.json`.
+   */
+  switch(app: CcSwitchApp, id: string | null): CcSwitchSwitchResult {
+    if (id !== null && !this.available) {
+      throw new CcSwitchError("cc_switch_missing", "CC Switch has no providers on this device");
+    }
+    this.#assertNotProxyTakeover(app);
+
+    if (!this.available) {
+      // No CC Switch DB yet, switching to native/official login just clears live provider config cleanly.
+      this.#applyLiveConfig(app, undefined, undefined);
+      return { providerId: null, provider: null };
+    }
+
+    return this.#write((db) => {
+      const prevId = this.#currentIdIn(db, app);
+      const prevRow = prevId !== undefined ? this.#rowIn(db, app, prevId) : undefined;
+
+      let targetRow: ProviderRow | undefined;
+      if (id !== null) {
+        targetRow = this.#rowIn(db, app, id);
+        if (targetRow === undefined) {
+          throw new CcSwitchError("provider_not_found", `there is no CC Switch provider ${id}`);
+        }
+      } else {
+        // When `id === null`, prefer an existing official row for this app if one exists.
+        const rows = db
+          .prepare("SELECT id, name, settings_config, website_url, category, is_current FROM providers WHERE app_type = ?")
+          .all(app) as unknown as ProviderRow[];
+        targetRow = rows.find((row) => isOfficialRow(app, row));
+      }
+
+      // Apply live configuration on disk first; if file write fails, DB and pointer remain untouched.
+      this.#applyLiveConfig(app, prevRow, targetRow);
+
+      db.prepare("UPDATE providers SET is_current = 0 WHERE app_type = ?").run(app);
+      if (targetRow !== undefined) {
+        db.prepare("UPDATE providers SET is_current = 1 WHERE app_type = ? AND id = ?").run(app, targetRow.id);
+      }
+      this.#writeSettingsPointer(app, targetRow?.id ?? null);
+
+      const finalId = targetRow?.id ?? null;
+      return {
+        providerId: finalId,
+        provider: targetRow ? toProvider(app, targetRow, targetRow.id) : null,
+      };
+    });
+  }
+
+  /**
+   * The environment of a process of the app started through a specific provider override (`error` when unusable).
+   * Kept for legacy callers; normal global switching uses {@link switch} so the agent reads its native live config.
    */
   resolveLaunchEnv(app: CcSwitchApp, id: string): CcSwitchLaunchEnv {
     let row: ProviderRow | undefined;
@@ -196,6 +413,15 @@ export class CcSwitchStore {
         },
       };
     }
+    if (app === "agy") {
+      return {
+        env: {
+          GOOGLE_GEMINI_BASE_URL: target.baseUrl.replace(/\/+$/u, ""),
+          GEMINI_API_KEY: target.apiKey,
+          ...(target.model !== undefined ? { GEMINI_MODEL: target.model } : {}),
+        },
+      };
+    }
     return {
       env: {
         OPENAI_BASE_URL: target.baseUrl.replace(/\/+$/u, ""),
@@ -214,49 +440,410 @@ export class CcSwitchStore {
     }
   }
 
-  /** Add a provider (no `id`) or change one of the user's own; resolves with it. */
+  /** Add a provider (no `id`) or change one of the user's own; re-applies live config when editing the active one. */
   save(app: CcSwitchApp, input: CcSwitchProviderInput, id?: string): CcSwitchProvider {
     const name = input.name.trim();
     const baseUrl = input.baseUrl.trim();
     if (name === "" || baseUrl === "") throw new CcSwitchError("provider_invalid", "a provider needs a name and an address");
     if (id === undefined && !input.apiKey) throw new CcSwitchError("provider_invalid", "a new provider needs a key");
-    return this.#write((db) => {
-      if (id === undefined) {
-        const newId = randomUUID();
-        const order = db
-          .prepare("SELECT COALESCE(MAX(sort_index), -1) + 1 AS next FROM providers WHERE app_type = ?")
-          .get(app) as { next: number };
-        const config = newSettings(app, baseUrl, input.apiKey as string, input.model || undefined);
-        db.prepare(
-          "INSERT INTO providers (id, app_type, name, settings_config, created_at, sort_index, meta, is_current) VALUES (?, ?, ?, ?, ?, ?, '{}', 0)",
-        ).run(newId, app, name, JSON.stringify(config), Date.now(), order.next);
-        return toProvider(app, this.#rowIn(db, app, newId) as ProviderRow);
-      }
-      const row = this.#rowIn(db, app, id);
-      if (row === undefined) throw new CcSwitchError("provider_not_found", `there is no CC Switch provider ${id}`);
-      if (targetOf(app, row).baseUrl === undefined) {
-        throw new CcSwitchError("provider_official", `"${row.name}" is ${app}'s own sign-in: change it in CC Switch`);
-      }
-      const config = changedSettings(app, parseJson(row.settings_config), baseUrl, input.apiKey || undefined, input.model);
-      db.prepare("UPDATE providers SET name = ?, settings_config = ? WHERE id = ? AND app_type = ?").run(name, JSON.stringify(config), id, app);
-      return toProvider(app, this.#rowIn(db, app, id) as ProviderRow);
-    }, { createIfMissing: id === undefined });
+    return this.#write(
+      (db) => {
+        const activeId = this.#currentIdIn(db, app);
+        if (id === undefined) {
+          const newId = randomUUID();
+          const order = db
+            .prepare("SELECT COALESCE(MAX(sort_index), -1) + 1 AS next FROM providers WHERE app_type = ?")
+            .get(app) as { next: number };
+          const config = newSettings(app, baseUrl, input.apiKey as string, input.model || undefined);
+          db.prepare(
+            "INSERT INTO providers (id, app_type, name, settings_config, created_at, sort_index, meta, is_current) VALUES (?, ?, ?, ?, ?, ?, '{}', 0)",
+          ).run(newId, app, name, JSON.stringify(config), Date.now(), order.next);
+          return toProvider(app, this.#rowIn(db, app, newId) as ProviderRow, activeId);
+        }
+        const row = this.#rowIn(db, app, id);
+        if (row === undefined) throw new CcSwitchError("provider_not_found", `there is no CC Switch provider ${id}`);
+        if (isOfficialRow(app, row)) {
+          throw new CcSwitchError("provider_official", `"${row.name}" is ${app}'s own sign-in and cannot be edited`);
+        }
+        const config = changedSettings(app, parseJson(row.settings_config), baseUrl, input.apiKey || undefined, input.model);
+        const updatedRow: ProviderRow = { ...row, name, settings_config: JSON.stringify(config) };
+        if (activeId === id) {
+          this.#assertNotProxyTakeover(app);
+          this.#applyLiveConfig(app, row, updatedRow);
+        }
+        db.prepare("UPDATE providers SET name = ?, settings_config = ? WHERE id = ? AND app_type = ?").run(name, updatedRow.settings_config, id, app);
+        return toProvider(app, this.#rowIn(db, app, id) as ProviderRow, activeId);
+      },
+      { createIfMissing: id === undefined },
+    );
   }
 
-  /** Remove a provider; not the one CC Switch has in use (as CC Switch itself refuses to). */
+  /** Remove a provider; refuses the active provider or official rows (matching CC Switch). */
   remove(app: CcSwitchApp, id: string): { removed: boolean } {
     if (!this.available) return { removed: false };
     return this.#write((db) => {
       const row = this.#rowIn(db, app, id);
       if (row === undefined) return { removed: false };
-      if (row.is_current) {
-        throw new CcSwitchError("provider_current", `CC Switch is using "${row.name}" for ${app}: switch to another one there first`);
+      const activeId = this.#currentIdIn(db, app);
+      if (row.is_current || activeId === id) {
+        throw new CcSwitchError("provider_current", `"${row.name}" is currently active: switch to another provider first`);
+      }
+      if (isOfficialRow(app, row)) {
+        throw new CcSwitchError("provider_official", `"${row.name}" is ${app}'s own sign-in and cannot be removed`);
       }
       const hasEndpoints = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'provider_endpoints'").get();
       if (hasEndpoints) db.prepare("DELETE FROM provider_endpoints WHERE provider_id = ? AND app_type = ?").run(id, app);
       db.prepare("DELETE FROM providers WHERE id = ? AND app_type = ?").run(id, app);
       return { removed: true };
     });
+  }
+
+  // ── Live config application ────────────────────────────────────────────────────────────────────────────────────
+
+  #claudeSettingsPath(): string {
+    const dir = this.claudeDirOpt ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude");
+    const primary = path.join(dir, "settings.json");
+    if (existsSync(primary)) return primary;
+    const legacy = path.join(dir, "claude.json");
+    return existsSync(legacy) ? legacy : primary;
+  }
+
+  #codexHome(): string {
+    return this.codexHomeOpt ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+  }
+
+  #agyConfigPath(): string {
+    return this.agyConfigPathOpt ?? path.join(os.homedir(), ".gemini", "config", "config.json");
+  }
+
+  #readCcSettings(): Record<string, unknown> {
+    if (!existsSync(this.settingsPath)) return {};
+    try {
+      return parseJsonStrict(readFileSync(this.settingsPath, "utf8"));
+    } catch {
+      return {};
+    }
+  }
+
+  #writeSettingsPointer(app: CcSwitchApp, providerId: string | null): void {
+    if (!existsSync(this.settingsPath)) return;
+    let settings: Record<string, unknown>;
+    try {
+      settings = parseJsonStrict(readFileSync(this.settingsPath, "utf8"));
+    } catch {
+      return;
+    }
+    const key = SETTINGS_POINTER_KEY[app];
+    if (providerId === null) delete settings[key];
+    else settings[key] = providerId;
+    writePrivateAtomic(this.settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  }
+
+  #assertNotProxyTakeover(app: CcSwitchApp): void {
+    if (existsSync(this.liveStatePath)) {
+      try {
+        const liveState = parseJsonStrict(readFileSync(this.liveStatePath, "utf8"));
+        const apps = asRecord(liveState.apps);
+        const entry = asRecord(apps?.[app]);
+        if (entry?.mode === "proxy") {
+          throw new CcSwitchError("cc_switch_proxy_active", `CC Switch local proxy is managing ${app}: switch or disable proxy in CC Switch first`);
+        }
+      } catch (err) {
+        if (err instanceof CcSwitchError) throw err;
+      }
+    }
+    if (this.available) {
+      const takeover = this.#read((db) => {
+        const hasTable = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'proxy_config'").get();
+        if (!hasTable) return false;
+        const row = db.prepare("SELECT live_takeover_active FROM proxy_config WHERE app_type = ?").get(app) as { live_takeover_active?: number } | undefined;
+        return Boolean(row?.live_takeover_active);
+      });
+      if (takeover) {
+        throw new CcSwitchError("cc_switch_proxy_active", `CC Switch local proxy is managing ${app}: switch or disable proxy in CC Switch first`);
+      }
+    }
+  }
+
+  #applyLiveConfig(app: CcSwitchApp, prev: ProviderRow | undefined, target: ProviderRow | undefined): void {
+    if (app === "claude") {
+      this.#applyClaudeLive(prev, target);
+    } else if (app === "codex") {
+      this.#applyCodexLive(prev, target);
+    } else {
+      this.#applyAgyLive(prev, target);
+    }
+  }
+
+  #applyClaudeLive(prevRow: ProviderRow | undefined, targetRow: ProviderRow | undefined): void {
+    const filePath = this.#claudeSettingsPath();
+    const live = readJsonObjectOrEmpty(filePath, "Claude settings.json");
+    const prevProj = prevRow ? claudeProjection(parseJson(prevRow.settings_config)) : undefined;
+    const targetProj =
+      targetRow && !isOfficialRow("claude", targetRow)
+        ? claudeProjection(parseJson(targetRow.settings_config))
+        : emptyClaudeProjection();
+
+    const prevLiveEnv = asRecord(live.env) ? { ...(live.env as Record<string, unknown>) } : {};
+
+    // 1. Clear floor top-level keys, then apply target top-level floor keys.
+    for (const key of CLAUDE_FLOOR_TOP) delete live[key];
+    for (const [key, value] of Object.entries(targetProj.top)) live[key] = value;
+
+    // 2. Patch `env`: clear floor keys, drop prev's unchanged exclusive keys, apply target floor + exclusive keys.
+    const nextEnv: Record<string, unknown> = { ...prevLiveEnv };
+    for (const key of Object.keys(nextEnv)) {
+      if (isClaudeFloorEnv(key)) delete nextEnv[key];
+    }
+    if (prevProj) {
+      for (const [key, prevVal] of Object.entries(prevProj.exclusive)) {
+        if (jsonEqual(nextEnv[key], prevVal)) delete nextEnv[key];
+      }
+    }
+    for (const [key, value] of Object.entries(targetProj.env)) nextEnv[key] = value;
+    for (const [key, value] of Object.entries(targetProj.exclusive)) nextEnv[key] = value;
+
+    // 3. Hot-unset tombstones so running Claude Code sessions drop removed connection/key vars immediately.
+    const tombstones: string[] = [];
+    if (this.tombstoneMs > 0) {
+      for (const key of CLAUDE_HOT_UNSET_ENV) {
+        if (typeof prevLiveEnv[key] === "string" && prevLiveEnv[key] !== "" && !(key in nextEnv)) {
+          nextEnv[key] = "";
+          tombstones.push(key);
+        }
+      }
+    }
+
+    if (Object.keys(nextEnv).length > 0 || "env" in live) {
+      live.env = nextEnv;
+    }
+
+    const gen = ++this.claudeWriteGen;
+    writePrivateAtomic(filePath, `${JSON.stringify(live, null, 2)}\n`);
+
+    if (tombstones.length > 0) {
+      this.#scheduleClaudeTombstoneSweep(filePath, tombstones, gen, Date.now() + this.tombstoneMs);
+    }
+  }
+
+  #scheduleClaudeTombstoneSweep(filePath: string, keys: string[], gen: number, deadlineMs: number): void {
+    const remaining = Math.max(1, deadlineMs - Date.now());
+    const timer = setTimeout(() => {
+      if (Date.now() < deadlineMs) {
+        this.#scheduleClaudeTombstoneSweep(filePath, keys, gen, deadlineMs);
+        return;
+      }
+      if (this.claudeWriteGen !== gen) return;
+      try {
+        if (!existsSync(filePath)) return;
+        const current = parseJsonStrict(readFileSync(filePath, "utf8"));
+        const env = asRecord(current.env);
+        if (!env) return;
+        let changed = false;
+        for (const key of keys) {
+          if (env[key] === "") {
+            delete env[key];
+            changed = true;
+          }
+        }
+        if (changed) {
+          writePrivateAtomic(filePath, `${JSON.stringify(current, null, 2)}\n`);
+        }
+      } catch {
+        // Best-effort cleanup; empty strings are treated as unset by Claude Code.
+      }
+    }, remaining);
+    timer.unref();
+  }
+
+  #applyCodexLive(prevRow: ProviderRow | undefined, targetRow: ProviderRow | undefined): void {
+    const codexHome = this.#codexHome();
+    const configPath = path.join(codexHome, "config.toml");
+    const authPath = path.join(codexHome, "auth.json");
+    const existingText = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+
+    const ccSettings = this.#readCcSettings();
+    const unifyHistory = ccSettings.unifyCodexSessionHistory === true;
+    const preserveOfficialAuth = ccSettings.preserveCodexOfficialAuthOnSwitch !== false;
+
+    const prevParsed = prevRow ? parseCodexProvider(prevRow) : undefined;
+    const targetIsOfficial = targetRow === undefined || isOfficialRow("codex", targetRow);
+    const targetParsed = targetRow ? parseCodexProvider(targetRow) : undefined;
+
+    // 1. Handle `auth.json` (preserving ChatGPT OAuth login by default, matching CC Switch).
+    if (targetIsOfficial) {
+      if (!existsSync(authPath)) {
+        this.#restoreCodexStashIfPresent(authPath);
+      }
+    } else if (!preserveOfficialAuth && existsSync(authPath)) {
+      this.#stashCodexAuthIfOAuth(authPath);
+    }
+    const loginOnDisk = codexAuthHasOAuthLogin(authPath);
+
+    // 2. Patch `config.toml` preserving all user sections and non-floor top-level keys.
+    const doc = splitTomlDocument(existingText);
+
+    // Clear floor top-level keys and unchanged prev exclusive keys.
+    const prevExclusive = prevParsed?.exclusive ?? {};
+    doc.topLines = filterTomlTopLines(doc.topLines, (key, rawValue) => {
+      if (CODEX_FLOOR_TOP.has(key)) return false;
+      if (CODEX_EXCLUSIVE_TOP.has(key) && key in prevExclusive && rawValue.trim() === prevExclusive[key]?.trim()) {
+        return false;
+      }
+      return true;
+    });
+
+    // Remove CC Switch's provider sections (and previous provider's table if custom).
+    const tablesToDrop = new Set(["model_providers.custom", "model_providers.cc-switch-official"]);
+    if (prevParsed?.tableId && prevParsed.tableId !== "openai") {
+      tablesToDrop.add(`model_providers.${prevParsed.tableId}`);
+    }
+    doc.sections = doc.sections.filter((sec) => !tablesToDrop.has(sec.name));
+
+    const newTopEntries: string[] = [];
+    if (targetParsed) {
+      for (const field of CODEX_ROW_TOP_FIELDS) {
+        const raw = targetParsed.top[field];
+        if (raw !== undefined) newTopEntries.push(`${field} = ${raw}`);
+      }
+      for (const [key, raw] of Object.entries(targetParsed.exclusive)) {
+        // Avoid duplicating if user already kept a custom value on top-level.
+        doc.topLines = filterTomlTopLines(doc.topLines, (existingKey) => existingKey !== key);
+        newTopEntries.push(`${key} = ${raw}`);
+      }
+    }
+
+    let customSection: TomlSection | undefined;
+    if (targetIsOfficial) {
+      if (unifyHistory) {
+        newTopEntries.push('model_provider = "custom"');
+        customSection = {
+          name: "model_providers.custom",
+          headerLine: "[model_providers.custom]",
+          bodyLines: [
+            'name = "OpenAI"',
+            "requires_openai_auth = true",
+            "supports_websockets = true",
+            'wire_api = "responses"',
+          ],
+        };
+      }
+    } else if (targetParsed) {
+      if (!targetParsed.baseUrl) {
+        throw new CcSwitchError("provider_invalid", `Codex provider "${targetRow!.name}" has no base_url`);
+      }
+      newTopEntries.push('model_provider = "custom"');
+      const bodyLines: string[] = [
+        `name = ${tomlString(targetRow!.name)}`,
+        `base_url = ${tomlString(targetParsed.baseUrl)}`,
+        `wire_api = ${tomlString(targetParsed.wireApi ?? "responses")}`,
+      ];
+      if (targetParsed.envKey) {
+        bodyLines.push(`env_key = ${tomlString(targetParsed.envKey)}`);
+        bodyLines.push(`requires_openai_auth = ${loginOnDisk ? "true" : "false"}`);
+      } else if (targetParsed.apiKey) {
+        bodyLines.push(`requires_openai_auth = ${loginOnDisk ? "true" : "false"}`);
+        bodyLines.push(`experimental_bearer_token = ${tomlString(targetParsed.apiKey)}`);
+      } else {
+        bodyLines.push("requires_openai_auth = false");
+      }
+      for (const [k, rawVal] of Object.entries(targetParsed.extraTableEntries)) {
+        bodyLines.push(`${k} = ${rawVal}`);
+      }
+      customSection = {
+        name: "model_providers.custom",
+        headerLine: "[model_providers.custom]",
+        bodyLines,
+      };
+    }
+
+    if (newTopEntries.length > 0) {
+      let insertAt = doc.topLines.length;
+      while (insertAt > 0 && doc.topLines[insertAt - 1]!.trim() === "") insertAt--;
+      doc.topLines.splice(insertAt, 0, ...newTopEntries);
+    }
+    if (customSection) {
+      doc.sections.push(customSection);
+    }
+
+    const rendered = renderTomlDocument(doc);
+    writePrivateAtomic(configPath, rendered);
+  }
+
+  #stashCodexAuthIfOAuth(authPath: string): void {
+    try {
+      const auth = parseJsonStrict(readFileSync(authPath, "utf8"));
+      if (!hasOAuthTokens(auth)) return;
+      const stash = existsSync(this.codexStashPath) ? parseJson(readFileSync(this.codexStashPath, "utf8")) : {};
+      const logins = asRecord(stash.logins) ? { ...(stash.logins as Record<string, unknown>) } : {};
+      const tokens = asRecord(auth.tokens);
+      const id = (typeof tokens?.account_id === "string" && tokens.account_id) || "default";
+      logins[id] = auth;
+      writePrivateAtomic(
+        this.codexStashPath,
+        `${JSON.stringify({ logins, last: id, version: 1 }, null, 2)}\n`,
+      );
+      unlinkSync(authPath);
+    } catch {
+      // Never lose auth.json if stashing fails.
+    }
+  }
+
+  #restoreCodexStashIfPresent(authPath: string): void {
+    if (!existsSync(this.codexStashPath)) return;
+    try {
+      const stash = parseJsonStrict(readFileSync(this.codexStashPath, "utf8"));
+      const logins = asRecord(stash.logins);
+      const last = typeof stash.last === "string" ? stash.last : undefined;
+      const candidate = (last && logins?.[last]) || (logins ? Object.values(logins)[0] : undefined);
+      if (candidate && asRecord(candidate)) {
+        writePrivateAtomic(authPath, `${JSON.stringify(candidate, null, 2)}\n`);
+      }
+    } catch {
+      // Best-effort restore.
+    }
+  }
+
+  #applyAgyLive(prevRow: ProviderRow | undefined, targetRow: ProviderRow | undefined): void {
+    const filePath = this.#agyConfigPath();
+    const prevProj = prevRow ? agyProjection(parseJson(prevRow.settings_config), isOfficialRow("agy", prevRow)) : undefined;
+    const targetProj = targetRow
+      ? agyProjection(parseJson(targetRow.settings_config), isOfficialRow("agy", targetRow))
+      : { gateway: undefined, models: undefined, caCertPath: undefined };
+
+    if (!targetProj.gateway && !targetProj.caCertPath && !existsSync(filePath)) {
+      return;
+    }
+
+    const live = readJsonObjectOrEmpty(filePath, "Antigravity config.json");
+    delete live.gateway;
+    delete live.models;
+    if (prevProj?.caCertPath !== undefined && live.caCertPath === prevProj.caCertPath) {
+      delete live.caCertPath;
+    }
+    if (targetProj.gateway) {
+      live.gateway = targetProj.gateway;
+      if (targetProj.models !== undefined) live.models = targetProj.models;
+    }
+    if (targetProj.caCertPath !== undefined) {
+      live.caCertPath = targetProj.caCertPath;
+    }
+
+    writePrivateAtomic(filePath, `${JSON.stringify(live, null, 2)}\n`);
+  }
+
+  // ── SQLite helpers ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  #currentIdIn(db: DatabaseSync, app: CcSwitchApp): string | undefined {
+    const settings = this.#readCcSettings();
+    const localId = settings[SETTINGS_POINTER_KEY[app]];
+    if (typeof localId === "string" && localId.trim() !== "") {
+      if (this.#rowIn(db, app, localId) !== undefined) return localId;
+    }
+    const row = db
+      .prepare("SELECT id FROM providers WHERE app_type = ? AND is_current = 1 LIMIT 1")
+      .get(app) as { id?: string } | undefined;
+    return typeof row?.id === "string" ? row.id : undefined;
   }
 
   #rowIn(db: DatabaseSync, app: CcSwitchApp, id: string): ProviderRow | undefined {
@@ -268,8 +855,6 @@ export class CcSwitchStore {
   #open(readOnly: boolean, createIfMissing = false): DatabaseSync {
     if (!existsSync(this.dbPath)) {
       if (!createIfMissing) throw new CcSwitchError("cc_switch_missing", "CC Switch has no providers on this device");
-      // A device without CC Switch: make the directory and a database with a compatible `providers` table. The
-      // journal mode is left as SQLite makes it.
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       if (IS_POSIX) chmodSync(this.dir, 0o700);
       try {
@@ -283,7 +868,6 @@ export class CcSwitchStore {
     }
     try {
       const db = new DatabaseSync(this.dbPath, { readOnly });
-      // Waits while CC Switch writes; per connection, nothing of the database changes.
       db.exec("PRAGMA busy_timeout = 5000");
       return db;
     } catch (error) {
@@ -318,18 +902,224 @@ export class CcSwitchStore {
   }
 }
 
-function toProvider(app: CcSwitchApp, row: ProviderRow): CcSwitchProvider {
+// ── Projections & row parsing ────────────────────────────────────────────────────────────────────────────────────
+
+function isOfficialRow(app: CcSwitchApp, row: ProviderRow): boolean {
+  if (row.category?.trim().toLowerCase() === "official") return true;
   const target = targetOf(app, row);
+  return target.baseUrl === undefined && !target.apiKey;
+}
+
+function toProvider(app: CcSwitchApp, row: ProviderRow, activeId: string | undefined): CcSwitchProvider {
+  const target = targetOf(app, row);
+  const official = isOfficialRow(app, row);
   return {
     id: row.id,
     name: row.name,
     ...(target.baseUrl !== undefined ? { baseUrl: target.baseUrl } : {}),
     ...(target.model !== undefined ? { model: target.model } : {}),
     hasKey: Boolean(target.apiKey),
-    official: target.baseUrl === undefined,
-    current: Boolean(row.is_current),
+    official,
+    current: activeId !== undefined ? row.id === activeId : Boolean(row.is_current),
     ...(row.website_url ? { website: row.website_url } : {}),
   };
+}
+
+interface ClaudeProjection {
+  top: Record<string, unknown>;
+  env: Record<string, unknown>;
+  exclusive: Record<string, unknown>;
+}
+
+function emptyClaudeProjection(): ClaudeProjection {
+  return { top: {}, env: {}, exclusive: {} };
+}
+
+function claudeProjection(settings: Record<string, unknown>): ClaudeProjection {
+  const top: Record<string, unknown> = {};
+  const env: Record<string, unknown> = {};
+  const exclusive: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(settings)) {
+    if (CLAUDE_FLOOR_TOP.has(key)) top[key] = value;
+  }
+  const rawEnv = asRecord(settings.env);
+  if (rawEnv) {
+    for (const [key, value] of Object.entries(rawEnv)) {
+      if (isClaudeFloorEnv(key)) env[key] = value;
+      else if (CLAUDE_EXCLUSIVE_ENV.has(key)) exclusive[key] = value;
+    }
+  }
+  const bedrock = env.CLAUDE_CODE_USE_BEDROCK;
+  if ((bedrock === true || bedrock === 1 || bedrock === "1" || bedrock === "true") && "apiKey" in top) {
+    if (!("AWS_BEARER_TOKEN_BEDROCK" in env)) {
+      env.AWS_BEARER_TOKEN_BEDROCK = top.apiKey;
+    }
+    delete top.apiKey;
+  }
+  return { top, env, exclusive };
+}
+
+interface AgyProjectionResult {
+  gateway?: Record<string, unknown>;
+  models?: unknown;
+  caCertPath?: string;
+}
+
+function agyProjection(settings: Record<string, unknown>, official: boolean): AgyProjectionResult {
+  if (official) return {};
+  const env = strings(settings.env);
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return {};
+  const opts = asRecord(settings.gateway);
+  const wireProtocol = opts?.wireProtocol === "openai" ? "openai" : "genai";
+  const rawUrl = env.GOOGLE_GEMINI_BASE_URL?.trim() || GOOGLE_GEMINI_API_URL;
+  const url = rawUrl.replace(/\/+$/u, "");
+
+  const customHeaders: Record<string, string> = {};
+  const rawHeaders = asRecord(opts?.customHeaders);
+  if (rawHeaders) {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (typeof v === "string") customHeaders[k] = v;
+    }
+  }
+  if (wireProtocol === "genai") {
+    const hasGoogKey = Object.keys(customHeaders).some((k) => k.toLowerCase() === "x-goog-api-key");
+    if (!hasGoogKey) customHeaders["x-goog-api-key"] = apiKey;
+  }
+
+  const gateway: Record<string, unknown> = {
+    enabled: true,
+    url,
+    apiKey,
+    wireProtocol,
+    ...(Object.keys(customHeaders).length > 0 ? { customHeaders } : {}),
+  };
+
+  const caCertPath = typeof opts?.caCertPath === "string" && opts.caCertPath.trim() ? opts.caCertPath.trim() : undefined;
+  let models: unknown = undefined;
+  if (Array.isArray(opts?.models) && opts.models.length > 0) {
+    const defaultModel = typeof opts.defaultModel === "string" && opts.defaultModel.trim() ? opts.defaultModel.trim() : undefined;
+    models = {
+      ...(defaultModel ? { default: defaultModel } : {}),
+      available: opts.models,
+    };
+  }
+  return { gateway, ...(models !== undefined ? { models } : {}), ...(caCertPath ? { caCertPath } : {}) };
+}
+
+interface ParsedCodexProvider {
+  tableId?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  wireApi?: string;
+  envKey?: string;
+  top: Record<string, string>;
+  exclusive: Record<string, string>;
+  extraTableEntries: Record<string, string>;
+}
+
+const CODEX_STANDARD_TABLE_KEYS = new Set([
+  "name",
+  "base_url",
+  "wire_api",
+  "env_key",
+  "requires_openai_auth",
+  "experimental_bearer_token",
+]);
+
+function parseCodexProvider(row: ProviderRow): ParsedCodexProvider {
+  const settings = parseJson(row.settings_config);
+  const auth = strings(settings.auth);
+  const configText = typeof settings.config === "string" ? settings.config : "";
+  const doc = splitTomlDocument(configText);
+  const toml = readToml(configText);
+
+  const top: Record<string, string> = {};
+  const exclusive: Record<string, string> = {};
+  for (const line of doc.topLines) {
+    const parsed = parseTomlAssignmentLine(line);
+    if (!parsed) continue;
+    if ((CODEX_ROW_TOP_FIELDS as readonly string[]).includes(parsed.key)) top[parsed.key] = parsed.rawValue;
+    if (CODEX_EXCLUSIVE_TOP.has(parsed.key)) exclusive[parsed.key] = parsed.rawValue;
+  }
+
+  const tableId = toml.root.model_provider;
+  const tableKey = tableId ? `model_providers.${tableId}` : undefined;
+  const table = tableKey ? toml.tables[tableKey] : undefined;
+  const baseUrl = table?.base_url?.trim() || toml.root.openai_base_url?.trim() || toml.root.base_url?.trim() || undefined;
+  const wireApi = table?.wire_api?.trim() || toml.root.wire_api?.trim() || undefined;
+  const envKey = table?.env_key?.trim() || undefined;
+  const apiKey =
+    table?.experimental_bearer_token?.trim() ||
+    toml.root.experimental_bearer_token?.trim() ||
+    auth.OPENAI_API_KEY?.trim() ||
+    (envKey ? auth[envKey]?.trim() : undefined) ||
+    undefined;
+
+  const extraTableEntries: Record<string, string> = {};
+  if (tableKey) {
+    const sec = doc.sections.find((s) => s.name === tableKey);
+    if (sec) {
+      for (const line of sec.bodyLines) {
+        const parsed = parseTomlAssignmentLine(line);
+        if (!parsed || CODEX_STANDARD_TABLE_KEYS.has(parsed.key)) continue;
+        extraTableEntries[parsed.key] = parsed.rawValue;
+      }
+    }
+  }
+
+  return {
+    ...(tableId ? { tableId } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(wireApi ? { wireApi } : {}),
+    ...(envKey ? { envKey } : {}),
+    top,
+    exclusive,
+    extraTableEntries,
+  };
+}
+
+function hasOAuthTokens(auth: Record<string, unknown>): boolean {
+  const tokens = asRecord(auth.tokens);
+  return typeof tokens?.access_token === "string" && tokens.access_token.trim() !== "";
+}
+
+function codexAuthHasOAuthLogin(authPath: string): boolean {
+  if (!existsSync(authPath)) return false;
+  try {
+    return hasOAuthTokens(parseJsonStrict(readFileSync(authPath, "utf8")));
+  } catch {
+    return false;
+  }
+}
+
+function readJsonObjectOrEmpty(filePath: string, label: string): Record<string, unknown> {
+  if (!existsSync(filePath)) return {};
+  try {
+    return parseJsonStrict(readFileSync(filePath, "utf8"));
+  } catch (error) {
+    throw new CcSwitchError("cc_switch_unreadable", `${label} cannot be parsed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function writePrivateAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
+  try {
+    writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    if (IS_POSIX) chmodSync(tmpPath, 0o600);
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw new CcSwitchError("cc_switch_unreadable", `Could not write ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function parseJson(text: string): Record<string, unknown> {
@@ -338,6 +1128,28 @@ function parseJson(text: string): Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   } catch {
     return {};
+  }
+}
+
+function parseJsonStrict(text: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(text);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("expected a JSON object");
+  }
+  return value as Record<string, unknown>;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
   }
 }
 
@@ -364,13 +1176,33 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
       ...(Object.keys(rest).length > 0 ? { env: rest } : {}),
     };
   }
+  if (app === "agy") {
+    const env = strings(config.env);
+    const gateway = asRecord(config.gateway);
+    const baseUrl = env.GOOGLE_GEMINI_BASE_URL?.trim() || undefined;
+    const apiKey = env.GEMINI_API_KEY?.trim() || undefined;
+    const model =
+      (typeof gateway?.defaultModel === "string" && gateway.defaultModel.trim()) ||
+      env.GEMINI_MODEL?.trim() ||
+      undefined;
+    return {
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      ...(model ? { model } : {}),
+    };
+  }
   const auth = strings(config.auth);
   const toml = readToml(typeof config.config === "string" ? config.config : "");
   const providerId = toml.root.model_provider;
   const table = providerId !== undefined ? toml.tables[`model_providers.${providerId}`] : undefined;
-  const baseUrl = table?.base_url?.trim() || undefined;
+  const baseUrl = table?.base_url?.trim() || toml.root.openai_base_url?.trim() || toml.root.base_url?.trim() || undefined;
   const envKey = table?.env_key;
-  const apiKey = auth.OPENAI_API_KEY || (envKey !== undefined ? auth[envKey] : undefined);
+  const apiKey =
+    table?.experimental_bearer_token?.trim() ||
+    toml.root.experimental_bearer_token?.trim() ||
+    auth.OPENAI_API_KEY?.trim() ||
+    (envKey !== undefined ? auth[envKey]?.trim() : undefined) ||
+    undefined;
   return {
     ...(baseUrl !== undefined ? { baseUrl } : {}),
     ...(apiKey ? { apiKey } : {}),
@@ -382,6 +1214,16 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
 function newSettings(app: CcSwitchApp, baseUrl: string, apiKey: string, model: string | undefined): Record<string, unknown> {
   if (app === "claude") {
     return { env: { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: apiKey, ...(model !== undefined ? { ANTHROPIC_MODEL: model } : {}) } };
+  }
+  if (app === "agy") {
+    return {
+      env: {
+        GOOGLE_GEMINI_BASE_URL: baseUrl,
+        GEMINI_API_KEY: apiKey,
+        ...(model !== undefined ? { GEMINI_MODEL: model } : {}),
+      },
+      ...(model !== undefined ? { gateway: { wireProtocol: "genai", defaultModel: model, models: [model] } } : {}),
+    };
   }
   const lines = [
     'model_provider = "custom"',
@@ -415,6 +1257,19 @@ function changedSettings(
     else if (model !== undefined) env.ANTHROPIC_MODEL = model;
     return { ...config, env };
   }
+  if (app === "agy") {
+    const env: Record<string, unknown> = { ...((config.env as Record<string, unknown> | undefined) ?? {}), GOOGLE_GEMINI_BASE_URL: baseUrl };
+    if (apiKey !== undefined) env.GEMINI_API_KEY = apiKey;
+    const gateway = asRecord(config.gateway) ? { ...(config.gateway as Record<string, unknown>) } : undefined;
+    if (model === "") {
+      delete env.GEMINI_MODEL;
+      if (gateway) delete gateway.defaultModel;
+    } else if (model !== undefined) {
+      env.GEMINI_MODEL = model;
+      if (gateway) gateway.defaultModel = model;
+    }
+    return { ...config, env, ...(gateway ? { gateway } : {}) };
+  }
   let text = typeof config.config === "string" ? config.config : "";
   const providerId = readToml(text).root.model_provider ?? "custom";
   text = setTomlValue(text, `model_providers.${providerId}`, "base_url", baseUrl);
@@ -423,13 +1278,22 @@ function changedSettings(
   return { ...config, auth, config: text };
 }
 
-// ── The few lines of a Codex `config.toml` read here ─────────────────────────────────────────────────────────────
-// Top-level `key = value` and `[table]` headers with string values; anything else (arrays, inline tables, multi-line
-// strings) is passed over, and left as it is when the text is changed.
+// ── Section-preserving TOML helpers for Codex `config.toml` ──────────────────────────────────────────────────────
 
 interface Toml {
   root: Record<string, string>;
   tables: Record<string, Record<string, string>>;
+}
+
+interface TomlSection {
+  name: string;
+  headerLine: string;
+  bodyLines: string[];
+}
+
+interface TomlDocument {
+  topLines: string[];
+  sections: TomlSection[];
 }
 
 const HEADER = /^\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/u;
@@ -440,6 +1304,59 @@ function tableName(raw: string): string {
     .split(".")
     .map((part) => part.trim().replace(/^"(.*)"$/u, "$1").replace(/^'(.*)'$/u, "$1"))
     .join(".");
+}
+
+function parseTomlAssignmentLine(line: string): { key: string; rawValue: string } | undefined {
+  if (line.trim().startsWith("#")) return undefined;
+  const assign = ASSIGN.exec(line);
+  if (!assign) return undefined;
+  return { key: tableName(assign[1] as string), rawValue: assign[2] as string };
+}
+
+function splitTomlDocument(text: string): TomlDocument {
+  if (!text) return { topLines: [], sections: [] };
+  const lines = text.split(/\r?\n/u);
+  const topLines: string[] = [];
+  const sections: TomlSection[] = [];
+  let current: TomlSection | null = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const header = HEADER.exec(line);
+    if (header && !trimmed.startsWith("[[")) {
+      current = { name: tableName(header[1] as string), headerLine: line, bodyLines: [] };
+      sections.push(current);
+      continue;
+    }
+    if (current) current.bodyLines.push(line);
+    else topLines.push(line);
+  }
+  return { topLines, sections };
+}
+
+function filterTomlTopLines(lines: string[], keep: (key: string, rawValue: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const line of lines) {
+    const parsed = parseTomlAssignmentLine(line);
+    if (parsed && !keep(parsed.key, parsed.rawValue)) continue;
+    out.push(line);
+  }
+  return out;
+}
+
+function renderTomlDocument(doc: TomlDocument): string {
+  const trimTrailingBlanks = (lines: string[]) => {
+    const copy = [...lines];
+    while (copy.length > 0 && copy[copy.length - 1]!.trim() === "") copy.pop();
+    return copy;
+  };
+  const blocks: string[] = [];
+  const top = trimTrailingBlanks(doc.topLines);
+  if (top.length > 0) blocks.push(top.join("\n"));
+  for (const sec of doc.sections) {
+    const body = trimTrailingBlanks(sec.bodyLines);
+    blocks.push(body.length > 0 ? `${sec.headerLine}\n${body.join("\n")}` : sec.headerLine);
+  }
+  return blocks.length > 0 ? `${blocks.join("\n\n")}\n` : "";
 }
 
 function tomlValue(raw: string): string | undefined {
@@ -482,7 +1399,6 @@ function tomlString(value: string): string {
 export function setTomlValue(text: string, table: string, key: string, value: string | undefined): string {
   const lines = text.split(/\r?\n/u);
   const entry = value === undefined ? undefined : `${key} = ${tomlString(value)}`;
-  // The table's lines: after its header (the top level: from the start) up to the next header.
   let start = table === "" ? 0 : -1;
   let end = lines.length;
   for (let i = 0; i < lines.length; i++) {
@@ -507,7 +1423,6 @@ export function setTomlValue(text: string, table: string, key: string, value: st
     }
   }
   if (entry === undefined) return text;
-  // After the table's last line that is not blank.
   let at = end;
   while (at > start && (lines[at - 1] as string).trim() === "") at--;
   lines.splice(at, 0, entry);

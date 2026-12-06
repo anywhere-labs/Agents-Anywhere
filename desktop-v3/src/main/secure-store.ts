@@ -55,13 +55,25 @@ export function createElectronKeychainCipher(
 const KEY_PATTERN = /^[\x20-\x7e]{1,256}$/u;
 const MAX_VALUE_BYTES = 64 * 1024;
 
+export type SecureStoreErrorCode =
+  | "invalid_key"
+  | "value_too_large"
+  | "keychain_unavailable"
+  | "keychain_decrypt_failed";
+
 export class SecureStoreError extends Error {
   override readonly name = "SecureStoreError";
+  readonly code: SecureStoreErrorCode;
+
+  constructor(message: string, code: SecureStoreErrorCode = "keychain_unavailable") {
+    super(message);
+    this.code = code;
+  }
 }
 
 export function assertSecretKey(key: unknown): asserts key is string {
   if (typeof key !== "string" || !KEY_PATTERN.test(key)) {
-    throw new SecureStoreError("invalid secret key");
+    throw new SecureStoreError("invalid secret key", "invalid_key");
   }
 }
 
@@ -88,12 +100,17 @@ export class SecureStore {
     assertSecretKey(key);
     const sealed = this.#load()[key];
     if (sealed === undefined) return null;
-    if (!(await this.available())) throw new SecureStoreError("the OS keychain is not available");
+    if (!(await this.available())) {
+      throw new SecureStoreError("the OS keychain is not available", "keychain_unavailable");
+    }
     let opened: { result: string; shouldReEncrypt?: boolean };
     try {
       opened = await this.#cipher.decrypt(Buffer.from(sealed, "base64"));
-    } catch {
-      return null;
+    } catch (err) {
+      throw new SecureStoreError(
+        `failed to decrypt secret from OS keychain: ${err instanceof Error ? err.message : String(err)}`,
+        "keychain_decrypt_failed",
+      );
     }
     if (opened.shouldReEncrypt) await this.set(key, opened.result).catch(() => undefined);
     return opened.result;
@@ -101,12 +118,14 @@ export class SecureStore {
 
   async set(key: string, value: string): Promise<void> {
     assertSecretKey(key);
-    if (typeof value !== "string") throw new SecureStoreError("secret value must be a string");
+    if (typeof value !== "string") throw new SecureStoreError("secret value must be a string", "invalid_key");
     if (Buffer.byteLength(value) > MAX_VALUE_BYTES) {
-      throw new SecureStoreError("secret value too large");
+      throw new SecureStoreError("secret value too large", "value_too_large");
     }
     return this.#serial(async () => {
-      if (!(await this.available())) throw new SecureStoreError("the OS keychain is not available");
+      if (!(await this.available())) {
+        throw new SecureStoreError("the OS keychain is not available", "keychain_unavailable");
+      }
       const sealed = (await this.#cipher.encrypt(value)).toString("base64");
       this.#save({ ...this.#load(), [key]: sealed });
     });

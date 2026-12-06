@@ -1,0 +1,798 @@
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Literal
+
+from aa_control.core.assistant import (
+    DEFAULT_MAX_CONVERSATION_BYTES,
+    DEFAULT_MAX_CONVERSATIONS,
+    DEFAULT_MAX_ENCRYPTED_META_BYTES,
+    DEFAULT_SSE_HEARTBEAT_SECONDS,
+    DEFAULT_TOKENS_CLIENT_ID,
+    DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS,
+    DEFAULT_TOKENS_URL,
+)
+from aa_control.core.drive import DAY_SECONDS, MIB, DrivePolicyDefaults
+from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
+from aa_control.core.oidc import ALLOWED_OIDC_ALGORITHMS, DEFAULT_OIDC_ALGORITHMS
+from aa_control.core.previews import PreviewPolicyDefaults
+
+AuthMode = Literal["local", "oidc"]
+
+
+@dataclass(frozen=True)
+class RouterEndpoint:
+    """MeshCall Router bootstrap target (supports single URL or comma-separated cluster failover URLs)."""
+
+    id: str
+    url: str
+    public_url: str
+    username: str
+    password: str = field(repr=False)
+    failover_urls: tuple[str, ...] = ()
+
+    @property
+    def bootstrap_urls(self) -> tuple[str, ...]:
+        urls = [self.url, *self.failover_urls]
+        seen: list[str] = []
+        for item in urls:
+            cleaned = item.strip()
+            if cleaned and cleaned not in seen:
+                seen.append(cleaned)
+        return tuple(seen)
+
+
+@dataclass(frozen=True)
+class OAuthProviderConfig:
+    """Optional external OAuth login provider configured via environment (local mode)."""
+
+    name: str
+    authorize_url: str
+    token_url: str
+    userinfo_url: str
+    client_id: str
+    client_secret: str = field(repr=False)
+    scopes: str = "openid email profile"
+    label: str = "OAuth"
+
+
+@dataclass(frozen=True)
+class OidcAuthConfig:
+    """OIDC / JWKS verification config for ``auth_mode="oidc"`` (anywhere-auth or third-party OIDC)."""
+
+    issuer: str
+    audiences: tuple[str, ...] = ()
+    client_id: str | None = None
+    verify_audience: bool = True
+    jwks_uri: str | None = None
+    authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
+    userinfo_endpoint: str | None = None
+    end_session_endpoint: str | None = None
+    status_sync_endpoint: str | None = None
+    status_sync_api_key: str | None = field(default=None, repr=False)
+    status_sync_interval_seconds: int = 300
+    scopes: str = "openid profile email offline_access entitlements"
+    provider_label: str = "Agents Anywhere"
+    algorithms: tuple[str, ...] = DEFAULT_OIDC_ALGORITHMS
+    jwks_cache_ttl_seconds: int = 300
+    jwks_min_refresh_interval_seconds: int = 10
+    leeway_seconds: int = 30
+    role_claim: str = "role"
+    admin_roles: tuple[str, ...] = ("admin",)
+    plan_claim: str = "plan"
+    entitlements_claim: str = "entitlements"
+
+    def __post_init__(self) -> None:
+        cleaned_issuer = self.issuer.strip().rstrip("/")
+        if not cleaned_issuer:
+            raise ValueError("OIDC issuer must be non-empty when auth_mode='oidc'")
+        object.__setattr__(self, "issuer", cleaned_issuer)
+
+        cleaned_audiences = tuple(item.strip() for item in self.audiences if item.strip())
+        object.__setattr__(self, "audiences", cleaned_audiences)
+
+        cleaned_client_id = self.client_id.strip() if self.client_id and self.client_id.strip() else None
+        object.__setattr__(self, "client_id", cleaned_client_id)
+
+        if not self.algorithms:
+            raise ValueError("OIDC algorithms must not be empty")
+        invalid_algs = [alg for alg in self.algorithms if alg not in ALLOWED_OIDC_ALGORITHMS]
+        if invalid_algs:
+            raise ValueError(
+                f"OIDC algorithms must be asymmetric ({', '.join(sorted(ALLOWED_OIDC_ALGORITHMS))}); "
+                f"rejected: {', '.join(invalid_algs)}"
+            )
+        if self.verify_audience and not self.effective_audiences:
+            raise ValueError(
+                "AA_CONTROL_OIDC_AUDIENCE or AA_CONTROL_OIDC_CLIENT_ID must be set when "
+                "auth_mode='oidc' and verify_audience=True"
+            )
+        if self.jwks_cache_ttl_seconds < 1:
+            raise ValueError("jwks_cache_ttl_seconds must be >= 1")
+        if self.jwks_min_refresh_interval_seconds < 0:
+            raise ValueError("jwks_min_refresh_interval_seconds must be >= 0")
+        if self.leeway_seconds < 0:
+            raise ValueError("leeway_seconds must be >= 0")
+        if self.status_sync_interval_seconds < 15:
+            raise ValueError("status_sync_interval_seconds must be >= 15")
+
+    @property
+    def effective_audiences(self) -> tuple[str, ...]:
+        if self.audiences:
+            return self.audiences
+        if self.client_id:
+            return (self.client_id,)
+        return ()
+
+    @property
+    def discovery_url(self) -> str:
+        return f"{self.issuer}/.well-known/openid-configuration"
+
+
+@dataclass(frozen=True)
+class FrpTlsSettings:
+    enable: bool = True
+    server_name: str | None = None
+    ca_cert_pem: str | None = None
+    disable_custom_tls_first_byte: bool | None = None
+
+
+@dataclass(frozen=True)
+class PreviewConfig:
+    """Optional FRP-backed port preview gateway & policy defaults (spec §5)."""
+
+    enabled: bool = False
+    public_enabled: bool = False
+    domain: str = ""
+    scheme: str = "https"
+    frp_server_addr: str = ""
+    frp_tls: FrpTlsSettings = field(default_factory=FrpTlsSettings)
+    frp_plugin_secret: str | None = field(default=None, repr=False)
+    default_allow_private: bool = True
+    default_allow_public: bool = False
+    default_max_active: int = 5
+    default_ttl_minutes: int = 60
+    default_max_ttl_minutes: int = 240
+    auth_code_ttl_seconds: int = 60
+
+    def policy_defaults(self) -> PreviewPolicyDefaults:
+        return PreviewPolicyDefaults(
+            enabled=self.enabled,
+            public_enabled=self.public_enabled,
+            default_allow_private=self.default_allow_private,
+            default_allow_public=self.default_allow_public,
+            default_max_active=self.default_max_active,
+            default_ttl_minutes=self.default_ttl_minutes,
+            default_max_ttl_minutes=self.default_max_ttl_minutes,
+        )
+
+
+@dataclass(frozen=True)
+class S3ObjectStoreConfig:
+    """S3-compatible object storage configuration for cloud drive presigned transfers."""
+
+    endpoint: str
+    bucket: str
+    access_key_id: str
+    secret_access_key: str = field(repr=False)
+    region: str = "us-east-1"
+    public_endpoint: str | None = None
+    path_style: bool = True
+    key_prefix: str = "aa-drive"
+
+    def __post_init__(self) -> None:
+        if not self.endpoint.strip():
+            raise ValueError("S3 endpoint must be non-empty")
+        if not self.bucket.strip():
+            raise ValueError("S3 bucket must be non-empty")
+        if not self.access_key_id.strip() or not self.secret_access_key.strip():
+            raise ValueError("S3 access_key_id and secret_access_key must be non-empty")
+        object.__setattr__(self, "endpoint", self.endpoint.strip().rstrip("/"))
+        if self.public_endpoint is not None:
+            cleaned_pub = self.public_endpoint.strip().rstrip("/") or None
+            object.__setattr__(self, "public_endpoint", cleaned_pub)
+        object.__setattr__(self, "key_prefix", self.key_prefix.strip().strip("/"))
+
+    @property
+    def presign_endpoint(self) -> str:
+        return self.public_endpoint or self.endpoint
+
+
+@dataclass(frozen=True)
+class DriveConfig:
+    """Quota-limited cloud drive & large-file relay defaults."""
+
+    default_quota_bytes: int = 512 * MIB
+    default_max_file_bytes: int = 100 * MIB
+    default_ttl_seconds: int = 7 * DAY_SECONDS
+    max_ttl_seconds: int = 30 * DAY_SECONDS
+    rpc_direct_max_bytes: int = 8 * MIB
+    upload_url_ttl_seconds: int = 900
+    download_url_ttl_seconds: int = 300
+    cleanup_interval_seconds: float = 300.0
+    s3: S3ObjectStoreConfig | None = None
+
+    def policy_defaults(self) -> DrivePolicyDefaults:
+        return DrivePolicyDefaults(
+            quota_bytes=self.default_quota_bytes,
+            max_file_bytes=self.default_max_file_bytes,
+            default_ttl_seconds=self.default_ttl_seconds,
+            max_ttl_seconds=self.max_ttl_seconds,
+            rpc_direct_max_bytes=self.rpc_direct_max_bytes,
+        )
+
+
+@dataclass(frozen=True)
+class TokensAnywhereConfig:
+    """Tokens Anywhere managed API key reuse & auto-refresh configuration."""
+
+    base_url: str = DEFAULT_TOKENS_URL
+    client_id: str = DEFAULT_TOKENS_CLIENT_ID
+    client_secret: str | None = field(default=None, repr=False)
+    refresh_interval_seconds: int = DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS
+    encryption_secret: str | None = field(default=None, repr=False)
+    request_timeout_seconds: float = 15.0
+    refresh_lock_ttl_seconds: int = 30
+
+    def __post_init__(self) -> None:
+        cleaned_url = self.base_url.strip().rstrip("/")
+        if not cleaned_url:
+            raise ValueError("Tokens Anywhere base_url must be non-empty")
+        object.__setattr__(self, "base_url", cleaned_url)
+        cleaned_client = self.client_id.strip()
+        if not cleaned_client:
+            raise ValueError("Tokens Anywhere client_id must be non-empty")
+        object.__setattr__(self, "client_id", cleaned_client)
+        if self.refresh_interval_seconds < 60:
+            raise ValueError("Tokens Anywhere refresh_interval_seconds must be >= 60")
+
+
+@dataclass(frozen=True)
+class AssistantConfig:
+    """Portable assistant (Orches) sync, KEK/DEK envelope, and Tokens Anywhere settings."""
+
+    max_conversation_bytes: int = DEFAULT_MAX_CONVERSATION_BYTES
+    max_conversations: int = DEFAULT_MAX_CONVERSATIONS
+    max_encrypted_meta_bytes: int = DEFAULT_MAX_ENCRYPTED_META_BYTES
+    sse_heartbeat_seconds: float = DEFAULT_SSE_HEARTBEAT_SECONDS
+    allowed_tokens_client_ids: tuple[str, ...] = ()
+    tokens: TokensAnywhereConfig = field(default_factory=TokensAnywhereConfig)
+
+    def __post_init__(self) -> None:
+        if self.max_conversation_bytes < 1024:
+            raise ValueError("max_conversation_bytes must be >= 1024")
+        if self.max_conversations < 1:
+            raise ValueError("max_conversations must be >= 1")
+        if self.max_encrypted_meta_bytes < 256:
+            raise ValueError("max_encrypted_meta_bytes must be >= 256")
+        if self.sse_heartbeat_seconds <= 0:
+            raise ValueError("sse_heartbeat_seconds must be > 0")
+        cleaned_ids = tuple(cid.strip() for cid in self.allowed_tokens_client_ids if cid.strip())
+        object.__setattr__(self, "allowed_tokens_client_ids", cleaned_ids)
+
+
+ApnsEnvironment = Literal["production", "sandbox"]
+
+APNS_HOSTS: dict[str, str] = {
+    "production": "https://api.push.apple.com",
+    "sandbox": "https://api.sandbox.push.apple.com",
+}
+
+DEFAULT_GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+DEFAULT_FCM_ENDPOINT = "https://fcm.googleapis.com"
+
+
+@dataclass(frozen=True)
+class ApnsConfig:
+    """APNs HTTP/2 provider API with token-based (``.p8`` ES256) authentication."""
+
+    key_id: str
+    team_id: str
+    bundle_id: str
+    private_key_pem: str = field(repr=False)
+    environment: ApnsEnvironment = "production"
+    request_timeout_seconds: float = 10.0
+
+    def __post_init__(self) -> None:
+        for name in ("key_id", "team_id", "bundle_id", "private_key_pem"):
+            value = getattr(self, name).strip()
+            if not value:
+                raise ValueError(f"APNs {name} must be non-empty")
+            object.__setattr__(self, name, value)
+        if self.environment not in APNS_HOSTS:
+            raise ValueError(
+                f"APNs environment must be 'production' or 'sandbox', got {self.environment!r}"
+            )
+        if self.request_timeout_seconds <= 0:
+            raise ValueError("APNs request_timeout_seconds must be > 0")
+
+    @property
+    def host(self) -> str:
+        return APNS_HOSTS[self.environment]
+
+
+@dataclass(frozen=True)
+class FcmConfig:
+    """FCM HTTP v1 sender authenticated with a Google service account (JWT bearer grant)."""
+
+    project_id: str
+    client_email: str
+    private_key_pem: str = field(repr=False)
+    private_key_id: str | None = None
+    token_uri: str = DEFAULT_GOOGLE_TOKEN_URI
+    endpoint: str = DEFAULT_FCM_ENDPOINT
+    request_timeout_seconds: float = 10.0
+
+    def __post_init__(self) -> None:
+        for name in ("project_id", "client_email", "private_key_pem", "token_uri", "endpoint"):
+            value = getattr(self, name).strip()
+            if not value:
+                raise ValueError(f"FCM {name} must be non-empty")
+            object.__setattr__(self, name, value)
+        object.__setattr__(self, "endpoint", self.endpoint.rstrip("/"))
+        cleaned_key_id = self.private_key_id.strip() if self.private_key_id else ""
+        object.__setattr__(self, "private_key_id", cleaned_key_id or None)
+        if self.request_timeout_seconds <= 0:
+            raise ValueError("FCM request_timeout_seconds must be > 0")
+
+
+@dataclass(frozen=True)
+class PushConfig:
+    """Platform push senders; a platform left unconfigured is logged and skipped."""
+
+    apns: ApnsConfig | None = None
+    fcm: FcmConfig | None = None
+
+
+@dataclass(frozen=True)
+class ControlSettings:
+    database_url: str
+    redis_url: str
+    secret_key: str = field(repr=False)
+    public_origin: str = "http://127.0.0.1:8080"
+    web_origin: str | None = None
+    routers: tuple[RouterEndpoint, ...] = ()
+    auth_mode: AuthMode = "local"
+    oidc_auth: OidcAuthConfig | None = None
+    default_entitlements: EntitlementMap = field(default_factory=dict)
+    drive: DriveConfig = field(default_factory=DriveConfig)
+    assistant: AssistantConfig = field(default_factory=AssistantConfig)
+    previews: PreviewConfig = field(default_factory=PreviewConfig)
+    push: PushConfig = field(default_factory=PushConfig)
+    registration_open: bool = True
+    bootstrap_setup_token: str | None = field(default=None, repr=False)
+    access_token_ttl_seconds: int = 3600
+    refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
+    device_flow_ttl_seconds: int = 600
+    device_flow_poll_interval_seconds: int = 5
+    device_flow_min_poll_interval_seconds: int = 1
+    client_router_token_ttl_seconds: int = 4 * 3600
+    device_router_token_ttl_seconds: int = 7 * 24 * 3600
+    tunnel_ttl_seconds: int = 4 * 3600
+    presence_ttl_seconds: int = 45
+    normal_digest_cache_ttl_seconds: int = 3600
+    fanout_timeout_seconds: float = 3.0
+    token_issue_rate_limit_per_min: int = 60
+    tunnel_open_rate_limit_per_min: int = 120
+    push_max_attempts: int = 5
+    push_base_backoff_seconds: float = 5.0
+    mcp_access_token_ttl_seconds: int = 3600
+    mcp_auth_code_ttl_seconds: int = 300
+    password_iterations: int = 120_000
+    cors_origins: tuple[str, ...] = ("*",)
+    oauth_provider: OAuthProviderConfig | None = None
+
+    def __post_init__(self) -> None:
+        if self.auth_mode not in ("local", "oidc"):
+            raise ValueError(f"unsupported auth_mode: {self.auth_mode!r} (expected 'local' or 'oidc')")
+        if self.auth_mode == "oidc" and self.oidc_auth is None:
+            raise ValueError("oidc_auth configuration is required when auth_mode='oidc'")
+        object.__setattr__(self, "default_entitlements", sanitize_entitlements(self.default_entitlements))
+        cleaned_web_origin = (self.web_origin or "").strip().rstrip("/") or None
+        object.__setattr__(self, "web_origin", cleaned_web_origin)
+
+    @classmethod
+    def from_env(cls) -> ControlSettings:
+        db_url = os.environ.get(
+            "AA_CONTROL_DB_URL",
+            os.environ.get(
+                "AGENT_SERVER_DB_URL",
+                "postgresql+asyncpg://agents_anywhere:agents_anywhere_dev_password@127.0.0.1:55432/agents_anywhere",
+            ),
+        )
+        redis_url = os.environ.get(
+            "AA_CONTROL_REDIS_URL",
+            os.environ.get("AGENT_SERVER_REDIS_URL", "redis://127.0.0.1:56379/0"),
+        )
+        secret_key = os.environ.get(
+            "AA_CONTROL_SECRET",
+            os.environ.get("AGENT_SERVER_SECRET", "aa-control-dev-secret"),
+        )
+        public_origin = os.environ.get("AA_CONTROL_PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/")
+        web_origin = os.environ.get("AA_CONTROL_WEB_ORIGIN", "").strip().rstrip("/") or None
+        routers = _parse_routers_env()
+        raw_auth_mode = os.environ.get("AA_CONTROL_AUTH_MODE", "local").strip().lower()
+        if raw_auth_mode not in ("local", "oidc"):
+            raise ValueError(f"AA_CONTROL_AUTH_MODE must be 'local' or 'oidc', got {raw_auth_mode!r}")
+        auth_mode: AuthMode = raw_auth_mode  # type: ignore[assignment]
+        oidc_auth = _parse_oidc_auth_env(required=auth_mode == "oidc")
+        default_entitlements = _parse_default_entitlements_env()
+        drive = _parse_drive_env()
+        assistant = _parse_assistant_env()
+        previews = _parse_preview_env()
+        push = _parse_push_env()
+        registration_open = _env_bool("AA_CONTROL_REGISTRATION_OPEN", default=True)
+        password_iterations = int(
+            os.environ.get(
+                "AA_CONTROL_PASSWORD_ITERATIONS",
+                os.environ.get("AGENT_SERVER_PASSWORD_ITERATIONS", "120000"),
+            )
+        )
+        cors_raw = os.environ.get("AA_CONTROL_CORS_ORIGINS", "*")
+        cors_origins = tuple(item.strip() for item in cors_raw.split(",") if item.strip()) or ("*",)
+        oauth_provider = _parse_oauth_provider_env()
+        return cls(
+            database_url=db_url,
+            redis_url=redis_url,
+            secret_key=secret_key,
+            public_origin=public_origin,
+            web_origin=web_origin,
+            routers=routers,
+            auth_mode=auth_mode,
+            oidc_auth=oidc_auth,
+            default_entitlements=default_entitlements,
+            drive=drive,
+            assistant=assistant,
+            previews=previews,
+            push=push,
+            registration_open=registration_open,
+            bootstrap_setup_token=os.environ.get("AA_CONTROL_SETUP_TOKEN") or None,
+            access_token_ttl_seconds=int(os.environ.get("AA_CONTROL_ACCESS_TOKEN_TTL", "3600")),
+            refresh_token_ttl_seconds=int(os.environ.get("AA_CONTROL_REFRESH_TOKEN_TTL", str(60 * 60 * 24 * 30))),
+            device_flow_ttl_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_TTL", "600")),
+            device_flow_poll_interval_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_INTERVAL", "5")),
+            device_flow_min_poll_interval_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_MIN_INTERVAL", "1")),
+            client_router_token_ttl_seconds=int(os.environ.get("AA_CONTROL_CLIENT_ROUTER_TOKEN_TTL", str(4 * 3600))),
+            device_router_token_ttl_seconds=int(os.environ.get("AA_CONTROL_DEVICE_ROUTER_TOKEN_TTL", str(7 * 24 * 3600))),
+            tunnel_ttl_seconds=int(os.environ.get("AA_CONTROL_TUNNEL_TTL", str(4 * 3600))),
+            presence_ttl_seconds=int(os.environ.get("AA_CONTROL_PRESENCE_TTL", "45")),
+            normal_digest_cache_ttl_seconds=int(os.environ.get("AA_CONTROL_DIGEST_CACHE_TTL", "3600")),
+            fanout_timeout_seconds=float(os.environ.get("AA_CONTROL_FANOUT_TIMEOUT", "3.0")),
+            token_issue_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TOKEN_RATE_LIMIT", "60")),
+            tunnel_open_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TUNNEL_RATE_LIMIT", "120")),
+            push_max_attempts=max(1, int(os.environ.get("AA_CONTROL_PUSH_MAX_ATTEMPTS", "5"))),
+            push_base_backoff_seconds=max(0.1, float(os.environ.get("AA_CONTROL_PUSH_BASE_BACKOFF", "5.0"))),
+            password_iterations=password_iterations,
+            cors_origins=cors_origins,
+            oauth_provider=oauth_provider,
+        )
+
+
+def _env_bool(name: str, *, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_csv(name: str) -> tuple[str, ...]:
+    raw = os.environ.get(name, "")
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _parse_default_entitlements_env() -> EntitlementMap:
+    raw = os.environ.get("AA_CONTROL_DEFAULT_ENTITLEMENTS_JSON", "").strip()
+    if not raw:
+        return {}
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("AA_CONTROL_DEFAULT_ENTITLEMENTS_JSON must be a JSON object")
+    return sanitize_entitlements(parsed)
+
+
+def _parse_preview_env() -> PreviewConfig:
+    domain = os.environ.get("AA_CONTROL_PREVIEW_DOMAIN", "").strip().lstrip(".").rstrip(".")
+    frp_addr = os.environ.get("AA_CONTROL_PREVIEW_FRP_SERVER_ADDR", "").strip()
+    enabled = _env_bool("AA_CONTROL_PREVIEW_ENABLED", default=bool(domain and frp_addr))
+    ca_cert_pem = _read_secret_env(
+        path_var="AA_CONTROL_PREVIEW_FRP_CA_CERT_PATH",
+        inline_var="AA_CONTROL_PREVIEW_FRP_CA_CERT_PEM",
+        unescape_newlines=True,
+    )
+    tls_disable_first = os.environ.get("AA_CONTROL_PREVIEW_FRP_TLS_DISABLE_FIRST_BYTE")
+    frp_tls = FrpTlsSettings(
+        enable=_env_bool("AA_CONTROL_PREVIEW_FRP_TLS_ENABLE", default=True),
+        server_name=os.environ.get("AA_CONTROL_PREVIEW_FRP_TLS_SERVER_NAME", "").strip() or None,
+        ca_cert_pem=ca_cert_pem,
+        disable_custom_tls_first_byte=(
+            tls_disable_first.strip().lower() in {"1", "true", "yes", "on"}
+            if tls_disable_first is not None
+            else None
+        ),
+    )
+    return PreviewConfig(
+        enabled=enabled,
+        public_enabled=_env_bool("AA_CONTROL_PREVIEW_PUBLIC_ENABLED", default=False),
+        domain=domain,
+        scheme=os.environ.get("AA_CONTROL_PREVIEW_SCHEME", "https").strip() or "https",
+        frp_server_addr=frp_addr,
+        frp_tls=frp_tls,
+        frp_plugin_secret=os.environ.get("AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET", "").strip() or None,
+        default_allow_private=_env_bool("AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PRIVATE", default=True),
+        default_allow_public=_env_bool("AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PUBLIC", default=False),
+        default_max_active=max(0, int(os.environ.get("AA_CONTROL_PREVIEW_MAX_ACTIVE", "5"))),
+        default_ttl_minutes=max(1, int(os.environ.get("AA_CONTROL_PREVIEW_DEFAULT_TTL_MINUTES", "60"))),
+        default_max_ttl_minutes=max(1, int(os.environ.get("AA_CONTROL_PREVIEW_MAX_TTL_MINUTES", "240"))),
+        auth_code_ttl_seconds=max(10, int(os.environ.get("AA_CONTROL_PREVIEW_AUTH_CODE_TTL", "60"))),
+    )
+
+
+def _parse_drive_env() -> DriveConfig:
+    quota_mb = int(os.environ.get("AA_CONTROL_DRIVE_DEFAULT_QUOTA_MB", "512"))
+    max_file_mb = int(os.environ.get("AA_CONTROL_DRIVE_MAX_FILE_MB", "100"))
+    ttl_days = int(os.environ.get("AA_CONTROL_DRIVE_DEFAULT_TTL_DAYS", "7"))
+    max_ttl_days = int(os.environ.get("AA_CONTROL_DRIVE_MAX_TTL_DAYS", "30"))
+    rpc_max_bytes = int(os.environ.get("AA_CONTROL_DRIVE_RPC_MAX_BYTES", str(8 * MIB)))
+
+    s3: S3ObjectStoreConfig | None = None
+    endpoint = os.environ.get("AA_CONTROL_S3_ENDPOINT", "").strip()
+    bucket = os.environ.get("AA_CONTROL_S3_BUCKET", "").strip()
+    if endpoint and bucket:
+        s3 = S3ObjectStoreConfig(
+            endpoint=endpoint,
+            bucket=bucket,
+            access_key_id=os.environ.get("AA_CONTROL_S3_ACCESS_KEY_ID", ""),
+            secret_access_key=os.environ.get("AA_CONTROL_S3_SECRET_ACCESS_KEY", ""),
+            region=os.environ.get("AA_CONTROL_S3_REGION", "us-east-1"),
+            public_endpoint=os.environ.get("AA_CONTROL_S3_PUBLIC_ENDPOINT") or None,
+            path_style=_env_bool("AA_CONTROL_S3_PATH_STYLE", default=True),
+            key_prefix=os.environ.get("AA_CONTROL_S3_KEY_PREFIX", "aa-drive"),
+        )
+
+    return DriveConfig(
+        default_quota_bytes=-1 if quota_mb < 0 else quota_mb * MIB,
+        default_max_file_bytes=-1 if max_file_mb < 0 else max_file_mb * MIB,
+        default_ttl_seconds=max(60, ttl_days * DAY_SECONDS),
+        max_ttl_seconds=max(60, max_ttl_days * DAY_SECONDS),
+        rpc_direct_max_bytes=max(1024, rpc_max_bytes),
+        upload_url_ttl_seconds=max(60, int(os.environ.get("AA_CONTROL_DRIVE_UPLOAD_URL_TTL", "900"))),
+        download_url_ttl_seconds=max(30, int(os.environ.get("AA_CONTROL_DRIVE_DOWNLOAD_URL_TTL", "300"))),
+        cleanup_interval_seconds=max(5.0, float(os.environ.get("AA_CONTROL_DRIVE_CLEANUP_INTERVAL", "300"))),
+        s3=s3,
+    )
+
+
+def _parse_assistant_env() -> AssistantConfig:
+    refresh_days = int(os.environ.get("AA_CONTROL_TOKENS_REFRESH_INTERVAL_DAYS", "30"))
+    tokens = TokensAnywhereConfig(
+        base_url=os.environ.get("AA_CONTROL_TOKENS_URL", DEFAULT_TOKENS_URL),
+        client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID),
+        client_secret=os.environ.get("AA_CONTROL_TOKENS_CLIENT_SECRET") or None,
+        refresh_interval_seconds=max(60, refresh_days * DAY_SECONDS),
+        encryption_secret=os.environ.get("AA_CONTROL_TOKENS_ENCRYPTION_SECRET") or None,
+        request_timeout_seconds=max(1.0, float(os.environ.get("AA_CONTROL_TOKENS_TIMEOUT", "15"))),
+    )
+    return AssistantConfig(
+        max_conversation_bytes=int(
+            os.environ.get("AA_CONTROL_ASSISTANT_MAX_BYTES", str(DEFAULT_MAX_CONVERSATION_BYTES))
+        ),
+        max_conversations=int(
+            os.environ.get("AA_CONTROL_ASSISTANT_MAX_CONVERSATIONS", str(DEFAULT_MAX_CONVERSATIONS))
+        ),
+        max_encrypted_meta_bytes=int(
+            os.environ.get("AA_CONTROL_ASSISTANT_MAX_META_BYTES", str(DEFAULT_MAX_ENCRYPTED_META_BYTES))
+        ),
+        sse_heartbeat_seconds=float(
+            os.environ.get("AA_CONTROL_ASSISTANT_SSE_HEARTBEAT", str(DEFAULT_SSE_HEARTBEAT_SECONDS))
+        ),
+        allowed_tokens_client_ids=_env_csv("AA_CONTROL_ASSISTANT_ALLOWED_TOKENS_CLIENT_IDS"),
+        tokens=tokens,
+    )
+
+
+def _read_secret_env(*, path_var: str, inline_var: str, unescape_newlines: bool = False) -> str | None:
+    """Read a credential from a file path (preferred) or an inline env value; never logged."""
+    path = os.environ.get(path_var, "").strip()
+    inline = os.environ.get(inline_var, "")
+    if path and inline.strip():
+        raise ValueError(f"set only one of {path_var} or {inline_var}")
+    if path:
+        try:
+            with open(os.path.expanduser(path), encoding="utf-8") as fh:
+                return fh.read()
+        except OSError as exc:
+            raise ValueError(f"{path_var} could not be read: {exc.strerror or type(exc).__name__}") from None
+    if not inline.strip():
+        return None
+    if unescape_newlines:
+        return inline.replace("\\n", "\n")
+    return inline
+
+
+def _parse_apns_env() -> ApnsConfig | None:
+    key_pem = _read_secret_env(
+        path_var="AA_CONTROL_APNS_KEY_PATH",
+        inline_var="AA_CONTROL_APNS_KEY",
+        unescape_newlines=True,
+    )
+    key_id = os.environ.get("AA_CONTROL_APNS_KEY_ID", "").strip()
+    team_id = os.environ.get("AA_CONTROL_APNS_TEAM_ID", "").strip()
+    bundle_id = os.environ.get("AA_CONTROL_APNS_BUNDLE_ID", "").strip()
+    if key_pem is None and not (key_id or team_id or bundle_id):
+        return None
+    missing = [
+        name
+        for name, value in (
+            ("AA_CONTROL_APNS_KEY_PATH or AA_CONTROL_APNS_KEY", key_pem),
+            ("AA_CONTROL_APNS_KEY_ID", key_id),
+            ("AA_CONTROL_APNS_TEAM_ID", team_id),
+            ("AA_CONTROL_APNS_BUNDLE_ID", bundle_id),
+        )
+        if not value
+    ]
+    if missing:
+        raise ValueError(f"APNs is partially configured; missing {', '.join(missing)}")
+    assert key_pem is not None
+    environment = os.environ.get("AA_CONTROL_APNS_ENVIRONMENT", "production").strip().lower()
+    if environment not in APNS_HOSTS:
+        raise ValueError(
+            f"AA_CONTROL_APNS_ENVIRONMENT must be 'production' or 'sandbox', got {environment!r}"
+        )
+    return ApnsConfig(
+        key_id=key_id,
+        team_id=team_id,
+        bundle_id=bundle_id,
+        private_key_pem=key_pem,
+        environment=environment,  # type: ignore[arg-type]
+        request_timeout_seconds=float(os.environ.get("AA_CONTROL_APNS_TIMEOUT", "10")),
+    )
+
+
+def parse_fcm_service_account(
+    raw: str,
+    *,
+    project_id_override: str | None = None,
+    request_timeout_seconds: float = 10.0,
+) -> FcmConfig:
+    """Build an :class:`FcmConfig` from a Google service-account JSON document."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ValueError("FCM service account credentials are not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ValueError("FCM service account credentials must be a JSON object")
+    account_type = data.get("type")
+    if account_type is not None and account_type != "service_account":
+        raise ValueError("FCM credentials must be a Google service account key (type=service_account)")
+    client_email = data.get("client_email")
+    private_key = data.get("private_key")
+    if not isinstance(client_email, str) or not isinstance(private_key, str):
+        raise ValueError("FCM service account credentials must contain client_email and private_key")
+    project_id = (project_id_override or "").strip() or data.get("project_id")
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("FCM project id missing: set AA_CONTROL_FCM_PROJECT_ID or use a key with project_id")
+    token_uri = data.get("token_uri")
+    private_key_id = data.get("private_key_id")
+    return FcmConfig(
+        project_id=project_id,
+        client_email=client_email,
+        private_key_pem=private_key,
+        private_key_id=private_key_id if isinstance(private_key_id, str) else None,
+        token_uri=token_uri if isinstance(token_uri, str) and token_uri.strip() else DEFAULT_GOOGLE_TOKEN_URI,
+        request_timeout_seconds=request_timeout_seconds,
+    )
+
+
+def _parse_fcm_env() -> FcmConfig | None:
+    raw = _read_secret_env(
+        path_var="AA_CONTROL_FCM_CREDENTIALS_PATH",
+        inline_var="AA_CONTROL_FCM_CREDENTIALS_JSON",
+    )
+    project_id = os.environ.get("AA_CONTROL_FCM_PROJECT_ID", "").strip() or None
+    if raw is None:
+        if project_id:
+            raise ValueError(
+                "AA_CONTROL_FCM_PROJECT_ID is set but AA_CONTROL_FCM_CREDENTIALS_PATH / "
+                "AA_CONTROL_FCM_CREDENTIALS_JSON is missing"
+            )
+        return None
+    return parse_fcm_service_account(
+        raw,
+        project_id_override=project_id,
+        request_timeout_seconds=float(os.environ.get("AA_CONTROL_FCM_TIMEOUT", "10")),
+    )
+
+
+def _parse_push_env() -> PushConfig:
+    return PushConfig(apns=_parse_apns_env(), fcm=_parse_fcm_env())
+
+
+def _parse_oidc_auth_env(*, required: bool) -> OidcAuthConfig | None:
+    issuer = os.environ.get("AA_CONTROL_OIDC_ISSUER", "").strip()
+    if not issuer:
+        if required:
+            raise ValueError("AA_CONTROL_OIDC_ISSUER is required when AA_CONTROL_AUTH_MODE=oidc")
+        return None
+    algorithms = _env_csv("AA_CONTROL_OIDC_ALGORITHMS") or DEFAULT_OIDC_ALGORITHMS
+    admin_roles = _env_csv("AA_CONTROL_OIDC_ADMIN_ROLES") or ("admin",)
+    return OidcAuthConfig(
+        issuer=issuer,
+        audiences=_env_csv("AA_CONTROL_OIDC_AUDIENCE"),
+        client_id=os.environ.get("AA_CONTROL_OIDC_CLIENT_ID") or None,
+        verify_audience=_env_bool("AA_CONTROL_OIDC_VERIFY_AUDIENCE", default=True),
+        jwks_uri=os.environ.get("AA_CONTROL_OIDC_JWKS_URI") or None,
+        authorization_endpoint=os.environ.get("AA_CONTROL_OIDC_AUTHORIZE_URL") or None,
+        token_endpoint=os.environ.get("AA_CONTROL_OIDC_TOKEN_URL") or None,
+        userinfo_endpoint=os.environ.get("AA_CONTROL_OIDC_USERINFO_URL") or None,
+        end_session_endpoint=os.environ.get("AA_CONTROL_OIDC_END_SESSION_URL") or None,
+        status_sync_endpoint=os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_URL") or None,
+        status_sync_api_key=os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_API_KEY") or None,
+        status_sync_interval_seconds=int(os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_INTERVAL", "300")),
+        scopes=os.environ.get("AA_CONTROL_OIDC_SCOPES", "openid profile email offline_access entitlements"),
+        provider_label=os.environ.get("AA_CONTROL_OIDC_LABEL", "Agents Anywhere"),
+        algorithms=algorithms,
+        jwks_cache_ttl_seconds=int(os.environ.get("AA_CONTROL_OIDC_JWKS_TTL", "300")),
+        jwks_min_refresh_interval_seconds=int(os.environ.get("AA_CONTROL_OIDC_JWKS_MIN_REFRESH", "10")),
+        leeway_seconds=int(os.environ.get("AA_CONTROL_OIDC_LEEWAY", "30")),
+        role_claim=os.environ.get("AA_CONTROL_OIDC_ROLE_CLAIM", "role"),
+        admin_roles=admin_roles,
+        plan_claim=os.environ.get("AA_CONTROL_OIDC_PLAN_CLAIM", "plan"),
+        entitlements_claim=os.environ.get("AA_CONTROL_OIDC_ENTITLEMENTS_CLAIM", "entitlements"),
+    )
+
+
+def _parse_routers_env() -> tuple[RouterEndpoint, ...]:
+    raw_json = os.environ.get("AA_CONTROL_ROUTERS_JSON")
+    if raw_json:
+        items = json.loads(raw_json)
+        return tuple(
+            RouterEndpoint(
+                id=str(item["id"]),
+                url=str(item["url"]),
+                public_url=str(item.get("public_url") or item["url"]),
+                username=str(item["username"]),
+                password=str(item["password"]),
+                failover_urls=tuple(str(u) for u in (item.get("failover_urls") or [])),
+            )
+            for item in items
+        )
+    raw_url = os.environ.get("AA_CONTROL_ROUTER_URL") or os.environ.get("MESHCALL_ROUTER_URL")
+    if not raw_url:
+        return ()
+    urls = [u.strip() for u in raw_url.split(",") if u.strip()]
+    if not urls:
+        return ()
+    primary = urls[0]
+    failover = tuple(urls[1:])
+    return (
+        RouterEndpoint(
+            id=os.environ.get("AA_CONTROL_ROUTER_ID", "router-1"),
+            url=primary,
+            public_url=os.environ.get("AA_CONTROL_ROUTER_PUBLIC_URL", primary),
+            username=os.environ.get("AA_CONTROL_ROUTER_USERNAME", "control"),
+            password=os.environ.get("AA_CONTROL_ROUTER_PASSWORD", "control-dev-password"),
+            failover_urls=failover,
+        ),
+    )
+
+
+def _parse_oauth_provider_env() -> OAuthProviderConfig | None:
+    client_id = os.environ.get("AA_CONTROL_OAUTH_CLIENT_ID")
+    authorize_url = os.environ.get("AA_CONTROL_OAUTH_AUTHORIZE_URL")
+    token_url = os.environ.get("AA_CONTROL_OAUTH_TOKEN_URL")
+    userinfo_url = os.environ.get("AA_CONTROL_OAUTH_USERINFO_URL")
+    if not (client_id and authorize_url and token_url and userinfo_url):
+        return None
+    return OAuthProviderConfig(
+        name=os.environ.get("AA_CONTROL_OAUTH_PROVIDER_NAME", "oidc"),
+        authorize_url=authorize_url,
+        token_url=token_url,
+        userinfo_url=userinfo_url,
+        client_id=client_id,
+        client_secret=os.environ.get("AA_CONTROL_OAUTH_CLIENT_SECRET", ""),
+        scopes=os.environ.get("AA_CONTROL_OAUTH_SCOPES", "openid email profile"),
+        label=os.environ.get("AA_CONTROL_OAUTH_LABEL", "OAuth"),
+    )

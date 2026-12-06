@@ -5,6 +5,9 @@ import "./harmonyos-sans-sc.css"
 import "./globals.css"
 import { Providers } from "@/components/providers"
 import { APP_CONFIG } from "@/lib/config"
+import { LANGUAGE_STORAGE_KEY } from "@/lib/i18n"
+
+const LANG_INIT_SCRIPT = `(function(){try{var l=localStorage.getItem(${JSON.stringify(LANGUAGE_STORAGE_KEY)});if(l==="zh-CN"||l==="en"){document.documentElement.lang=l;}var d=window.aaDesktop;if(d&&d.platform){document.documentElement.dataset.desktopPlatform=d.platform;}}catch(e){}})();`
 
 export const metadata: Metadata = {
   title: {
@@ -16,6 +19,7 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
+  viewportFit: "cover",
   colorScheme: "dark light",
   themeColor: [
     { media: "(prefers-color-scheme: dark)", color: "#000000" },
@@ -28,6 +32,9 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang={APP_CONFIG.defaultLocale} suppressHydrationWarning className="antialiased">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: LANG_INIT_SCRIPT }} />
+      </head>
       <body className="font-sans">
         <Providers>{children}</Providers>
       </body>

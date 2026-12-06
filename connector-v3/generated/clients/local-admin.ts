@@ -30,6 +30,7 @@ export interface LocalAdminStatus {
   device_id: string | null;
   device_name: string | null;
   allow_mcp: boolean;
+  mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline" | "connecting" | "online" | "error";
   last_error: string | null;
@@ -130,6 +131,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "mcp_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "e2e_public_key": {
       "type": [
         "string",
@@ -171,6 +178,7 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "device_id",
     "device_name",
     "allow_mcp",
+    "mcp_url",
     "e2e_public_key",
     "connection",
     "last_error"
@@ -632,6 +640,25 @@ export const LocalAdminLoginStateSchema: JsonSchema = {
   }
 };
 
+export interface LocalAdminServiceLoginCancelRequest {
+}
+
+export interface LocalAdminLoginCancelResponse {
+  cancelled: boolean;
+}
+
+export const LocalAdminLoginCancelResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "cancelled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "cancelled"
+  ]
+};
+
 export interface LocalAdminServiceLoginWatchRequest {
 }
 
@@ -724,6 +751,7 @@ export interface LocalAdminServiceSetMcpRequest {
 
 export interface LocalAdminMcpResponse {
   allow_mcp: boolean;
+  mcp_url: string | null;
 }
 
 export const LocalAdminMcpResponseSchema: JsonSchema = {
@@ -731,12 +759,102 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   "properties": {
     "allow_mcp": {
       "type": "boolean"
+    },
+    "mcp_url": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
-    "allow_mcp"
+    "allow_mcp",
+    "mcp_url"
   ]
 };
+
+export interface LocalAdminServiceGetLocalMcpRequest {
+}
+
+export interface LocalAdminLocalMcpConfig {
+  allow_mcp: boolean;
+  mode: "encrypted" | "normal" | null;
+  url: string | null;
+  token: string | null;
+  data_dir: string;
+  stdio_command: string;
+  stdio_args: Array<string>;
+  stdio_env: Record<string, string>;
+}
+
+export const LocalAdminLocalMcpConfigSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "allow_mcp": {
+      "type": "boolean"
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "encrypted",
+            "normal"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "data_dir": {
+      "type": "string"
+    },
+    "stdio_command": {
+      "type": "string"
+    },
+    "stdio_args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "stdio_env": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "allow_mcp",
+    "mode",
+    "url",
+    "token",
+    "data_dir",
+    "stdio_command",
+    "stdio_args",
+    "stdio_env"
+  ]
+};
+
+export interface LocalAdminServiceRotateLocalMcpTokenRequest {
+}
 
 export interface LocalAdminServiceOpenLocalTunnelRequest {
   scopes?: Array<string>;
@@ -851,7 +969,7 @@ export interface LocalAdminPairing {
   profile_id: string;
   device_id: string;
   pairing_id: string;
-  status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
   client_pub: string;
   client_label: string;
   platform: string | null;
@@ -894,6 +1012,7 @@ export const LocalAdminPairingListSchema: JsonSchema = {
         "status": {
           "type": "string",
           "enum": [
+            "awaiting_allow",
             "pending_reveal",
             "awaiting_approval",
             "approved",
@@ -1064,6 +1183,7 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
         "status": {
           "type": "string",
           "enum": [
+            "awaiting_allow",
             "pending_reveal",
             "awaiting_approval",
             "approved",
@@ -1119,7 +1239,7 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
 
 export interface LocalAdminServiceResolvePairingRequest {
   pairing_id: string;
-  decision: "approve" | "reject";
+  decision: "allow" | "approve" | "reject";
   sas_code?: string;
 }
 
@@ -1133,7 +1253,7 @@ export interface LocalAdminResolvePairingResponsePairedClientInfo {
 
 export interface LocalAdminResolvePairingResponse {
   pairing_id: string;
-  status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
   expires_at: string;
   pairing: LocalAdminPairing;
   paired_client: LocalAdminResolvePairingResponsePairedClientInfo | null;
@@ -1148,6 +1268,7 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
     "status": {
       "type": "string",
       "enum": [
+        "awaiting_allow",
         "pending_reveal",
         "awaiting_approval",
         "approved",
@@ -1196,6 +1317,7 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
         "status": {
           "type": "string",
           "enum": [
+            "awaiting_allow",
             "pending_reveal",
             "awaiting_approval",
             "approved",
@@ -1543,6 +1665,20 @@ export class LocalAdminClient {
   }
 
   /**
+   * Cancel any pending Device Flow login, clearing the pending code and ending active login_watch streams.
+   */
+  public login_cancel(
+    options?: CallOptions,
+  ): Promise<LocalAdminLoginCancelResponse> {
+    return this.rpc.unary<LocalAdminServiceLoginCancelRequest, LocalAdminLoginCancelResponse>(
+      "aa.v3.LocalAdmin",
+      "login_cancel",
+      {},
+      { idempotent: true, ...options, responseSchema: LocalAdminLoginCancelResponseSchema },
+    );
+  }
+
+  /**
    * Stream login progress until the pending login is approved, denied or expired (the stream ends after the terminal state).
    */
   public login_watch(
@@ -1639,7 +1775,7 @@ export class LocalAdminClient {
   }
 
   /**
-   * Allow or deny MCP / control-plane direct access to this device (normal mode only).
+   * Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).
    */
   public set_mcp(
     allow: boolean,
@@ -1652,6 +1788,34 @@ export class LocalAdminClient {
         allow: allow,
       },
       { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
+    );
+  }
+
+  /**
+   * Return the local MCP Streamable HTTP endpoint, Bearer token, and stdio command configuration for external clients and Orches.
+   */
+  public get_local_mcp(
+    options?: CallOptions,
+  ): Promise<LocalAdminLocalMcpConfig> {
+    return this.rpc.unary<LocalAdminServiceGetLocalMcpRequest, LocalAdminLocalMcpConfig>(
+      "aa.v3.LocalAdmin",
+      "get_local_mcp",
+      {},
+      { idempotent: true, ...options, responseSchema: LocalAdminLocalMcpConfigSchema },
+    );
+  }
+
+  /**
+   * Rotate the local MCP Bearer token and return the updated local MCP configuration.
+   */
+  public rotate_local_mcp_token(
+    options?: CallOptions,
+  ): Promise<LocalAdminLocalMcpConfig> {
+    return this.rpc.unary<LocalAdminServiceRotateLocalMcpTokenRequest, LocalAdminLocalMcpConfig>(
+      "aa.v3.LocalAdmin",
+      "rotate_local_mcp_token",
+      {},
+      { ...options, responseSchema: LocalAdminLocalMcpConfigSchema },
     );
   }
 
@@ -1729,11 +1893,11 @@ export class LocalAdminClient {
   }
 
   /**
-   * Approve or reject a SAS pairing as the local user. Only an approval of an awaiting pairing adds the client to the allow-list; an optional sas_code must match.
+   * Allow, approve, or reject a SAS pairing as the local user. Allow unlocks key exchange (pending_reveal); approve while awaiting_approval adds the client to the allow-list (optional sas_code must match).
    */
   public resolve_pairing(
     pairing_id: string,
-    decision: "approve" | "reject",
+    decision: "allow" | "approve" | "reject",
     sas_code?: string,
     options?: CallOptions,
   ): Promise<LocalAdminResolvePairingResponse> {

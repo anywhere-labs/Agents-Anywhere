@@ -9,6 +9,7 @@ import { TerminalView } from "@/components/terminal/terminal-view"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { DeviceRecord, TerminalInfo } from "@/lib/types/v3"
@@ -46,6 +47,11 @@ export function TerminalsPanel({
     try {
       const res = await tunnelManager.listTerminals(device)
       setTerminals(res.terminals)
+      setActiveId((prev) => {
+        if (prev && res.terminals.some((term) => term.id === prev)) return prev
+        const firstRunning = res.terminals.find((term) => term.running)
+        return firstRunning?.id ?? res.terminals[0]?.id ?? null
+      })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
@@ -162,8 +168,8 @@ export function TerminalsPanel({
       </div>
 
       {terminals.length === 0 ? (
-        <div className="rounded-card bg-card p-10 text-center">
-          <TerminalIcon className="mx-auto size-7 stroke-[1.5] text-muted-foreground" />
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <TerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{t("devices.noTerminals")}</p>
         </div>
       ) : (
@@ -172,6 +178,44 @@ export function TerminalsPanel({
             {terminals.map((term) => (
               <div
                 key={term.id}
+                onContextMenu={(e) => {
+                  const copy = (val: string) =>
+                    void navigator.clipboard
+                      ?.writeText(val)
+                      .then(() => toast.success(t("common.copied")))
+                      .catch(() => toast.error(t("common.copyFailed")))
+                  openContextMenu(e, [
+                    {
+                      id: "switch",
+                      label: t("contextMenu.switchTerminal"),
+                      icon: "terminal",
+                      disabled: term.id === activeId,
+                      onSelect: () => select(term.id),
+                    },
+                    {
+                      id: "copy-id",
+                      label: t("contextMenu.copyTerminalId"),
+                      icon: "copy",
+                      onSelect: () => copy(term.id),
+                    },
+                    term.cwd
+                      ? {
+                          id: "copy-cwd",
+                          label: t("panel.copyPath"),
+                          icon: "folder",
+                          onSelect: () => copy(term.cwd),
+                        }
+                      : null,
+                    { type: "separator" },
+                    {
+                      id: "close",
+                      label: t("terminal.closeTerminal"),
+                      icon: "trash",
+                      destructive: true,
+                      onSelect: () => void handleClose(term.id),
+                    },
+                  ])
+                }}
                 className={cn(
                   "flex items-center justify-between gap-2 rounded-xl bg-background px-3 py-2",
                   term.id === activeId && "bg-surface-raised"
@@ -179,7 +223,7 @@ export function TerminalsPanel({
               >
                 <button type="button" className="min-w-0 flex-1 text-left" onClick={() => select(term.id)}>
                   <p className="truncate font-mono text-xs font-medium text-foreground">
-                    {term.shell} · {term.id.slice(0, 8)}
+                    {term.title?.trim() || `${term.shell} · ${term.id.slice(0, 8)}`}
                   </p>
                   <p className="truncate font-mono text-xs text-muted-foreground">{term.cwd}</p>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -214,6 +258,7 @@ export function TerminalsPanel({
                 initialMode={active.id === createdId ? "control" : "view"}
                 label={label}
                 onControl={(control) => handleControl(active.id, control)}
+                onExit={() => void load()}
               />
             ) : (
               <p className="py-16 text-center text-sm text-muted-foreground">{t("terminal.selectToAttach")}</p>

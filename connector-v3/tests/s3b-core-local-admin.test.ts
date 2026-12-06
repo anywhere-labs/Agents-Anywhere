@@ -64,7 +64,8 @@ function baseStatus(): LocalAdminStatus {
     user: null,
     device_id: null,
     device_name: null,
-    allow_mcp: false,
+    allow_mcp: true,
+    mcp_url: "http://127.0.0.1:18940/mcp",
     e2e_public_key: null,
     connection: "offline",
     last_error: null,
@@ -142,6 +143,10 @@ class FakeController implements LocalAdminController {
     if (this.loginPolls < 2) return { status: "pending", interval_seconds: 5, auth: null };
     return this.#approved();
   }
+  async loginCancel(): Promise<{ cancelled: boolean }> {
+    this.calls.push("loginCancel");
+    return { cancelled: true };
+  }
   async *watchLogin(signal: AbortSignal): AsyncIterable<LocalAdminLoginState> {
     yield { status: "pending", interval_seconds: 5, auth: null };
     await new Promise((r) => setTimeout(r, 20));
@@ -181,12 +186,35 @@ class FakeController implements LocalAdminController {
   }
   async switchMode(mode: "encrypted" | "normal") {
     this.calls.push(`switchMode:${mode}`);
-    this.setStatus({ mode, allow_mcp: mode === "encrypted" ? false : this.status.allow_mcp });
+    this.setStatus({
+      mode,
+      allow_mcp: mode === "encrypted" ? false : this.status.allow_mcp,
+      mcp_url: mode === "encrypted" ? null : (this.status.allow_mcp ? "http://127.0.0.1:18940/mcp" : null),
+    });
   }
   async setMcp(allow: boolean) {
     this.calls.push(`setMcp:${allow}`);
-    this.setStatus({ allow_mcp: allow });
+    this.setStatus({ allow_mcp: allow, mcp_url: allow ? "http://127.0.0.1:18940/mcp" : null });
     return allow;
+  }
+  localMcpToken = "aamcp_local_fake_token_1";
+  async getLocalMcpConfig() {
+    this.calls.push("getLocalMcpConfig");
+    return {
+      allow_mcp: this.status.allow_mcp,
+      mode: this.status.mode,
+      url: this.status.allow_mcp ? this.status.mcp_url : null,
+      token: this.status.allow_mcp ? this.localMcpToken : null,
+      data_dir: this.status.data_dir,
+      stdio_command: "aa-connector",
+      stdio_args: ["mcp", "serve"],
+      stdio_env: {},
+    };
+  }
+  async rotateLocalMcpToken() {
+    this.calls.push("rotateLocalMcpToken");
+    this.localMcpToken = "aamcp_local_fake_token_2";
+    return this.getLocalMcpConfig();
   }
 
   async openLocalTunnel(input: { scopes: string[]; ttlSeconds?: number; principal?: string }) {
@@ -228,7 +256,7 @@ class FakeController implements LocalAdminController {
   watchPairings(listener: Parameters<SasPairingManager["watchPairings"]>[0]) {
     return this.pairing.watchPairings(listener);
   }
-  resolvePairing(input: { pairingId: string; decision: "approve" | "reject"; expectedSasCode?: string }): SasPairingResolveResult {
+  resolvePairing(input: { pairingId: string; decision: "allow" | "approve" | "reject"; expectedSasCode?: string }): SasPairingResolveResult {
     return this.pairing.resolvePairing({
       profileId: this.profileId,
       pairingId: input.pairingId,
@@ -304,6 +332,8 @@ test("LocalAdmin: strict contract, lifecycle, account, mode rules, local access,
     "offline",
     "switch_mode",
     "set_mcp",
+    "get_local_mcp",
+    "rotate_local_mcp_token",
     "open_local_tunnel",
     "issue_local_token",
     "list_pairings",
@@ -506,11 +536,21 @@ test("LocalAdmin: strict contract, lifecycle, account, mode rules, local access,
       }),
     ).toString("base64url"),
   });
-  assert.ok(started1.nonce_d);
+  assert.equal(started1.status, "awaiting_allow");
   const evStart = await pairingStream.next();
   assert.equal(evStart.value.type, "pairing_updated");
-  assert.equal(evStart.value.pairing?.status, "pending_reveal");
+  assert.equal(evStart.value.pairing?.status, "awaiting_allow");
   assert.equal(evStart.value.pairing?.sas_code, null);
+
+  const allowed = await call<{ status: string; paired_client: null }>("resolve_pairing", {
+    pairing_id: pairingId,
+    decision: "allow",
+  });
+  assert.equal(allowed.status, "pending_reveal");
+  assert.equal(allowed.paired_client, null);
+  const evAllow = await pairingStream.next();
+  assert.equal(evAllow.value.pairing?.status, "pending_reveal");
+  assert.equal(evAllow.value.pairing?.sas_code, null);
 
   pairing.pairingReveal({ profileId, pairingId, nonceCBase64Url: Buffer.from(nonceC).toString("base64url") });
   const evReveal = await pairingStream.next();
@@ -603,6 +643,7 @@ test("LocalAdmin: refuses non-admin callers (local client, tunnel, MCP, control 
   const methods: Array<[string, object]> = [
     ["status", {}],
     ["auth_status", {}],
+    ["login_cancel", {}],
     ["get_access_token", {}],
     ["logout", {}],
     ["online", { mode: "normal" }],

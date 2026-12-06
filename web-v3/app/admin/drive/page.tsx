@@ -1,8 +1,7 @@
 "use client"
 
-// Cloud Drive limits for one account: look the account up, see what applies to it, override space, largest file
-// or retention, or go back to the defaults (`/admin/drive/policies/{user_id}`).
-import { useState } from "react"
+// Cloud Drive limits for one account plus overview of overrides & top storage accounts.
+import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { DetailList } from "@/components/console/detail-list"
@@ -10,9 +9,16 @@ import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { formatBytes } from "@/components/conversation/text"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { deleteAdminDrivePolicy, fetchAdminDrivePolicy, updateAdminDrivePolicy } from "@/lib/api/control-http"
+import {
+  deleteAdminDrivePolicy,
+  fetchAdminDrivePolicy,
+  listAdminDrivePolicies,
+  updateAdminDrivePolicy,
+  type AdminDrivePolicySummary,
+} from "@/lib/api/control-http"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AdminDrivePolicyResponse } from "@/lib/types/v3"
 
@@ -28,6 +34,28 @@ export default function AdminDrivePage() {
   const [maxFileMb, setMaxFileMb] = useState("")
   const [ttlDays, setTtlDays] = useState("")
   const [busy, setBusy] = useState(false)
+  const [accounts, setAccounts] = useState<AdminDrivePolicySummary[]>([])
+
+  const loadAccounts = useCallback(async () => {
+    if (!activeAccount) return
+    try {
+      const token = await getFreshAccessToken()
+      const res = await listAdminDrivePolicies(activeAccount.serverUrl, token, 50)
+      setAccounts(res.policies)
+    } catch {
+      // Non-blocking overview table.
+    }
+  }, [activeAccount, getFreshAccessToken])
+
+  useEffect(() => {
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void loadAccounts()
+    })
+    return () => {
+      alive = false
+    }
+  }, [loadAccounts])
 
   const show = (res: AdminDrivePolicyResponse) => {
     setPolicy(res)
@@ -36,12 +64,20 @@ export default function AdminDrivePage() {
     setTtlDays(res.override?.default_ttl_seconds ? String(Math.round(res.override.default_ttl_seconds / DAY)) : "")
   }
 
-  const run = async (fn: (token: string, server: string, id: string) => Promise<AdminDrivePolicyResponse>, saved: boolean) => {
-    if (!activeAccount || !userId.trim()) return
+  const run = async (
+    fn: (token: string, server: string, id: string) => Promise<AdminDrivePolicyResponse>,
+    saved: boolean,
+    explicitId?: string
+  ) => {
+    const targetId = (explicitId ?? userId).trim()
+    if (!activeAccount || !targetId) return
     setBusy(true)
     try {
-      show(await fn(await getFreshAccessToken(), activeAccount.serverUrl, userId.trim()))
-      if (saved) toast.success(t("common.saved"))
+      show(await fn(await getFreshAccessToken(), activeAccount.serverUrl, targetId))
+      if (saved) {
+        toast.success(t("common.saved"))
+        void loadAccounts()
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -56,7 +92,7 @@ export default function AdminDrivePage() {
   }
 
   return (
-    <PageContainer>
+    <PageContainer className="max-w-5xl gap-6">
       <PageHeader title={t("admin.drive.title")} description={t("admin.drive.description")} />
 
       <form
@@ -135,6 +171,43 @@ export default function AdminDrivePage() {
             </div>
           </section>
         </>
+      )}
+
+      {accounts.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold text-foreground">{t("admin.drive.accountsHeading")}</h2>
+          <div className="space-y-2">
+            {accounts.map((acc) => (
+              <div
+                key={acc.user_id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-card px-4 py-3 text-sm"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium text-foreground">
+                      {acc.display_name || acc.email || acc.user_id}
+                    </span>
+                    {acc.override && <Badge variant="secondary">{t("admin.drive.override")}</Badge>}
+                  </div>
+                  <p className="truncate font-mono text-xs text-muted-foreground tabular-nums">
+                    {acc.email ? `${acc.email} · ` : ""}
+                    {formatBytes(acc.used_bytes)} ({acc.file_count})
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setUserId(acc.user_id)
+                    void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false, acc.user_id)
+                  }}
+                >
+                  {t("admin.drive.manage")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </PageContainer>
   )

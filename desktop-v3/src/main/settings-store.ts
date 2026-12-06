@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
-import type { DesktopSettings } from "../shared/bridge.js";
+import type { DesktopLocale, DesktopSettings, DesktopThemeMode, DesktopWindowBounds } from "../shared/bridge.js";
 
 export function normalizeControlUrl(raw: string): string {
   const value = raw.trim().replace(/\/+$/u, "");
@@ -20,6 +20,36 @@ export function normalizeControlUrl(raw: string): string {
     throw new Error("the control server URL must be an absolute http(s) URL");
   }
   return value;
+}
+
+function normalizeTheme(value: unknown, fallback?: DesktopThemeMode): DesktopThemeMode | undefined {
+  if (value === "dark" || value === "light" || value === "system") return value;
+  return fallback;
+}
+
+function normalizeLocale(value: unknown, fallback?: DesktopLocale): DesktopLocale | undefined {
+  if (value === "zh-CN" || value === "en") return value;
+  return fallback;
+}
+
+function normalizeBounds(value: unknown): DesktopWindowBounds | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const obj = value as Record<string, unknown>;
+  const width = typeof obj.width === "number" && Number.isFinite(obj.width) ? Math.max(900, Math.round(obj.width)) : undefined;
+  const height = typeof obj.height === "number" && Number.isFinite(obj.height) ? Math.max(600, Math.round(obj.height)) : undefined;
+  if (width === undefined || height === undefined) return undefined;
+  return {
+    ...(typeof obj.x === "number" && Number.isFinite(obj.x) ? { x: Math.round(obj.x) } : {}),
+    ...(typeof obj.y === "number" && Number.isFinite(obj.y) ? { y: Math.round(obj.y) } : {}),
+    width,
+    height,
+    ...(typeof obj.maximized === "boolean" ? { maximized: obj.maximized } : {}),
+  };
+}
+
+function normalizeStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return [...new Set(value.filter((item): item is string => typeof item === "string" && item.trim().length > 0))];
 }
 
 export class SettingsStore {
@@ -40,17 +70,41 @@ export class SettingsStore {
     } catch {
       stored = {};
     }
+    const theme = normalizeTheme(stored.theme, this.#defaults.theme);
+    const locale = normalizeLocale(stored.locale, this.#defaults.locale);
+    const windowBounds = normalizeBounds(stored.windowBounds ?? this.#defaults.windowBounds);
+    const localOnlyProfiles = normalizeStringList(stored.localOnlyProfiles ?? this.#defaults.localOnlyProfiles);
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
+      ...(theme !== undefined ? { theme } : {}),
+      ...(locale !== undefined ? { locale } : {}),
+      ...(windowBounds !== undefined ? { windowBounds } : {}),
+      ...(localOnlyProfiles !== undefined ? { localOnlyProfiles } : {}),
     };
     return this.#cache;
   }
 
   update(patch: Partial<DesktopSettings>): DesktopSettings {
-    const next = { ...this.get(), ...patch };
+    const current = this.get();
+    const next: DesktopSettings = { ...current };
     if (patch.controlUrl !== undefined) {
       next.controlUrl = normalizeControlUrl(patch.controlUrl);
+    }
+    if (patch.theme !== undefined) {
+      const t = normalizeTheme(patch.theme);
+      if (t) next.theme = t;
+    }
+    if (patch.locale !== undefined) {
+      const l = normalizeLocale(patch.locale);
+      if (l) next.locale = l;
+    }
+    if (patch.windowBounds !== undefined) {
+      const b = normalizeBounds(patch.windowBounds);
+      if (b) next.windowBounds = b;
+    }
+    if (patch.localOnlyProfiles !== undefined) {
+      next.localOnlyProfiles = normalizeStringList(patch.localOnlyProfiles) ?? [];
     }
     mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;

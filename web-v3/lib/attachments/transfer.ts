@@ -14,6 +14,7 @@
 //
 // Limits are checked when the file is picked (planTransfer), not after a failed upload.
 
+import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import type { DriveQuotaView, DriveFileView, PresignedHttpTarget } from "@/lib/types/v3"
 
 export const DEFAULT_RPC_MAX_BYTES = 8 * 1024 * 1024
@@ -24,6 +25,8 @@ export interface AttachmentRef {
   name: string
   mime: string
   size: number
+  /** True when referring directly to an existing file on the device (`file_ref`), not an uploaded copy. */
+  isFileRef?: boolean
 }
 
 export type TransferRoute =
@@ -66,6 +69,7 @@ export interface TransferPorts {
     name: string
     base64: string
     mime?: string
+    cwd?: string
   }) => Promise<{ path: string; name: string; mime: string; size: number }>
   fetchDriveFile: (payload: {
     session_id: string
@@ -74,8 +78,10 @@ export interface TransferPorts {
     mime?: string
     sha256?: string
     file_key?: string
+    download_url?: string
+    iv_base64url?: string
   }) => Promise<{ path: string; name: string; mime: string; size: number }>
-  createUpload: (payload: {
+  createUpload?: (payload: {
     purpose: "transfer"
     size_bytes: number
     sha256: string
@@ -85,7 +91,8 @@ export interface TransferPorts {
     encryption_mode: "none" | "ephemeral_key"
     encryption_nonce?: string | null
   }) => Promise<{ file: DriveFileView; upload: PresignedHttpTarget }>
-  completeUpload: (fileId: string, etag: string | null) => Promise<DriveFileView>
+  completeUpload?: (fileId: string, etag: string | null) => Promise<DriveFileView>
+  createDownload?: (fileId: string) => Promise<{ file: DriveFileView; download: PresignedHttpTarget }>
   /** Removes a drive object the device never took (best effort; otherwise it waits for its TTL). */
   deleteUpload?: (fileId: string) => Promise<unknown>
 }
@@ -111,8 +118,7 @@ export class TransferError extends Error {
 
 /** A device that does not know the method yet (older Connector): MeshCall `method_not_found` / `unimplemented`. */
 export function isUnimplemented(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code
-  return code === "method_not_found" || code === "unimplemented"
+  return isMethodNotFound(err)
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -186,13 +192,14 @@ export async function transferAttachment(
   opts: {
     route: Exclude<TransferRoute, { kind: "reject" }>
     sessionId: string
+    cwd?: string
     encrypted: boolean
     ports: TransferPorts
     onProgress?: (p: TransferProgress) => void
     signal?: AbortSignal
   }
 ): Promise<AttachmentRef> {
-  const { route, sessionId, ports, onProgress, signal } = opts
+  const { route, sessionId, cwd, ports, onProgress, signal } = opts
   const mime = file.type || "application/octet-stream"
   const total = file.size
   const check = () => {
@@ -211,12 +218,17 @@ export async function transferAttachment(
         name: file.name,
         base64: bytesToBase64(bytes),
         mime,
+        ...(cwd ? { cwd } : {}),
       })
       onProgress?.({ phase: "saving", sent: total, total })
       return { path: saved.path, name: saved.name, mime: saved.mime || mime, size: saved.size }
     } catch (err) {
       throw new TransferError("device_error", err instanceof Error ? err.message : String(err))
     }
+  }
+
+  if (!ports.createUpload || !ports.completeUpload) {
+    throw new TransferError("upload_failed", "Cloud Drive is unavailable while offline.")
   }
 
   const sealed = opts.encrypted ? await encryptForDevice(bytes) : null
@@ -234,6 +246,7 @@ export async function transferAttachment(
   // Whatever fails from here on leaves an object the device never took: remove it rather than let it hold quota.
   const discard = () => void ports.deleteUpload?.(created.file.id)?.catch(() => undefined)
   onProgress?.({ phase: "uploading", sent: 0, total })
+  let downloadUrl: string | undefined
   try {
     const put = await putWithProgress(
       created.upload,
@@ -243,6 +256,10 @@ export async function transferAttachment(
     )
     check()
     await ports.completeUpload(created.file.id, put.etag)
+    if (ports.createDownload) {
+      const dl = await ports.createDownload(created.file.id)
+      downloadUrl = dl.download.url
+    }
   } catch (err) {
     discard()
     throw err
@@ -255,7 +272,8 @@ export async function transferAttachment(
       name: file.name,
       mime,
       sha256,
-      ...(sealed ? { file_key: sealed.key } : {}),
+      ...(downloadUrl ? { download_url: downloadUrl } : {}),
+      ...(sealed ? { file_key: sealed.key, iv_base64url: sealed.nonce } : {}),
     })
     return { path: saved.path, name: saved.name, mime: saved.mime || mime, size: saved.size }
   } catch (err) {

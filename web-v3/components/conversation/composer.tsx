@@ -17,6 +17,7 @@ import {
   ArrowUpIcon,
   ChevronUpIcon,
   FileIcon,
+  FolderSearchIcon,
   ImageIcon,
   ListPlusIcon,
   PlusIcon,
@@ -26,7 +27,7 @@ import {
 } from "lucide-react"
 
 import { DraftChips, type DraftAttachments } from "@/components/conversation/attachments"
-import { ConfigPickers } from "@/components/conversation/config-pickers"
+import { ConfigPickers, type ModelUsageContext } from "@/components/conversation/config-pickers"
 import { useI18n } from "@/components/i18n-provider"
 import {
   DropdownMenu,
@@ -43,6 +44,9 @@ import {
 } from "@/components/ui/input-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { findMatchingCommand } from "@/lib/aap/parts"
+import type { SelectionValue } from "@/lib/aap/web-client"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { ConfigOption } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -59,8 +63,10 @@ export interface ComposerCommand {
   /** Without the slash: "compact". */
   name: string
   description: string
-  /** Takes the rest of the line as its argument. */
-  run: (arg: string) => void | Promise<void>
+  /** True when the command sends a conversation turn and should keep attached files/images. */
+  allowAttachments?: boolean
+  /** Takes the rest of the line as its argument and the active delivery mode. Return false to keep draft text. */
+  run: (arg: string, delivery: Delivery) => void | boolean | Promise<void | boolean>
 }
 
 const isMac = () =>
@@ -87,9 +93,9 @@ export function writeDraft(key: string, text: string) {
   }
 }
 
-/** A command-like token at the start ("/comp"), not a path ("/Users/…"). */
+/** A command-like token at the start ("/comp", "/git:commit"), not a path ("/Users/…"). */
 function commandToken(text: string): string | null {
-  const m = /^\/([a-z][\w-]*)?$/i.exec(text)
+  const m = /^\/([a-z][\w:.-]*)?$/i.exec(text)
   return m ? (m[1] ?? "") : null
 }
 
@@ -98,8 +104,10 @@ export function Composer({
   config,
   configLoading,
   onConfig,
+  usageContext,
   running = false,
   steer = "interrupt",
+  defaultRunningDelivery = "queue",
   disabled,
   placeholder,
   drafts,
@@ -110,6 +118,11 @@ export function Composer({
   draftKey,
   commands = [],
   inject,
+  canAttachImage = true,
+  canAttachFile = true,
+  canQueue = true,
+  canSetSelections = true,
+  onAttachDeviceFile,
   onSubmit,
   onStop,
 }: {
@@ -117,11 +130,15 @@ export function Composer({
   agent: string
   config?: ConfigOption[]
   configLoading?: boolean
-  onConfig: (configId: string, value: string) => void
-  /** The agent is working: Enter queues, ⌘/Ctrl+Enter steers, the empty input's button stops. */
+  onConfig: (configId: string, value: SelectionValue) => void
+  /** Subscription usage context for displaying compact quota bars inside the model picker. */
+  usageContext?: ModelUsageContext
+  /** The agent is working: Enter follows `defaultRunningDelivery`, ⌘/Ctrl+Enter uses the alternate, empty button stops. */
   running?: boolean
   /** How the agent takes a message mid-turn (Control.steer); "none" offers no steering. */
   steer?: "native" | "interrupt" | "none"
+  /** Default Enter behavior while a turn is running (from Settings › General). */
+  defaultRunningDelivery?: "queue" | "steer"
   disabled?: boolean
   placeholder?: string
   drafts?: DraftAttachments
@@ -137,12 +154,18 @@ export function Composer({
   inject?: { text: string; nonce: number } | null
   /** The "/" menu. */
   commands?: ComposerCommand[]
+  canAttachImage?: boolean
+  canAttachFile?: boolean
+  canQueue?: boolean
+  canSetSelections?: boolean
+  onAttachDeviceFile?: () => void
   /** Resolve true to clear the input. */
   onSubmit: (text: string, delivery: Delivery) => Promise<boolean> | boolean
   onStop?: () => void
 }) {
   const { t } = useI18n()
   const form = useRef<HTMLFormElement>(null)
+  const commandListRef = useRef<HTMLDivElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<{ key?: string; text: string }>(() => ({ key: draftKey, text: readDraft(draftKey) }))
@@ -196,42 +219,66 @@ export function Composer({
   const hasFiles = !!drafts?.items.length
   const hasText = Boolean(text.trim())
   const uploadsReady = !drafts?.blocked && !drafts?.busy
-  const canSend = !disabled && !sending && (hasText || hasFiles) && uploadsReady
   const canSteer = steer !== "none"
+  const canSendWhileRunning = canQueue || canSteer
+  const effectiveRunningDelivery: "queue" | "steer" =
+    defaultRunningDelivery === "steer" && canSteer ? "steer" : canQueue ? "queue" : "steer"
+  const altRunningDelivery: "queue" | "steer" | null =
+    effectiveRunningDelivery === "steer" ? (canQueue ? "queue" : null) : canSteer ? "steer" : null
+  const canSend = !disabled && !sending && !(running && !canSendWhileRunning) && (hasText || hasFiles) && uploadsReady
   const mod = isMac() ? "⌘" : "Ctrl"
   const phone = useIsMobile()
   // While the agent works the field says what Enter does (Effi Cloud keeps this in the placeholder too): a hint line
   // under the box pushed it up whenever a turn started or ended. An empty field is as tall as its placeholder, so that
   // stays one line: phones, which have no shortcuts, get the short one.
   const shownPlaceholder =
-    running && !disabled
-      ? phone
-        ? t("composer.placeholderRunningShort")
-        : canSteer
-          ? t("composer.placeholderRunning", { mod })
-          : t("composer.placeholderRunningQueue")
+    running && !disabled && canSendWhileRunning
+      ? effectiveRunningDelivery === "steer"
+        ? phone
+          ? t("composer.placeholderRunningSteerShort")
+          : canQueue
+            ? t("composer.placeholderRunningSteer", { mod })
+            : t("composer.placeholderRunningSteerOnly")
+        : phone
+          ? t("composer.placeholderRunningShort")
+          : canSteer
+            ? t("composer.placeholderRunning", { mod })
+            : t("composer.placeholderRunningQueue")
       : placeholder
 
-  // The "/" menu: built-in commands whose name starts with what is typed.
+  // The "/" menu: built-in commands and skills — prefix matches first, then substring matches.
   const token = commandToken(text)
-  const matches = useMemo(
-    () =>
-      token === null
-        ? menuForced
-          ? commands
-          : []
-        : commands.filter((c) => c.name.startsWith(token.toLowerCase())),
-    [commands, menuForced, token]
-  )
+  const matches = useMemo(() => {
+    if (token === null) return menuForced ? commands : []
+    const q = token.toLowerCase()
+    if (!q) return commands
+    const prefix: ComposerCommand[] = []
+    const contains: ComposerCommand[] = []
+    for (const c of commands) {
+      const name = c.name.toLowerCase()
+      if (name.startsWith(q)) prefix.push(c)
+      else if (name.includes(q)) contains.push(c)
+    }
+    return [...prefix, ...contains]
+  }, [commands, menuForced, token])
   const menuOpen = !menuClosed && matches.length > 0
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
 
-  const runCommandLine = async (line: string): Promise<boolean> => {
-    const m = /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(line.trim())
-    const cmd = m ? commands.find((c) => c.name === m[1].toLowerCase()) : undefined
-    if (!cmd) return false
-    await cmd.run((m?.[2] ?? "").trim())
-    return true
+  useEffect(() => {
+    if (!menuOpen) return
+    const el = commandListRef.current?.querySelector<HTMLElement>(`[data-cmd-index="${active}"]`)
+    el?.scrollIntoView({ block: "nearest" })
+  }, [active, menuOpen])
+
+  const runCommandLine = async (
+    line: string,
+    delivery: Delivery
+  ): Promise<"not_found" | "ran" | "failed"> => {
+    const matched = findMatchingCommand(commands, line)
+    if (!matched) return "not_found"
+    if (hasFiles && !matched.command.allowAttachments) return "not_found"
+    const res = await matched.command.run(matched.args, delivery)
+    return res === false ? "failed" : "ran"
   }
 
   const submit = async (delivery: Delivery) => {
@@ -241,11 +288,18 @@ export function Composer({
     }
     setSending(true)
     try {
-      if (!hasFiles && (await runCommandLine(text))) {
+      const cmdStatus = await runCommandLine(text, delivery)
+      if (cmdStatus === "ran") {
         setText("")
+        unsaved.current = null
+        if (draftKey) writeDraft(draftKey, "")
         return
       }
-      const ok = await onSubmit(text.trim(), delivery)
+      if (cmdStatus === "failed") {
+        return
+      }
+      const raw = onSubmit(text.trim(), delivery)
+      const ok = raw instanceof Promise ? await raw : raw
       if (ok) {
         setText("")
         unsaved.current = null
@@ -264,47 +318,69 @@ export function Composer({
     requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
   }
 
-  const primary: "send" | "queue" | "stop" = running ? (hasText || hasFiles ? "queue" : "stop") : "send"
+  const primary: "send" | "queue" | "stop" = running
+    ? (hasText || hasFiles) && (canQueue || canSteer)
+      ? "queue"
+      : onStop
+        ? "stop"
+        : "send"
+    : "send"
 
   return (
     <div className={cn("relative", className)}>
-      {menuOpen && (
-        <div
-          role="listbox"
-          aria-label={t("composer.commands")}
-          className="absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-2xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/5"
-        >
-          <p className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground">
-            <SlashIcon className="size-3" />
-            {t("composer.commands")}
-          </p>
-          {matches.map((c, i) => (
-            <button
-              key={c.name}
-              type="button"
-              role="option"
-              aria-selected={i === active}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseMove={() => setMenuIndex(i)}
-              onClick={() => pickCommand(c)}
-              className={cn(
-                "flex h-9 w-full items-center gap-3 rounded-full px-3 text-left text-sm",
-                i === active && "bg-surface-hover"
-              )}
-            >
-              <span className="font-mono text-foreground">/{c.name}</span>
-              <span className="min-w-0 truncate text-xs text-muted-foreground">{c.description}</span>
-            </button>
-          ))}
-        </div>
-      )}
       {above}
       {drafts && <DraftChips drafts={drafts} />}
-      <form
-        ref={form}
+      <div className="relative">
+        {menuOpen && (
+          <div
+            role="listbox"
+            aria-label={t("composer.commands")}
+            className="aa-dock-entry absolute inset-x-6 bottom-full z-30 -mb-px overflow-hidden rounded-t-2xl rounded-b-none border border-b-0 border-input bg-card/90 backdrop-blur-xl backdrop-saturate-150 dark:bg-card/90"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-foreground-secondary">{t("composer.commands")}</span>
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1.5 text-xs font-medium text-foreground tabular-nums">
+                  {matches.length}
+                </span>
+              </div>
+              <span className="text-xs text-muted-foreground max-sm:hidden">↑↓ · Tab / Enter · Esc</span>
+            </div>
+            <div
+              ref={commandListRef}
+              className="max-h-[min(17rem,42dvh)] divide-y divide-border/50 overflow-y-auto overscroll-contain"
+            >
+              {matches.map((c, i) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  role="option"
+                  data-cmd-index={i}
+                  aria-selected={i === active}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setMenuIndex(i)}
+                  onClick={() => pickCommand(c)}
+                  className={cn(
+                    "flex w-full items-center gap-3 px-3.5 py-2 text-left transition-colors",
+                    i === active ? "bg-surface-hover/85 text-foreground" : "text-foreground hover:bg-surface-hover/55"
+                  )}
+                >
+                  <span className="max-w-[50%] shrink-0 truncate whitespace-nowrap font-mono text-sm font-medium text-foreground">
+                    /{c.name}
+                  </span>
+                  {c.description && (
+                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.description}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <form
+          ref={form}
         onSubmit={(e) => {
           e.preventDefault()
-          void submit(running ? "queue" : "auto")
+          void submit(running ? effectiveRunningDelivery : "auto")
         }}
         onDragOver={(e) => {
           if (!drafts || disabled || !e.dataTransfer.types.includes("Files")) return
@@ -347,7 +423,7 @@ export function Composer({
             className="max-h-60 min-h-12 px-4 pt-3.5 pb-1 text-base leading-relaxed md:text-reading"
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+              if (isImeComposing(e)) return
               if (menuOpen) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault()
@@ -380,13 +456,13 @@ export function Composer({
               }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault()
-                if (running && (e.metaKey || e.ctrlKey) && canSteer) void submit("steer")
-                else void submit(running ? "queue" : "auto")
+                if (running && (e.metaKey || e.ctrlKey) && altRunningDelivery) void submit(altRunningDelivery)
+                else void submit(running ? effectiveRunningDelivery : "auto")
               }
             }}
           />
           <InputGroupAddon align="block-end" className="gap-0.5 px-2 pt-0 pb-2">
-            {drafts && (
+            {(drafts || commands.length > 0 || onAttachDeviceFile) && (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -402,15 +478,25 @@ export function Composer({
                 >
                   <PlusIcon className="size-[18px]" />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="top" className="w-48">
-                  <DropdownMenuItem onClick={() => imageInput.current?.click()}>
-                    <ImageIcon />
-                    {t("composer.uploadImage")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => fileInput.current?.click()}>
-                    <FileIcon />
-                    {t("composer.uploadFile")}
-                  </DropdownMenuItem>
+                <DropdownMenuContent align="start" side="top" className="w-52">
+                  {drafts && canAttachImage && (
+                    <DropdownMenuItem onClick={() => imageInput.current?.click()}>
+                      <ImageIcon />
+                      {t("composer.uploadImage")}
+                    </DropdownMenuItem>
+                  )}
+                  {drafts && canAttachFile && (
+                    <DropdownMenuItem onClick={() => fileInput.current?.click()}>
+                      <FileIcon />
+                      {t("composer.uploadFile")}
+                    </DropdownMenuItem>
+                  )}
+                  {onAttachDeviceFile && canAttachFile && (
+                    <DropdownMenuItem onClick={onAttachDeviceFile}>
+                      <FolderSearchIcon />
+                      {t("composer.attachDeviceFile")}
+                    </DropdownMenuItem>
+                  )}
                   {commands.length > 0 && (
                     <DropdownMenuItem
                       onClick={() => {
@@ -433,11 +519,18 @@ export function Composer({
               config={config}
               agent={agent}
               onChange={onConfig}
-              disabled={disabled}
+              disabled={disabled || !canSetSelections}
               loading={configLoading}
+              usageContext={usageContext}
             />
             <span className="ml-auto" />
-            <ConfigPickers place="mode" config={config} agent={agent} onChange={onConfig} disabled={disabled} />
+            <ConfigPickers
+              place="mode"
+              config={config}
+              agent={agent}
+              onChange={onConfig}
+              disabled={disabled || !canSetSelections}
+            />
             {context}
             {primary === "stop" ? (
               <Tooltip>
@@ -466,8 +559,17 @@ export function Composer({
                   className={cn("h-8 gap-1 rounded-full rounded-r-none pr-1.5 pl-3", !canSend && "opacity-40")}
                   aria-disabled={!canSend}
                 >
-                  <ListPlusIcon className="size-4" />
-                  <span className="text-sm">{t("composer.queue")}</span>
+                  {effectiveRunningDelivery === "steer" ? (
+                    <>
+                      <ZapIcon className="size-4" />
+                      <span className="text-sm">{t("composer.steerShort")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ListPlusIcon className="size-4" />
+                      <span className="text-sm">{t("composer.queue")}</span>
+                    </>
+                  )}
                 </InputGroupButton>
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -484,17 +586,36 @@ export function Composer({
                     <ChevronUpIcon className="size-4" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" side="top" className="w-56">
-                    <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
-                      <ListPlusIcon />
-                      {t("composer.queue")}
-                      <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
-                    </DropdownMenuItem>
-                    {canSteer && (
-                      <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
-                        <ZapIcon />
-                        {t("composer.steer")}
-                        <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
-                      </DropdownMenuItem>
+                    {effectiveRunningDelivery === "steer" ? (
+                      <>
+                        <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
+                          <ZapIcon />
+                          {t("composer.steer")}
+                          <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                        {canQueue && (
+                          <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
+                            <ListPlusIcon />
+                            {t("composer.queue")}
+                            <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
+                          <ListPlusIcon />
+                          {t("composer.queue")}
+                          <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                        {canSteer && (
+                          <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
+                            <ZapIcon />
+                            {t("composer.steer")}
+                            <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
+                          </DropdownMenuItem>
+                        )}
+                      </>
                     )}
                     {onStop && (
                       <DropdownMenuItem onClick={onStop}>
@@ -530,6 +651,7 @@ export function Composer({
           </InputGroupAddon>
         </InputGroup>
       </form>
+      </div>
       {drafts && (
         <>
           <input

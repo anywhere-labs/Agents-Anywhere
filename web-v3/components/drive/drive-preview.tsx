@@ -145,7 +145,7 @@ export function DrivePreview({
         <FileIcon className="size-6 text-muted-foreground" />
       )}
       <p className="max-w-sm text-sm text-muted-foreground">{text}</p>
-      {download}
+      {kind !== "encrypted" && download}
     </div>
   )
 
@@ -203,6 +203,7 @@ export function DrivePreview({
         <Button
           variant="ghost"
           size="icon-xs"
+          disabled={row.encrypted}
           aria-label={t("drive.downloadName", { name: label })}
           onClick={() => handlers.onDownload(row)}
         >

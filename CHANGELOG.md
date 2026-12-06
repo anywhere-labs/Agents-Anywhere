@@ -9,11 +9,23 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
-
 - ACP Agent 的思考内容会与助手正文分开展示，并支持折叠查看；Pi 已导入的会话也会按同样方式显示，只发图片不带文字的消息不再从时间线里消失。（[#736](https://github.com/anywhere-labs/Agents-Anywhere/pull/736)）
 - Agent 运行中，Web、Desktop、Android 和 iOS 都可以继续发送消息：消息会排队，当前任务结束后按顺序自动发出，在所有设备上看到的是同一份队列；排队的消息可以编辑、删除、立即发送（打断当前任务），也可以选择「打断并发送」，Codex、Pi、Hermes 还能选择「引导当前任务」把消息直接交给正在运行的任务。上一个任务出错时队列会暂停，点「继续发送」后再发出。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 - 在工作设备安装并配置对应 CLI 后，可以在 Web、Desktop、Android 和 iOS 选择 Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code 和 MiMo Code 新建会话，并按 Agent 支持的能力发送消息、处理审批、中断和恢复 AA 会话。（[#629](https://github.com/anywhere-labs/Agents-Anywhere/pull/629)）
+- Google Antigravity 中创建后还没发过消息的空会话，不再每次刷新都排到会话列表最前，列表按会话的实际时间排序。（[89b920bc](https://github.com/anywhere-labs/Agents-Anywhere/commit/89b920bcea812f4456354b9daeb7502d2cefed3f)）
+- Google Antigravity 的会话不再把每条后台命令日志都堆在最新一轮对话的末尾；这些日志仍然可以在侧边面板里打开查看。（[95ab98ba](https://github.com/anywhere-labs/Agents-Anywhere/commit/95ab98bae6cb4554fb88be78d8c90c164dde0408)）
+- Google Antigravity 列表里不再出现打不开的「Untitled session」：没有历史可载入的空会话不再列出，没有标题的会话改用第一条消息的预览命名。（[3967ba07](https://github.com/anywhere-labs/Agents-Anywhere/commit/3967ba078aaa4af7ec04a8b5282780a04279464a)）
+- Google Antigravity 的会话不再把历史产物（artifact）逐条显示在最新一轮对话里；产物仍然可以在侧边面板里打开查看。（[ed443ac2](https://github.com/anywhere-labs/Agents-Anywhere/commit/ed443ac27df22d17b201cacd1ce399c8b33685f1)）
+- 新建对话选择 Google Antigravity 时，现在可以选择模型和思考级别；模型列表直接来自 Agent 并在本机缓存，打开新对话不再等待命令行联网查询。（[f2dbd0a5](https://github.com/anywhere-labs/Agents-Anywhere/commit/f2dbd0a588fd7e2635354339b7d7d6c8b398b246)）
 - Pi 会话现在支持 `/plan`，可以从首条任务开始规划、审阅和修改计划，并在同意后按原有工具权限继续执行。（[#631](https://github.com/anywhere-labs/Agents-Anywhere/pull/631)）
+- worktree（例如 `meshcall/.claude/worktrees/swift-client`）里的会话归到它所在的仓库项目下，不再单独成项目，也不再收进「临时对话」；系统临时目录（`/tmp`、macOS 的 `/private/tmp` 和 `/private/var/folders`、Windows 的 Temp）里的会话统一收在「临时对话」下，不再显示成项目。（[8df1c502](https://github.com/anywhere-labs/Agents-Anywhere/commit/8df1c5023287e3bec333d8e47207e367ed75772d)、[80de7a7a](https://github.com/anywhere-labs/Agents-Anywhere/commit/80de7a7aaf85cf22e0df4d90ca9439a7a8ed4c72)、[3de4e425](https://github.com/anywhere-labs/Agents-Anywhere/commit/3de4e425)、[fdab980a](https://github.com/anywhere-labs/Agents-Anywhere/commit/fdab980a)、[22fead2c](https://github.com/anywhere-labs/Agents-Anywhere/commit/22fead2c)）
+- 向上滚动查看历史、或更早的内容插入到上方时，对话不再被拽走。（[a88da21d](https://github.com/anywhere-labs/Agents-Anywhere/commit/a88da21d998d2863848ca07090da572059946c7c)）
+- 修复一轮对话失败后错误提示被吞掉、发送后看起来毫无响应的问题；原 worktree 或工作目录已被删除的 Claude Code 历史会话在发消息时会立刻提示目录不存在并保留输入草稿。（[a95fd362](https://github.com/anywhere-labs/Agents-Anywhere/commit/a95fd36213c923f0abb72573f4033bd836bdcca0)、[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
+
+### Codex 与 Claude
+
+- 打开 Claude Code 的历史会话时可以直接选择模型，并显示这条会话已用的上下文。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
+- Codex 的权限档位改为 Codex 应用自己的三档「Ask for approval」「Approve for me」「Full access」，并从本机配置的档位开始。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
 
 ### DSH 同步
 
@@ -24,12 +36,33 @@
 
 ### Desktop
 
+- 桌面端对话右侧面板新增内置「浏览器」标签页：支持多网页标签保活、地址栏输入网址或 `:3000` 这类本机端口快捷直达、一键打开常用本机端口与当前设备的活跃预览、前进/后退/刷新、自适应/平板/手机视口切换、独立开发者工具以及右键检查元素，并采用独立隔离会话与弹窗自动截图替身防遮挡。（[d73f2fa6](https://github.com/anywhere-labs/Agents-Anywhere/commit/d73f2fa692077d6aa007487218d7f801472d8b71)）
 - Desktop 安装包自带 Pi 运行环境，第一次启动只需在本地复制，不再下载 Node 和 npm 依赖；准备失败时也不再停在启动页、点「重试」也进不去，Pi 会在第一次使用时再次准备并在会话里提示错误。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
+- 调整 macOS 窗口红绿灯与 Windows 标题栏按钮的垂直位置，与对话顶栏和右侧面板顶栏居中对齐，展开侧栏时顶部的留白同步加宽避免遮挡标题。（[699d2229](https://github.com/anywhere-labs/Agents-Anywhere/commit/699d22297156e46d70e5a9fd4f7f8640a1f1c9ac)）
 
 ### 本机连接
 
+- 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）
 - AA 插件退出登录前会弹窗确认，并提示退出后本机连接将停止。（[#789](https://github.com/anywhere-labs/Agents-Anywhere/pull/789)）
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
+
+### Web 与 Desktop 界面
+
+- 为桌面端全应用接入带统一 Lucide 图标的操作系统原生右键菜单（macOS 自动适配明暗与悬浮反白，Windows/Linux 跟随主题着色），并在网页端提供配套的键盘可导航右键菜单：在项目下的会话、置顶/最近会话、项目、设备、Orches 对话、对话标题栏、侧边面板标签页（含关闭其他/右侧/全部与浏览器标签操作）、改动文件、文件浏览器、云盘、终端画布与列表、端口预览、Agent 列表、排队消息、管理后台数据表，以及桌面端消息正文/代码块/链接与输入框中右键，均会弹出对应上下文操作；桌面端主窗口右键不再显示「检查元素」，默认与侧边浏览器右键菜单同步补全撤销/重做、拼写建议、链接与图片操作。
+- 新增 v3 控制面服务端与配套管理后台：支持统一设备码登录、工作设备在线与安全模式管控、端口预览网关、云盘与 Orches 同步、MCP 外部调度，以及包含实时概览、多日活跃与使用趋势图表、用户与设备管理、云盘配额、端口预览策略、元数据审计日志、运行时开关与全站公告的管理后台界面。（[8d5d9425](https://github.com/anywhere-labs/Agents-Anywhere/commit/8d5d94251348a57fe8bcd5c839644e7ed905843e)）
+- 重新设计 Orches 界面与对话生命周期：复用设备对话的时间线折叠步骤、悬浮输入框（支持直接切换模型、思考深度滑条、联网开关与工具审批级别）、输入框上方审批卡片以及右侧标签页工作区（查看连接的设备对话与预览/编辑工作区文件）；新建对话在收到有效输出前不再落库，首轮失败或提前取消会自动退回输入内容且不留空白对话，首轮自动生成简洁标题；桌面端离线模式下也支持在 Orches 首页与「设置 › Orches」通过弹窗选择国际站（`.com`）、中国站（`.cn`）或自定义地址一键设备码连接 Tokens Anywhere，已连接后可展开列表逐个开关模型并设置默认思考程度。（[06ccfd03](https://github.com/anywhere-labs/Agents-Anywhere/commit/06ccfd0360f480dc0a488e944aaab04a70286944)、[b6e420ba](https://github.com/anywhere-labs/Agents-Anywhere/commit/b6e420ba5e98e37eb223adc829b8a3402b0ba0cc)、[bb7cb88c](https://github.com/anywhere-labs/Agents-Anywhere/commit/bb7cb88c3fb76ff316c1a8129271780e0411e70d)）
+- 回复和文件预览里的文件链接（`file://`、相对路径或绝对路径）不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
+- 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
+- 侧边面板的新标签页（含命令日志、产物、子代理与后台任务）统一改用细分割线列表，行距和字号更紧凑；关闭最后一个标签页后进入「无标签页」空态，点击面板任意位置即可新建标签页，标签页支持中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)、[ff26acd1](https://github.com/anywhere-labs/Agents-Anywhere/commit/ff26acd18dfedf14cfdaa52685f49325b14fee74)、[a1c0cd44](https://github.com/anywhere-labs/Agents-Anywhere/commit/a1c0cd44d341815ed941622ad25a4afebe131641)）
+- 点击对话时间线或侧边面板新标签页中的子代理项会在右侧边栏打开独立标签页，集中查看该子代理的提示、工具调用步骤与回复，并在重新打开会话后保留标签状态。（[a1c0cd44](https://github.com/anywhere-labs/Agents-Anywhere/commit/a1c0cd44d341815ed941622ad25a4afebe131641)）
+- 菜单里的选项不再被圆角胶囊包裹，选中状态只由勾选标记表示。（[cb6ce99e](https://github.com/anywhere-labs/Agents-Anywhere/commit/cb6ce99e502ed360beae00aacfcf9abb83fe722e)）
+- 思考强度改成像开关一样可点击的滑条，悬浮可预览档位名称。（[e5cc0fba](https://github.com/anywhere-labs/Agents-Anywhere/commit/e5cc0fba6dd6afd54a75eef1f91671783e72b389)）
+- 上下文用量只显示一个圆环，悬浮查看具体数字。（[83420527](https://github.com/anywhere-labs/Agents-Anywhere/commit/834205270a86dc204dac1a861fc57bbdb923ccd4)）
+- 新对话页在读取设备的 Agent 列表时显示占位行，不再先闪一行文字。（[95a5b798](https://github.com/anywhere-labs/Agents-Anywhere/commit/95a5b7986c40636c2c615912071f1f797c028f3f)）
+- 消息上方不再显示 `local_client:desktop`、`cli_web_…` 这类连接标识，改显示「桌面端」「网页端」等名称，其他客户端统一显示「另一个客户端」；自己当前客户端发出的消息不显示署名。（[858e95d7](https://github.com/anywhere-labs/Agents-Anywhere/commit/858e95d7)、[94501b69](https://github.com/anywhere-labs/Agents-Anywhere/commit/94501b69)）
+- 侧栏里 Google Antigravity 的会话标题不再在服务端名称和第一条消息之间来回变化。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
+- 设备状态没有变化时不再重复拉取全部会话和项目；同时发生的刷新会合并成一次，后台请求明显减少。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
+- 原 worktree 目录已删除的会话在侧边面板的「文件」「改动」和「终端」中不再直接报底层错误，改显示目录已删除的说明，并可一键切到对应主仓库查看文件、改动或打开终端。（[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
 
 ### Android
 
@@ -188,6 +221,12 @@
 
 ### Web 与 Desktop 界面
 
+- 新标签页的搜索框现在会在工作设备上按文件名搜索这个对话的目录（跳过 `node_modules`、`.git` 等重目录），点结果直接在新标签页打开；新标签页还会列出其他打开的标签页、最近打开过的文件，以及 Git 分支和未提交的改动文件。（[0f41db2b](https://github.com/anywhere-labs/Agents-Anywhere/commit/0f41db2b1ad328a56dda984c7cd6105d654fb083)）
+- 对话右侧的面板改成标签页，可以像浏览器一样新开、关闭和切换：空白标签页提供搜索框和打开文件、改动、终端的快捷入口，下面列出这个对话的计划、任务清单、产物、命令日志、后台任务和改动过的文件，点开即可查看；产物和日志默认收起，长对话也不会被大量日志淹没。打开文件会在新的标签页里显示，不再替换当前的文件标签，文件面板也改成可以逐层展开的文件树。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)、[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
+- 终端的控制栏移到了终端下方；没有人在控制的终端打开后会自动接管，不用再点「接管」或先敲一下键盘。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
+- 面板开着的标签、当前标签以及终端和文件的绑定会随对话保存在工作设备上，换一个浏览器或客户端打开同一个对话，看到的是同一套面板；面板变窄时标签页只显示图标，快捷入口改为竖排。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
+- 侧边栏的「最近」分组改名为「临时对话」，仍显示在项目下方，设备设置里临时对话目录的说明也一起改了；修复鼠标移到项目区域时，项目下所有对话都显示「更多」按钮的问题。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)、[6c172077](https://github.com/anywhere-labs/Agents-Anywhere/commit/6c172077185b233b84d6fda6f43ec61ad358754a)）
+- 上下文用量悬浮窗里的进度条现在能看到未填充的部分。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)）
 - Web 对话里已经选中文字时，右键打开浏览器自带菜单；没有选中文字时仍可复制文本、item ID 和 item JSON。（[#416](https://github.com/anywhere-labs/Agents-Anywhere/pull/416)）
 - 新建 ACP 会话时，模型加载状态显示在 Agent 旁边，不再出现在输入框上方。（[#606](https://github.com/anywhere-labs/Agents-Anywhere/pull/606)）
 - Desktop 的「关机时询问是否退出」开关统一放在「设置 → 启动与通知」，不再出现在 Desktop 设备详情页；其他客户端修改的设置仍会同步，设备离线时修改，会在它下次上线时生效。（[#596](https://github.com/anywhere-labs/Agents-Anywhere/pull/596)、[#598](https://github.com/anywhere-labs/Agents-Anywhere/pull/598)）

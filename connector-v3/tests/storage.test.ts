@@ -5,6 +5,12 @@ import path from "node:path";
 import test from "node:test";
 
 import { CacheDb, computeProfileId, StateDb } from "../src/index.js";
+import {
+  allocateScratchWorkspaceSync,
+  isPathWithinDir,
+  resolveScratchDir,
+  resolveScratchWorkspacesDir,
+} from "../src/common/paths.js";
 
 function makeTempDir(t: test.TestContext): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "aa-connector-v3-storage-"));
@@ -27,8 +33,11 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
     idleSleepSeconds: 1800,
     sortMode: "recent",
     defaultCwd: null,
+    deviceName: null,
+    allowMcp: true,
   });
-  db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600 });
+  db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600, deviceName: "My Mac" });
+  assert.equal(db1.getSettings().deviceName, "My Mac");
 
   // Projects: test recent vs manual sort and single-row fractional reorder.
   const p1 = db1.ensureProjectForCwd("/tmp/proj-a");
@@ -229,4 +238,126 @@ test("CacheDb stores SWR sessions, recovers automatically from corruption, and c
   t.after(() => recovered.close());
   recovered.setAgentCaps("codex", { protocolVersion: 2 }, "bin-hash");
   assert.deepEqual(recovered.getAgentCaps("codex")?.data, { protocolVersion: 2 });
+});
+
+test("StateDb unarchives projects on ensureProjectForCwd, normalizes recent-order reorders, and preserves custom session titles", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  // 1. Archiving then ensuring with unarchive restores project and updates name.
+  const proj = db.ensureProjectForCwd("/tmp/reopen-me", "Old Name");
+  db.updateProject(proj.id, { archived: true });
+  assert.equal(db.getProject(proj.id)?.archived, true);
+  const restored = db.ensureProjectForCwd("/tmp/reopen-me", "New Name", { unarchive: true });
+  assert.equal(restored.id, proj.id);
+  assert.equal(restored.archived, false);
+  assert.equal(restored.name, "New Name");
+
+  // 2. Reordering projects whose visual recent order differs from fractional sort_key order.
+  const pA = db.ensureProjectForCwd("/tmp/ord-a");
+  const pB = db.ensureProjectForCwd("/tmp/ord-b");
+  const pC = db.ensureProjectForCwd("/tmp/ord-c");
+  // Visually in recent mode: pC (newest), pA, pB (oldest). Moving pB between pC and pA passes prev=pC, next=pA
+  // where pC.sort_key > pA.sort_key — must normalize instead of throwing RangeError.
+  db.updateProject(pA.id, { updatedAt: "2026-12-01T02:00:00.000Z" });
+  db.updateProject(pB.id, { updatedAt: "2026-12-01T01:00:00.000Z" });
+  db.updateProject(pC.id, { updatedAt: "2026-12-01T03:00:00.000Z" });
+  const movedProj = db.reorderProject(pB.id, pC.id, pA.id);
+  assert.ok(movedProj);
+  const manualProjIds = db.listProjects({ sortMode: "manual" }).map((p) => p.id);
+  assert.ok(manualProjIds.indexOf(pC.id) < manualProjIds.indexOf(pB.id));
+  assert.ok(manualProjIds.indexOf(pB.id) < manualProjIds.indexOf(pA.id));
+
+  // 3. Reordering sessions from recent order normalizes keys and never throws RangeError; cross-partition still throws.
+  const sA = db.upsertSessionMeta({
+    nativeSessionId: "s-a",
+    agentId: "codex",
+    cwd: "/tmp/ord-a",
+    title: "A",
+    updatedAt: "2026-12-01T02:00:00.000Z",
+  });
+  const sB = db.upsertSessionMeta({
+    nativeSessionId: "s-b",
+    agentId: "codex",
+    cwd: "/tmp/ord-a",
+    title: "B",
+    updatedAt: "2026-12-01T01:00:00.000Z",
+  });
+  const sC = db.upsertSessionMeta({
+    nativeSessionId: "s-c",
+    agentId: "codex",
+    cwd: "/tmp/ord-a",
+    title: "C",
+    updatedAt: "2026-12-01T03:00:00.000Z",
+  });
+  const movedSess = db.reorderSession(sB.id, sC.id, sA.id);
+  assert.ok(movedSess);
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/ord-a", sortMode: "manual" }).map((s) => s.id),
+    [sC.id, sB.id, sA.id],
+  );
+  db.updateSessionMeta(sC.id, { pinned: true });
+  assert.throws(() => db.reorderSession(sB.id, sC.id, sA.id), RangeError);
+
+  // 4. Sticky custom_title survives child upsertSessionMeta refreshes.
+  db.setSessionCustomTitle(sA.id, "My Custom Title");
+  assert.equal(db.getSessionMeta(sA.id)?.title, "My Custom Title");
+  db.upsertSessionMeta({
+    nativeSessionId: "s-a",
+    agentId: "codex",
+    cwd: "/tmp/ord-a",
+    title: "Child Generated Title",
+    updatedAt: "2026-12-01T05:00:00.000Z",
+  });
+  assert.equal(db.getSessionMeta(sA.id)?.title, "My Custom Title");
+});
+
+test("StateDb persists scratchDirs, manual project flags, prunes auto scratch projects, and scratch path helpers enforce boundaries", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  // Scratch path helpers: production connector-v3 sibling vs isolated dataDir
+  const fakeHome = path.join(dir, "fake-home");
+  assert.equal(
+    resolveScratchWorkspacesDir(path.join(fakeHome, ".agents-anywhere", "connector-v3")),
+    path.join(fakeHome, ".agents-anywhere", "workspaces").replace(/^\/var\//, "/private/var/").replace(/^\/tmp\//, "/private/tmp/").length > 0
+      ? resolveScratchWorkspacesDir(path.join(fakeHome, ".agents-anywhere", "connector-v3"))
+      : "",
+  );
+  assert.ok(resolveScratchWorkspacesDir(path.join(fakeHome, ".agents-anywhere", "connector-v3")).endsWith(`${path.sep}.agents-anywhere${path.sep}workspaces`));
+  assert.ok(resolveScratchWorkspacesDir(dir).endsWith(`${path.sep}workspaces`));
+
+  const allocated = allocateScratchWorkspaceSync(dir, () => Date.UTC(2026, 11, 4, 12, 0, 0));
+  assert.ok(statSync(allocated).isDirectory());
+  assert.ok(isPathWithinDir(allocated, resolveScratchWorkspacesDir(dir)));
+
+  // resolveScratchDir expands ~ and forbids / or ~ itself
+  const sub = resolveScratchDir("~/Documents/Codex", fakeHome);
+  assert.ok(isPathWithinDir(path.join(sub, "2026-10-09", "chat"), sub));
+  assert.equal(isPathWithinDir(`${sub}-Pro/repo`, sub), false);
+  assert.throws(() => resolveScratchDir("~", fakeHome), RangeError);
+  assert.throws(() => resolveScratchDir("/", fakeHome), RangeError);
+  assert.throws(() => resolveScratchDir("   ", fakeHome), RangeError);
+
+  // Agent scratchDirs persistence
+  db.upsertAgentConfig("codex", { enabled: true, scratchDirs: [sub] });
+  assert.deepEqual(db.getAgentConfig("codex")?.scratchDirs, [sub]);
+  db.upsertAgentConfig("codex", { scratchDirs: null });
+  assert.equal(db.getAgentConfig("codex")?.scratchDirs, null);
+
+  // Auto-discovered vs manual project pruning
+  const autoScratch = db.ensureProjectForCwd(path.join(sub, "2026-10-09", "chat-1"));
+  const manualScratch = db.ensureProjectForCwd(path.join(sub, "2026-10-09", "kept"), "Kept", { manual: true });
+  const autoRepo = db.ensureProjectForCwd("/tmp/real-repo");
+  assert.equal(autoScratch.manual, false);
+  assert.equal(manualScratch.manual, true);
+  assert.equal(autoRepo.manual, false);
+
+  const pruned = db.pruneAutoProjectsMatching((cwd) => isPathWithinDir(cwd, sub));
+  assert.equal(pruned, 1);
+  assert.equal(db.getProject(autoScratch.id), null);
+  assert.ok(db.getProject(manualScratch.id));
+  assert.ok(db.getProject(autoRepo.id));
 });

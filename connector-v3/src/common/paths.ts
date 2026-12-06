@@ -5,6 +5,7 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -72,6 +73,160 @@ export function normalizeProjectCwd(cwd: string): string {
     return resolved.slice(0, -1);
   }
   return resolved;
+}
+
+/**
+ * Canonicalize a filesystem path using `realpathSync` on the path or its deepest existing ancestor,
+ * ensuring symlinks (including macOS `/tmp` -> `/private/tmp` and symlinked workspaces) resolve consistently.
+ */
+export function canonicalizePath(targetPath: string): string {
+  const normalized = normalizeProjectCwd(targetPath);
+  try {
+    return normalizeProjectCwd(realpathSync(normalized));
+  } catch {
+    // Resolve the deepest existing ancestor so macOS /tmp -> /private/tmp stays consistent even before creation.
+    const trailing: string[] = [];
+    let current = normalized;
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) return normalized;
+      trailing.unshift(path.basename(current));
+      current = parent;
+      try {
+        const real = realpathSync(current);
+        return normalizeProjectCwd(path.join(real, ...trailing));
+      } catch {
+        // continue walking up
+      }
+    }
+  }
+}
+
+/**
+ * Root directory for Agents Anywhere's own temporary (no-project) conversation workspaces:
+ * - Default production `dataDir` (`~/.agents-anywhere/connector-v3`) -> `~/.agents-anywhere/workspaces`
+ * - Custom / isolated `dataDir` (e.g. `/tmp/aa-e2e-...`) -> `<dataDir>/workspaces`
+ */
+export function resolveScratchWorkspacesDir(dataDir: string): string {
+  const canonical = canonicalizePath(dataDir);
+  if (path.basename(canonical) === "connector-v3") {
+    return normalizeProjectCwd(path.join(path.dirname(canonical), "workspaces"));
+  }
+  return normalizeProjectCwd(path.join(canonical, "workspaces"));
+}
+
+/** Create and return a fresh isolated working directory for a no-project temporary conversation. */
+export function allocateScratchWorkspaceSync(dataDir: string, now: () => number = Date.now): string {
+  const root = resolveScratchWorkspacesDir(dataDir);
+  const d = new Date(now());
+  const dateFolder = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const dir = path.join(root, dateFolder, randomBytes(4).toString("hex"));
+  ensureSecureDirSync(dir);
+  return canonicalizePath(dir);
+}
+
+/**
+ * Resolve a configured scratch subdirectory (`~/...` or absolute path).
+ * Rejects empty strings, filesystem root (`/`), and the home directory itself (`~`) so real projects are never
+ * accidentally swallowed into temporary conversations.
+ */
+export function resolveScratchDir(raw: string, homeDir: string = os.homedir()): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new RangeError("Scratch directory path cannot be empty");
+  }
+  const expanded = trimmed.replace(/^~(?=$|[\\/])/u, () => homeDir);
+  const resolved = canonicalizePath(expanded);
+  const root = normalizeProjectCwd(path.parse(resolved).root);
+  const canonicalHome = canonicalizePath(homeDir);
+  const normalizedHome = normalizeProjectCwd(homeDir);
+  const cmp = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (cmp(resolved, root) || cmp(resolved, canonicalHome) || cmp(resolved, normalizedHome)) {
+    throw new RangeError("Scratch directory must be a subdirectory, not root or home directory");
+  }
+  return resolved;
+}
+
+function normalizeComparisonPath(p: string): string {
+  const replaced = p.trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  const macNormalized = replaced.replace(/^\/private\/(tmp|var)(?=\/|$)/, "/$1");
+  return process.platform === "win32" ? macNormalized.toLowerCase() : macNormalized;
+}
+
+/** Boundary-safe containment check: true if `targetPath` equals `parentDir` or sits inside it. */
+export function isPathWithinDir(targetPath: string, parentDir: string): boolean {
+  const target = normalizeComparisonPath(targetPath);
+  const parent = normalizeComparisonPath(parentDir);
+  if (!target || !parent || parent === "/") return false;
+  return target === parent || target.startsWith(`${parent}/`);
+}
+
+const WORKTREE_PATH_RE = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i;
+
+/** True when `cwd` sits inside an agent git worktree such as `<repo>/.claude/worktrees/<name>`. */
+export function isWorktreeCwd(cwd: string): boolean {
+  return /(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(cwd.replace(/\\/g, "/"));
+}
+
+/** Rewrite agent worktree paths (`<repo>/.claude/worktrees/<name>`) back to `<repo>`, preserving drive/separator style. */
+export function rewriteWorktreeCwd(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (!trimmed) return "";
+  const slash = trimmed.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  const match = WORKTREE_PATH_RE.exec(slash);
+  if (match?.[1]) {
+    const useBackslash = /^[A-Za-z]:\\/.test(trimmed) && !trimmed.includes("/");
+    return useBackslash ? match[1].replace(/\//g, "\\") : match[1];
+  }
+  if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed;
+  return trimmed.replace(/[\\/]+$/, "");
+}
+
+/**
+ * True when `cwd` sits inside any OS temp directory (`os.tmpdir()`, POSIX `/tmp`, `/var/tmp`,
+ * macOS `/private/var/folders`, or Windows `%TEMP%` under `AppData\Local\Temp`).
+ */
+export function isTempCwd(cwd: string): boolean {
+  const trimmed = cwd.trim();
+  if (!trimmed) return true;
+  if (isPathWithinDir(trimmed, os.tmpdir())) return true;
+  const norm = normalizeComparisonPath(trimmed);
+  if (!norm || norm === "/") return true;
+  return (
+    norm === "/tmp" ||
+    norm.startsWith("/tmp/") ||
+    norm === "/var/tmp" ||
+    norm.startsWith("/var/tmp/") ||
+    norm === "/var/folders" ||
+    norm.startsWith("/var/folders/") ||
+    /\/appdata\/local\/temp(?:\/|$)/i.test(norm)
+  );
+}
+
+/**
+ * Single source of truth for classifying any `cwd` into its canonical project path or `null` (temporary/scratch).
+ */
+export function resolveCanonicalProjectCwd(
+  cwd: string,
+  options: { scratchRoot?: string; agentScratchDirs?: readonly string[] } = {},
+): string | null {
+  const trimmed = cwd.trim();
+  if (!trimmed) return null;
+  const project = rewriteWorktreeCwd(trimmed);
+  if (!project) return null;
+  if (
+    options.scratchRoot &&
+    (isPathWithinDir(trimmed, options.scratchRoot) || isPathWithinDir(project, options.scratchRoot))
+  ) {
+    return null;
+  }
+  if (isTempCwd(trimmed) || isTempCwd(project)) return null;
+  if (
+    options.agentScratchDirs?.some((dir) => isPathWithinDir(trimmed, dir) || isPathWithinDir(project, dir))
+  ) {
+    return null;
+  }
+  return canonicalizePath(project);
 }
 
 export function canonicalizeServerUrl(serverUrl: string): string {

@@ -9,6 +9,8 @@
 import type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -24,6 +26,8 @@ import type {
 export type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -56,6 +60,7 @@ export const IPC = {
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
   authLoginPoll: "aa:auth:login-poll",
+  authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
   authLogout: "aa:auth:logout",
   authEnrollOnline: "aa:auth:enroll-online",
@@ -63,6 +68,8 @@ export const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authGetLocalMcp: "aa:auth:get-local-mcp",
+  authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
   // Cross-device SAS pairing approvals & paired clients (delegated to LocalAdmin)
   pairingsList: "aa:pairings:list",
@@ -71,11 +78,31 @@ export const IPC = {
   pairingsClientRevoke: "aa:pairings:client-revoke",
   pairingsEvent: "aa:pairings:event",
 
-  // Desktop settings, shell links & deep links
+  // Desktop settings, network allowlists, shell links & deep links
   settingsGet: "aa:settings:get",
   settingsSetControlUrl: "aa:settings:set-control-url",
+  settingsUpdate: "aa:settings:update",
+  netAllowRemoteOrigin: "aa:net:allow-remote-origin",
+  netAllowWsEndpoint: "aa:net:allow-ws-endpoint",
   openExternal: "aa:open-external",
   deepLinkEvent: "aa:deep-link-event",
+  deepLinkConsumePending: "aa:deep-link-consume-pending",
+  openSettingsEvent: "aa:ui:open-settings",
+  showContextMenu: "aa:ui:context-menu",
+
+  // Native Desktop side browser (Electron WebContentsView pool)
+  browserOpen: "aa:browser:open",
+  browserGetState: "aa:browser:get-state",
+  browserSyncLayout: "aa:browser:sync-layout",
+  browserFreeze: "aa:browser:freeze",
+  browserGoBack: "aa:browser:go-back",
+  browserGoForward: "aa:browser:go-forward",
+  browserReload: "aa:browser:reload",
+  browserStop: "aa:browser:stop",
+  browserToggleDevTools: "aa:browser:toggle-devtools",
+  browserClose: "aa:browser:close",
+  browserHideAll: "aa:browser:hide-all",
+  browserEvent: "aa:browser:event",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -118,8 +145,89 @@ export interface DesktopStateSnapshot {
   dataDir: string;
 }
 
+export type DesktopThemeMode = "dark" | "light" | "system";
+export type DesktopLocale = "zh-CN" | "en";
+
+export interface DesktopWindowBounds {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized?: boolean;
+}
+
 export interface DesktopSettings {
   controlUrl: string;
+  theme?: DesktopThemeMode;
+  locale?: DesktopLocale;
+  windowBounds?: DesktopWindowBounds;
+  localOnlyProfiles?: string[];
+}
+
+export interface SideBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type SideBrowserViewportPreset = "responsive" | "mobile" | "tablet";
+
+export interface SideBrowserTabState {
+  tabId: string;
+  url: string;
+  title: string;
+  faviconUrl: string | null;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  devToolsOpen: boolean;
+  lastError: string | null;
+}
+
+export interface SideBrowserLayoutSync {
+  activeTabId: string | null;
+  bounds: SideBrowserBounds | null;
+  visible: boolean;
+  viewportPreset?: SideBrowserViewportPreset;
+}
+
+export type SideBrowserEvent =
+  | { type: "state"; state: SideBrowserTabState }
+  | { type: "open-tab"; sourceTabId: string; url: string };
+
+import type { NativeContextMenuIcon } from "../main/menu-icons-data.js";
+
+export type { NativeContextMenuIcon };
+
+export type NativeContextMenuRole =
+  | "undo"
+  | "redo"
+  | "cut"
+  | "copy"
+  | "paste"
+  | "pasteAndMatchStyle"
+  | "selectAll";
+
+export type NativeContextMenuItem =
+  | { type: "separator" }
+  | {
+      type?: "normal" | "checkbox" | "radio";
+      id: string;
+      label: string;
+      icon?: NativeContextMenuIcon;
+      destructive?: boolean;
+      enabled?: boolean;
+      checked?: boolean;
+      accelerator?: string;
+      role?: NativeContextMenuRole;
+      submenu?: NativeContextMenuItem[];
+    };
+
+export interface NativeContextMenuPosition {
+  x?: number;
+  y?: number;
+  usePosition?: boolean;
 }
 
 export interface DesktopBridge {
@@ -148,6 +256,7 @@ export interface DesktopBridge {
       watch?: boolean;
     }): Promise<LocalAdminLoginStart>;
     loginPoll(): Promise<LocalAdminLoginState>;
+    loginCancel(): Promise<LocalAdminLoginCancelResponse>;
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>;
     logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse>;
     enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus>;
@@ -155,12 +264,14 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>;
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>;
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>;
+    getLocalMcp(): Promise<LocalAdminLocalMcpConfig>;
+    rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig>;
   };
   readonly pairings: {
     list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>;
     resolve(input: {
       pairingId: string;
-      decision: "approve" | "reject";
+      decision: "allow" | "approve" | "reject";
       sasCode?: string;
     }): Promise<LocalAdminResolvePairingResponse>;
     listClients(): Promise<PairedClientsListResponse>;
@@ -170,7 +281,32 @@ export interface DesktopBridge {
   readonly settings: {
     get(): Promise<DesktopSettings>;
     setControlUrl(url: string): Promise<DesktopSettings>;
+    update(patch: Partial<DesktopSettings>): Promise<DesktopSettings>;
+  };
+  readonly network: {
+    allowRemoteOrigin(urlOrOrigin: string): Promise<void>;
+    allowWsEndpoint(url: string): Promise<void>;
+  };
+  readonly browser: {
+    open(tabId: string, url?: string): Promise<SideBrowserTabState>;
+    getState(tabId: string): Promise<SideBrowserTabState | null>;
+    syncLayout(input: SideBrowserLayoutSync): Promise<void>;
+    freeze(tabId: string): Promise<string | null>;
+    goBack(tabId: string): Promise<SideBrowserTabState | null>;
+    goForward(tabId: string): Promise<SideBrowserTabState | null>;
+    reload(tabId: string, ignoreCache?: boolean): Promise<SideBrowserTabState | null>;
+    stop(tabId: string): Promise<SideBrowserTabState | null>;
+    toggleDevTools(tabId: string): Promise<SideBrowserTabState | null>;
+    close(tabId: string): Promise<void>;
+    hideAll(): Promise<void>;
+    onEvent(listener: (event: SideBrowserEvent) => void): () => void;
   };
   openExternal(url: string): Promise<void>;
+  showContextMenu(
+    items: readonly NativeContextMenuItem[],
+    pos?: NativeContextMenuPosition,
+  ): Promise<string | null>;
   onDeepLink(listener: (route: string) => void): () => void;
+  consumePendingDeepLinks(): Promise<string[]>;
+  onOpenSettings(listener: () => void): () => void;
 }

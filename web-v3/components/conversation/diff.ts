@@ -1,5 +1,7 @@
 // A line diff of an edit's old_text / new_text (ACP diffs carry both sides, not a patch), as rows for Code Block's
 // added / removed line variants. Plain LCS: edits are small; anything huge falls back to "all removed, all added".
+import { parseUnifiedDiff } from '@/lib/workbench/unified-diff'
+
 export type DiffRow = { kind: 'same' | 'add' | 'del'; text: string }
 
 /**
@@ -61,4 +63,30 @@ export function diffCounts(rows: DiffRow[]) {
     else if (r.kind === 'del') deletions++
   }
   return { additions, deletions }
+}
+
+/** True when a ToolPart diff entry carries a unified patch string in `new_text` with no `old_text`. */
+export function isUnifiedDiffPatch(oldText: string | undefined, newText: string): boolean {
+  return (
+    !oldText &&
+    (newText.startsWith('diff --git') || newText.startsWith('--- ') || newText.includes('\n@@ '))
+  )
+}
+
+/** Compute DiffRows for either a classic `(oldText, newText)` pair or a unified diff patch. */
+export function computeToolDiffRows(oldText: string | undefined, newText: string): DiffRow[] {
+  if (isUnifiedDiffPatch(oldText, newText)) {
+    const parsed = parseUnifiedDiff(newText)
+    if (parsed.length > 0) {
+      return parsed.flatMap((f) =>
+        f.lines
+          .filter((l) => l.kind !== 'hunk')
+          .map((l) => ({
+            kind: l.kind === 'add' ? ('add' as const) : l.kind === 'del' ? ('del' as const) : ('same' as const),
+            text: l.text,
+          }))
+      )
+    }
+  }
+  return lineDiff(oldText ?? '', newText)
 }

@@ -3,7 +3,9 @@ import { spawn } from "node:child_process";
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
 
-import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { inheritedEnv } from "../common/child-env.js";
+import { resolveScratchDir } from "../common/paths.js";
 import type { CacheDb } from "../storage/cache-db.js";
 import type { StateDb } from "../storage/state-db.js";
 import {
@@ -17,7 +19,7 @@ import {
 } from "../runtime/agents/agent-catalog.js";
 import { CcSwitchError, ccSwitchAppOf, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
-import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage } from "../runtime/agents/subscription-usage.js";
+import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -38,6 +40,10 @@ export const AgentSettingsSchema = z
     env_keys: z.array(z.string()),
     gateway: z.string().nullable(),
     provider_id: z.string().nullable(),
+    /** Effective temporary conversation subdirectories (resolved absolute paths on this device). */
+    scratch_dirs: z.array(z.string()),
+    /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
+    default_scratch_dirs: z.array(z.string()),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -71,6 +77,14 @@ export const AgentInfoSchema = z
     website: z.string().nullable(),
     login: z.array(z.string()).nullable(),
     install_methods: z.array(AgentInstallMethodSchema),
+    /** Effective temporary conversation subdirectories (resolved absolute paths on this device). */
+    scratch_dirs: z.array(z.string()),
+    /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
+    default_scratch_dirs: z.array(z.string()),
+    /** Subscription usage can be queried on this device via `subscription_usage`. */
+    usage_supported: z.boolean(),
+    /** Model providers can be managed and switched via CC Switch. */
+    cc_switch_supported: z.boolean(),
   })
   .meta({ id: "AgentInfo" });
 
@@ -132,6 +146,13 @@ export const SignInResultSchema = z
   })
   .meta({ id: "SignInResult" });
 
+export const CancelSignInResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    cancelled: z.boolean(),
+  })
+  .meta({ id: "CancelSignInResponse" });
+
 export const CcSwitchProviderInfoSchema = z
   .object({
     id: z.string(),
@@ -161,6 +182,15 @@ export const ListProvidersResponseSchema = z
 export const RemoveProviderResponseSchema = z
   .object({ provider_id: z.string(), removed: z.boolean() })
   .meta({ id: "RemoveProviderResponse" });
+
+export const SwitchProviderResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    provider_id: z.string().nullable(),
+    restart_required: z.boolean(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "SwitchProviderResponse" });
 
 export const SubscriptionUsageResponseSchema = z
   .object({
@@ -202,6 +232,7 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs }) =>
     const windows = process.platform === "win32";
     const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
       stdio: ["ignore", "pipe", "pipe"],
+      env: inheritedEnv(),
       windowsHide: true,
     });
     let output = "";
@@ -233,34 +264,10 @@ export interface AgentsServiceOptions {
   ccSwitch: CcSwitchStore;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
-  /** Reads Claude / Codex subscription usage (default: the agent's own sign-in on this device). */
-  usageReader?: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
+  /** Reads Claude / Codex / Antigravity subscription usage (default: the agent's own sign-in on this device). */
+  usageReader?: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   platform?: AgentPlatform;
   now?: () => number;
-}
-
-function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
-  if (ctx.e2e?.peerKey) {
-    return {
-      surface: "remote",
-      kind: "remote_e2e_client",
-      clientId: `e2e:${ctx.e2e.peerKey}`,
-      e2ePeerKey: ctx.e2e.peerKey,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
-    };
-  }
-  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
-  if (principal) {
-    return {
-      surface: ctx.tunnel ? "remote" : "local",
-      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
-      clientId: `principal:${principal}`,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      tokenPrincipal: principal,
-    };
-  }
-  return { surface: "local", kind: "local_client", clientId: "local:default" };
 }
 
 function platformOf(): AgentPlatform {
@@ -318,8 +325,9 @@ export class AgentsService {
   private readonly catalog: readonly CatalogAgent[];
   private readonly ccSwitch: CcSwitchStore;
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
+  private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
-  private readonly usageReader: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
+  private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly installing = new Set<string>();
@@ -332,7 +340,18 @@ export class AgentsService {
     this.ccSwitch = options.ccSwitch;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
-    this.usageReader = options.usageReader ?? ((agent) => readSubscriptionUsage(agent));
+    this.usageReader =
+      options.usageReader ??
+      ((agent) => {
+        if (agent === "antigravity") {
+          const agyCommand =
+            this.stateDb.getAgentConfig("antigravity")?.command ??
+            this.hub.lastScanEntries().find((entry) => entry.agent_id === "antigravity")?.program ??
+            undefined;
+          return readSubscriptionUsage(agent, agyCommand ? { agyCommand } : {});
+        }
+        return readSubscriptionUsage(agent);
+      });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
   }
@@ -354,14 +373,28 @@ export class AgentsService {
   private infoOf(agentId: string, scan: readonly AgentScanEntry[]) {
     const runtime = this.hub.runtimeInfo(agentId);
     const entry = scan.find((e) => e.agent_id === agentId);
+    const ccApp = ccSwitchAppOf(agentId);
+    let currentProviderId = runtime.provider_id;
+    if (ccApp) {
+      try {
+        currentProviderId = this.ccSwitch.currentId(ccApp) ?? runtime.provider_id;
+      } catch {
+        // Keep runtime value if CC Switch DB is temporarily unreadable.
+      }
+    }
     return {
       ...runtime,
+      provider_id: currentProviderId,
       installed: entry?.installed ?? false,
       program: entry?.program ?? null,
       version: entry?.version ?? null,
       website: entry?.website ?? null,
       login: entry?.login ?? null,
       install_methods: entry?.install_methods ?? [],
+      scratch_dirs: this.hub.effectiveScratchDirs(agentId),
+      default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
+      usage_supported: usageAgentOf(agentId) !== undefined,
+      cc_switch_supported: ccApp !== undefined,
     };
   }
 
@@ -379,6 +412,8 @@ export class AgentsService {
         env_keys: Object.keys(custom.env).sort(),
         gateway: custom.gateway,
         provider_id: custom.providerId,
+        scratch_dirs: this.hub.effectiveScratchDirs(agentId),
+        default_scratch_dirs: [],
         updated_at: custom.updatedAt,
       };
     }
@@ -395,6 +430,8 @@ export class AgentsService {
       env_keys: Object.keys(config?.env ?? {}).sort(),
       gateway: config?.gateway ?? null,
       provider_id: config?.providerId ?? null,
+      scratch_dirs: this.hub.effectiveScratchDirs(agentId),
+      default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       updated_at: config?.updatedAt ?? null,
     };
   }
@@ -503,7 +540,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / gateway / provider_id use null to clear; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -515,6 +552,7 @@ export class AgentsService {
       gateway: z.string().nullable().optional(),
       provider_id: z.string().min(1).nullable().optional(),
       restart_if_running: z.boolean().optional(),
+      scratch_dirs: z.array(z.string()).nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -528,12 +566,35 @@ export class AgentsService {
     gateway: string | null | undefined,
     provider_id: string | null | undefined,
     restart_if_running: boolean | undefined,
+    scratch_dirs: string[] | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
     if (provider_id && ccSwitchAppOf(agent_id) === undefined) {
       throw invalid(`${agent_id} cannot use a CC Switch provider`, "provider_unsupported");
+    }
+    let normalizedScratchDirs: string[] | null | undefined = undefined;
+    if (scratch_dirs !== undefined) {
+      if (scratch_dirs === null) {
+        normalizedScratchDirs = null;
+      } else {
+        const deduped: string[] = [];
+        for (const raw of scratch_dirs) {
+          if (!raw.trim()) continue;
+          let resolved: string;
+          try {
+            resolved = resolveScratchDir(raw);
+          } catch (err) {
+            throw invalid(
+              err instanceof Error ? err.message : "Invalid scratch directory",
+              "scratch_dir_too_broad",
+            );
+          }
+          if (!deduped.includes(resolved)) deduped.push(resolved);
+        }
+        normalizedScratchDirs = deduped;
+      }
     }
     try {
       const custom = this.stateDb.getCustomAgent(agent_id);
@@ -554,6 +615,7 @@ export class AgentsService {
           env: touchesEnv ? mergeEnv(custom.env) : custom.env,
           gateway: gateway === undefined ? custom.gateway : gateway,
           providerId: provider_id === undefined ? custom.providerId : provider_id,
+          scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
           enabled: custom.enabled,
         });
       } else {
@@ -564,13 +626,20 @@ export class AgentsService {
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(gateway !== undefined ? { gateway } : {}),
           ...(provider_id !== undefined ? { providerId: provider_id } : {}),
+          ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
         });
+      }
+      if (normalizedScratchDirs !== undefined) {
+        this.hub.pruneAutoScratchProjects();
       }
       const launchChanged = command !== undefined || args !== undefined || touchesEnv || gateway !== undefined || provider_id !== undefined;
       if (provider_id !== undefined) this.cacheDb.invalidateSubscriptionUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
+      if (!launchChanged && normalizedScratchDirs !== undefined) {
+        this.hub.notifyAgentChanged(agent_id);
+      }
       return { settings: this.settingsOf(agent_id), ...outcome };
     } catch (err) {
       throw toMeshError(err);
@@ -761,19 +830,85 @@ export class AgentsService {
       }
       if (!method_id) throw invalid("method_id is required", "method_required");
       await this.hub.ensureStarted(agent_id);
-      const result = await this.hub.authenticate({ agent: agent_id, method_id, ...(input ? { input } : {}) }, {});
-      this.cacheDb.invalidateSubscriptionUsage(agent_id);
-      return result.status === "authenticated"
-        ? { status: "authenticated" as const, ...(result.account_label ? { account_label: result.account_label } : {}) }
-        : {
-            status: "pending_external" as const,
-            ...(result.url ? { url: result.url } : {}),
-            ...(result.user_code ? { user_code: result.user_code } : {}),
-            ...(result.instructions ? { instructions: result.instructions } : {}),
+      this.signingIn.get(agent_id)?.abort();
+      const controller = new AbortController();
+      this.signingIn.set(agent_id, controller);
+      const onRpcAbort = () => controller.abort();
+      ctx.signal.addEventListener("abort", onRpcAbort, { once: true });
+      try {
+        const authPromise = this.hub.authenticate(
+          { agent: agent_id, method_id, ...(input ? { input } : {}) },
+          { signal: controller.signal },
+        );
+        const result = await new Promise<Awaited<typeof authPromise>>((resolve, reject) => {
+          const onCancel = () => {
+            reject(
+              new MeshCallError("cancelled", "Sign-in cancelled", {
+                retryable: false,
+                details: { reason: "sign_in_cancelled" },
+              }),
+            );
           };
+          if (controller.signal.aborted) {
+            onCancel();
+            return;
+          }
+          controller.signal.addEventListener("abort", onCancel, { once: true });
+          authPromise.then(
+            (res) => {
+              controller.signal.removeEventListener("abort", onCancel);
+              resolve(res);
+            },
+            (err) => {
+              controller.signal.removeEventListener("abort", onCancel);
+              reject(err);
+            },
+          );
+        });
+        this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        return result.status === "authenticated"
+          ? { status: "authenticated" as const, ...(result.account_label ? { account_label: result.account_label } : {}) }
+          : {
+              status: "pending_external" as const,
+              ...(result.url ? { url: result.url } : {}),
+              ...(result.user_code ? { user_code: result.user_code } : {}),
+              ...(result.instructions ? { instructions: result.instructions } : {}),
+            };
+      } catch (err) {
+        if (controller.signal.aborted) {
+          throw new MeshCallError("cancelled", "Sign-in cancelled", {
+            retryable: false,
+            details: { reason: "sign_in_cancelled" },
+          });
+        }
+        throw err;
+      } finally {
+        ctx.signal.removeEventListener("abort", onRpcAbort);
+        if (this.signingIn.get(agent_id) === controller) {
+          this.signingIn.delete(agent_id);
+        }
+      }
     } catch (err) {
       throw toMeshError(err);
     }
+  }
+
+  @mutates({
+    description: "Cancel an in-flight agent sign-in attempt on this device.",
+    idempotent: true,
+    input: { agent_id: z.string().min(1) },
+    output: CancelSignInResponseSchema,
+  })
+  async cancel_sign_in(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const controller = this.signingIn.get(agent_id);
+    if (!controller) {
+      return { agent_id, cancelled: false };
+    }
+    this.signingIn.delete(agent_id);
+    controller.abort();
+    return { agent_id, cancelled: true };
   }
 
   // ── CC Switch providers ────────────────────────────────────────────────────────────────────────────────────────
@@ -820,7 +955,7 @@ export class AgentsService {
 
   @query({
     description:
-      "List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+      "List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
     input: { agent_id: z.string().min(1) },
     output: ListProvidersResponseSchema,
   })
@@ -828,10 +963,10 @@ export class AgentsService {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
     const app = ccSwitchAppOf(agent_id);
-    const selected = this.stateDb.getAgentConfig(agent_id)?.providerId ?? null;
-    if (!app) return { agent_id, supported: false, available: false, selected_provider_id: selected, providers: [] };
+    if (!app) return { agent_id, supported: false, available: false, selected_provider_id: null, providers: [] };
     try {
       const listed = this.ccSwitch.list(app);
+      const selected = listed.providers.find((p) => p.current)?.id ?? null;
       return {
         agent_id,
         supported: true,
@@ -846,7 +981,54 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.",
+      "Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      provider_id: z.string().min(1).nullable(),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: SwitchProviderResponseSchema,
+  })
+  async switch_provider(
+    agent_id: string,
+    provider_id: string | null,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const app = this.requireProviderApp(agent_id);
+    try {
+      const switched = this.ccSwitch.switch(app, provider_id);
+      // Clear any legacy AA-only override so managed processes also read the switched live config.
+      const custom = this.stateDb.getCustomAgent(agent_id);
+      if (custom && custom.providerId !== null) {
+        this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
+      } else {
+        const existing = this.stateDb.getAgentConfig(agent_id);
+        if (existing && existing.providerId !== null) {
+          this.stateDb.upsertAgentConfig(agent_id, { providerId: null });
+        }
+      }
+      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
+        restartIfRunning: restart_if_running === true,
+        force: true,
+      });
+      this.hub.notifyAgentChanged(agent_id);
+      return {
+        agent_id,
+        provider_id: switched.providerId,
+        ...outcome,
+      };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
     input: {
       agent_id: z.string().min(1),
       provider_id: z.string().min(1).optional(),
@@ -874,7 +1056,13 @@ export class AgentsService {
         { name, baseUrl: base_url, ...(api_key !== undefined ? { apiKey: api_key } : {}), ...(model !== undefined ? { model } : {}) },
         provider_id,
       );
-      if (provider_id) await this.providerChanged(app, provider_id);
+      if (provider_id) {
+        if (saved.current) {
+          this.cacheDb.invalidateSubscriptionUsage(agent_id);
+          await this.hub.onAgentSettingsChanged(agent_id, { force: true });
+        }
+        await this.providerChanged(app, provider_id);
+      }
       return this.providerInfo(saved);
     } catch (err) {
       throw toMeshError(err);
@@ -915,7 +1103,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+      "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
     idempotent: true,
     input: { agent_id: z.string().min(1), refresh: z.boolean().optional() },
     output: SubscriptionUsageResponseSchema,

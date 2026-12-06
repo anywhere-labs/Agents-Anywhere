@@ -14,10 +14,13 @@ import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-export type UsageAgent = "claude" | "codex";
+import { inheritedEnv } from "../../common/child-env.js";
+import { findExecutable } from "../../common/executable.js";
+
+export type UsageAgent = "claude" | "codex" | "antigravity";
 
 export function usageAgentOf(agentId: string): UsageAgent | undefined {
-  return agentId === "claude" || agentId === "codex" ? agentId : undefined;
+  return agentId === "claude" || agentId === "codex" || agentId === "antigravity" ? agentId : undefined;
 }
 
 /** One limit: `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`, `seven_day_fable`, `30_day`, … */
@@ -53,6 +56,8 @@ export interface SubscriptionUsageOptions {
   claudeDir?: string;
   /** Default: `$CODEX_HOME`, else `~/.codex`. */
   codexHome?: string;
+  /** Override `agy` executable path for Antigravity usage lookup. */
+  agyCommand?: string;
   /** Read macOS's keychain (default: on macOS). */
   keychain?: boolean;
   fetch?: typeof fetch;
@@ -61,7 +66,9 @@ export interface SubscriptionUsageOptions {
 
 export async function readSubscriptionUsage(agent: UsageAgent, options: SubscriptionUsageOptions = {}): Promise<SubscriptionUsage> {
   try {
-    return agent === "claude" ? await claudeUsage(options) : await codexUsage(options);
+    if (agent === "claude") return await claudeUsage(options);
+    if (agent === "codex") return await codexUsage(options);
+    return await agyUsage(options);
   } catch (error) {
     return failed(agent, "error", error instanceof Error ? error.message : String(error));
   }
@@ -267,13 +274,137 @@ function codexCredits(credits: Record<string, unknown> | undefined): number | un
   return Number.isFinite(balance) && balance > 0 ? balance : undefined;
 }
 
+// ── Antigravity ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu;
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE, "");
+}
+
+function parseJsonFromOutput(raw: string): Record<string, unknown> | undefined {
+  const cleaned = stripAnsi(raw).trim();
+  const start = cleaned.indexOf("{");
+  if (start === -1) return undefined;
+  return parse(cleaned.slice(start));
+}
+
+function classifyAgyUsageFailure(message: string): SubscriptionUsage["status"] {
+  const lower = message.toLowerCase();
+  if (/unauthenticated|not signed in|not logged in|login required|sign in|no credentials|unauthorized|api key|gateway mode/u.test(lower)) {
+    return "signed_out";
+  }
+  if (/token.*expired|session.*expired|auth.*expired/u.test(lower)) {
+    return "expired";
+  }
+  return "error";
+}
+
+function execAgyUsage(command: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; error: Error | null }> {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      ["usage", "--json"],
+      { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, env: inheritedEnv(), windowsHide: true },
+      (error, stdout, stderr) => {
+        resolve({ stdout: stdout ?? "", stderr: stderr ?? "", error });
+      },
+    );
+  });
+}
+
+async function agyUsage(options: SubscriptionUsageOptions): Promise<SubscriptionUsage> {
+  const command = options.agyCommand ?? findExecutable(["agy"], { folders: ["%LOCALAPPDATA%/agy/bin"] }) ?? "agy";
+  const { stdout, stderr, error } = await execAgyUsage(command, options.timeoutMs ?? 15_000);
+  const body = parseJsonFromOutput(stdout) ?? parseJsonFromOutput(stderr);
+  if (body !== undefined) {
+    const statusText = typeof body.status === "string" ? body.status.toUpperCase() : undefined;
+    if (statusText === undefined || statusText === "SUCCESS" || statusText === "OK") {
+      return readAgyUsage(body);
+    }
+    const detail =
+      (typeof body.error === "string" && body.error.trim()) ||
+      (typeof body.message === "string" && body.message.trim()) ||
+      (typeof body.response === "string" && body.response.trim()) ||
+      `agy usage returned ${statusText}`;
+    const classified = classifyAgyUsageFailure(detail);
+    return failed("antigravity", classified, classified === "error" ? detail : undefined);
+  }
+  const detail = stripAnsi(stderr).trim() || stripAnsi(stdout).trim() || (error ? error.message : "Failed to read Antigravity usage");
+  const classified = classifyAgyUsageFailure(detail);
+  return failed("antigravity", classified, classified === "error" ? detail : undefined);
+}
+
+function agyWindowOrder(windowKind: unknown, id: string): number {
+  const kind = typeof windowKind === "string" ? windowKind.toLowerCase() : "";
+  if (kind === "5h" || id.endsWith("-5h")) return 0;
+  if (kind === "weekly" || id.endsWith("-weekly")) return 1;
+  return 2;
+}
+
+export function readAgyUsage(body: Record<string, unknown>, now: number = Date.now()): SubscriptionUsage {
+  const command = record(body.command);
+  const data = record(command?.data) ?? record(body.data) ?? body;
+  const groups = Array.isArray(data.groups) ? data.groups : [];
+  const windows: UsageWindow[] = [];
+  const seen = new Set<string>();
+
+  for (const rawGroup of groups) {
+    const group = record(rawGroup);
+    if (!group) continue;
+    const groupName = typeof group.name === "string" ? group.name.trim() : "";
+    const buckets = Array.isArray(group.buckets) ? [...group.buckets] : [];
+    buckets.sort((a, b) => {
+      const ra = record(a);
+      const rb = record(b);
+      const ia = typeof ra?.id === "string" ? ra.id : "";
+      const ib = typeof rb?.id === "string" ? rb.id : "";
+      return agyWindowOrder(ra?.window, ia) - agyWindowOrder(rb?.window, ib);
+    });
+    for (const rawBucket of buckets) {
+      const bucket = record(rawBucket);
+      if (!bucket) continue;
+      const remaining = bucket.remaining_fraction;
+      if (typeof remaining !== "number" || !Number.isFinite(remaining)) continue;
+      const bucketId = typeof bucket.id === "string" && bucket.id.trim() !== "" ? bucket.id.trim() : "";
+      const bucketName = typeof bucket.name === "string" && bucket.name.trim() !== "" ? bucket.name.trim() : "";
+      const name = bucketId || [groupName, bucketName].filter(Boolean).join(" · ") || "usage";
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const clampedRemaining = Math.min(1, Math.max(0, remaining));
+      const usedPercent = Math.round((1 - clampedRemaining) * 1000) / 10;
+      const resetRaw = typeof bucket.reset_time === "string" ? bucket.reset_time.trim() : "";
+      const resetMs = resetRaw ? Date.parse(resetRaw) : NaN;
+      const resetsAt = Number.isFinite(resetMs) && resetMs > 0 ? new Date(resetMs).toISOString() : undefined;
+      windows.push({
+        name,
+        usedPercent,
+        ...(resetsAt !== undefined ? { resetsAt } : {}),
+      });
+    }
+  }
+
+  const rawPlan =
+    (typeof data.plan === "string" && data.plan.trim()) ||
+    (typeof data.tier === "string" && data.tier.trim()) ||
+    undefined;
+
+  return {
+    agent: "antigravity",
+    status: "ok",
+    ...(rawPlan ? { plan: titleCase(rawPlan) } : {}),
+    windows,
+    queriedAt: now,
+  };
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** A password of macOS's keychain read with `security`, as the agents store them (so no dialog asks for access). */
 function keychain(service: string, account: string | undefined): Promise<string | undefined> {
   const args = ["find-generic-password", "-s", service, ...(account !== undefined ? ["-a", account] : []), "-w"];
   return new Promise((resolve) => {
-    execFile("security", args, { timeout: 5000 }, (error, stdout) => {
+    execFile("security", args, { timeout: 5000, env: inheritedEnv() }, (error, stdout) => {
       if (error) {
         // Not there (exit code 44), or not readable: either way the file is tried next.
         resolve(undefined);

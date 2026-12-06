@@ -1,6 +1,18 @@
+"use client"
+
+import { createContext, useContext, useId } from "react"
+
 import { cn } from "@/lib/utils"
 
-/** Label, optional hint, control and error, stacked. */
+const FieldIdContext = createContext<string | undefined>(undefined)
+
+/** Returns the enclosing `<Field>`'s auto-generated control ID when an explicit `id` prop is omitted. */
+export function useFieldId(explicitId?: string): string | undefined {
+  const ctxId = useContext(FieldIdContext)
+  return explicitId ?? ctxId
+}
+
+/** Label, optional hint, control and error, stacked. Automatically binds `<label htmlFor>` via `useId()`. */
 export function Field({
   label,
   htmlFor,
@@ -19,23 +31,27 @@ export function Field({
   /** Shown at the end of the label row (e.g. "Forgot password?"). */
   trailing?: React.ReactNode
 }) {
+  const generatedId = useId()
+  const resolvedId = htmlFor ?? generatedId
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={htmlFor} className="text-sm font-medium">
-          {label}
-        </label>
-        {trailing}
+    <FieldIdContext.Provider value={resolvedId}>
+      <div className={cn("flex flex-col gap-2", className)}>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={resolvedId} className="text-sm font-medium">
+            {label}
+          </label>
+          {trailing}
+        </div>
+        {children}
+        {error ? (
+          <p className="text-xs text-destructive" role="alert">
+            {error}
+          </p>
+        ) : hint ? (
+          <p className="text-xs text-muted-foreground">{hint}</p>
+        ) : null}
       </div>
-      {children}
-      {error ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
-      ) : hint ? (
-        <p className="text-xs text-muted-foreground">{hint}</p>
-      ) : null}
-    </div>
+    </FieldIdContext.Provider>
   )
 }
 

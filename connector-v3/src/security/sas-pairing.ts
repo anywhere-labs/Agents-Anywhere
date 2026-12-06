@@ -24,6 +24,7 @@ export const DEFAULT_LOCKOUT_DURATION_MS = 10 * 60_000;
 export const MAX_PAIRING_ID_BYTES = 128;
 
 export type SasPairingStatus =
+  | "awaiting_allow"
   | "pending_reveal"
   | "awaiting_approval"
   | "approved"
@@ -31,7 +32,7 @@ export type SasPairingStatus =
   | "expired"
   | "invalidated";
 
-export type SasPairingDecision = "approve" | "reject";
+export type SasPairingDecision = "allow" | "approve" | "reject";
 
 export type SasPairingFailureReason =
   | "sas_commit_mismatch"
@@ -51,8 +52,7 @@ export interface SasPairingStartInput {
 
 export interface SasPairingStartResult {
   device_id: string;
-  device_pub: string;
-  nonce_d: string;
+  status: SasPairingStatus;
   expires_at: string;
 }
 
@@ -69,8 +69,11 @@ export interface SasPairingStatusInput {
 
 export interface SasPairingStatusResult {
   pairing_id: string;
+  device_id: string;
   status: SasPairingStatus;
   expires_at: string;
+  d_pub: string | null;
+  nonce_d: string | null;
 }
 
 export interface SasPairingResolveInput {
@@ -137,7 +140,7 @@ export interface SasPairingManagerOptions {
   stateDb: StateDb;
   /** Lifetime of a pairing from `pairingStart` in ms. Defaults to 120s. */
   ttlMs?: number;
-  /** Max concurrent active (`pending_reveal` | `awaiting_approval`) pairings per profile. Defaults to 3. */
+  /** Max concurrent active (`awaiting_allow` | `pending_reveal` | `awaiting_approval`) pairings per profile. Defaults to 3. */
   maxConcurrentPerProfile?: number;
   /** Failure count in rolling window that triggers lockout. Defaults to 5. */
   maxFailuresInWindow?: number;
@@ -164,8 +167,8 @@ interface InternalPairingRecord {
   clientLabel: string;
   platform: string | null;
   commitBytes: Uint8Array;
-  nonceDBytes: Uint8Array;
-  nonceDBase64Url: string;
+  nonceDBytes: Uint8Array | null;
+  nonceDBase64Url: string | null;
   sasCode: string | null;
   status: SasPairingStatus;
   createdAtMs: number;
@@ -181,7 +184,16 @@ interface ProfilePairingBucket {
 }
 
 function isActiveStatus(status: SasPairingStatus): boolean {
-  return status === "pending_reveal" || status === "awaiting_approval";
+  return status === "awaiting_allow" || status === "pending_reveal" || status === "awaiting_approval";
+}
+
+function isKeyExchangeUnlocked(record: InternalPairingRecord): boolean {
+  return (
+    record.nonceDBase64Url !== null &&
+    (record.status === "pending_reveal" ||
+      record.status === "awaiting_approval" ||
+      record.status === "approved")
+  );
 }
 
 function assertNonEmptyString(field: string, value: string): string {
@@ -473,11 +485,6 @@ export class SasPairingManager {
       });
     }
 
-    const nonceDBytes = Uint8Array.from(this.randomBytesFn(32));
-    if (nonceDBytes.byteLength !== 32) {
-      throw new RangeError(`Expected 32-byte nonce_d, got ${nonceDBytes.byteLength}`);
-    }
-    const nonceDBase64Url = Buffer.from(nonceDBytes).toString("base64url");
     const expiresAtMs = nowMs + this.ttlMs;
 
     const record: InternalPairingRecord = {
@@ -491,10 +498,10 @@ export class SasPairingManager {
       clientLabel,
       platform,
       commitBytes: commit.bytes,
-      nonceDBytes,
-      nonceDBase64Url,
+      nonceDBytes: null,
+      nonceDBase64Url: null,
       sasCode: null,
-      status: "pending_reveal",
+      status: "awaiting_allow",
       createdAtMs: nowMs,
       expiresAtMs,
       updatedAtMs: nowMs,
@@ -509,15 +516,15 @@ export class SasPairingManager {
 
     return {
       device_id: record.deviceId,
-      device_pub: record.devicePubBase64Url,
-      nonce_d: record.nonceDBase64Url,
+      status: record.status,
       expires_at: new Date(record.expiresAtMs).toISOString(),
     };
   }
 
   /**
-   * Step 3 (`C -> D`): single-use reveal of `nonce_c`, verifies commit in constant time,
-   * computes `XXXX-XXXX` SAS code, and transitions to `awaiting_approval`.
+   * Step 3 (`C -> D`): single-use reveal of `nonce_c` after host allowed pairing,
+   * verifies commit in constant time, computes `XXXX-XXXX` SAS code, and transitions
+   * to `awaiting_approval`.
    */
   pairingReveal(input: SasPairingRevealInput): SasPairingStatusResult {
     const profileId = assertNonEmptyString("profileId", input.profileId);
@@ -539,7 +546,18 @@ export class SasPairingManager {
       });
     }
 
-    if (record.status !== "pending_reveal") {
+    if (record.status === "awaiting_allow") {
+      throw new MeshCallError(
+        "failed_precondition",
+        "Pairing must be allowed on the target device before key exchange",
+        {
+          retryable: false,
+          details: { reason: "pairing_not_allowed", status: record.status },
+        },
+      );
+    }
+
+    if (record.status !== "pending_reveal" || !record.nonceDBytes) {
       throw new MeshCallError("failed_precondition", "Pairing reveal already consumed or closed", {
         retryable: false,
         details: { reason: "pairing_already_revealed", status: record.status },
@@ -583,14 +601,18 @@ export class SasPairingManager {
 
     return {
       pairing_id: record.pairingId,
+      device_id: record.deviceId,
       status: record.status,
       expires_at: new Date(record.expiresAtMs).toISOString(),
+      d_pub: record.devicePubBase64Url,
+      nonce_d: record.nonceDBase64Url,
     };
   }
 
   /**
    * Advisory pairing status query for remote UI polling (never returns `sas_code`
-   * and never acts as a trust signal).
+   * and never acts as a trust signal). Releases `d_pub` and `nonce_d` only after
+   * the target device user clicks Allow (`status === "pending_reveal"` or later).
    */
   pairingStatus(input: SasPairingStatusInput): SasPairingStatusResult {
     const profileId = assertNonEmptyString("profileId", input.profileId);
@@ -605,10 +627,14 @@ export class SasPairingManager {
       });
     }
 
+    const unlocked = isKeyExchangeUnlocked(record);
     return {
       pairing_id: record.pairingId,
+      device_id: record.deviceId,
       status: record.status,
       expires_at: new Date(record.expiresAtMs).toISOString(),
+      d_pub: unlocked ? record.devicePubBase64Url : null,
+      nonce_d: unlocked ? record.nonceDBase64Url : null,
     };
   }
 
@@ -656,15 +682,17 @@ export class SasPairingManager {
   }
 
   /**
-   * LocalAdmin API: locally approves or rejects a pairing.
-   * Only `"approve"` while `"awaiting_approval"` and unexpired writes `clientPubKey`
-   * into `StateDb.upsertPairedClient`.
+   * LocalAdmin API: locally allows, approves, or rejects a pairing.
+   * - `"allow"` while `"awaiting_allow"` generates `nonce_d`, unlocks key exchange (`pending_reveal`),
+   *   and refreshes the expiry window without touching `paired_clients`.
+   * - `"approve"` while `"awaiting_approval"` and unexpired writes `clientPubKey` into `StateDb.upsertPairedClient`.
+   * - `"reject"` cancels any active pairing and records a failure.
    */
   resolvePairing(input: SasPairingResolveInput): SasPairingResolveResult {
     const profileId = assertNonEmptyString("profileId", input.profileId);
     const pairingId = assertNonEmptyString("pairingId", input.pairingId);
-    if (input.decision !== "approve" && input.decision !== "reject") {
-      throw new InvalidArgumentError('decision must be "approve" or "reject"', {
+    if (input.decision !== "allow" && input.decision !== "approve" && input.decision !== "reject") {
+      throw new InvalidArgumentError('decision must be "allow", "approve", or "reject"', {
         details: { field: "decision", reason: "invalid_decision" },
       });
     }
@@ -687,6 +715,42 @@ export class SasPairingManager {
     }
 
     const nowMs = this.now();
+
+    if (input.decision === "allow") {
+      if (record.status !== "awaiting_allow") {
+        throw new MeshCallError(
+          "failed_precondition",
+          "Pairing can only be allowed while awaiting_allow",
+          {
+            retryable: false,
+            details: { reason: "pairing_not_awaiting_allow", status: record.status },
+          },
+        );
+      }
+      const nonceDBytes = Uint8Array.from(this.randomBytesFn(32));
+      if (nonceDBytes.byteLength !== 32) {
+        throw new RangeError(`Expected 32-byte nonce_d, got ${nonceDBytes.byteLength}`);
+      }
+      record.nonceDBytes = nonceDBytes;
+      record.nonceDBase64Url = Buffer.from(nonceDBytes).toString("base64url");
+      record.status = "pending_reveal";
+      record.updatedAtMs = nowMs;
+      record.expiresAtMs = Math.max(record.expiresAtMs, nowMs + this.ttlMs);
+      this.clearTimer(record);
+      if (this.enableExpiryTimers && !this.disposed) {
+        this.armExpiryTimer(record, Math.max(1, record.expiresAtMs - nowMs));
+      }
+      this.emitPairingUpdate(record);
+
+      const view = toView(record);
+      return {
+        pairing_id: view.pairing_id,
+        status: view.status,
+        expires_at: view.expires_at,
+        pairing: view,
+        paired_client: null,
+      };
+    }
 
     if (input.decision === "approve") {
       if (record.status !== "awaiting_approval" || record.sasCode === null) {

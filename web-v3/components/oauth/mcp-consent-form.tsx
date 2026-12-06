@@ -193,7 +193,7 @@ export function McpConsentForm({
           <p className="text-xs text-muted-foreground">{t("oauth.devicesDesc", { client })}</p>
         </div>
         {preview.eligible_devices.length === 0 ? (
-          <p className="rounded-card bg-card p-5 text-sm text-muted-foreground">
+          <p className="px-1 py-4 text-sm text-muted-foreground">
             {t("oauth.devicesEmpty", { client })}
           </p>
         ) : (

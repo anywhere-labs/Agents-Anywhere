@@ -199,7 +199,7 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.equal(initialInfo.device_name, "TestMac");
   assert.equal(initialInfo.connector_version, "3.0.0-test");
   assert.equal(initialInfo.mode, null);
-  assert.equal(initialInfo.allow_mcp, false);
+  assert.equal(initialInfo.allow_mcp, true);
   assert.equal(initialInfo.settings.sort_mode, "recent");
   assert.equal(initialInfo.settings.idle_sleep_seconds, 1800);
 
@@ -213,18 +213,25 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   );
 
   const updatedSettings = await call<
-    { idle_sleep_seconds?: number | null; sort_mode?: string; default_cwd?: string | null },
-    { idle_sleep_seconds: number | null; sort_mode: string; default_cwd: string | null }
+    { idle_sleep_seconds?: number | null; sort_mode?: string; default_cwd?: string | null; device_name?: string | null },
+    { idle_sleep_seconds: number | null; sort_mode: string; default_cwd: string | null; device_name: string | null }
   >("update_settings", {
     idle_sleep_seconds: null,
     sort_mode: "manual",
     default_cwd: workDir,
+    device_name: "Studio Mac",
   });
   assert.deepEqual(updatedSettings, {
     idle_sleep_seconds: null,
     sort_mode: "manual",
     default_cwd: workDir,
+    device_name: "Studio Mac",
   });
+  const renamedInfo = await call<Record<string, never>, { device_name: string; node_version: string; uptime_seconds: number; max_rpc_file_bytes: number }>("info", {});
+  assert.equal(renamedInfo.device_name, "Studio Mac");
+  assert.equal(renamedInfo.node_version, process.version);
+  assert.equal(typeof renamedInfo.uptime_seconds, "number");
+  assert.equal(renamedInfo.max_rpc_file_bytes, MAX_FS_READ_BYTES);
 
   // 2. Projects: ensure, update, recent vs manual reorder, archive, delete
   const projA = await call<{ cwd: string; name?: string }, { id: string; name: string; sort_key: string }>(
@@ -344,17 +351,47 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.equal(readBin.encoding, "base64");
   assert.deepEqual(Buffer.from(readBin.content, "base64"), binBytes);
 
-  // Verify 5 MiB cap on fs_read
+  // Verify 5 MiB cap and offset_bytes chunked reads on fs_read
   const bigFilePath = path.join(fsDir, "big.txt");
-  writeFileSync(bigFilePath, Buffer.alloc(MAX_FS_READ_BYTES + 1024, 0x41));
+  const bigBuf = Buffer.concat([
+    Buffer.alloc(MAX_FS_READ_BYTES, 0x41),
+    Buffer.alloc(1024, 0x42),
+  ]);
+  writeFileSync(bigFilePath, bigBuf);
   const readBig = await call<
-    { file_path: string; max_bytes?: number },
-    { bytes_read: number; size_bytes: number; truncated: boolean; encoding: string }
+    { file_path: string; max_bytes?: number; offset_bytes?: number },
+    { bytes_read: number; size_bytes: number; offset_bytes: number; truncated: boolean; eof: boolean; encoding: string }
   >("fs_read", { file_path: bigFilePath, max_bytes: MAX_FS_READ_BYTES + 4096 });
   assert.equal(readBig.bytes_read, MAX_FS_READ_BYTES);
   assert.equal(readBig.size_bytes, MAX_FS_READ_BYTES + 1024);
+  assert.equal(readBig.offset_bytes, 0);
   assert.equal(readBig.truncated, true);
+  assert.equal(readBig.eof, false);
   assert.equal(readBig.encoding, "utf8");
+
+  const readBigTail = await call<
+    { file_path: string; max_bytes?: number; offset_bytes?: number },
+    { bytes_read: number; size_bytes: number; offset_bytes: number; truncated: boolean; eof: boolean; encoding: string; content: string }
+  >("fs_read", { file_path: bigFilePath, offset_bytes: MAX_FS_READ_BYTES });
+  assert.equal(readBigTail.offset_bytes, MAX_FS_READ_BYTES);
+  assert.equal(readBigTail.bytes_read, 1024);
+  assert.equal(readBigTail.truncated, false);
+  assert.equal(readBigTail.eof, true);
+  assert.equal(readBigTail.encoding, "base64");
+  assert.deepEqual(Buffer.from(readBigTail.content, "base64"), Buffer.alloc(1024, 0x42));
+
+  // Verify save_attachment with workspace cwd places file inside <cwd>/.agents-anywhere/attachments/<session_id>/
+  const savedWorkspaceAttachment = await call<
+    { filename: string; data_base64: string; session_id?: string; cwd?: string },
+    { path: string; size_bytes: number }
+  >("save_attachment", {
+    filename: "note.txt",
+    data_base64: Buffer.from("workspace-note", "utf8").toString("base64"),
+    session_id: "sess-1",
+    cwd: fsDir,
+  });
+  assert.ok(savedWorkspaceAttachment.path.startsWith(path.join(fsDir, ".agents-anywhere", "attachments", "sess-1")));
+  assert.equal(savedWorkspaceAttachment.size_bytes, 14);
 
   // 4. Real git init -> git_status & git_diff (staged & unstaged)
   const repoDir = path.join(workDir, "git-repo");

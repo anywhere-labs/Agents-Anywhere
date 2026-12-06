@@ -1,18 +1,14 @@
 "use client"
 
-import { usePathname } from "next/navigation"
-
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
 import { ConsoleSidebar } from "@/components/console/console-sidebar"
 import type { NavGroup } from "@/components/console/nav"
-import { PageTransition } from "@/components/console/page-transition"
 import type { SectionDestination } from "@/components/console/section-switcher"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 
 /**
- * The complete console shell: `<ViewTransition>` entrance (`console-enter`),
- * collapsible sidebar, mobile `CollapsedNavBar`, optional top banner slot,
- * and a per-route `page-rise` content stage.
+ * The complete console shell: collapsible sidebar, mobile `CollapsedNavBar`,
+ * optional top banner slot, and an instant content stage.
  */
 export function ConsoleShell({
   sectionKey,
@@ -41,35 +37,34 @@ export function ConsoleShell({
   banner?: React.ReactNode
   children: React.ReactNode
 }) {
-  const pathname = usePathname()
-
   return (
-    <PageTransition arrival="enter">
-      <SidebarProvider>
-        <ConsoleSidebar
-          sectionKey={sectionKey}
-          brandName={brandName}
-          badge={badge}
-          home={home}
-          homeLabel={homeLabel}
-          switchLabel={switchLabel}
-          destinations={destinations}
-          nav={nav}
-          footer={footer}
+    <SidebarProvider>
+      <ConsoleSidebar
+        sectionKey={sectionKey}
+        brandName={brandName}
+        badge={badge}
+        home={home}
+        homeLabel={homeLabel}
+        switchLabel={switchLabel}
+        destinations={destinations}
+        nav={nav}
+        footer={footer}
+      />
+      <SidebarInset className="relative min-w-0">
+        <div
+          aria-hidden="true"
+          className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
         />
-        <SidebarInset className="min-w-0">
-          <CollapsedNavBar
-            brandName={brandName}
-            openLabel={openNavigationLabel}
-          />
+        <CollapsedNavBar
+          overlay
+          brandName={brandName}
+          openLabel={openNavigationLabel}
+        />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-14 md:pt-0">
           {banner}
-          <div className="min-w-0 flex-1">
-            <PageTransition key={pathname} arrival="rise">
-              {children}
-            </PageTransition>
-          </div>
-        </SidebarInset>
-      </SidebarProvider>
-    </PageTransition>
+          <div className="min-w-0 flex-1">{children}</div>
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   )
 }

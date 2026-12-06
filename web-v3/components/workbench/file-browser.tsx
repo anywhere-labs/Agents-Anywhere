@@ -5,33 +5,45 @@
 // a source toggle), images and PDFs shown inline from the bytes; anything else gets a download. `layout="split"` puts
 // list and preview side by side (device page), `"stack"` shows one at a time (the conversation's side panel). Reads
 // are cached per device + path + mtime.
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftIcon,
   ArrowUpIcon,
+  CheckIcon,
+  ChevronRightIcon,
   DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
+  FolderOpenIcon,
+  FolderXIcon,
   ImageIcon,
   LoaderCircleIcon,
+  PencilIcon,
   RefreshCwIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
-import { languageOf } from "@/components/conversation/text"
+import { languageForPath } from "@/lib/workbench/file-lang"
+
+export { languageForPath }
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { openContextMenu } from "@/lib/platform/context-menu"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { formatSize } from "@/lib/workbench/time"
-import { tildePath } from "@/lib/workbench/tree"
+import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+type DirEntry = ListDirsResult["entries"][number]
 
 const PREVIEW_MAX = 1024 * 1024
 const BINARY_MAX = 8 * 1024 * 1024
@@ -57,40 +69,6 @@ const MIME_BY_EXT: Record<string, string> = {
   pdf: "application/pdf",
 }
 const mimeOf = (path: string) => MIME_BY_EXT[(path.split(".").pop() ?? "").toLowerCase()] ?? "application/octet-stream"
-
-const LANG_EXTRA: Record<string, string> = {
-  go: "go",
-  rs: "rust",
-  rb: "ruby",
-  java: "java",
-  kt: "kotlin",
-  swift: "swift",
-  c: "c",
-  h: "c",
-  cpp: "cpp",
-  cc: "cpp",
-  css: "css",
-  scss: "scss",
-  html: "html",
-  xml: "xml",
-  toml: "toml",
-  zsh: "bash",
-  bash: "bash",
-  mjs: "javascript",
-  cjs: "javascript",
-  mts: "typescript",
-  vue: "vue",
-  svelte: "svelte",
-  php: "php",
-  lua: "lua",
-  dockerfile: "dockerfile",
-}
-export function languageForPath(path: string): string {
-  const base = path.split(/[\\/]/).pop() ?? ""
-  if (/^dockerfile$/i.test(base)) return "dockerfile"
-  if (/^makefile$/i.test(base)) return "makefile"
-  return languageOf(path) || LANG_EXTRA[(base.split(".").pop() ?? "").toLowerCase()] || "text"
-}
 
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64)
@@ -124,30 +102,39 @@ export function FilePreview({
   tunnelManager,
   device,
   path,
+  mtime,
+  onSaved,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   path: string
+  mtime?: string | null
+  onSaved?: () => void
   className?: string
 }) {
   const { t } = useI18n()
   const [state, setState] = useState<{ path: string; result?: ReadFileResult; error?: string } | null>(null)
   const [showSource, setShowSource] = useState(false)
+  const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
+  const [saving, setSaving] = useState(false)
   const binaryKind = IMAGE_EXT.test(path) ? "image" : PDF_EXT.test(path) ? "pdf" : null
   const [nonce, setNonce] = useState(0)
+  const editing = editState?.path === path
+  const draft = editing ? editState.draft : ""
 
   useEffect(() => {
     if (!tunnelManager || !device) return
     let alive = true
-    const key = `${device.id}:${path}`
-    const cached = readCache.get(key)
+    const key = `${device.id}:${path}:${mtime ?? ""}`
+    const cached = nonce === 0 ? readCache.get(key) : undefined
     queueMicrotask(() => {
       if (alive) setState(cached ? { path, result: cached } : { path })
     })
     void tunnelManager
       .readFile(device, path, { maxBytes: binaryKind ? BINARY_MAX : PREVIEW_MAX })
       .then((result) => {
+        remember(`${device.id}:${path}:${result.mtime}`, result)
         remember(key, result)
         if (alive) setState({ path, result })
       })
@@ -157,7 +144,7 @@ export function FilePreview({
     return () => {
       alive = false
     }
-  }, [binaryKind, device, nonce, path, tunnelManager])
+  }, [binaryKind, device, mtime, nonce, path, tunnelManager])
 
   const result = state?.path === path ? state.result : undefined
   const error = state?.path === path ? state.error : undefined
@@ -208,6 +195,26 @@ export function FilePreview({
 
   const name = path.split(/[\\/]/).pop() || path
   const isMarkdown = MD_EXT.test(path)
+  const canEdit = Boolean(result && result.encoding === "utf8" && result.eof && !binaryKind && device?.presence === "online")
+
+  const saveEdit = async () => {
+    if (!tunnelManager || !device) return
+    setSaving(true)
+    try {
+      await tunnelManager.writeFile(device, path, draft, "utf8")
+      for (const k of [...readCache.keys()]) {
+        if (k.startsWith(`${device.id}:${path}:`)) readCache.delete(k)
+      }
+      setEditState(null)
+      setNonce((n) => n + 1)
+      onSaved?.()
+      toast.success(t("panel.savedFile"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
     <div className={cn("flex min-h-0 flex-col gap-3", className)}>
@@ -217,22 +224,55 @@ export function FilePreview({
           {name}
         </span>
         {result && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(result.size)}</span>}
-        {isMarkdown && result?.encoding === "utf8" && (
-          <Button variant="ghost" size="xs" onClick={() => setShowSource((v) => !v)}>
-            {showSource ? t("panel.rendered") : t("panel.source")}
-          </Button>
-        )}
-        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={() => setNonce((n) => n + 1)}>
-          <RefreshCwIcon className="size-3.5" />
-        </Button>
-        {result && (
-          <Button variant="ghost" size="icon-xs" aria-label={t("attach.download")} disabled={downloading} onClick={() => void download()}>
-            {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-          </Button>
+        {editing ? (
+          <>
+            <Button variant="ghost" size="xs" disabled={saving} onClick={() => setEditState(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button size="xs" disabled={saving} onClick={() => void saveEdit()}>
+              {saving ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <CheckIcon className="size-3.5" />}
+              {t("common.save")}
+            </Button>
+          </>
+        ) : (
+          <>
+            {canEdit && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setEditState({ path, draft: result?.content ?? "" })}
+              >
+                <PencilIcon className="size-3.5" />
+                {t("panel.editFile")}
+              </Button>
+            )}
+            {isMarkdown && result?.encoding === "utf8" && (
+              <Button variant="ghost" size="xs" onClick={() => setShowSource((v) => !v)}>
+                {showSource ? t("panel.rendered") : t("panel.source")}
+              </Button>
+            )}
+            <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={() => setNonce((n) => n + 1)}>
+              <RefreshCwIcon className="size-3.5" />
+            </Button>
+            {result && (
+              <Button variant="ghost" size="icon-xs" aria-label={t("attach.download")} disabled={downloading} onClick={() => void download()}>
+                {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+              </Button>
+            )}
+          </>
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        {error ? (
+        {editing ? (
+          <textarea
+            aria-label={name}
+            value={draft}
+            disabled={saving}
+            onChange={(e) => setEditState({ path, draft: e.target.value })}
+            spellCheck={false}
+            className="h-full min-h-64 w-full resize-none rounded-2xl border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+          />
+        ) : error ? (
           <p className="rounded-2xl bg-background p-4 text-xs text-destructive">{error}</p>
         ) : !result ? (
           <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
@@ -276,12 +316,13 @@ export function FilePreview({
   )
 }
 
-/** A directory list rooted anywhere on the device, with up / refresh, and a preview of the picked file. */
+/** A file tree rooted anywhere on the device, with up / refresh, and a preview of the picked file. */
 export function FileBrowser({
   tunnelManager,
   device,
   initialPath,
   openFile,
+  onMissingInitialPath,
   layout = "split",
   className,
 }: {
@@ -290,6 +331,8 @@ export function FileBrowser({
   initialPath?: string
   /** Open this file (a path the conversation pointed at); `nonce` reopens it after the user went back. */
   openFile?: { path: string; nonce: number } | null
+  /** Fired when `initialPath` itself no longer exists on the device (e.g. a deleted git worktree). */
+  onMissingInitialPath?: (path: string) => void
   layout?: "split" | "stack"
   className?: string
 }) {
@@ -297,33 +340,123 @@ export function FileBrowser({
   const [listing, setListing] = useState<ListDirsResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [missingPath, setMissingPath] = useState<string | null>(null)
   const [file, setFile] = useState<string | null>(null)
+  const [showHidden, setShowHidden] = useState(false)
+  const showHiddenRef = useRef(false)
   const [seenOpen, setSeenOpen] = useState<number | null>(null)
   if (openFile && openFile.nonce !== seenOpen) {
     setSeenOpen(openFile.nonce)
     setFile(openFile.path)
   }
 
-  const load = useCallback(
-    async (dir?: string) => {
-      if (!tunnelManager || !device || device.presence !== "online") return
-      setLoading(true)
-      setError(null)
-      try {
-        const res = await tunnelManager.listDirs(device, dir || undefined)
-        const dot = (n: string) => Number(n.startsWith("."))
-        res.entries.sort(
-          (a, b) => Number(b.is_dir) - Number(a.is_dir) || dot(a.name) - dot(b.name) || a.name.localeCompare(b.name)
-        )
-        setListing(res)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-      } finally {
-        setLoading(false)
-      }
+  // The tree under the root: a folder's entries are read the first time it is opened, and kept while it stays open.
+  const [children, setChildren] = useState<Record<string, DirEntry[]>>({})
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
+  const expandedRef = useRef(expanded)
+  const rootRef = useRef<string | null>(null)
+  const loadSeqRef = useRef(0)
+  const setOpenDirs = (next: ReadonlySet<string>) => {
+    expandedRef.current = next
+    setExpanded(next)
+  }
+
+  const readDir = useCallback(
+    async (dir: string | undefined, hidden: boolean) => {
+      const res = await tunnelManager!.listDirs(device!, dir || undefined, hidden)
+      const dot = (n: string) => Number(n.startsWith("."))
+      res.entries.sort(
+        (a, b) => Number(b.is_dir) - Number(a.is_dir) || dot(a.name) - dot(b.name) || a.name.localeCompare(b.name)
+      )
+      return res
     },
     [device, tunnelManager]
   )
+
+  /** Read the root (a new root starts collapsed; the same root re-reads every open folder too). */
+  const load = useCallback(
+    async (dir?: string, hidden?: boolean) => {
+      if (!tunnelManager || !device || device.presence !== "online") return
+      const seq = ++loadSeqRef.current
+      const effectiveHidden = hidden ?? showHiddenRef.current
+      setLoading(true)
+      setError(null)
+      setMissingPath(null)
+      try {
+        const res = await readDir(dir, effectiveHidden)
+        if (seq !== loadSeqRef.current) return
+        if (res.path !== rootRef.current) {
+          rootRef.current = res.path
+          expandedRef.current = new Set()
+          setExpanded(expandedRef.current)
+          setChildren({})
+        } else {
+          const open = [...expandedRef.current]
+          const read = await Promise.all(
+            open.map((path) =>
+              readDir(path, effectiveHidden).then(
+                (r) => [path, r.entries] as const,
+                () => [path, null] as const
+              )
+            )
+          )
+          if (seq !== loadSeqRef.current) return
+          // A folder that can no longer be read (deleted, renamed) closes.
+          const next: Record<string, DirEntry[]> = {}
+          const still = new Set<string>()
+          for (const [path, entries] of read) {
+            if (!entries) continue
+            next[path] = entries
+            still.add(path)
+          }
+          expandedRef.current = still
+          setExpanded(still)
+          setChildren(next)
+        }
+        setListing(res)
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return
+        if (dir && isMissingPathRpcError(err)) {
+          setListing(null)
+          setMissingPath(dir)
+          if (dir === initialPath) onMissingInitialPath?.(dir)
+        } else {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (seq === loadSeqRef.current) setLoading(false)
+      }
+    },
+    [device, initialPath, onMissingInitialPath, readDir, tunnelManager]
+  )
+
+  const toggleDir = async (path: string) => {
+    if (expandedRef.current.has(path)) {
+      const next = new Set(expandedRef.current)
+      next.delete(path)
+      setOpenDirs(next)
+      return
+    }
+    if (!tunnelManager || !device) return
+    setOpenDirs(new Set(expandedRef.current).add(path))
+    setPending((cur) => new Set(cur).add(path))
+    try {
+      const res = await readDir(path, showHiddenRef.current)
+      setChildren((cur) => ({ ...cur, [path]: res.entries }))
+    } catch (err) {
+      const next = new Set(expandedRef.current)
+      next.delete(path)
+      setOpenDirs(next)
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPending((cur) => {
+        const next = new Set(cur)
+        next.delete(path)
+        return next
+      })
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -339,6 +472,108 @@ export function FileBrowser({
     return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
   }
 
+  const renderEntries = (entries: DirEntry[], depth: number): React.ReactNode =>
+    entries.map((entry) => {
+      const open = entry.is_dir && expanded.has(entry.path)
+      const kids = children[entry.path]
+      return (
+        <li key={entry.path}>
+          <button
+            type="button"
+            data-active={file === entry.path || undefined}
+            aria-expanded={entry.is_dir ? open : undefined}
+            className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 text-left text-sm hover:bg-surface-hover data-active:bg-surface-raised"
+            style={{ paddingLeft: 6 + depth * 14 }}
+            onClick={() => (entry.is_dir ? void toggleDir(entry.path) : setFile(entry.path))}
+            onContextMenu={(e) => {
+              const copy = (val: string) =>
+                void navigator.clipboard
+                  ?.writeText(val)
+                  .then(() => toast.success(t("common.copied")))
+                  .catch(() => toast.error(t("common.copyFailed")))
+              openContextMenu(e, [
+                entry.is_dir
+                  ? {
+                      id: "toggle-dir",
+                      label: open ? t("wb.collapse") : t("wb.expand"),
+                      icon: open ? "chevron-down" : "chevron-right",
+                      onSelect: () => void toggleDir(entry.path),
+                    }
+                  : {
+                      id: "open-file",
+                      label: t("contextMenu.openFile"),
+                      icon: "file",
+                      onSelect: () => setFile(entry.path),
+                    },
+                entry.is_dir
+                  ? {
+                      id: "open-folder",
+                      label: t("panel.openFolder"),
+                      icon: "folder-open",
+                      onSelect: () => void load(entry.path),
+                    }
+                  : null,
+                { type: "separator" },
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  icon: "copy",
+                  onSelect: () => copy(entry.path),
+                },
+                {
+                  id: "copy-name",
+                  label: t("panel.copyName"),
+                  icon: "copy",
+                  onSelect: () => copy(entry.name),
+                },
+              ])
+            }}
+          >
+            {entry.is_dir ? (
+              pending.has(entry.path) ? (
+                <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+              ) : (
+                <ChevronRightIcon
+                  className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+                />
+              )
+            ) : (
+              <span className="size-3.5 shrink-0" />
+            )}
+            {entry.is_dir ? (
+              open ? (
+                <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              )
+            ) : IMAGE_EXT.test(entry.name) ? (
+              <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+            {!entry.is_dir && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(entry.size)}</span>
+            )}
+          </button>
+          {open && kids && (
+            <ul className="flex flex-col gap-0.5 pt-0.5">
+              {kids.length === 0 ? (
+                <li
+                  className="h-7 truncate text-xs leading-7 text-muted-foreground"
+                  style={{ paddingLeft: 6 + (depth + 1) * 14 + 20 }}
+                >
+                  {t("panel.emptyDir")}
+                </li>
+              ) : (
+                renderEntries(kids, depth + 1)
+              )}
+            </ul>
+          )}
+        </li>
+      )
+    })
+
   const list = (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-1">
@@ -351,52 +586,78 @@ export function FileBrowser({
         >
           <ArrowUpIcon className="size-3.5" />
         </Button>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={listing?.path}>
-          {listing ? tildePath(listing.path) : ""}
+        <span
+          className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+          title={listing?.path ?? missingPath ?? initialPath}
+        >
+          {listing ? tildePath(listing.path) : missingPath ? tildePath(missingPath) : ""}
         </span>
+        <Button
+          variant={showHidden ? "secondary" : "ghost"}
+          size="icon-xs"
+          aria-label={t("panel.showHidden")}
+          aria-pressed={showHidden}
+          title={t("panel.showHidden")}
+          onClick={() => {
+            const next = !showHidden
+            showHiddenRef.current = next
+            setShowHidden(next)
+            void load(listing?.path ?? missingPath ?? initialPath, next)
+          }}
+        >
+          {showHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
+        </Button>
         <Button
           variant="ghost"
           size="icon-xs"
           aria-label={t("common.refresh")}
-          onClick={() => void load(listing?.path ?? initialPath)}
+          onClick={() => void load(listing?.path ?? missingPath ?? initialPath)}
         >
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
       </div>
-      {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="px-1 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {missingPath && !listing && (
+        <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">
+          <div className="flex items-start gap-2.5">
+            <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                {isWorktreePath(missingPath) ? t("panel.worktreeMissingTitle") : t("panel.cwdMissingTitle")}
+              </p>
+              <p className="text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                {isWorktreePath(missingPath)
+                  ? t("panel.worktreeMissingDesc", { cwd: tildePath(missingPath) })
+                  : t("panel.cwdMissingDesc", { cwd: tildePath(missingPath) })}
+              </p>
+            </div>
+          </div>
+          {isWorktreePath(missingPath) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void load(projectCwdOf(missingPath))}
+            >
+              {t("panel.openMainRepo", { name: projectName(projectCwdOf(missingPath)) })}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {listing?.entries.length === 0 && (
           <p className="px-2 py-6 text-center text-xs text-muted-foreground">{t("panel.emptyDir")}</p>
         )}
-        <ul className="flex flex-col gap-0.5">
-          {listing?.entries.map((entry) => (
-            <li key={entry.path}>
-              <button
-                type="button"
-                data-active={file === entry.path || undefined}
-                className="flex h-8 w-full min-w-0 items-center gap-2 rounded-full px-2.5 text-left text-sm hover:bg-surface-hover data-active:bg-surface-raised"
-                onClick={() => (entry.is_dir ? void load(entry.path) : setFile(entry.path))}
-              >
-                {entry.is_dir ? (
-                  <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : IMAGE_EXT.test(entry.name) ? (
-                  <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : (
-                  <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                {!entry.is_dir && (
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                    {formatSize(entry.size)}
-                  </span>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
+        <ul className="flex flex-col gap-0.5">{listing && renderEntries(listing.entries, 0)}</ul>
       </div>
     </div>
   )
+
+  const activeMtime =
+    [listing?.entries ?? [], ...Object.values(children)].flat().find((e) => e.path === file)?.mtime ?? null
 
   if (layout === "stack") {
     return (
@@ -409,7 +670,14 @@ export function FileBrowser({
                 {t("panel.back")}
               </Button>
             </div>
-            <FilePreview tunnelManager={tunnelManager} device={device} path={file} className="flex-1" />
+            <FilePreview
+              tunnelManager={tunnelManager}
+              device={device}
+              path={file}
+              mtime={activeMtime}
+              onSaved={() => void load(listing?.path ?? initialPath)}
+              className="flex-1"
+            />
           </div>
         ) : (
           list
@@ -437,7 +705,14 @@ export function FileBrowser({
                 {t("panel.back")}
               </Button>
             </div>
-            <FilePreview tunnelManager={tunnelManager} device={device} path={file} className="flex-1" />
+            <FilePreview
+              tunnelManager={tunnelManager}
+              device={device}
+              path={file}
+              mtime={activeMtime}
+              onSaved={() => void load(listing?.path ?? initialPath)}
+              className="flex-1"
+            />
           </>
         ) : (
           <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>

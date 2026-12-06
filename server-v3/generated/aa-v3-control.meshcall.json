@@ -1,0 +1,2482 @@
+{
+  "protocol": "meshcall/1",
+  "services": [
+    {
+      "name": "aa.v3.Control",
+      "version": "3",
+      "source_module": "aa_control.rpc.control_service",
+      "source_qualname": "ControlRpcService",
+      "balance": {
+        "kind": "round_robin",
+        "key": null
+      },
+      "description": "Agents Anywhere v3 control plane MeshCall service.",
+      "targeted": false,
+      "methods": [
+        {
+          "name": "list_devices",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceListDevicesRequest",
+            "schema": {
+              "properties": {},
+              "title": "ControlRpcServiceListDevicesRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "ListDevicesResponse",
+            "schema": {
+              "$defs": {
+                "DeviceRecord": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "platform": {
+                      "enum": [
+                        "macos",
+                        "linux",
+                        "windows"
+                      ],
+                      "title": "Platform",
+                      "type": "string"
+                    },
+                    "connector_version": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "title": "Connector Version",
+                      "type": "string"
+                    },
+                    "mode_hint": {
+                      "enum": [
+                        "normal",
+                        "encrypted"
+                      ],
+                      "title": "Mode Hint",
+                      "type": "string"
+                    },
+                    "presence": {
+                      "enum": [
+                        "online",
+                        "offline"
+                      ],
+                      "title": "Presence",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "last_seen_at": {
+                      "title": "Last Seen At",
+                      "type": "string"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/NormalDeviceSummary"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "e2e_public_key_hint": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[A-Za-z0-9_-]{43}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "E2E Public Key Hint"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "platform",
+                    "connector_version",
+                    "mode_hint",
+                    "presence",
+                    "created_at",
+                    "last_seen_at"
+                  ],
+                  "title": "DeviceRecord",
+                  "type": "object"
+                },
+                "NormalDeviceSummary": {
+                  "additionalProperties": false,
+                  "description": "Reported ONLY by normal-mode devices. Encrypted devices MUST omit this.",
+                  "properties": {
+                    "runtimes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Runtimes",
+                      "type": "array"
+                    },
+                    "active_sessions": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Active Sessions",
+                      "type": "integer"
+                    },
+                    "pending_approvals": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Pending Approvals",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "NormalDeviceSummary",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "devices": {
+                  "items": {
+                    "$ref": "#/$defs/DeviceRecord"
+                  },
+                  "title": "Devices",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "devices"
+              ],
+              "title": "ListDevicesResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "List all devices owned by the authenticated user with live presence.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "get_device",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceGetDeviceRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id"
+              ],
+              "title": "ControlRpcServiceGetDeviceRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "DeviceRecord",
+            "schema": {
+              "$defs": {
+                "NormalDeviceSummary": {
+                  "additionalProperties": false,
+                  "description": "Reported ONLY by normal-mode devices. Encrypted devices MUST omit this.",
+                  "properties": {
+                    "runtimes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Runtimes",
+                      "type": "array"
+                    },
+                    "active_sessions": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Active Sessions",
+                      "type": "integer"
+                    },
+                    "pending_approvals": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Pending Approvals",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "NormalDeviceSummary",
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Id",
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Name",
+                  "type": "string"
+                },
+                "platform": {
+                  "enum": [
+                    "macos",
+                    "linux",
+                    "windows"
+                  ],
+                  "title": "Platform",
+                  "type": "string"
+                },
+                "connector_version": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "title": "Connector Version",
+                  "type": "string"
+                },
+                "mode_hint": {
+                  "enum": [
+                    "normal",
+                    "encrypted"
+                  ],
+                  "title": "Mode Hint",
+                  "type": "string"
+                },
+                "presence": {
+                  "enum": [
+                    "online",
+                    "offline"
+                  ],
+                  "title": "Presence",
+                  "type": "string"
+                },
+                "created_at": {
+                  "title": "Created At",
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "title": "Last Seen At",
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NormalDeviceSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "e2e_public_key_hint": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[A-Za-z0-9_-]{43}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "E2E Public Key Hint"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "platform",
+                "connector_version",
+                "mode_hint",
+                "presence",
+                "created_at",
+                "last_seen_at"
+              ],
+              "title": "DeviceRecord",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Get metadata and live presence for one owned device.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "rename_device",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceRenameDeviceRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "name": {
+                  "title": "Name",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id",
+                "name"
+              ],
+              "title": "ControlRpcServiceRenameDeviceRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "name"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "DeviceRecord",
+            "schema": {
+              "$defs": {
+                "NormalDeviceSummary": {
+                  "additionalProperties": false,
+                  "description": "Reported ONLY by normal-mode devices. Encrypted devices MUST omit this.",
+                  "properties": {
+                    "runtimes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Runtimes",
+                      "type": "array"
+                    },
+                    "active_sessions": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Active Sessions",
+                      "type": "integer"
+                    },
+                    "pending_approvals": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Pending Approvals",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "NormalDeviceSummary",
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Id",
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Name",
+                  "type": "string"
+                },
+                "platform": {
+                  "enum": [
+                    "macos",
+                    "linux",
+                    "windows"
+                  ],
+                  "title": "Platform",
+                  "type": "string"
+                },
+                "connector_version": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "title": "Connector Version",
+                  "type": "string"
+                },
+                "mode_hint": {
+                  "enum": [
+                    "normal",
+                    "encrypted"
+                  ],
+                  "title": "Mode Hint",
+                  "type": "string"
+                },
+                "presence": {
+                  "enum": [
+                    "online",
+                    "offline"
+                  ],
+                  "title": "Presence",
+                  "type": "string"
+                },
+                "created_at": {
+                  "title": "Created At",
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "title": "Last Seen At",
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NormalDeviceSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "e2e_public_key_hint": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[A-Za-z0-9_-]{43}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "E2E Public Key Hint"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "platform",
+                "connector_version",
+                "mode_hint",
+                "presence",
+                "created_at",
+                "last_seen_at"
+              ],
+              "title": "DeviceRecord",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Rename an owned device and notify it via DeviceAdmin/rename if online.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "delete_device",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceDeleteDeviceRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id"
+              ],
+              "title": "ControlRpcServiceDeleteDeviceRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "OkResponse",
+            "schema": {
+              "properties": {
+                "ok": {
+                  "default": true,
+                  "title": "Ok",
+                  "type": "boolean"
+                }
+              },
+              "title": "OkResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Delete an owned device, clear cached state, and revoke its credentials.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "watch_devices",
+          "stream": "server_stream",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceWatchDevicesRequest",
+            "schema": {
+              "properties": {},
+              "title": "ControlRpcServiceWatchDevicesRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [],
+          "response": null,
+          "input_item": null,
+          "output_item": {
+            "module": "aa_control.core.models",
+            "qualname": "WatchDevicesEvent",
+            "schema": {
+              "$defs": {
+                "DeviceRecord": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "platform": {
+                      "enum": [
+                        "macos",
+                        "linux",
+                        "windows"
+                      ],
+                      "title": "Platform",
+                      "type": "string"
+                    },
+                    "connector_version": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "title": "Connector Version",
+                      "type": "string"
+                    },
+                    "mode_hint": {
+                      "enum": [
+                        "normal",
+                        "encrypted"
+                      ],
+                      "title": "Mode Hint",
+                      "type": "string"
+                    },
+                    "presence": {
+                      "enum": [
+                        "online",
+                        "offline"
+                      ],
+                      "title": "Presence",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "last_seen_at": {
+                      "title": "Last Seen At",
+                      "type": "string"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/NormalDeviceSummary"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "e2e_public_key_hint": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[A-Za-z0-9_-]{43}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "E2E Public Key Hint"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "platform",
+                    "connector_version",
+                    "mode_hint",
+                    "presence",
+                    "created_at",
+                    "last_seen_at"
+                  ],
+                  "title": "DeviceRecord",
+                  "type": "object"
+                },
+                "NormalDeviceSummary": {
+                  "additionalProperties": false,
+                  "description": "Reported ONLY by normal-mode devices. Encrypted devices MUST omit this.",
+                  "properties": {
+                    "runtimes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Runtimes",
+                      "type": "array"
+                    },
+                    "active_sessions": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Active Sessions",
+                      "type": "integer"
+                    },
+                    "pending_approvals": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Pending Approvals",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "NormalDeviceSummary",
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": [
+                    "snapshot",
+                    "upsert",
+                    "remove"
+                  ],
+                  "title": "Type",
+                  "type": "string"
+                },
+                "devices": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/DeviceRecord"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Devices"
+                },
+                "device": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/DeviceRecord"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "device_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Device Id"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "title": "WatchDevicesEvent",
+              "type": "object"
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Stream an initial device snapshot followed by live device upsert and remove events.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "open_tunnel",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceOpenTunnelRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "client_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Client Id"
+                },
+                "e2e_key": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "E2E Key"
+                }
+              },
+              "required": [
+                "device_id"
+              ],
+              "title": "ControlRpcServiceOpenTunnelRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "client_id",
+            "e2e_key"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "OpenTunnelResponse",
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "router_url": {
+                  "title": "Router Url",
+                  "type": "string"
+                },
+                "credential": {
+                  "pattern": "^mtun_",
+                  "title": "Credential",
+                  "type": "string"
+                },
+                "tunnel_id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Tunnel Id",
+                  "type": "string"
+                },
+                "expires_at": {
+                  "title": "Expires At",
+                  "type": "string"
+                },
+                "mode": {
+                  "enum": [
+                    "normal",
+                    "encrypted"
+                  ],
+                  "title": "Mode",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "router_url",
+                "credential",
+                "tunnel_id",
+                "expires_at",
+                "mode"
+              ],
+              "title": "OpenTunnelResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Open a MeshCall tunnel to an online owned device across the 7 business services.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "revoke_tunnel",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceRevokeTunnelRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "tunnel_id": {
+                  "title": "Tunnel Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id",
+                "tunnel_id"
+              ],
+              "title": "ControlRpcServiceRevokeTunnelRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "tunnel_id"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "RevokeTunnelResponse",
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "ok": {
+                  "title": "Ok",
+                  "type": "boolean"
+                },
+                "revoked": {
+                  "title": "Revoked",
+                  "type": "boolean"
+                },
+                "device_notified": {
+                  "default": false,
+                  "title": "Device Notified",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ok",
+                "revoked"
+              ],
+              "title": "RevokeTunnelResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Revoke a tunnel on the Router and instruct the device to drop its sessions.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "pairing_start",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServicePairingStartRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "pairing_id": {
+                  "title": "Pairing Id",
+                  "type": "string"
+                },
+                "c_pub": {
+                  "title": "C Pub",
+                  "type": "string"
+                },
+                "client_label": {
+                  "title": "Client Label",
+                  "type": "string"
+                },
+                "commit": {
+                  "title": "Commit",
+                  "type": "string"
+                },
+                "platform": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Platform"
+                }
+              },
+              "required": [
+                "device_id",
+                "pairing_id",
+                "c_pub",
+                "client_label",
+                "commit"
+              ],
+              "title": "ControlRpcServicePairingStartRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "pairing_id",
+            "c_pub",
+            "client_label",
+            "commit",
+            "platform"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "PairingStartResponse",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval",
+                    "approved",
+                    "rejected",
+                    "expired",
+                    "invalidated"
+                  ],
+                  "title": "Status",
+                  "type": "string"
+                },
+                "expires_at": {
+                  "title": "Expires At",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id",
+                "status",
+                "expires_at"
+              ],
+              "title": "PairingStartResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Relay SAS pairing step 1 (client commitment) to an online encrypted device.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "pairing_reveal",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServicePairingRevealRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "pairing_id": {
+                  "title": "Pairing Id",
+                  "type": "string"
+                },
+                "nonce_c": {
+                  "title": "Nonce C",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id",
+                "pairing_id",
+                "nonce_c"
+              ],
+              "title": "ControlRpcServicePairingRevealRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "pairing_id",
+            "nonce_c"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "PairingStatusResponse",
+            "schema": {
+              "description": "SAS pairing relay status; deliberately NEVER carries `sas_code`.",
+              "properties": {
+                "pairing_id": {
+                  "title": "Pairing Id",
+                  "type": "string"
+                },
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval",
+                    "approved",
+                    "rejected",
+                    "expired",
+                    "invalidated"
+                  ],
+                  "title": "Status",
+                  "type": "string"
+                },
+                "expires_at": {
+                  "title": "Expires At",
+                  "type": "string"
+                },
+                "d_pub": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "D Pub"
+                },
+                "nonce_d": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Nonce D"
+                }
+              },
+              "required": [
+                "pairing_id",
+                "device_id",
+                "status",
+                "expires_at"
+              ],
+              "title": "PairingStatusResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Relay SAS pairing step 3 (client nonce_c reveal) to an online encrypted device.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "pairing_status",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServicePairingStatusRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "pairing_id": {
+                  "title": "Pairing Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id",
+                "pairing_id"
+              ],
+              "title": "ControlRpcServicePairingStatusRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "pairing_id"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "PairingStatusResponse",
+            "schema": {
+              "description": "SAS pairing relay status; deliberately NEVER carries `sas_code`.",
+              "properties": {
+                "pairing_id": {
+                  "title": "Pairing Id",
+                  "type": "string"
+                },
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval",
+                    "approved",
+                    "rejected",
+                    "expired",
+                    "invalidated"
+                  ],
+                  "title": "Status",
+                  "type": "string"
+                },
+                "expires_at": {
+                  "title": "Expires At",
+                  "type": "string"
+                },
+                "d_pub": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "D Pub"
+                },
+                "nonce_d": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Nonce D"
+                }
+              },
+              "required": [
+                "pairing_id",
+                "device_id",
+                "status",
+                "expires_at"
+              ],
+              "title": "PairingStatusResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Poll advisory SAS pairing status from an online encrypted device (never exposes the SAS code).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "list_sessions",
+          "stream": "server_stream",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceListSessionsRequest",
+            "schema": {
+              "properties": {
+                "device_ids": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Device Ids"
+                },
+                "limit_per_device": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Limit Per Device"
+                }
+              },
+              "title": "ControlRpcServiceListSessionsRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_ids",
+            "limit_per_device"
+          ],
+          "response": null,
+          "input_item": null,
+          "output_item": {
+            "module": "aa_control.core.models",
+            "qualname": "DeviceSessionResult",
+            "schema": {
+              "$defs": {
+                "DeviceError": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "minLength": 1,
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "message": {
+                      "title": "Message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "title": "DeviceError",
+                  "type": "object"
+                },
+                "SessionListPayload": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "sessions": {
+                      "items": {
+                        "$ref": "#/$defs/SessionSummary"
+                      },
+                      "title": "Sessions",
+                      "type": "array"
+                    },
+                    "projects": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Projects",
+                      "type": "array"
+                    }
+                  },
+                  "title": "SessionListPayload",
+                  "type": "object"
+                },
+                "SessionSummary": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "agent": {
+                      "minLength": 1,
+                      "title": "Agent",
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "title": "Cwd",
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "idle",
+                        "running",
+                        "error",
+                        "disconnected",
+                        "waiting"
+                      ],
+                      "title": "State",
+                      "type": "string"
+                    },
+                    "unread": {
+                      "default": false,
+                      "title": "Unread",
+                      "type": "boolean"
+                    },
+                    "pinned": {
+                      "default": false,
+                      "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "updated_at": {
+                      "title": "Updated At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "agent",
+                    "device_id",
+                    "cwd",
+                    "state",
+                    "updated_at"
+                  ],
+                  "title": "SessionSummary",
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "properties": {
+                "device_id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "ok",
+                    "offline",
+                    "timeout",
+                    "error",
+                    "encrypted"
+                  ],
+                  "title": "Status",
+                  "type": "string"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionListPayload"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/DeviceError"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "device_id",
+                "status"
+              ],
+              "title": "DeviceSessionResult",
+              "type": "object"
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Stream aggregated session lists across normal devices and placeholders for encrypted or offline ones.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "list_sessions_once",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceListSessionsOnceRequest",
+            "schema": {
+              "properties": {
+                "device_ids": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Device Ids"
+                },
+                "limit_per_device": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Limit Per Device"
+                }
+              },
+              "title": "ControlRpcServiceListSessionsOnceRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_ids",
+            "limit_per_device"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "ListSessionsOnceResponse",
+            "schema": {
+              "$defs": {
+                "DeviceError": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "minLength": 1,
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "message": {
+                      "title": "Message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "title": "DeviceError",
+                  "type": "object"
+                },
+                "DeviceSessionResult": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "device_id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "ok",
+                        "offline",
+                        "timeout",
+                        "error",
+                        "encrypted"
+                      ],
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/SessionListPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "error": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/DeviceError"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "device_id",
+                    "status"
+                  ],
+                  "title": "DeviceSessionResult",
+                  "type": "object"
+                },
+                "SessionListPayload": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "sessions": {
+                      "items": {
+                        "$ref": "#/$defs/SessionSummary"
+                      },
+                      "title": "Sessions",
+                      "type": "array"
+                    },
+                    "projects": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Projects",
+                      "type": "array"
+                    }
+                  },
+                  "title": "SessionListPayload",
+                  "type": "object"
+                },
+                "SessionSummary": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "agent": {
+                      "minLength": 1,
+                      "title": "Agent",
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "title": "Cwd",
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "idle",
+                        "running",
+                        "error",
+                        "disconnected",
+                        "waiting"
+                      ],
+                      "title": "State",
+                      "type": "string"
+                    },
+                    "unread": {
+                      "default": false,
+                      "title": "Unread",
+                      "type": "boolean"
+                    },
+                    "pinned": {
+                      "default": false,
+                      "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "updated_at": {
+                      "title": "Updated At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "agent",
+                    "device_id",
+                    "cwd",
+                    "state",
+                    "updated_at"
+                  ],
+                  "title": "SessionSummary",
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "properties": {
+                "results": {
+                  "items": {
+                    "$ref": "#/$defs/DeviceSessionResult"
+                  },
+                  "title": "Results",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "results"
+              ],
+              "title": "ListSessionsOnceResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Return aggregated session lists across devices in a single unary response.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "ping_device",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServicePingDeviceRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "device_id"
+              ],
+              "title": "ControlRpcServicePingDeviceRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "DeviceAdminPingResponse",
+            "schema": {
+              "properties": {
+                "ok": {
+                  "const": true,
+                  "default": true,
+                  "title": "Ok",
+                  "type": "boolean"
+                },
+                "device_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Device Id"
+                },
+                "device_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Device Name"
+                },
+                "mode": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "normal",
+                        "encrypted"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Mode"
+                },
+                "connector_version": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Connector Version"
+                },
+                "server_time": {
+                  "title": "Server Time",
+                  "type": "string"
+                },
+                "uptime_seconds": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Uptime Seconds"
+                }
+              },
+              "required": [
+                "server_time"
+              ],
+              "title": "DeviceAdminPingResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Probe latency and reachability of an online owned device via DeviceAdmin/ping.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "check_device_update",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceCheckDeviceUpdateRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "channel": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Channel"
+                }
+              },
+              "required": [
+                "device_id"
+              ],
+              "title": "ControlRpcServiceCheckDeviceUpdateRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "channel"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "OkResponse",
+            "schema": {
+              "properties": {
+                "ok": {
+                  "default": true,
+                  "title": "Ok",
+                  "type": "boolean"
+                }
+              },
+              "title": "OkResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Hint an online owned device to check for updates via DeviceAdmin/check_update.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "register_client_push_token",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceRegisterClientPushTokenRequest",
+            "schema": {
+              "properties": {
+                "client_id": {
+                  "title": "Client Id",
+                  "type": "string"
+                },
+                "platform": {
+                  "enum": [
+                    "ios",
+                    "android",
+                    "desktop",
+                    "web"
+                  ],
+                  "title": "Platform",
+                  "type": "string"
+                },
+                "push_token": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Push Token"
+                },
+                "label": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Label"
+                }
+              },
+              "required": [
+                "client_id",
+                "platform"
+              ],
+              "title": "ControlRpcServiceRegisterClientPushTokenRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "client_id",
+            "platform",
+            "push_token",
+            "label"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "OkResponse",
+            "schema": {
+              "properties": {
+                "ok": {
+                  "default": true,
+                  "title": "Ok",
+                  "type": "boolean"
+                }
+              },
+              "title": "OkResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Register or update a mobile or desktop push notification token for this client.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "presence",
+          "stream": "client_stream",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServicePresenceRequest",
+            "schema": {
+              "properties": {},
+              "title": "ControlRpcServicePresenceRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "PresenceAck",
+            "schema": {
+              "properties": {
+                "accepted": {
+                  "title": "Accepted",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "accepted"
+              ],
+              "title": "PresenceAck",
+              "type": "object"
+            }
+          },
+          "input_item": {
+            "module": "aa_control.core.models",
+            "qualname": "PresenceReport",
+            "schema": {
+              "$defs": {
+                "NormalDeviceSummary": {
+                  "additionalProperties": false,
+                  "description": "Reported ONLY by normal-mode devices. Encrypted devices MUST omit this.",
+                  "properties": {
+                    "runtimes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Runtimes",
+                      "type": "array"
+                    },
+                    "active_sessions": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Active Sessions",
+                      "type": "integer"
+                    },
+                    "pending_approvals": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Pending Approvals",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "NormalDeviceSummary",
+                  "type": "object"
+                },
+                "PresenceProjectDigest": {
+                  "description": "Lightweight project digest reported ONLY by normal-mode devices (cached in Redis, never PG).",
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "maxLength": 2048,
+                      "title": "Cwd",
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 256,
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "cwd",
+                    "name"
+                  ],
+                  "title": "PresenceProjectDigest",
+                  "type": "object"
+                },
+                "PresenceSessionDigest": {
+                  "description": "Lightweight session digest reported ONLY by normal-mode devices (cached in Redis, never PG).",
+                  "properties": {
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "agent_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Id"
+                    },
+                    "cwd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Cwd"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "idle",
+                            "running",
+                            "error",
+                            "disconnected",
+                            "waiting"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "unread": {
+                      "default": false,
+                      "title": "Unread",
+                      "type": "boolean"
+                    },
+                    "pinned": {
+                      "default": false,
+                      "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "title": "PresenceSessionDigest",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "device_id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "platform": {
+                  "enum": [
+                    "macos",
+                    "linux",
+                    "windows"
+                  ],
+                  "title": "Platform",
+                  "type": "string"
+                },
+                "connector_version": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "title": "Connector Version",
+                  "type": "string"
+                },
+                "mode_hint": {
+                  "enum": [
+                    "normal",
+                    "encrypted"
+                  ],
+                  "title": "Mode Hint",
+                  "type": "string"
+                },
+                "sent_at": {
+                  "title": "Sent At",
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NormalDeviceSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "projects": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/PresenceProjectDigest"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Projects"
+                },
+                "sessions": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/PresenceSessionDigest"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Sessions"
+                },
+                "e2e_public_key_hint": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[A-Za-z0-9_-]{43}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "E2E Public Key Hint"
+                }
+              },
+              "required": [
+                "device_id",
+                "platform",
+                "connector_version",
+                "mode_hint",
+                "sent_at"
+              ],
+              "title": "PresenceReport",
+              "type": "object"
+            }
+          },
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Long-lived client stream carrying Connector presence heartbeats and normal-mode digests.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "notify_push",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceNotifyPushRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "event_type": {
+                  "enum": [
+                    "approval",
+                    "activity",
+                    "error"
+                  ],
+                  "title": "Event Type",
+                  "type": "string"
+                },
+                "session_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Session Id"
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Title"
+                },
+                "body": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Body"
+                }
+              },
+              "required": [
+                "device_id",
+                "event_type"
+              ],
+              "title": "ControlRpcServiceNotifyPushRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "event_type",
+            "session_id",
+            "title",
+            "body"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "PushNotificationAck",
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "queued": {
+                  "title": "Queued",
+                  "type": "integer"
+                },
+                "content_stripped": {
+                  "title": "Content Stripped",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "queued",
+                "content_stripped"
+              ],
+              "title": "PushNotificationAck",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Enqueue a push notification for the device owner (strips content for encrypted devices).",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        }
+      ]
+    }
+  ]
+}

@@ -24,6 +24,33 @@ export interface SessionMergeState {
   byDevice: Record<string, DeviceMergeState>
 }
 
+export function normalizeSessionAgentId(raw: unknown): string {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed) as { id?: unknown }
+        if (typeof parsed?.id === "string" && parsed.id) return parsed.id
+      } catch {
+        // Control plane (Python) may stringify an AAP AgentRef dict with single quotes:
+        // "{'id': 'antigravity', 'title': 'Antigravity', ...}".
+        const pyMatch = /['"]id['"]\s*:\s*['"]([^'"]+)['"]/.exec(trimmed)
+        if (pyMatch?.[1]) return pyMatch[1]
+      }
+    }
+    return raw
+  }
+  if (raw && typeof raw === "object" && "id" in raw && typeof (raw as { id?: unknown }).id === "string") {
+    return (raw as { id: string }).id
+  }
+  return ""
+}
+
+function normalizeSummary(session: SessionSummary): SessionSummary {
+  const agent = normalizeSessionAgentId(session.agent)
+  return agent === session.agent ? session : { ...session, agent }
+}
+
 export function createSessionMergeState(
   initialCache: Record<string, SessionListPayload> = {}
 ): SessionMergeState {
@@ -33,10 +60,38 @@ export function createSessionMergeState(
       status: "offline",
       stale: true,
       projects: [...payload.projects],
-      sessions: [...payload.sessions],
+      sessions: payload.sessions.map(normalizeSummary),
     }
   }
   return { byDevice }
+}
+
+/** Drop a vanished or untrusted device's sessions/projects from mergeState. */
+export function removeDeviceSessions(
+  state: SessionMergeState,
+  deviceId: string
+): SessionMergeState {
+  if (!(deviceId in state.byDevice)) return state
+  const next = { ...state.byDevice }
+  delete next[deviceId]
+  return { byDevice: next }
+}
+
+/** Keep only devices present in `validDeviceIds`, pruning phantom cached devices. */
+export function retainDeviceSessions(
+  state: SessionMergeState,
+  validDeviceIds: ReadonlySet<string>
+): SessionMergeState {
+  let changed = false
+  const next: Record<string, DeviceMergeState> = {}
+  for (const [deviceId, slice] of Object.entries(state.byDevice)) {
+    if (validDeviceIds.has(deviceId)) {
+      next[deviceId] = slice
+    } else {
+      changed = true
+    }
+  }
+  return changed ? { byDevice: next } : state
 }
 
 /**
@@ -95,7 +150,7 @@ export function applySessionMergeEvent(
           status: "ok",
           stale: false,
           projects: [...result.value.projects],
-          sessions: [...result.value.sessions],
+          sessions: result.value.sessions.map(normalizeSummary),
         },
       },
     }

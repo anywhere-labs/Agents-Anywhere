@@ -4,18 +4,21 @@
 // Keeps all existing conversation renderers (Markdown, Shiki, diffs, approval cards, subagents,
 // queued pills, composer selectors) working seamlessly on top of live AAP v0.1 streams.
 
+import { inferPermissionKind } from "@/lib/aap/interactions"
 import type {
   AapSession,
   AapSnapshot,
   AapTurn,
   AapWatchEvent,
   ClientSessionView,
+  CommandInvocation,
   ContentPart,
   InspectContextResponse,
   Selection,
   TimelineItem,
 } from "@/lib/aap/web-client"
 import { applyAapWatchEvent } from "@/lib/aap/web-client"
+import type { SessionLayout, SessionLayoutTab } from "@/lib/generated/device"
 import type {
   AssistantMessage,
   AssistantPart,
@@ -26,7 +29,6 @@ import type {
   Message,
   PendingRequest,
   PermissionOption,
-  PermissionOptionKind,
   PreparedAgent,
   QueuedMessage,
   Session,
@@ -71,6 +73,9 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
         id: sel.id,
         name: sel.label,
         category: sel.role as ConfigOption["category"],
+        kind: "toggle",
+        ...(sel.disabled ? { disabled: true } : {}),
+        ...(sel.disabled_reason ? { disabled_reason: sel.disabled_reason } : {}),
         current,
         options: [
           { value: "true", name: "On" },
@@ -79,11 +84,12 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
       })
       continue
     }
+    const values = Array.isArray(sel.values) ? sel.values : undefined
     const current =
       typeof sel.value === "string"
         ? sel.value
-        : Array.isArray(sel.values)
-          ? (sel.values[0] ?? "")
+        : values
+          ? (values[0] ?? "")
           : ""
     const options = (sel.options ?? []).map((opt) => ({
       value: opt.value,
@@ -91,12 +97,16 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
       ...(opt.description ? { description: opt.description } : {}),
       ...(opt.group ? { group: opt.group } : {}),
     }))
-    if (!options.length && !current) continue
+    if (!options.length && !current && !values?.length) continue
     out.push({
       id: sel.id,
       name: sel.label,
       category: sel.role as ConfigOption["category"],
+      kind: sel.kind,
+      ...(sel.disabled ? { disabled: true } : {}),
+      ...(sel.disabled_reason ? { disabled_reason: sel.disabled_reason } : {}),
       current,
+      ...(values ? { values } : {}),
       options,
     })
   }
@@ -107,6 +117,7 @@ export function mapAapSession(
   aap: AapSession,
   device: { id: string; name: string }
 ): Session {
+  const layout = readSessionLayout(aap.ext?.["aa/layout"])
   return {
     id: aap.id,
     title: aap.title,
@@ -118,6 +129,9 @@ export function mapAapSession(
     updated_at: aap.updated_at,
     message_count: aap.turn_count ?? 0,
     config: mapAapSelectionsToConfig(aap.selections ?? []),
+    ...(aap.capabilities ? { capabilities: aap.capabilities } : {}),
+    ...(aap.commands?.length ? { commands: aap.commands } : {}),
+    ...(layout ? { layout } : {}),
     ...(aap.forked_from
       ? {
           forked_from: {
@@ -129,8 +143,62 @@ export function mapAapSession(
   }
 }
 
+/** `aa/layout` as the device saved it; unknown or malformed individual tabs are skipped instead of dropping the whole layout. */
+function readSessionLayout(raw: unknown): SessionLayout | null {
+  if (!raw || typeof raw !== "object") return null
+  const { tabs, active, open: rawOpen, width: rawWidth } = raw as {
+    tabs?: unknown
+    active?: unknown
+    open?: unknown
+    width?: unknown
+  }
+  if (!Array.isArray(tabs)) return null
+  const parsed: SessionLayoutTab[] = []
+  for (const tab of tabs) {
+    if (!tab || typeof tab !== "object") continue
+    const { id, kind, terminal_id, path, subagent_id, title } = tab as {
+      id?: unknown
+      kind?: unknown
+      terminal_id?: unknown
+      path?: unknown
+      subagent_id?: unknown
+      title?: unknown
+    }
+    if (typeof id !== "string" || id === "") continue
+    if (kind === "file") {
+      if (typeof path !== "string" || path === "") continue
+      parsed.push({ id, kind, path })
+      continue
+    }
+    if (kind === "subagent") {
+      if (typeof subagent_id !== "string" || subagent_id === "") continue
+      parsed.push(
+        typeof title === "string" && title !== ""
+          ? { id, kind, subagent_id, title }
+          : { id, kind, subagent_id }
+      )
+      continue
+    }
+    if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") continue
+    parsed.push(typeof terminal_id === "string" && terminal_id !== "" ? { id, kind, terminal_id } : { id, kind })
+  }
+  const open = typeof rawOpen === "boolean" ? rawOpen : undefined
+  const width =
+    typeof rawWidth === "number" && Number.isFinite(rawWidth) && rawWidth >= 200 && rawWidth <= 2000
+      ? Math.round(rawWidth)
+      : undefined
+  return {
+    tabs: parsed,
+    active: typeof active === "string" ? active : null,
+    ...(open !== undefined ? { open } : {}),
+    ...(width !== undefined ? { width } : {}),
+  }
+}
+
 export function mapAapSessionSummary(aap: AapSession, deviceId: string): SessionSummary {
   const ext = aap.ext ?? {}
+  const sortKey = typeof ext["aa/sort_key"] === "string" ? ext["aa/sort_key"] : undefined
+  const layout = readSessionLayout(ext["aa/layout"])
   return {
     id: aap.id,
     title: aap.title,
@@ -140,6 +208,8 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     state: mapAapSessionState(aap.status),
     unread: Boolean(ext["aa/unread"]),
     pinned: Boolean(ext["aa/pinned"]),
+    ...(layout ? { layout } : {}),
+    ...(sortKey ? { sort_key: sortKey } : {}),
     updated_at: aap.updated_at,
   }
 }
@@ -153,6 +223,7 @@ export function mapInspectContextToPrepared(
     agent: ctx.agent.id,
     cwd: ctx.cwd ?? cwd ?? "",
     config: mapAapSelectionsToConfig(ctx.selections ?? []),
+    ...(ctx.commands?.length ? { commands: ctx.commands } : {}),
     expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
   }
 }
@@ -197,10 +268,18 @@ function contentPartsToText(parts: readonly ContentPart[]): string {
   return chunks.join("\n\n")
 }
 
-function contentPartsToUserParts(parts: readonly ContentPart[]): UserPart[] {
+function formatCommandInvocation(command: CommandInvocation): string {
+  const name = command.name.replace(/^\/+/, "")
+  const args = command.args?.trim()
+  return args ? `/${name} ${args}` : `/${name}`
+}
+
+function contentPartsToUserParts(parts: readonly ContentPart[], command?: CommandInvocation): UserPart[] {
   const out: UserPart[] = []
+  const cmdLine = command ? formatCommandInvocation(command) : null
   for (const part of parts) {
     if (part.type === "text") {
+      if (cmdLine && !part.text.trim()) continue
       out.push({ type: "text", text: part.text })
     } else if (part.type === "snippet") {
       const lang = part.language ?? ""
@@ -224,14 +303,24 @@ function contentPartsToUserParts(parts: readonly ContentPart[]): UserPart[] {
         name,
         mime: "text/plain",
         size: 0,
+        isFileRef: true,
       }
       out.push(file)
+    }
+  }
+  if (cmdLine) {
+    const firstText = out.find((p): p is { type: "text"; text: string } => p.type === "text")
+    const alreadyPrefixed =
+      firstText != null &&
+      (firstText.text.trim() === cmdLine || firstText.text.trimStart().startsWith(`${cmdLine}\n`))
+    if (!alreadyPrefixed) {
+      out.unshift({ type: "text", text: cmdLine })
     }
   }
   return out
 }
 
-function mapSlotStatus(
+export function mapSlotStatus(
   status: string
 ): "running" | "completed" | "failed" | "cancelled" {
   switch (status) {
@@ -260,18 +349,23 @@ export function mapAapItemToMessage(
     const ext = item.ext ?? {}
     const author =
       typeof ext["aa/author_label"] === "string" ? ext["aa/author_label"] : undefined
+    const firstUser = turn.items.find((entry) => entry.type === "user")
+    const steered = firstUser != null && firstUser.id !== item.id
     const msg: UserMessage = {
       id: item.id,
       seq,
       done: true,
       role: "user",
+      turn_id: turn.id,
       created_at: turn.started_at,
       ...(author ? { author } : {}),
       ...(item.client_msg_id ? { client_msg_id: item.client_msg_id } : {}),
+      ...(steered ? { steered: true } : {}),
       ...(turn.checkpoint?.files_restorable || snapshot.session.capabilities?.rewind?.available
         ? { rewindable: true }
         : {}),
-      parts: contentPartsToUserParts(item.parts),
+      ...(turn.checkpoint?.files_restorable ? { files_restorable: true } : {}),
+      parts: contentPartsToUserParts(item.parts, item.command),
     }
     return msg
   }
@@ -284,32 +378,67 @@ export function mapAapItemToMessage(
   } else if (item.type === "thinking") {
     part = { type: "thinking", text: item.text }
   } else if (item.type === "tool") {
-    part = {
-      type: "tool",
-      id: item.id,
-      title: item.title,
-      kind: mapToolKind(item.kind),
-      status: item.status,
-      ...(item.input !== undefined ? { input: item.input } : {}),
-      ...(item.output !== undefined ? { output: item.output } : {}),
-      ...(item.diffs?.length ? { diffs: item.diffs } : {}),
-      ...(item.locations?.length
-        ? {
-            locations: item.locations.map((loc) => ({
-              path: loc.path,
-              ...(loc.start_line != null ? { line: loc.start_line } : {}),
-            })),
-          }
-        : {}),
+    const childSlot = snapshot.slots.find(
+      (s) => s.kind === "timeline" && s.parent_item_id === item.id
+    )
+    if (childSlot) {
+      const extType =
+        typeof childSlot.ext?.["claude/subagent_type"] === "string"
+          ? childSlot.ext["claude/subagent_type"]
+          : undefined
+      const roleType =
+        childSlot.role && childSlot.role !== "subagent" ? childSlot.role : undefined
+      const agentType = extType ?? roleType
+      const toolOutput =
+        typeof item.output === "string" && item.output.trim()
+          ? item.output
+          : undefined
+      part = {
+        type: "subagent",
+        id: childSlot.id,
+        title: childSlot.title || item.title,
+        ...(childSlot.summary ? { description: childSlot.summary } : {}),
+        ...(agentType ? { agent_type: agentType } : {}),
+        status: mapSlotStatus(
+          childSlot.status ?? (item.status === "failed" ? "failed" : done ? "completed" : "running")
+        ),
+        started_at: turn.started_at,
+        ...(done && turn.ended_at ? { ended_at: turn.ended_at } : {}),
+        ...(toolOutput ? { result: toolOutput } : {}),
+        tool_count: 0,
+        parts: [],
+      }
+    } else {
+      const resolvedBy = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : undefined
+      part = {
+        type: "tool",
+        id: item.id,
+        title: item.title,
+        kind: mapToolKind(item.kind),
+        status: item.status,
+        ...(item.input !== undefined ? { input: item.input } : {}),
+        ...(item.output !== undefined ? { output: item.output } : {}),
+        ...(item.diffs?.length ? { diffs: item.diffs } : {}),
+        ...(item.locations?.length
+          ? {
+              locations: item.locations.map((loc) => ({
+                path: loc.path,
+                ...(loc.start_line != null ? { line: loc.start_line } : {}),
+              })),
+            }
+          : {}),
+        ...(resolvedBy ? { resolved_by: resolvedBy } : {}),
+      }
     }
   } else if (item.type === "slot_ref") {
     const slot = snapshot.slots.find((s) => s.id === item.slot_id)
+    const roleType = item.role && item.role !== "subagent" ? item.role : undefined
     part = {
       type: "subagent",
       id: item.slot_id,
       title: slot?.title ?? item.title,
       ...(slot?.summary ? { description: slot.summary } : {}),
-      ...(item.role ? { agent_type: item.role } : {}),
+      ...(roleType ? { agent_type: roleType } : {}),
       status: mapSlotStatus(slot?.status ?? (done ? "completed" : "running")),
       started_at: turn.started_at,
       ...(done && turn.ended_at ? { ended_at: turn.ended_at } : {}),
@@ -368,25 +497,6 @@ export function mapAapTurnsToMessages(
   return messages.sort((a, b) => a.seq - b.seq)
 }
 
-function inferPermissionKind(id: string, tone?: string): PermissionOptionKind {
-  const lower = id.toLowerCase()
-  if (lower.includes("always") && (lower.includes("allow") || lower.includes("approve"))) {
-    return "allow_always"
-  }
-  if (lower.includes("always") && (lower.includes("deny") || lower.includes("reject"))) {
-    return "reject_always"
-  }
-  if (
-    tone === "danger" ||
-    lower.includes("deny") ||
-    lower.includes("reject") ||
-    lower.includes("cancel")
-  ) {
-    return "reject_once"
-  }
-  return "allow_once"
-}
-
 export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
   control: Control
   queueIdByClientMsgId: Map<string, string>
@@ -403,6 +513,9 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
     snapshot.session.status === "waiting_interaction"
   ) {
     state = "running"
+  } else if (lastTurn?.status === "error") {
+    // Adapters reset `session.status` to `idle` once a turn stops, recording turn failures on `lastTurn`.
+    state = "error"
   }
   const errorMessage =
     snapshot.load.state === "failed"
@@ -412,24 +525,55 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
         : undefined
 
   const pending: PendingRequest[] = snapshot.interactions.map((inter) => {
-    const options: PermissionOption[] = inter.actions.map((act) => ({
-      id: act.id,
-      name: act.label,
-      kind: inferPermissionKind(act.id, "tone" in act ? act.tone : undefined),
-    }))
+    const options: PermissionOption[] = inter.actions
+      .filter((act) => act.kind === "button")
+      .map((act) => ({
+        id: act.id,
+        name: act.label,
+        kind: inferPermissionKind(act.id, "tone" in act ? act.tone : undefined),
+      }))
     return {
       request_id: inter.id,
       message_id: inter.item_id ?? inter.turn_id ?? inter.id,
       tool_call_id: inter.item_id ?? inter.id,
-      title: inter.summary ? `${inter.title} — ${inter.summary}` : inter.title,
+      title: inter.title,
+      ...(inter.summary ? { summary: inter.summary } : {}),
+      role: inter.role,
+      blocking: inter.blocking,
+      ...(inter.slot_id ? { slot_id: inter.slot_id } : {}),
+      ...(inter.badge ? { badge: inter.badge } : {}),
+      ...(inter.metrics?.length ? { metrics: inter.metrics } : {}),
       options,
+      actions: inter.actions,
     }
   })
+
+  const answered = snapshot.turns.flatMap((turn) =>
+    turn.items.flatMap((item) => {
+      if (item.type !== "tool") return []
+      const by = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : null
+      if (!by) return []
+      const optionId =
+        typeof item.ext?.["aa/resolved_action"] === "string"
+          ? item.ext["aa/resolved_action"]
+          : item.status === "failed"
+            ? "reject"
+            : "allow"
+      return [
+        {
+          request_id: item.id,
+          by,
+          option_id: optionId,
+          at: turn.ended_at ?? turn.started_at,
+        },
+      ]
+    })
+  )
 
   const queued: QueuedMessage[] = snapshot.queued.map((q) => {
     const clientMsgId = q.client_msg_id ?? q.id
     queueIdByClientMsgId.set(clientMsgId, q.id)
-    const userParts = contentPartsToUserParts(q.parts)
+    const userParts = contentPartsToUserParts(q.parts, q.command)
     const text = userParts
       .filter((p): p is { type: "text"; text: string } => p.type === "text")
       .map((p) => p.text)
@@ -470,7 +614,9 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
     },
     steer,
     pending,
+    ...(answered.length > 0 ? { answered } : {}),
     queued,
+    ...(snapshot.slots.length > 0 ? { slots: snapshot.slots } : {}),
     ...(snapshot.session.usage
       ? {
           usage: {
@@ -490,6 +636,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
 
 export interface AapSessionBridgeState {
   view: ClientSessionView | undefined
+  /** Ordered AAP `turn.id`s in chronological `seq` order, used for `rewind(after_turn_id)`. */
+  turnIds: string[]
   /** Maps `client_msg_id` -> AAP `queue_id` for cancel/steer operations. */
   queueIdByClientMsgId: Map<string, string>
   /** Maps item/message ID -> AAP `turn_id` for fork/rewind operations. */
@@ -499,19 +647,36 @@ export interface AapSessionBridgeState {
 export function createAapSessionBridgeState(): AapSessionBridgeState {
   return {
     view: undefined,
+    turnIds: [],
     queueIdByClientMsgId: new Map(),
     turnIdByMessageId: new Map(),
   }
 }
 
-function indexTurnIds(view: ClientSessionView, target: Map<string, string>): void {
-  target.clear()
+function indexTurnIds(view: ClientSessionView, bridge: AapSessionBridgeState): void {
+  bridge.turnIdByMessageId.clear()
+  bridge.turnIds = view.turns.map((t) => t.id)
   for (const turn of view.turns) {
-    target.set(turn.id, turn.id)
+    bridge.turnIdByMessageId.set(turn.id, turn.id)
     for (const item of turn.items) {
-      target.set(item.id, turn.id)
+      bridge.turnIdByMessageId.set(item.id, turn.id)
     }
   }
+}
+
+/**
+ * Given a target `messageId` (or `turnId`) whose turn the user wants to rewind BEFORE / redo,
+ * returns the `after_turn_id` to keep (`null` when rewinding before the very first turn).
+ */
+export function resolveRewindAfterTurnId(
+  bridge: Pick<AapSessionBridgeState, "turnIds" | "turnIdByMessageId"> | undefined,
+  messageId: string
+): string | null {
+  if (!bridge) return null
+  const turnId = bridge.turnIdByMessageId.get(messageId) ?? messageId
+  const idx = bridge.turnIds.indexOf(turnId)
+  if (idx <= 0) return null
+  return bridge.turnIds[idx - 1] ?? null
 }
 
 /**
@@ -523,10 +688,11 @@ export function reduceAapWatchEventToUiEvents(
   event: AapWatchEvent,
   device: { id: string; name: string }
 ): WatchEvent[] {
+  const prevSlots = bridge.view?.slots ?? []
   const next = applyAapWatchEvent(bridge.view, event)
   bridge.view = next
   if (!next) return []
-  indexTurnIds(next, bridge.turnIdByMessageId)
+  indexTurnIds(next, bridge)
 
   const syncControl = () => {
     const { control, queueIdByClientMsgId } = mapAapSnapshotToControl(next)
@@ -578,12 +744,21 @@ export function reduceAapWatchEventToUiEvents(
     }
     case "slot_summary_upsert":
     case "slot_deleted": {
-      // Re-emit any slot_ref item referencing this slot so SubagentPart status updates live.
+      // Re-emit any slot_ref OR parent tool item referencing this slot AND update control.slots live.
       const slotId = event.type === "slot_summary_upsert" ? event.slot.id : event.slot_id
-      const out: WatchEvent[] = []
+      const parentItemIds = new Set<string>()
+      const prevParent = prevSlots.find((s) => s.id === slotId)?.parent_item_id
+      if (prevParent) parentItemIds.add(prevParent)
+      if (event.type === "slot_summary_upsert" && event.slot.parent_item_id) {
+        parentItemIds.add(event.slot.parent_item_id)
+      }
+      const out: WatchEvent[] = [{ type: "control", control: syncControl() }]
       for (const turn of next.turns) {
         for (const item of turn.items) {
-          if (item.type === "slot_ref" && item.slot_id === slotId) {
+          if (
+            (item.type === "slot_ref" && item.slot_id === slotId) ||
+            (item.type === "tool" && parentItemIds.has(item.id))
+          ) {
             const msg = mapAapItemToMessage(item, turn, next)
             if (msg) out.push({ type: "item", message: msg })
           }

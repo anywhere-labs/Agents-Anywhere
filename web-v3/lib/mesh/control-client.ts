@@ -5,6 +5,7 @@
 import { Mesh, Router, UnauthenticatedError } from "meshcall/web"
 
 import { issueClientRouterToken } from "@/lib/api/control-http"
+import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
 import type {
   DeviceRecord,
   DeviceSessionResult,
@@ -60,7 +61,9 @@ export class ControlPlaneClient {
       if (!entry) {
         throw new Error("Control plane returned no configured MeshCall routers")
       }
-      const router = new Router(toWebRouterUrl(entry.router_url))
+      const routerUrl = toWebRouterUrl(entry.router_url)
+      await ensureDesktopAllowedWs(routerUrl)
+      const router = new Router(routerUrl)
       const mesh = new Mesh(router, { token: entry.token })
       await mesh.connect()
       this.mesh = mesh
@@ -182,7 +185,11 @@ export class ControlPlaneClient {
     clientLabel: string
     commit: string
     platform?: string
-  }): Promise<{ device_id: string; d_pub: string; nonce_d: string; expires_at: string }> {
+  }): Promise<{
+    device_id: string
+    status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated"
+    expires_at: string
+  }> {
     return this.callUnary("pairing_start", {
       device_id: params.deviceId,
       pairing_id: params.pairingId,
@@ -197,7 +204,14 @@ export class ControlPlaneClient {
     deviceId: string
     pairingId: string
     nonceC: string
-  }): Promise<{ pairing_id: string; status: string; expires_at: string }> {
+  }): Promise<{
+    pairing_id: string
+    device_id: string
+    status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated"
+    expires_at: string
+    d_pub: string | null
+    nonce_d: string | null
+  }> {
     return this.callUnary("pairing_reveal", {
       device_id: params.deviceId,
       pairing_id: params.pairingId,
@@ -210,8 +224,11 @@ export class ControlPlaneClient {
     pairingId: string
   }): Promise<{
     pairing_id: string
-    status: "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated"
+    device_id: string
+    status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated"
     expires_at: string
+    d_pub: string | null
+    nonce_d: string | null
   }> {
     return this.callUnary("pairing_status", {
       device_id: params.deviceId,

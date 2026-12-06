@@ -1,0 +1,392 @@
+"use client"
+
+// Admin Port Previews & Per-User Policy Console (`/admin/previews`, inside `AdminLayout`, spec §4.4 & §5).
+import { useCallback, useEffect, useState } from "react"
+import { GlobeIcon, LoaderCircleIcon, LockIcon, PlusIcon, RefreshCwIcon, SaveIcon, Trash2Icon } from "lucide-react"
+import { toast } from "sonner"
+
+import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { PageContainer, PageHeader } from "@/components/console/page-header"
+import { DropdownSelect } from "@/components/dropdown-select"
+import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import {
+  listAdminPreviewPolicies,
+  listAdminPreviews,
+  revokeAdminPreview,
+  setAdminPreviewPolicy,
+  type AdminPreviewPolicyRecord,
+  type AdminPreviewRecord,
+} from "@/lib/api/control-http"
+import { openContextMenu } from "@/lib/platform/context-menu"
+import { getDesktopBridge } from "@/lib/platform/desktop"
+import { useWorkbench } from "@/lib/state/workbench-context"
+
+type TriValue = "inherit" | "allow" | "deny"
+
+function boolToTri(val: boolean | null | undefined): TriValue {
+  if (val === true) return "allow"
+  if (val === false) return "deny"
+  return "inherit"
+}
+
+function triToBool(val: TriValue): boolean | null {
+  if (val === "allow") return true
+  if (val === "deny") return false
+  return null
+}
+
+function PolicyRow({
+  policy,
+  onSave,
+}: {
+  policy: AdminPreviewPolicyRecord
+  onSave: (
+    userId: string,
+    patch: {
+      allow_private: boolean | null
+      allow_public: boolean | null
+      max_active: number | null
+      max_ttl_minutes: number | null
+    }
+  ) => Promise<void>
+}) {
+  const { t } = useI18n()
+  const [allowPrivate, setAllowPrivate] = useState<TriValue>(boolToTri(policy.allow_private))
+  const [allowPublic, setAllowPublic] = useState<TriValue>(boolToTri(policy.allow_public))
+  const [maxActive, setMaxActive] = useState(policy.max_active != null ? String(policy.max_active) : "")
+  const [maxTtl, setMaxTtl] = useState(policy.max_ttl_minutes != null ? String(policy.max_ttl_minutes) : "")
+  const [saving, setSaving] = useState(false)
+
+  const triOptions: readonly { value: TriValue; label: string }[] = [
+    { value: "inherit", label: t("admin.previews.inherit") },
+    { value: "allow", label: t("admin.previews.allow") },
+    { value: "deny", label: t("admin.previews.deny") },
+  ]
+
+  const dirty =
+    allowPrivate !== boolToTri(policy.allow_private) ||
+    allowPublic !== boolToTri(policy.allow_public) ||
+    maxActive !== (policy.max_active != null ? String(policy.max_active) : "") ||
+    maxTtl !== (policy.max_ttl_minutes != null ? String(policy.max_ttl_minutes) : "")
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      const parsedActive = maxActive.trim() ? Number.parseInt(maxActive.trim(), 10) : null
+      const parsedTtl = maxTtl.trim() ? Number.parseInt(maxTtl.trim(), 10) : null
+      await onSave(policy.user_id, {
+        allow_private: triToBool(allowPrivate),
+        allow_public: triToBool(allowPublic),
+        max_active: parsedActive != null && Number.isFinite(parsedActive) && parsedActive >= 0 ? parsedActive : null,
+        max_ttl_minutes: parsedTtl != null && Number.isFinite(parsedTtl) && parsedTtl > 0 ? parsedTtl : null,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-card bg-card p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate font-medium text-foreground">
+            {policy.display_name || policy.email || policy.user_id}
+          </p>
+          <p className="truncate font-mono text-xs text-muted-foreground">{policy.email ?? policy.user_id}</p>
+        </div>
+        <Button size="xs" variant={dirty ? "default" : "outline"} disabled={!dirty || saving} onClick={() => void save()}>
+          <SaveIcon className="size-3.5" />
+          {saving ? t("common.saving") : t("common.save")}
+        </Button>
+      </div>
+      <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-1">
+          <span className="text-xs text-muted-foreground">{t("previews.private")}</span>
+          <DropdownSelect
+            value={allowPrivate}
+            options={triOptions}
+            label={t("previews.private")}
+            onChange={setAllowPrivate}
+          />
+        </div>
+        <div className="space-y-1">
+          <span className="text-xs text-muted-foreground">{t("previews.public")}</span>
+          <DropdownSelect
+            value={allowPublic}
+            options={triOptions}
+            label={t("previews.public")}
+            onChange={setAllowPublic}
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-muted-foreground" htmlFor={`max-active-${policy.user_id}`}>
+            {t("admin.previews.maxActive")}
+          </label>
+          <Input
+            id={`max-active-${policy.user_id}`}
+            type="number"
+            min={0}
+            value={maxActive}
+            onChange={(e) => setMaxActive(e.target.value)}
+            placeholder={t("admin.previews.inherit")}
+            className="h-9 tabular-nums"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-muted-foreground" htmlFor={`max-ttl-${policy.user_id}`}>
+            {t("admin.previews.maxTtlMinutes")}
+          </label>
+          <Input
+            id={`max-ttl-${policy.user_id}`}
+            type="number"
+            min={1}
+            value={maxTtl}
+            onChange={(e) => setMaxTtl(e.target.value)}
+            placeholder={t("admin.previews.inherit")}
+            className="h-9 tabular-nums"
+          />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function AdminPreviewsPage() {
+  const { t } = useI18n()
+  const { activeAccount, getFreshAccessToken } = useWorkbench()
+  const [previews, setPreviews] = useState<AdminPreviewRecord[]>([])
+  const [policies, setPolicies] = useState<AdminPreviewPolicyRecord[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [revokeTarget, setRevokeTarget] = useState<AdminPreviewRecord | null>(null)
+  const [revoking, setRevoking] = useState(false)
+  const [newUserId, setNewUserId] = useState("")
+
+  const load = useCallback(async () => {
+    if (!activeAccount) return
+    setLoading(true)
+    setError(null)
+    try {
+      const token = await getFreshAccessToken()
+      const [pRes, polRes] = await Promise.all([
+        listAdminPreviews(activeAccount.serverUrl, token),
+        listAdminPreviewPolicies(activeAccount.serverUrl, token),
+      ])
+      setPreviews(pRes.previews)
+      setPolicies(polRes.policies)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [activeAccount, getFreshAccessToken])
+
+  useEffect(() => {
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void load()
+    })
+    return () => {
+      alive = false
+    }
+  }, [load])
+
+  const confirmRevoke = async () => {
+    if (!activeAccount || !revokeTarget) return
+    setRevoking(true)
+    try {
+      const token = await getFreshAccessToken()
+      await revokeAdminPreview(activeAccount.serverUrl, token, revokeTarget.preview_id)
+      setPreviews((prev) => prev.filter((p) => p.preview_id !== revokeTarget.preview_id))
+      setRevokeTarget(null)
+      toast.success(t("previews.closed"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRevoking(false)
+    }
+  }
+
+  const updatePolicy = async (
+    userId: string,
+    patch: Partial<Omit<AdminPreviewPolicyRecord, "user_id" | "email" | "display_name">>
+  ) => {
+    if (!activeAccount) return
+    try {
+      const token = await getFreshAccessToken()
+      const updated = await setAdminPreviewPolicy(activeAccount.serverUrl, token, userId, patch)
+      setPolicies((prev) => {
+        const exists = prev.some((p) => p.user_id === userId)
+        return exists
+          ? prev.map((p) => (p.user_id === userId ? { ...p, ...updated } : p))
+          : [{ ...updated, user_id: userId }, ...prev]
+      })
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleAddUserPolicy = (e: React.FormEvent) => {
+    e.preventDefault()
+    const uid = newUserId.trim()
+    if (!uid) return
+    if (!policies.some((p) => p.user_id === uid)) {
+      setPolicies((prev) => [
+        {
+          user_id: uid,
+          allow_private: null,
+          allow_public: null,
+          max_active: null,
+          max_ttl_minutes: null,
+        },
+        ...prev,
+      ])
+    }
+    setNewUserId("")
+  }
+
+  return (
+    <PageContainer className="max-w-5xl gap-8">
+      <PageHeader
+        title={t("admin.previewsTitle")}
+        description={t("admin.previewsDesc")}
+        actions={
+          <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
+            <RefreshCwIcon className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
+            {t("common.refresh")}
+          </Button>
+        }
+      />
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold text-foreground">{t("admin.activePreviews")}</h2>
+        {loading && previews.length === 0 ? (
+          <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+            <LoaderCircleIcon className="size-4 animate-spin" />
+            {t("common.loading")}
+          </div>
+        ) : previews.length === 0 ? (
+          <p className="py-6 text-sm text-muted-foreground">{t("admin.previews.emptyAll")}</p>
+        ) : (
+          <div className="space-y-2">
+            {previews.map((p) => (
+              <div
+                key={p.preview_id}
+                onContextMenu={(e) =>
+                  openContextMenu(e, [
+                    {
+                      id: "visit",
+                      label: t("previews.visit"),
+                      icon: "external-link",
+                      onSelect: () => {
+                        const bridge = getDesktopBridge()
+                        if (bridge) void bridge.openExternal(p.url)
+                        else window.open(p.url, "_blank", "noopener,noreferrer")
+                      },
+                    },
+                    {
+                      id: "copy-url",
+                      label: t("panel.copyUrl"),
+                      icon: "link",
+                      onSelect: () =>
+                        void navigator.clipboard
+                          ?.writeText(p.url)
+                          .then(() => toast.success(t("common.copied")))
+                          .catch(() => toast.error(t("common.copyFailed"))),
+                    },
+                    { type: "separator" },
+                    {
+                      id: "revoke",
+                      label: t("previews.close"),
+                      icon: "trash",
+                      destructive: true,
+                      onSelect: () => setRevokeTarget(p),
+                    },
+                  ])
+                }
+                className="flex flex-wrap items-center gap-3 rounded-card bg-card px-4 py-3 text-sm"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{p.title || p.subdomain}</span>
+                    <Badge variant={p.visibility === "public" ? "destructive" : "secondary"} className="gap-1">
+                      {p.visibility === "public" ? <GlobeIcon className="size-3" /> : <LockIcon className="size-3" />}
+                      {p.visibility === "public" ? t("previews.public") : t("previews.private")}
+                    </Badge>
+                  </div>
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {p.url} · {p.user_email ?? p.user_id}
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => setRevokeTarget(p)}
+                >
+                  <Trash2Icon className="size-3.5" />
+                  {t("previews.close")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-foreground">{t("admin.previewPolicies")}</h2>
+          <form onSubmit={handleAddUserPolicy} className="flex items-center gap-2">
+            <Input
+              value={newUserId}
+              onChange={(e) => setNewUserId(e.target.value)}
+              placeholder={t("admin.previews.userIdPlaceholder")}
+              aria-label={t("admin.previews.addPolicyTitle")}
+              className="h-8 w-56 font-mono text-xs"
+            />
+            <Button type="submit" variant="outline" size="xs" disabled={!newUserId.trim()}>
+              <PlusIcon className="size-3.5" />
+              {t("admin.previews.addPolicyTitle")}
+            </Button>
+          </form>
+        </div>
+
+        {policies.length === 0 ? (
+          <p className="py-6 text-sm text-muted-foreground">{t("admin.noPreviewPolicies")}</p>
+        ) : (
+          <div className="space-y-2.5">
+            {policies.map((pol) => (
+              <PolicyRow
+                key={`${pol.user_id}:${pol.allow_private}:${pol.allow_public}:${pol.max_active}:${pol.max_ttl_minutes}`}
+                policy={pol}
+                onSave={updatePolicy}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRevokeTarget(null)
+        }}
+        title={t("admin.previews.revokeConfirmTitle", {
+          name: revokeTarget?.title || revokeTarget?.subdomain || "",
+        })}
+        description={t("admin.previews.revokeConfirmDesc")}
+        confirmLabel={t("previews.close")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={revoking}
+        onConfirm={() => void confirmRevoke()}
+      />
+    </PageContainer>
+  )
+}

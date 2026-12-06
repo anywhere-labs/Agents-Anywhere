@@ -5,7 +5,6 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 
 import { isActivePath, type NavGroup } from "@/components/console/nav"
-import { PageTransition } from "@/components/console/page-transition"
 import {
   SectionSwitcher,
   type SectionDestination,
@@ -54,11 +53,9 @@ export interface AccountSwitcherLabels {
 
 /**
  * Reusable console sidebar: top hover-free wordmark switcher, grouped pill
- * navigation with `<ViewTransition>` section keys, and a footer slot (typically
- * `AccountSwitcher`).
+ * navigation, and a footer slot (typically `AccountSwitcher`).
  */
 export function ConsoleSidebar({
-  sectionKey,
   brandName,
   badge,
   home,
@@ -68,7 +65,7 @@ export function ConsoleSidebar({
   nav,
   footer,
 }: {
-  sectionKey: string
+  sectionKey?: string
   brandName?: string
   badge?: string
   home: string
@@ -90,7 +87,7 @@ export function ConsoleSidebar({
   return (
     <Sidebar>
       <div className="contents" onClickCapture={closeDrawerOnLink}>
-        <SidebarHeader className="px-3 pt-4">
+        <SidebarHeader className="desktop-drag desktop-mac-sidebar-header px-3 pt-4">
           <SectionSwitcher
             homeHref={home}
             homeLabel={homeLabel}
@@ -102,32 +99,30 @@ export function ConsoleSidebar({
         </SidebarHeader>
 
         <SidebarContent className="px-1">
-          <PageTransition key={sectionKey}>
-            <div className="flex flex-col">
-              {nav.map((group, index) => (
-                <SidebarGroup key={group.label ?? index}>
-                  {group.label && (
-                    <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
-                  )}
-                  <SidebarGroupContent>
-                    <SidebarMenu>
-                      {group.items.map((item) => (
-                        <SidebarMenuItem key={item.href}>
-                          <SidebarMenuButton
-                            render={<Link href={item.href} />}
-                            isActive={isActivePath(pathname, item.href, home)}
-                          >
-                            <item.icon />
-                            <span>{item.title}</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      ))}
-                    </SidebarMenu>
-                  </SidebarGroupContent>
-                </SidebarGroup>
-              ))}
-            </div>
-          </PageTransition>
+          <div className="flex flex-col">
+            {nav.map((group, index) => (
+              <SidebarGroup key={group.label ?? index}>
+                {group.label && (
+                  <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+                )}
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {group.items.map((item) => (
+                      <SidebarMenuItem key={item.href}>
+                        <SidebarMenuButton
+                          render={<Link href={item.href} />}
+                          isActive={isActivePath(pathname, item.href, home)}
+                        >
+                          <item.icon />
+                          <span>{item.title}</span>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    ))}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            ))}
+          </div>
         </SidebarContent>
 
         {footer && <SidebarFooter className="px-3 pb-4">{footer}</SidebarFooter>}
@@ -166,7 +161,7 @@ export function AccountSwitcher({
         render={<SidebarMenuButton size="lg" className="h-10 px-2.5" />}
         aria-label={labels?.triggerAria ?? "Switch account"}
       >
-        <UserAvatar user={user} className="size-6 text-[10px]" />
+        <UserAvatar user={user} className="size-6 text-xs" />
         <span className="min-w-0 flex-1 truncate text-left font-medium">
           {user?.display_name || user?.email}
         </span>

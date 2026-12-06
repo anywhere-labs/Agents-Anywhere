@@ -4,40 +4,42 @@
 // settings, in one list navigated with ↑ ↓ and Enter. Agents and projects come from what the device reported
 // (Device/status runtimes) and from its conversations' directories.
 import { useRouter } from "next/navigation"
-import { useMemo, useState, type ReactNode } from "react"
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import {
   BotIcon,
   CloudIcon,
   FolderIcon,
   KeyboardIcon,
-  KeyRoundIcon,
   LaptopIcon,
   LockIcon,
   MessageSquareIcon,
-  PaletteIcon,
   PlusIcon,
   SearchIcon,
-  ShieldIcon,
-  UserIcon,
   SquarePenIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { isDeviceEncrypted } from "@/components/workbench/device-status"
 import { useAssistant } from "@/lib/state/assistant-context"
-import { settingsSectionFrom } from "@/components/workbench/settings-dialog"
+import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { isDesktopApp } from "@/lib/platform/desktop"
+import { isImeComposing } from "@/lib/ui/ime"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   deviceHref,
+  deviceProjects,
+  explicitProjectCwdSet,
+  formatProjectDisplayName,
   matchesQuery,
-  projectName,
+  resolveProjectCwd,
   sessionHref,
   sessionKey,
   tildePath,
@@ -60,20 +62,27 @@ export function CommandPalette({
   open,
   onOpenChange,
   onRegisterDevice,
-  onPairDevice,
   onShortcuts,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onRegisterDevice: () => void
-  onPairDevice: () => void
   onShortcuts: () => void
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
-  const { activeAccount, devices, deviceTrusts, sessions, tunnelManager, preferences } = useWorkbench()
-  const { conversations, selectConversation, setDrawerOpen } = useAssistant()
-  const { openSettings } = useWorkbenchUi()
+  const { activeAccount, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
+  const orchesEnabled = preferences.orchesEnabled !== false
+  const driveQuota = useDriveQuota()
+  const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
+  const tempContext = useTemporarySessionContext()
+  const deviceInfoVersion = useSyncExternalStore(
+    deviceInfoCache.subscribe,
+    deviceInfoCache.version,
+    () => 0
+  )
+  const { conversations, selectConversation } = useAssistant()
+  const { openSettings, openSignIn, toggleOrches } = useWorkbenchUi()
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
 
@@ -84,6 +93,7 @@ export function CommandPalette({
   }
 
   const items = useMemo<PaletteItem[]>(() => {
+    void deviceInfoVersion
     if (!open) return []
     const out: PaletteItem[] = []
     const deviceName = (id: string) => devices.find((d) => d.id === id)?.name ?? id
@@ -105,36 +115,41 @@ export function CommandPalette({
         haystack: `${t("wb.newConversation")} new conversation`,
         run: () => router.push("/new"),
       },
-      {
-        key: "act:assistant",
-        group: gActions,
-        icon: <OrchesIcon />,
-        label: t("shell.quickAssistant"),
-        hint: "⌘J",
-        haystack: `${t("shell.quickAssistant")} orches assistant pi`,
-        run: () => setDrawerOpen(true),
-      },
-      // Registering a device is a call to the cloud server: only with an account.
+      ...(orchesEnabled
+        ? [
+            {
+              key: "act:assistant",
+              group: gActions,
+              icon: <OrchesIcon />,
+              label: t("shell.quickAssistant"),
+              hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
+              haystack: `${t("shell.quickAssistant")} orches assistant pi`,
+              run: () => toggleOrches(),
+            },
+          ]
+        : []),
+      // Adding a remote cloud device requires an active cloud account; offline Desktop offers quick sign-in.
       ...(activeAccount
         ? [
             {
               key: "act:register",
               group: gActions,
               icon: <PlusIcon />,
-              label: t("devices.register"),
-              haystack: `${t("devices.register")} register device connector`,
+              label: t("devices.addTitle"),
+              haystack: `${t("devices.addTitle")} ${t("devices.register")} add register device connector`,
               run: onRegisterDevice,
             },
           ]
-        : []),
-      {
-        key: "act:pair",
-        group: gActions,
-        icon: <KeyRoundIcon />,
-        label: t("devices.pair"),
-        haystack: `${t("devices.pair")} pair encrypted`,
-        run: onPairDevice,
-      },
+        : [
+            {
+              key: "act:signin",
+              group: gActions,
+              icon: <CloudIcon />,
+              label: t("signIn.title"),
+              haystack: `${t("signIn.title")} sign in login cloud account`,
+              run: () => openSignIn(),
+            },
+          ]),
       {
         key: "act:shortcuts",
         group: gActions,
@@ -146,8 +161,35 @@ export function CommandPalette({
       }
     )
 
-    for (const s of [...sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-      const meta = `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(s.cwd)}`
+    const explicitManualByDevice = new Map<string, Set<string>>()
+    const projectNameByKey = new Map<string, string>()
+    for (const d of devices) {
+      const records = deviceProjectsMap[d.id] ?? []
+      explicitManualByDevice.set(d.id, explicitProjectCwdSet(records))
+      for (const rec of records) {
+        if (!rec.archived && rec.cwd && rec.name) {
+          projectNameByKey.set(`${d.id}:${rec.cwd}`, rec.name)
+        }
+      }
+    }
+
+    for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
+      const projectCwd = resolveProjectCwd(s.cwd, {
+        deviceId: s.device_id,
+        agent: s.agent,
+        tempContext,
+        explicitManualCwds: explicitManualByDevice.get(s.device_id),
+      })
+      const displayProj = projectCwd
+        ? formatProjectDisplayName(
+            projectCwd,
+            projectNameByKey.get(`${s.device_id}:${projectCwd}`),
+            t("newConv.homeDirectory")
+          )
+        : null
+      const meta = !displayProj
+        ? `${agentLabel(s.agent)} · ${deviceName(s.device_id)}`
+        : `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${displayProj}`
       out.push({
         key: `conv:${sessionKey(s)}`,
         group: gConv,
@@ -155,29 +197,30 @@ export function CommandPalette({
         label: s.title || t("wb.untitled"),
         meta,
         hint: shortAgo(s.updated_at, locale),
-        haystack: `${s.title} ${meta} ${s.cwd}`,
+        haystack: `${s.title} ${meta} ${projectCwd ?? s.cwd}`,
         run: () => router.push(sessionHref(s.device_id, s.id)),
       })
     }
 
-    for (const c of conversations) {
-      out.push({
-        key: `asst:${c.id}`,
-        group: gAssistant,
-        icon: <OrchesIcon />,
-        label: c.title || t("wb.untitled"),
-        hint: shortAgo(c.updatedAt, locale),
-        haystack: `${c.title} orches assistant`,
-        run: () => {
-          selectConversation(c.id)
-          if (preferences.assistantPrimary) router.push("/")
-          else setDrawerOpen(true)
-        },
-      })
+    if (orchesEnabled) {
+      for (const c of conversations) {
+        out.push({
+          key: `asst:${c.id}`,
+          group: gAssistant,
+          icon: <OrchesIcon />,
+          label: c.title || t("wb.untitled"),
+          hint: shortAgo(c.updatedAt, locale),
+          haystack: `${c.title} orches assistant`,
+          run: () => {
+            selectConversation(c.id)
+            router.push(`/orches/${encodeURIComponent(c.id)}`)
+          },
+        })
+      }
     }
 
     for (const d of devices) {
-      const encrypted = d.mode_hint === "encrypted" || Boolean(deviceTrusts[d.id])
+      const encrypted = isDeviceEncrypted(d, deviceTrusts[d.id])
       out.push({
         key: `dev:${d.id}`,
         group: gDevices,
@@ -203,41 +246,42 @@ export function CommandPalette({
           run: () => router.push(`/new?device=${encodeURIComponent(d.id)}&agent=${encodeURIComponent(a)}`),
         })
       }
-      const cwds = new Set(sessions.filter((s) => s.device_id === d.id && s.cwd).map((s) => s.cwd))
-      for (const cwd of cwds) {
+      const devProjects = deviceProjects(
+        sessions.filter((s) => s.device_id === d.id),
+        [],
+        deviceProjectsMap[d.id] ?? [],
+        tempContext,
+        { deviceId: d.id }
+      )
+      for (const proj of devProjects) {
+        const label = formatProjectDisplayName(proj.cwd, proj.name, t("newConv.homeDirectory"))
         out.push({
-          key: `proj:${d.id}:${cwd}`,
+          key: `proj:${d.id}:${proj.cwd}`,
           group: gProjects,
           icon: <FolderIcon />,
-          label: projectName(cwd),
-          meta: `${d.name} · ${tildePath(cwd)}`,
-          haystack: `${cwd} ${d.name} project`,
+          label,
+          meta: `${d.name} · ${tildePath(proj.cwd)}`,
+          haystack: `${label} ${proj.cwd} ${d.name} project`,
           run: () =>
-            router.push(`${deviceHref(d.id, "conversations")}&cwd=${encodeURIComponent(cwd)}`),
+            router.push(`${deviceHref(d.id, "conversations")}&cwd=${encodeURIComponent(proj.cwd)}`),
         })
       }
     }
 
-    // Account, drive and app grants are kept by the cloud server: with no account there is nothing to open.
-    const settings: [string, ReactNode, string, string][] = [
-      ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance orches mode"],
-      ...(activeAccount
-        ? ([
-            ["account", <UserIcon key="i" />, t("settings.nav.account"), "account role limits quota"],
-            ["drive", <CloudIcon key="i" />, t("settings.driveTitle"), "drive storage quota files"],
-            ["apps", <ShieldIcon key="i" />, t("settings.mcpGrantsTitle"), "mcp grants oauth apps"],
-          ] as [string, ReactNode, string, string][])
-        : []),
-      ["encryption", <LockIcon key="i" />, t("settings.vaultTitle"), "vault e2ee keys pairing encryption"],
-    ]
-    for (const [id, icon, label, words] of settings) {
+    for (const sec of visibleSettingsSections({
+      desktop: isDesktopApp(),
+      signedIn: Boolean(activeAccount),
+      driveEnabled,
+    })) {
+      const Icon = sec.Icon
+      const label = t(sec.label)
       out.push({
-        key: `set:${id}`,
+        key: `set:${sec.id}`,
         group: gSettings,
-        icon,
+        icon: <Icon />,
         label,
-        haystack: `${label} ${words} settings`,
-        run: () => openSettings(settingsSectionFrom(id) ?? undefined),
+        haystack: `${label} ${sec.keywords} settings`,
+        run: () => openSettings(sec.id),
       })
     }
     return out
@@ -245,19 +289,23 @@ export function CommandPalette({
     open,
     activeAccount,
     conversations,
+    deviceInfoVersion,
+    deviceProjectsMap,
     deviceTrusts,
     devices,
+    driveEnabled,
     locale,
-    onPairDevice,
     openSettings,
+    openSignIn,
+    orchesEnabled,
+    toggleOrches,
     onRegisterDevice,
     onShortcuts,
-    preferences.assistantPrimary,
     router,
     selectConversation,
     sessions,
-    setDrawerOpen,
     t,
+    tempContext,
     tunnelManager,
   ])
 
@@ -294,6 +342,11 @@ export function CommandPalette({
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
           <input
             autoFocus
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={flat[active] ? `palette-opt-${active}` : undefined}
+            aria-autocomplete="list"
             value={query}
             placeholder={t("palette.placeholder")}
             aria-label={t("wb.search")}
@@ -303,11 +356,16 @@ export function CommandPalette({
               setIndex(0)
             }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault()
                 const n = flat.length
-                if (n) setIndex((active + (e.key === "ArrowDown" ? 1 : n - 1)) % n)
-              } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (n) {
+                  const next = (active + (e.key === "ArrowDown" ? 1 : n - 1)) % n
+                  setIndex(next)
+                  document.getElementById(`palette-opt-${next}`)?.scrollIntoView({ block: "nearest" })
+                }
+              } else if (e.key === "Enter") {
                 e.preventDefault()
                 pick(flat[active])
               }
@@ -315,7 +373,7 @@ export function CommandPalette({
           />
           <kbd className="hidden rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground sm:inline">Esc</kbd>
         </div>
-        <div className="max-h-[min(60vh,28rem)] overflow-y-auto p-1.5" role="listbox" aria-label={t("wb.search")}>
+        <div id="command-palette-listbox" className="max-h-[min(60dvh,28rem)] overflow-y-auto p-1.5" role="listbox" aria-label={t("wb.search")}>
           {flat.length === 0 && (
             <p className="px-3 py-8 text-center text-sm text-muted-foreground">{t("palette.noResults")}</p>
           )}
@@ -327,6 +385,7 @@ export function CommandPalette({
                 return (
                   <button
                     key={item.key}
+                    id={`palette-opt-${i}`}
                     type="button"
                     role="option"
                     aria-selected={i === active}

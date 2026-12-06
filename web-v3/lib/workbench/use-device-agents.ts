@@ -4,12 +4,12 @@
 // followed while one is being installed, and searched for again on request. Kept by the page, so switching its tabs does
 // not start over.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { MeshCallError } from "meshcall/web"
 
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
-import { isInstalled, isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
+import { isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -30,6 +30,21 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
     running: info.status === "running" && !info.sleeping ? 1 : 0,
     sessions: info.session_count,
     installed: info.installed,
+    program: info.program ?? undefined,
+    version: info.version,
+    protocol: info.protocol,
+    provider_id: info.provider_id,
+    scratch_dirs: info.scratch_dirs,
+    default_scratch_dirs: info.default_scratch_dirs,
+    ...(info.cc_switch_supported
+      ? {
+          cc_switch: {
+            available: true,
+            ...(info.provider_id ? { provider: { id: info.provider_id } } : {}),
+          },
+        }
+      : { cc_switch: undefined }),
+    usage: info.usage_supported || undefined,
   }
 }
 
@@ -85,7 +100,7 @@ export function useDeviceAgents({
       const res = await tunnelManager.listAgents(device)
       setList({ deviceId: device.id, managed: true, entries: res.agents })
     } catch (err) {
-      if (err instanceof MeshCallError && err.code === "method_not_found") setList({ deviceId: device.id, managed: false, entries: [] })
+      if (inspectRpcError(err).code === "method_not_found") setList({ deviceId: device.id, managed: false, entries: [] })
     }
   }, [device, tunnelManager])
 
@@ -145,18 +160,11 @@ export function useDeviceAgents({
     return () => window.clearInterval(timer)
   }, [installing, load, online])
 
-  // New conversations offer the agents that are installed and on: read the device's list again when those change.
-  const usable = current?.managed
-    ? current.entries.filter((e) => isInstalled(e) && e.enabled).map((e) => `${e.id}=${e.name}`).join("\n")
-    : undefined
-  const usableBefore = useRef<{ deviceId: string; usable: string } | null>(null)
+  // Keep `deviceInfoCache.status.runtimes` in sync with authoritative agent entries without firing a racy pre-RPC reload.
   useEffect(() => {
-    if (usable === undefined) return
-    const was = usableBefore.current
-    usableBefore.current = { deviceId, usable }
-    if (was?.deviceId !== deviceId || was.usable === usable) return
-    if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
-  }, [device, deviceId, tunnelManager, usable])
+    if (!current?.managed || !tunnelManager) return
+    deviceInfoCache.syncAgentEntries(tunnelManager, deviceId, current.entries)
+  }, [current, deviceId, tunnelManager])
 
   const put = useCallback(
     (entry: AgentEntry) =>

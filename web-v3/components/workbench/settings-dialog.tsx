@@ -8,55 +8,108 @@ import {
   CloudIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  LaptopIcon,
+  ListPlusIcon,
   LockIcon,
   MonitorIcon,
   MoonIcon,
   SlidersHorizontalIcon,
   SunIcon,
   UserIcon,
+  ZapIcon,
 } from "lucide-react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
-import { formatBytes } from "@/components/conversation/text"
 import { DriveUsage } from "@/components/drive/drive-usage"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
-import { fetchAuthConfig, listDriveFiles, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
-import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
+import { fetchAuthConfig, fetchDriveQuota, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
 import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
+import { useDriveQuota } from "@/lib/workbench/device-info"
+import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
+import { formatSize } from "@/lib/workbench/time"
+import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { DesktopThisComputer } from "@/components/desktop/this-computer"
+import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
 
-export type SettingsSection = "general" | "account" | "drive" | "apps" | "encryption"
+export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption"
 
-const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon }[] = [
-  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon },
-  { id: "account", label: "settings.nav.account", Icon: UserIcon },
-  { id: "drive", label: "settings.nav.drive", Icon: CloudIcon },
-  { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon },
-  { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon },
+export interface SettingsSectionMeta {
+  id: SettingsSection
+  label: MessageKey
+  Icon: typeof UserIcon
+  keywords: string
+  desktopOnly?: boolean
+  cloudOnly?: boolean
+  driveOnly?: boolean
+}
+
+export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
+  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon, keywords: "theme language appearance" },
+  {
+    id: "local",
+    label: "settings.nav.local",
+    Icon: LaptopIcon,
+    keywords: "local computer connector pid data dir offline cloud",
+    desktopOnly: true,
+  },
+  {
+    id: "orches",
+    label: "settings.nav.orches",
+    Icon: OrchesIcon as typeof UserIcon,
+    keywords: "orches assistant mode enable byok tokens mcp e2ee model",
+  },
+  { id: "account", label: "settings.nav.account", Icon: UserIcon, keywords: "account role limits quota", cloudOnly: true },
+  {
+    id: "drive",
+    label: "settings.nav.drive",
+    Icon: CloudIcon,
+    keywords: "drive storage quota files",
+    cloudOnly: true,
+    driveOnly: true,
+  },
+  { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon, keywords: "mcp grants oauth apps", cloudOnly: true },
+  { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon, keywords: "vault e2ee keys pairing encryption" },
 ]
 
-const CLOUD_SECTIONS: ReadonlySet<SettingsSection> = new Set(["account", "drive", "apps"])
+export function visibleSettingsSections(opts: {
+  desktop: boolean
+  signedIn: boolean
+  driveEnabled: boolean
+}): SettingsSectionMeta[] {
+  return SETTINGS_SECTIONS.filter((s) => {
+    if (s.desktopOnly && !opts.desktop) return false
+    if (s.driveOnly && !opts.driveEnabled) return false
+    if (s.cloudOnly && !opts.signedIn) return false
+    return true
+  })
+}
 
 /** Earlier anchors (`/settings#vault` …), still in old links. */
-const LEGACY_SECTIONS: Record<string, SettingsSection> = { appearance: "general", mcp: "apps", vault: "encryption" }
+const LEGACY_SECTIONS: Record<string, SettingsSection> = {
+  appearance: "general",
+  assistant: "orches",
+  mcp: "apps",
+  vault: "encryption",
+}
 
 export function settingsSectionFrom(raw: string | null | undefined): SettingsSection | null {
   if (!raw) return null
   const id = decodeURIComponent(raw.replace(/^#/, ""))
   const mapped = LEGACY_SECTIONS[id] ?? id
-  return SECTIONS.some((s) => s.id === mapped) ? (mapped as SettingsSection) : null
+  return SETTINGS_SECTIONS.some((s) => s.id === mapped) ? (mapped as SettingsSection) : null
 }
 
 const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
@@ -64,9 +117,26 @@ const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
   { value: "en", label: "English" },
 ]
 
+/** 展开程度, Effi Cloud's four levels for how much of a turn's steps starts unfolded. */
+const DETAIL_OPTIONS: readonly { id: NonNullable<WorkbenchLocalPrefs["detail"]>; label: MessageKey }[] = [
+  { id: "minimal", label: "settings.chatDetail.minimal" },
+  { id: "compact", label: "settings.chatDetail.compact" },
+  { id: "normal", label: "settings.chatDetail.normal" },
+  { id: "verbose", label: "settings.chatDetail.verbose" },
+]
+
+const SEND_WHILE_RUNNING_OPTIONS: readonly {
+  id: NonNullable<WorkbenchLocalPrefs["sendWhileRunning"]>
+  label: MessageKey
+  Icon: typeof ListPlusIcon
+}[] = [
+  { id: "queue", label: "settings.sendWhileRunning.queue", Icon: ListPlusIcon },
+  { id: "steer", label: "settings.sendWhileRunning.steer", Icon: ZapIcon },
+]
+
 /** A size limit, or "unlimited" when there is none. */
 function sizeOrUnlimited(bytes: number | null | undefined, unlimited: string): string {
-  return bytes && bytes > 0 ? formatBytes(bytes) : unlimited
+  return bytes && bytes > 0 ? formatSize(bytes) : unlimited
 }
 
 const SCOPE_LABELS: Partial<Record<string, MessageKey>> = {
@@ -89,16 +159,24 @@ export function SettingsDialog({
 }) {
   const { t } = useI18n()
   const { activeAccount } = useWorkbench()
-  // The account, the drive and app grants are kept by the cloud server: without an account (Desktop on its own) their
-  // pages would only be empty, so they are not listed.
+  const cachedDriveQuota = useDriveQuota()
+  const driveEnabled = Boolean(activeAccount && cachedDriveQuota?.enabled)
+  const desktop = isDesktopApp()
+  // Cloud-backed sections only appear when signed in, Cloud Drive only when enabled on the server,
+  // and Local ("本机") only inside the Desktop app where this computer hosts a local Connector.
+  // Orches always remains listed here so users can enable, disable, or configure it at any time.
   const sections = useMemo(
     () =>
-      SECTIONS.filter(({ id }) => activeAccount || !CLOUD_SECTIONS.has(id)).map(({ id, label, Icon }) => ({
+      visibleSettingsSections({
+        desktop,
+        signedIn: Boolean(activeAccount),
+        driveEnabled,
+      }).map(({ id, label, Icon }) => ({
         id,
         label: t(label),
         Icon,
       })),
-    [activeAccount, t]
+    [activeAccount, desktop, driveEnabled, t]
   )
   // A link to a page of the account, opened with no account, lands on the first page that exists.
   const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
@@ -112,7 +190,13 @@ export function SettingsDialog({
       section={shown}
       onSection={onSection}
     >
-      <SettingsBody section={shown ?? "general"} active={open} onClose={() => onOpenChange(false)} />
+      <SettingsBody
+        section={shown ?? "general"}
+        active={open}
+        driveEnabled={driveEnabled}
+        cachedDriveQuota={cachedDriveQuota}
+        onClose={() => onOpenChange(false)}
+      />
     </SplitDialog>
   )
 }
@@ -123,30 +207,40 @@ export function SettingsDialog({
 
 // ── Sections ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function SettingsBody({ section, active, onClose }: { section: SettingsSection; active: boolean; onClose: () => void }) {
+function SettingsBody({
+  section,
+  active,
+  driveEnabled,
+  cachedDriveQuota,
+  onClose,
+}: {
+  section: SettingsSection
+  active: boolean
+  driveEnabled: boolean
+  cachedDriveQuota: DriveQuotaView | null
+  onClose: () => void
+}) {
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
   const {
     activeAccount,
     clientIdentity,
-    preferences,
     deviceTrusts,
     getFreshAccessToken,
-    setAssistantPrimary,
-    updatePreferences,
     removeLocalDeviceTrust,
     resetBrowserVault,
   } = useWorkbench()
-  const experimental = preferences.assistantExperimental
-  const setExperimental = (patch: Partial<typeof experimental>) =>
-    void updatePreferences({ assistantExperimental: { ...experimental, ...patch } })
-  const controlledMode = getControlledModeSupport()
+  const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const detail = localPrefs.detail ?? "normal"
+  const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
-  const [driveQuota, setDriveQuota] = useState<DriveQuotaView | null>(null)
+  const [freshDriveQuota, setFreshDriveQuota] = useState<DriveQuotaView | null>(null)
+  const driveQuota = driveEnabled ? (freshDriveQuota ?? cachedDriveQuota) : null
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
+  const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
   const [fingerprints, setFingerprints] = useState<Record<string, string>>({})
 
@@ -155,18 +249,18 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
     setLoading(true)
     try {
       const tok = await getFreshAccessToken()
-      const [cfg, drive, grants] = await Promise.all([
+      const [cfg, quota, grants] = await Promise.all([
         fetchAuthConfig(activeAccount.serverUrl).catch(() => null),
-        listDriveFiles(activeAccount.serverUrl, tok).catch(() => null),
+        driveEnabled ? fetchDriveQuota(activeAccount.serverUrl, tok).catch(() => null) : Promise.resolve(null),
         listMcpGrants(activeAccount.serverUrl, tok).catch(() => []),
       ])
       setOidcIssuer(cfg?.oidc?.issuer ?? null)
-      setDriveQuota(drive?.quota ?? null)
+      setFreshDriveQuota(quota)
       setMcpGrants(grants)
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, driveEnabled, getFreshAccessToken])
 
   useEffect(() => {
     if (!active) return
@@ -259,44 +353,64 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
             <Row label={t("common.language")}>
               <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
             </Row>
-            <Row label={t("settings.assistantPrimary")} hint={t("settings.assistantPrimaryDesc")}>
-              <Switch checked={preferences.assistantPrimary} onCheckedChange={(checked) => void setAssistantPrimary(Boolean(checked))} />
+            <Row label={t("settings.chatDetail")} hint={t("settings.chatDetailDesc")}>
+              <div className="flex gap-1 rounded-full bg-background p-1">
+                {DETAIL_OPTIONS.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={detail === id}
+                    onClick={() => setLocalPrefs({ detail: id })}
+                    className={cn(
+                      "flex h-7 items-center rounded-full px-3 text-sm transition-colors",
+                      detail === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
+            </Row>
+            <Row label={t("settings.sendWhileRunning")} hint={t("settings.sendWhileRunningDesc")}>
+              <div className="flex gap-1 rounded-full bg-background p-1">
+                {SEND_WHILE_RUNNING_OPTIONS.map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={sendWhileRunning === id}
+                    onClick={() => setLocalPrefs({ sendWhileRunning: id })}
+                    className={cn(
+                      "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm transition-colors",
+                      sendWhileRunning === id
+                        ? "bg-secondary font-medium text-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Icon className="size-3.5" />
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
             </Row>
           </Card>
         </Group>
       )}
 
-      {/* Orches' experimental features (docs/v3/assistant-and-files-proposal.md §7), all off by default. */}
-      {section === "general" && (
-        <Group title={t("settings.experimentalTitle")} description={t("settings.experimentalDesc")}>
-          <Card>
-            <Row label={t("settings.jsExecution")} hint={t("settings.jsExecutionDesc")}>
-              <Switch checked={experimental.jsExecution} onCheckedChange={(checked) => setExperimental({ jsExecution: Boolean(checked) })} />
-            </Row>
-            <Row
-              label={t("settings.controlledMode")}
-              hint={
-                controlledMode.available
-                  ? t("settings.controlledModeDesc")
-                  : `${t("settings.controlledModeDesc")} ${t("settings.controlledModeUnavailable")}`
-              }
-            >
-              <Switch
-                checked={controlledMode.available && experimental.controlledMode}
-                disabled={!controlledMode.available}
-                onCheckedChange={(checked) => setExperimental({ controlledMode: Boolean(checked) })}
-              />
-            </Row>
-          </Card>
-        </Group>
-      )}
+      {section === "local" && <DesktopThisComputer variant="settings" />}
+
+      {section === "orches" && <OrchesSettings onClose={onClose} driveEnabled={driveEnabled} />}
 
       {section === "account" && activeAccount && (
         <>
           <Group
             action={
               activeAccount.authMode === "oidc" && oidcIssuer ? (
-                <Button variant="outline" size="sm" render={<a href={oidcIssuer} target="_blank" rel="noopener noreferrer" />}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  nativeButton={false}
+                  render={<a href={oidcIssuer} target="_blank" rel="noopener noreferrer" />}
+                >
                   <ExternalLinkIcon className="size-3.5" />
                   {t("settings.manageAtIdp")}
                 </Button>
@@ -385,11 +499,11 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
 
       {section === "encryption" && (
         <>
-          <Group description={t("settings.vaultDesc")}>
+          <Group description={t(isDesktopApp() ? "settings.vaultDescDesktop" : "settings.vaultDesc")}>
             <Card>
               {clientIdentity && (
                 <Row
-                  label={t("settings.browserKey")}
+                  label={t(isDesktopApp() ? "settings.appKey" : "settings.browserKey")}
                   hint={fingerprints[clientIdentity.publicKey] ? `${t("settings.fingerprint")} ${fingerprints[clientIdentity.publicKey]}` : undefined}
                 >
                   <Button variant="outline" size="sm" onClick={() => copy(clientIdentity.publicKey)}>
@@ -402,7 +516,7 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
           <Group title={t("settings.pinnedDevices")}>
             <Card>
               {trusts.length === 0 ? (
-                <Note>{t("settings.noPinnedDevices")}</Note>
+                <Note>{t(isDesktopApp() ? "settings.noPinnedDevicesDesktop" : "settings.noPinnedDevices")}</Note>
               ) : (
                 trusts.map((trust) => (
                   <Row
@@ -410,7 +524,7 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
                     label={trust.device_name_hint || trust.device_id}
                     hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
                   >
-                    <Button variant="outline" size="sm" onClick={() => void removeLocalDeviceTrust(trust.device_id)}>
+                    <Button variant="outline" size="sm" onClick={() => setUnpairTarget(trust)}>
                       {t("settings.unpairDevice")}
                     </Button>
                   </Row>
@@ -420,7 +534,10 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
           </Group>
           <Group>
             <Card>
-              <Row label={t("settings.resetVault")} hint={t("settings.resetVaultDesc")}>
+              <Row
+                label={t("settings.resetVault")}
+                hint={t(isDesktopApp() ? "settings.resetVaultDescDesktop" : "settings.resetVaultDesc")}
+              >
                 <Button variant="destructive" size="sm" onClick={() => setResetOpen(true)}>
                   {t("settings.resetVaultAction")}
                 </Button>
@@ -450,10 +567,27 @@ function SettingsBody({ section, active, onClose }: { section: SettingsSection; 
         }}
       />
       <ConfirmDialog
+        open={Boolean(unpairTarget)}
+        onOpenChange={(o) => {
+          if (!o) setUnpairTarget(null)
+        }}
+        title={t("device.removePin")}
+        description={t(isDesktopApp() ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+        confirmLabel={t("settings.unpairDevice")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        onConfirm={async () => {
+          if (!unpairTarget) return
+          await removeLocalDeviceTrust(unpairTarget.device_id)
+          setUnpairTarget(null)
+          toast.success(t("common.saved"))
+        }}
+      />
+      <ConfirmDialog
         open={resetOpen}
         onOpenChange={setResetOpen}
         title={t("settings.resetVault")}
-        description={t("settings.resetVaultConfirm")}
+        description={t(isDesktopApp() ? "settings.resetVaultConfirmDesktop" : "settings.resetVaultConfirm")}
         confirmLabel={t("settings.resetVaultAction")}
         cancelLabel={t("common.cancel")}
         destructive

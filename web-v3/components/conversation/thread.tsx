@@ -6,7 +6,8 @@
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
-import { CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon } from 'lucide-react'
+import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon } from 'lucide-react'
+import { useI18n } from '@/components/i18n-provider'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import type { AssistantMessage, CompactPart, Control, FilePart, ImagePart, PendingRequest, UserMessage } from '@/lib/types/v3'
 import { Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from '@/components/ui/attachment'
@@ -16,11 +17,12 @@ import { Marker, MarkerContent } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter, MessageHeader } from '@/components/ui/message'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
+import { openContextMenu, openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { cn } from '@/lib/utils'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
 import { Markdown } from './markdown'
-import { StepGroup, type StepContext } from './steps'
+import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type TurnData } from './turns'
 import { LazyTurn } from './virtual'
@@ -33,7 +35,19 @@ export type ThreadItem = React.ComponentType<{ id: string; anchor: boolean; chil
  * view yet). The web shows them in a Queue above the composer instead — Message Scroller re-anchors to the first
  * unhandled anchor when an item is swapped for another at the same count, which a queued bubble turning into a turn is.
  */
-export function Thread({ state, Item, showQueued = true }: { state: TimelineState; Item: ThreadItem; showQueued?: boolean }) {
+export function Thread({
+  state,
+  Item,
+  showQueued = true,
+  detail = 'normal',
+}: {
+  state: TimelineState
+  Item: ThreadItem
+  showQueued?: boolean
+  /** 展开程度: how much of a turn's steps starts unfolded. */
+  detail?: DetailMode
+}) {
+  const { t } = useI18n()
   const control = state.control
   // Turns whose items did not change keep their TurnData object, so their memoised components skip the update.
   const [cache] = useState(() => new TurnCache())
@@ -50,8 +64,30 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
         const forThis = (r: PendingRequest) => r.tool_call_id === part.id || r.message_id === id
         // The latest control is the truth: an answer it no longer lists is not shown (no client-side memory of it).
         const answered = (control?.answered ?? []).flatMap((a) => {
-          const request = state.requests[a.request_id]
-          return request && forThis(request) ? [{ request, by: a.by, device: a.device, option_id: a.option_id }] : []
+          const remembered = state.requests[a.request_id]
+          if (remembered) {
+            return forThis(remembered)
+              ? [{ request: remembered, by: a.by, device: a.device, option_id: a.option_id }]
+              : []
+          }
+          // After a page reload, historical answered items are keyed by the tool item ID without an in-memory pending copy.
+          if (a.request_id === part.id || a.request_id === id) {
+            return [
+              {
+                request: {
+                  request_id: a.request_id,
+                  message_id: id,
+                  tool_call_id: part.id,
+                  title: part.title,
+                  options: [],
+                },
+                by: a.by,
+                device: a.device,
+                option_id: a.option_id,
+              },
+            ]
+          }
+          return []
         })
         return { pending: control?.pending.find(forThis), answered }
       },
@@ -61,6 +97,7 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
   )
   const waiting = new Set((control?.pending ?? []).map((p) => p.message_id))
   return (
+    <DetailProvider detail={detail}>
     <>
       {turns.map((t, i) => {
         const last = i === turns.length - 1
@@ -84,7 +121,7 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
         <Item key={`q-${q.client_msg_id}`} id={`q-${q.client_msg_id}`} anchor={false}>
           <Message align="end">
             <MessageContent>
-              <MessageHeader className="justify-end">排队中 · 这一轮结束后发送</MessageHeader>
+              <MessageHeader className="justify-end">{t('conv.queuedHint')}</MessageHeader>
               <Bubble align="end" variant="outline">
                 <BubbleContent className="whitespace-pre-wrap text-muted-foreground">{q.content}</BubbleContent>
               </Bubble>
@@ -93,6 +130,7 @@ export function Thread({ state, Item, showQueued = true }: { state: TimelineStat
         </Item>
       ))}
     </>
+    </DetailProvider>
   )
 }
 
@@ -133,7 +171,11 @@ const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: Turn
 
 function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: boolean }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const text = userText(message)
+  // A pasted log or a long brief folds to a readable block; the whole thing stays one tap away.
+  const long = text.length > 900 || text.split('\n').length > 14
+  const [expanded, setExpanded] = useState(false)
   const authorName = !message.author ? null : env.whoIs ? env.whoIs(message.author) : message.author !== env.me ? message.author : null
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
   return (
@@ -148,22 +190,68 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
           </div>
         )}
         {text && (
-          <Bubble align="end" variant="muted" className={cn(outgoing && 'opacity-70')}>
-            <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{text}</BubbleContent>
+          <Bubble
+            align="end"
+            variant="muted"
+            className={cn(outgoing && 'opacity-70')}
+            onContextMenu={(e) => {
+              const hasSelection = selectedPageText().length > 0
+              openDesktopContextMenu(e, [
+                hasSelection
+                  ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
+                  : null,
+                hasSelection ? { type: 'separator' } : null,
+                {
+                  id: 'copy-message',
+                  label: t('contextMenu.copyMessage'),
+                  icon: 'copy',
+                  onSelect: () => env.copy(text),
+                },
+                !outgoing && message.rewindable && env.rewind
+                  ? { type: 'separator' }
+                  : null,
+                !outgoing && message.rewindable && env.rewind
+                  ? {
+                      id: 'rewind',
+                      label: t('conv.rewindBefore'),
+                      icon: 'undo',
+                      onSelect: () => env.rewind!(message.id, message.files_restorable),
+                    }
+                  : null,
+              ])
+            }}
+          >
+            <BubbleContent
+              className={cn(
+                'px-4 py-2.5 text-reading whitespace-pre-wrap',
+                !expanded && long && 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]'
+              )}
+            >
+              {text}
+            </BubbleContent>
           </Bubble>
+        )}
+        {long && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="self-end px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {expanded ? t('conv.collapse') : t('conv.expandUser', { count: text.length })}
+          </button>
         )}
         <MessageFooter className="gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover/user:opacity-100 pointer-fine:focus-within:opacity-100">
           {outgoing ? (
-            <span className="px-1 py-1.5">发送中…</span>
+            <span className="px-1 py-1.5">{t('conv.sending')}</span>
           ) : (
             <>
               {text && (
-                <MessageAction label="复制" onClick={() => env.copy(text)}>
+                <MessageAction label={t('conv.copy')} onClick={() => env.copy(text)}>
                   <CopyIcon />
                 </MessageAction>
               )}
               {message.rewindable && env.rewind && (
-                <MessageAction label="撤回到这条消息之前" onClick={() => env.rewind!(message.id)}>
+                <MessageAction label={t('conv.rewindBefore')} onClick={() => env.rewind!(message.id, message.files_restorable)}>
                   <Undo2Icon />
                 </MessageAction>
               )}
@@ -198,6 +286,7 @@ function DeviceImage({ part, className }: { part: ImagePart; className?: string 
 
 function UserAttachment({ part }: { part: ImagePart | FilePart }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const [zoomed, setZoomed] = useState(false)
   const open = () => {
     env.haptic?.('light')
@@ -209,11 +298,33 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
         <button
           type="button"
           title={part.name}
-          aria-label={`打开 ${part.name}`}
+          aria-label={t('conv.openAttachment', { name: part.name })}
           onClick={() => {
             env.haptic?.('light')
             setZoomed(true)
           }}
+          onContextMenu={(e) =>
+            openContextMenu(e, [
+              {
+                id: 'open-attachment',
+                label: t('contextMenu.openFile'),
+                icon: 'file',
+                onSelect: open,
+              },
+              {
+                id: 'copy-path',
+                label: t('panel.copyPath'),
+                icon: 'copy',
+                onSelect: () => env.copy(part.path),
+              },
+              {
+                id: 'copy-name',
+                label: t('panel.copyName'),
+                icon: 'copy',
+                onSelect: () => env.copy(part.name),
+              },
+            ])
+          }
           className="flex size-28 overflow-hidden rounded-2xl bg-card focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
           <DeviceImage part={part} className="size-full object-cover" />
@@ -221,7 +332,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
         <Dialog open={zoomed} onOpenChange={setZoomed}>
           <DialogContent className="max-w-[min(92vw,64rem)] gap-2 p-2 sm:max-w-[min(92vw,64rem)]">
             <DialogTitle className="sr-only">{part.name}</DialogTitle>
-            <DeviceImage part={part} className="max-h-[80vh] w-full rounded-[calc(var(--radius-card)-0.5rem)] object-contain" />
+            <DeviceImage part={part} className="max-h-[80dvh] w-full rounded-[calc(var(--radius-card)-0.5rem)] object-contain" />
             <div className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1 truncate">
                 {part.name} · {formatBytes(part.size)}
@@ -236,7 +347,31 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
       </>
     )
   return (
-    <Attachment className="min-w-44 border-0 bg-card">
+    <Attachment
+      className="min-w-44 border-0 bg-card"
+      onContextMenu={(e) =>
+        openContextMenu(e, [
+          {
+            id: 'open-attachment',
+            label: t('contextMenu.openFile'),
+            icon: 'file',
+            onSelect: open,
+          },
+          {
+            id: 'copy-path',
+            label: t('panel.copyPath'),
+            icon: 'copy',
+            onSelect: () => env.copy(part.path),
+          },
+          {
+            id: 'copy-name',
+            label: t('panel.copyName'),
+            icon: 'copy',
+            onSelect: () => env.copy(part.name),
+          },
+        ])
+      }
+    >
       <AttachmentMedia>
         <FileIcon />
       </AttachmentMedia>
@@ -246,7 +381,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           {(part.name.split('.').pop() ?? '').toUpperCase()} · {formatBytes(part.size)}
         </AttachmentDescription>
       </AttachmentContent>
-      <AttachmentTrigger aria-label={`打开 ${part.name}`} onClick={open} />
+      <AttachmentTrigger aria-label={t('conv.openAttachment', { name: part.name })} onClick={open} />
     </Attachment>
   )
 }
@@ -255,6 +390,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
 
 function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; live: boolean; last: boolean; control: Control | null; ctx: StepContext }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const segments = useMemo(() => segmentsOf(turn.items), [turn.items])
   const ctx = useMemo<StepContext>(() => ({ ...base, subagentSteps: turn.sub }), [base, turn.sub])
   const assistant = turn.items.filter((m): m is AssistantMessage => m.role === 'assistant')
@@ -264,9 +400,8 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
   // the running step group's own line already says so.
   const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.length && lastSegment?.kind !== 'steps'
   const text = replyText(turn.items)
-  const error = last && control?.state === 'error' ? (control.error ?? '这一轮失败了') : null
-  // How long the turn took, on its last step group once it is done (from its first item to its last). Under a second
-  // it is left out: item times only show when each item began, so a quick turn would read "0 秒".
+  const error = last && control?.state === 'error' ? (control.error ?? t('conv.turnFailed')) : null
+  // How long the turn took, on its last step group once it is done (from its first item to its last).
   const span = !live && assistant.length > 1 ? new Date(lastItem!.created_at).getTime() - new Date(assistant[0].created_at).getTime() : 0
   const turnMs = span >= 1000 ? span : undefined
   const lastGroup = segments.findLast((s) => s.kind === 'steps')
@@ -275,7 +410,41 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
     env.regenerate && turn.user?.rewindable && !turn.outgoing && turn.user.parts.every((p) => p.type === 'text'),
   )
   return (
-    <Message>
+    <Message
+      onContextMenu={(e) => {
+        const hasSelection = selectedPageText().length > 0
+        openDesktopContextMenu(e, [
+          hasSelection
+            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
+            : null,
+          hasSelection ? { type: 'separator' } : null,
+          !live && text
+            ? {
+                id: 'copy-reply',
+                label: t('contextMenu.copyMessage'),
+                icon: 'copy',
+                onSelect: () => env.copy(text),
+              }
+            : null,
+          !live && last && canRegenerate
+            ? {
+                id: 'regenerate',
+                label: t('conv.regenerate'),
+                icon: 'refresh',
+                onSelect: () => env.regenerate!(turn.user!.id),
+              }
+            : null,
+          !live && env.fork && lastItem
+            ? {
+                id: 'fork',
+                label: t('conv.forkHere'),
+                icon: 'git-fork',
+                onSelect: () => env.fork!(lastItem.id),
+              }
+            : null,
+        ])
+      }}
+    >
       <MessageContent className="gap-4">
         {segments.map((s) => {
           switch (s.kind) {
@@ -296,7 +465,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               return (
                 <Message key={s.key} align="end">
                   <MessageContent>
-                    <MessageHeader className="justify-end">插话</MessageHeader>
+                    <MessageHeader className="justify-end">{t('conv.steerLabel')}</MessageHeader>
                     <Bubble align="end" variant="muted">
                       <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{userText(s.message)}</BubbleContent>
                     </Bubble>
@@ -308,30 +477,32 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
         {idleWhileRunning && (
           <Trace>
             <TraceLine status="running">
-              <TraceTitle>正在处理</TraceTitle>
+              <TraceTitle>{t('conv.working')}</TraceTitle>
             </TraceLine>
           </Trace>
         )}
-        {lastItem?.interrupted && <p className="text-sm text-muted-foreground">已停止</p>}
+        {lastItem?.interrupted && <p className="text-sm text-muted-foreground">{t('conv.stopped')}</p>}
         {error && (
-          <Bubble variant="destructive">
-            <BubbleContent>{error}</BubbleContent>
-          </Bubble>
+          <div role="alert">
+            <Bubble variant="destructive">
+              <BubbleContent>{error}</BubbleContent>
+            </Bubble>
+          </div>
         )}
         {!live && (text || (last && canRegenerate)) && (
           <MessageFooter className="-ml-1.5 gap-0.5 px-0">
             {text && (
-              <MessageAction label="复制" onClick={() => env.copy(text)}>
+              <MessageAction label={t('conv.copy')} onClick={() => env.copy(text)}>
                 <CopyIcon />
               </MessageAction>
             )}
             {last && canRegenerate && (
-              <MessageAction label="重新生成" onClick={() => env.regenerate!(turn.user!.id)}>
+              <MessageAction label={t('conv.regenerate')} onClick={() => env.regenerate!(turn.user!.id)}>
                 <RefreshCwIcon />
               </MessageAction>
             )}
             {env.fork && lastItem && (
-              <MessageAction label="从这里分叉" onClick={() => env.fork!(lastItem.id)}>
+              <MessageAction label={t('conv.forkHere')} onClick={() => env.fork!(lastItem.id)}>
                 <GitForkIcon />
               </MessageAction>
             )}
@@ -348,14 +519,38 @@ function TextBlock({ message, text }: { message: AssistantMessage; text: string 
 }
 
 function Compaction({ part }: { part: CompactPart }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
   const running = part.status === 'running'
   const saved = part.tokens_before && part.tokens_after ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}` : ''
+  if (running || part.status === 'failed' || !part.summary) {
+    return (
+      <Marker variant="separator">
+        <MarkerContent className={cn(running && 'shimmer')}>
+          {running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved })}
+        </MarkerContent>
+      </Marker>
+    )
+  }
+  // The summary Claude wrote for the compacted part, folded away until asked for: one line, not a wall of text.
   return (
-    <Marker variant="separator">
-      <MarkerContent className={cn(running && 'shimmer')}>
-        {running ? '正在压缩上下文' : part.status === 'failed' ? '压缩上下文失败' : `已压缩上下文${saved}`}
-      </MarkerContent>
-    </Marker>
+    <div className="rounded-card border border-border">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-9 w-full items-center gap-2 rounded-card px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-hover"
+      >
+        <ChevronRightIcon className={cn('size-4 shrink-0 transition-transform', open && 'rotate-90')} />
+        <span className="min-w-0 flex-1 truncate">{t('conv.compacted', { saved })}</span>
+        <span className="shrink-0 text-xs">{t(open ? 'conv.compactionHide' : 'conv.compactionShow')}</span>
+      </button>
+      {open && (
+        <div className="max-h-80 overflow-y-auto border-t border-border px-3 py-2 text-muted-foreground">
+          <Markdown>{part.summary}</Markdown>
+        </div>
+      )}
+    </div>
   )
 }
 

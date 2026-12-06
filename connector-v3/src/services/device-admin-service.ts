@@ -1,6 +1,7 @@
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
 import { getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import type { SasPairingManager } from "../security/sas-pairing.js";
 
@@ -43,6 +44,7 @@ export const DeviceRenameResponseSchema = z
   .meta({ id: "DeviceAdminRenameResponse" });
 
 export const DevicePairingStatusSchema = z.enum([
+  "awaiting_allow",
   "pending_reveal",
   "awaiting_approval",
   "approved",
@@ -54,8 +56,7 @@ export const DevicePairingStatusSchema = z.enum([
 export const DevicePairingStartResponseSchema = z
   .object({
     device_id: z.string(),
-    d_pub: z.string(),
-    nonce_d: z.string(),
+    status: DevicePairingStatusSchema,
     expires_at: z.string(),
   })
   .meta({ id: "DeviceAdminPairingStartResponse" });
@@ -64,8 +65,11 @@ export const DevicePairingStartResponseSchema = z
 export const DevicePairingStatusResponseSchema = z
   .object({
     pairing_id: z.string(),
+    device_id: z.string(),
     status: DevicePairingStatusSchema,
     expires_at: z.string(),
+    d_pub: z.string().nullable(),
+    nonce_d: z.string().nullable(),
   })
   .meta({ id: "DeviceAdminPairingStatusResponse" });
 
@@ -183,7 +187,7 @@ export class DeviceAdminService {
   constructor(options: DeviceAdminServiceOptions) {
     this.pairing = options.pairing;
     this.controller = options.controller;
-    this.connectorVersion = options.connectorVersion ?? "3.0.0-alpha.1";
+    this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
     this.now = options.now ?? (() => Date.now());
     this.startedAtMs = options.startedAtMs ?? this.now();
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
@@ -299,7 +303,7 @@ export class DeviceAdminService {
 
   @mutates({
     description:
-      "SAS pairing step 1: register the client's commitment before the device reveals its nonce; returns device id, device public key and nonce_d.",
+      "SAS pairing step 1: register the client's pairing request and commitment; awaits target device user Allow before releasing device public key and nonce_d.",
     input: {
       pairing_id: z.string().min(1).max(256),
       c_pub: z.string().min(1).max(64),
@@ -331,15 +335,14 @@ export class DeviceAdminService {
     });
     return {
       device_id: started.device_id,
-      d_pub: started.device_pub,
-      nonce_d: started.nonce_d,
+      status: started.status,
       expires_at: started.expires_at,
     };
   }
 
   @mutates({
     description:
-      "SAS pairing step 3: single-use reveal of nonce_c; the device verifies the commitment. The confirmation code is never returned here.",
+      "SAS pairing step 3: single-use reveal of nonce_c after target device Allow; verifies the commitment. The confirmation code is never returned here.",
     input: {
       pairing_id: z.string().min(1).max(256),
       nonce_c: z.string().min(1).max(64),
@@ -354,12 +357,19 @@ export class DeviceAdminService {
       pairingId: pairing_id,
       nonceCBase64Url: nonce_c,
     });
-    return { pairing_id: result.pairing_id, status: result.status, expires_at: result.expires_at };
+    return {
+      pairing_id: result.pairing_id,
+      device_id: result.device_id,
+      status: result.status,
+      expires_at: result.expires_at,
+      d_pub: result.d_pub,
+      nonce_d: result.nonce_d,
+    };
   }
 
   @query({
     description:
-      "Advisory pairing status for UI polling (whether the device user has approved). Never a trust signal and never returns the confirmation code.",
+      "Advisory pairing status for UI polling (whether the target device user allowed key exchange or confirmed the code). Never a trust signal and never returns the confirmation code.",
     input: {
       pairing_id: z.string().min(1).max(256),
     },
@@ -370,6 +380,13 @@ export class DeviceAdminService {
     const profile = this.controller.getActiveProfile();
     if (!profile) throw failedPrecondition("device_not_enrolled", "Device is not enrolled for remote access");
     const result = this.pairing.pairingStatus({ profileId: profile.profileId, pairingId: pairing_id });
-    return { pairing_id: result.pairing_id, status: result.status, expires_at: result.expires_at };
+    return {
+      pairing_id: result.pairing_id,
+      device_id: result.device_id,
+      status: result.status,
+      expires_at: result.expires_at,
+      d_pub: result.d_pub,
+      nonce_d: result.nonce_d,
+    };
   }
 }

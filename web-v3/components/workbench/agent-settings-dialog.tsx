@@ -1,36 +1,45 @@
 "use client"
 
-// An agent's settings on one device (from its row on the device page; v2's runtime settings): on or off (it keeps its
-// product name: only one the user added can be renamed, and removed), AA's approvals for agents that ask no one before they act (Pi: a Pi
-// extension the device installs globally), whether it is running (one process for all of its conversations: stop it, or
-// start it to check it can be used) and how long an idle conversation is kept open, the model gateway it uses (agents
-// that can be pointed at one; the key is kept on the device and never shown again), and how it is started (where its
-// program is, command, arguments, environment variables) with a way back to the Connector's defaults. Idle
-// conversations switch to changed settings at once, replying ones when their turn ends. A Connector that does not
-// manage agents yet offers only the check. There is no "defaults for new conversations": the device starts each one
-// with the settings the agent's newest conversation was created with.
+// An agent's settings on one device (`aa.v3.Agents`):
+// - General: enable/disable, live process status + Restart + restart_required banner, start check, sign-in, remove (custom)
+// - Models: CC Switch providers + subscription usage (for supported built-in agents)
+// - Launch: hydrated from `aa.v3.Agents/get_settings`, separating read-only detected executable from optional command override, args, and write-only env vars
 import { useEffect, useRef, useState } from "react"
-import { DeadlineExceededError, MeshCallError } from "meshcall/web"
-import { CpuIcon, LoaderCircleIcon, SlidersHorizontalIcon, SquareTerminalIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  FolderIcon,
+  LoaderCircleIcon,
+  RotateCwIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  SquareTerminalIcon,
+  Trash2Icon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
-import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentModels } from "@/components/workbench/agent-models"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench/env-editor"
+import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
+import { inspectRpcError, isDeadlineExceeded } from "@/lib/errors/rpc-error"
+import { isImeComposing } from "@/lib/ui/ime"
+import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { AgentEntry, AgentGateway, AgentUpdate, DeviceRecord } from "@/lib/types/v3"
-import { isGatewayUrl, keepsGatewayKey } from "@/lib/workbench/agents"
+import { useWorkbench } from "@/lib/state/workbench-context"
+import type { AgentEntry, AgentUpdate, DeviceRecord } from "@/lib/types/v3"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { signInNeeded, signInText, type SignInNeeded } from "@/lib/workbench/sign-in"
+import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -40,26 +49,18 @@ type Check =
   | { status: "ready" }
   | { status: "failed"; reason: string; message: string; signIn: SignInNeeded | null }
 
-/** How long an idle conversation's agent is kept, in minutes (0: never closed, the default). */
-const IDLE_CLOSE_CHOICES = [0, 10, 30, 60, 180, 720]
-
-/** What the gateways of each API are called, and what an address looks like. */
-const GATEWAY_APIS: Record<AgentGateway["api"], { name: string; example: string }> = {
-  anthropic: { name: "Anthropic Messages", example: "https://gateway.example.com" },
-  "openai-chat": { name: "OpenAI Chat Completions", example: "https://gateway.example.com/v1" },
-  "openai-responses": { name: "OpenAI Responses", example: "https://gateway.example.com/v1" },
-}
-
-/** How it is started, as the form edits it (the program: only the one the user named; a key: only a new one). */
-function launchForm(entry: AgentEntry | null) {
+function buildLaunchForm(entry: AgentEntry | null, loaded?: GeneratedAgentSettings | null) {
+  const commandOverride =
+    loaded !== undefined
+      ? (loaded?.command ?? "")
+      : entry?.custom
+        ? (entry.command_override ?? entry.command ?? "")
+        : (entry?.command_override ?? "")
+  const args = loaded !== undefined ? (loaded?.args ?? []) : (entry?.args ?? [])
   return {
     name: entry?.name ?? "",
-    command: entry?.command ?? "",
-    args: entry ? joinArgs(entry.args) : "",
-    program: entry?.program_set ? (entry.program ?? "") : "",
-    gatewayUrl: entry?.gateway?.base_url ?? "",
-    gatewayKey: "",
-    gatewayModel: entry?.gateway?.model ?? "",
+    commandOverride,
+    args: joinArgs(args),
   }
 }
 
@@ -80,18 +81,14 @@ export function AgentSettingsDialog({
   onOpenChange: (open: boolean) => void
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
-  /** The agent as the device lists it. */
   agent: { id: string; name: string }
-  /** Its settings, when the Connector manages agents (null while loading or when it does not). */
   entry: AgentEntry | null
   managed: boolean
-  /** Start it once right away, to see whether it can be used (it was just added). */
   checkNow?: boolean
   onEntry: (entry: AgentEntry) => void
   onStopped: () => void
   onRemoved: () => void
 }) {
-  // Each opening starts the form from the agent's current settings (and on the first section).
   const [openings, setOpenings] = useState(0)
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
@@ -116,7 +113,7 @@ export function AgentSettingsDialog({
   )
 }
 
-type AgentSection = "general" | "gateway" | "launch"
+type AgentSection = "general" | "models" | "launch"
 
 function AgentSettingsBody({
   open,
@@ -144,15 +141,21 @@ function AgentSettingsBody({
   onRemoved: () => void
 }) {
   const { t } = useI18n()
+  const { refreshDeviceProjects } = useWorkbench()
   const online = device?.presence === "online"
   const name = entry?.name ?? agent.name
 
-  // How it is started: edited here, saved together.
-  const [form, setForm] = useState(() => launchForm(entry))
+  const [loadedSettings, setLoadedSettings] = useState<GeneratedAgentSettings | null>(null)
+  const targetSettingsKey = open && managed && tunnelManager && device && online ? `${device.id}:${agent.id}` : null
+  const [loadedSettingsKey, setLoadedSettingsKey] = useState<string | null>(null)
+  const loadingSettings = targetSettingsKey !== null && loadedSettingsKey !== targetSettingsKey
+  const [form, setForm] = useState(() => buildLaunchForm(entry))
   const [env, setEnv] = useState(NO_ENV_CHANGES)
+  const [newScratchDir, setNewScratchDir] = useState("")
+  const [savingScratch, setSavingScratch] = useState(false)
+  const [browseScratchOpen, setBrowseScratchOpen] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [stopping, setStopping] = useState(false)
-  const [confirmStop, setConfirmStop] = useState(false)
+  const [restarting, setRestarting] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -160,30 +163,54 @@ function AgentSettingsBody({
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const [section, setSection] = useState<AgentSection | null>(null)
 
-  // The gateway's part of a save, or why it cannot be saved.
-  const gateway = entry?.gateway
-  const gatewayUrl = form.gatewayUrl.trim()
-  const gatewayChanged =
-    gateway !== undefined &&
-    (gatewayUrl !== (gateway.base_url ?? "") ||
-      (gatewayUrl !== "" && (form.gatewayKey.trim() !== "" || form.gatewayModel.trim() !== (gateway.model ?? ""))))
-  const gatewayProblem = !gatewayChanged || gatewayUrl === ""
-    ? null
-    : !isGatewayUrl(gatewayUrl)
-      ? t("gateway.urlInvalid")
-      : !form.gatewayKey.trim() && !keepsGatewayKey(gateway?.base_url, gatewayUrl)
-        ? t("gateway.keyRequired")
-        : gateway?.model_required && !form.gatewayModel.trim()
-          ? t("gateway.modelRequired", { agent: name })
-          : null
+  // Hydrate persisted overrides (command, args, env_keys, provider_id) from `aa.v3.Agents/get_settings`.
+  useEffect(() => {
+    if (!targetSettingsKey || !tunnelManager || !device) return
+    let alive = true
+    void tunnelManager
+      .getAgentSettings(device, agent.id)
+      .then((res) => {
+        if (!alive) return
+        setLoadedSettings(res)
+        setForm(buildLaunchForm(entry, res))
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setLoadedSettingsKey(targetSettingsKey)
+      })
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id, device, targetSettingsKey, tunnelManager])
+
+  const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
+  const savedCommandOverride =
+    loadedSettings !== null
+      ? (loadedSettings.command ?? "")
+      : entry?.custom
+        ? (entry.command_override ?? entry.command ?? "")
+        : (entry?.command_override ?? "")
+  const savedArgs = loadedSettings !== null ? (loadedSettings.args ?? []) : (entry?.args ?? [])
+  const effectiveScratchDirs = loadedSettings?.scratch_dirs ?? entry?.scratch_dirs ?? []
+  const defaultScratchDirs = loadedSettings?.default_scratch_dirs ?? entry?.default_scratch_dirs ?? []
+  const scratchCustomized =
+    effectiveScratchDirs.length !== defaultScratchDirs.length ||
+    effectiveScratchDirs.some((dir, idx) => dir !== defaultScratchDirs[idx])
+  const customized = Boolean(
+    loadedSettings
+      ? loadedSettings.command !== null ||
+          loadedSettings.args !== null ||
+          loadedSettings.env_keys.length > 0 ||
+          loadedSettings.provider_id !== null
+      : entry?.customized
+  )
 
   const dirty =
     entry !== null &&
-    (form.name.trim() !== entry.name ||
-      form.command.trim() !== entry.command ||
-      joinArgs(splitArgs(form.args)) !== joinArgs(entry.args) ||
-      form.program.trim() !== launchForm(entry).program ||
-      gatewayChanged ||
+    ((entry.custom === true && form.name.trim() !== entry.name) ||
+      form.commandOverride.trim() !== savedCommandOverride ||
+      joinArgs(splitArgs(form.args)) !== joinArgs(savedArgs) ||
       hasEnvChanges(env))
 
   const update = async (patch: Omit<AgentUpdate, "id">) => {
@@ -191,35 +218,53 @@ function AgentSettingsBody({
     try {
       const next = await tunnelManager.updateAgent(device, { id: agent.id, ...patch })
       onEntry(next)
+      const fresh = await tunnelManager.getAgentSettings(device, agent.id).catch(() => null)
+      if (fresh) setLoadedSettings(fresh)
       return next
     } catch (err) {
-      const reason = err instanceof MeshCallError ? err.reason : undefined
+      const info = inspectRpcError(err)
       toast.error(
-        reason === "program_not_found"
+        info.reason === "program_not_found"
           ? t("install.programNotFound")
-          : reason === "program_path_relative"
+          : info.reason === "program_path_relative"
             ? t("install.programRelative")
-            : reason === "agent_name_taken"
+            : info.reason === "agent_name_taken"
               ? t("addAgent.nameTaken")
-              : reason === "command_not_found"
+              : info.reason === "command_not_found"
                 ? t("addAgent.commandNotFound", { command: patch.command ?? "" })
-                : err instanceof Error
-                  ? err.message
-                  : String(err)
+                : info.reason === "scratch_dir_too_broad"
+                  ? t("agent.scratchDirsTooBroad")
+                  : info.message
       )
       return null
     }
   }
 
+  const saveScratchDirs = async (nextDirs: string[] | null) => {
+    if (!tunnelManager || !device) return
+    setSavingScratch(true)
+    const next = await update({ scratch_dirs: nextDirs })
+    setSavingScratch(false)
+    if (!next) return
+    const resolvedDirs = next.scratch_dirs ?? []
+    deviceInfoCache.patchAgentScratchDirs(tunnelManager, device.id, agent.id, resolvedDirs)
+    void refreshDeviceProjects(device.id)
+    toast.success(t("common.saved"))
+  }
+
+  const addScratchDir = async (rawPath: string) => {
+    const trimmed = rawPath.trim()
+    if (!trimmed) return
+    const next = [...effectiveScratchDirs, trimmed]
+    setNewScratchDir("")
+    await saveScratchDirs(next)
+  }
+
   const save = async () => {
     if (!entry) return
-    const command = form.command.trim()
-    if (!command) {
+    const nextCmd = form.commandOverride.trim()
+    if (entry.custom && !nextCmd) {
       toast.error(t("agent.commandRequired"))
-      return
-    }
-    if (gatewayProblem) {
-      toast.error(gatewayProblem)
       return
     }
     if (entry.custom && !form.name.trim()) {
@@ -229,32 +274,31 @@ function AgentSettingsBody({
     setSaving(true)
     const envPatch: Record<string, string | null> = { ...env.set }
     for (const key of env.removed) envPatch[key] = null
+    const nextArgs = splitArgs(form.args)
     const next = await update({
-      ...(form.name.trim() !== entry.name ? { name: form.name.trim() } : {}),
-      ...(command !== entry.command ? { command } : {}),
-      ...(joinArgs(splitArgs(form.args)) !== joinArgs(entry.args) ? { args: splitArgs(form.args) } : {}),
-      ...(form.program.trim() !== launchForm(entry).program ? { program: form.program.trim() } : {}),
-      ...(gatewayChanged
-        ? {
-            gateway: gatewayUrl
-              ? { base_url: gatewayUrl, model: form.gatewayModel.trim(), ...(form.gatewayKey.trim() ? { api_key: form.gatewayKey.trim() } : {}) }
-              : { base_url: "" },
-          }
+      ...(entry.custom && form.name.trim() !== entry.name ? { name: form.name.trim() } : {}),
+      ...(nextCmd !== savedCommandOverride ? { command: nextCmd ? nextCmd : null } : {}),
+      ...(joinArgs(nextArgs) !== joinArgs(savedArgs)
+        ? { args: nextArgs.length > 0 ? nextArgs : null }
         : {}),
       ...(Object.keys(envPatch).length ? { env: envPatch } : {}),
     })
     setSaving(false)
     if (!next) return
-    setForm(launchForm(next))
+    const fresh = await tunnelManager?.getAgentSettings(device!, agent.id).catch(() => null)
+    if (fresh) setLoadedSettings(fresh)
+    setForm(buildLaunchForm(next, fresh ?? undefined))
     setEnv(NO_ENV_CHANGES)
-    toast.success(next.running > 0 ? t("agent.savedRestart") : t("common.saved"))
+    toast.success(next.restart_required ? t("agent.savedRestart") : t("common.saved"))
   }
 
   const reset = async () => {
     setConfirmReset(false)
-    const next = await update({ reset: true })
+    const next = await update({ reset: true, existing_env_keys: savedEnvKeys })
     if (!next) return
-    setForm(launchForm(next))
+    const fresh = await tunnelManager?.getAgentSettings(device!, agent.id).catch(() => null)
+    if (fresh) setLoadedSettings(fresh)
+    setForm(buildLaunchForm(next, fresh ?? undefined))
     setEnv(NO_ENV_CHANGES)
     toast.success(t("common.saved"))
   }
@@ -267,37 +311,27 @@ function AgentSettingsBody({
       toast.success(t("agent.removed", { agent: name }))
       onRemoved()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(inspectRpcError(err).message)
       setRemoving(false)
       setConfirmRemove(false)
     }
   }
 
-  const removeGateway = async () => {
-    const next = await update({ gateway: { base_url: "" } })
-    if (!next) return
-    setForm((f) => ({ ...f, gatewayUrl: "", gatewayKey: "", gatewayModel: "" }))
-    toast.success(next.running > 0 ? t("agent.savedRestart") : t("common.saved"))
-  }
-
-  const stop = async (force: boolean) => {
+  const restart = async () => {
     if (!tunnelManager || !device) return
-    setConfirmStop(false)
-    setStopping(true)
+    setRestarting(true)
     try {
-      await tunnelManager.stopAgent(device, agent.id, force)
-      toast.success(t("agent.stopped"))
-      if (check.status === "ready") setCheck({ status: "idle" })
+      const next = await tunnelManager.restartAgent(device, agent.id)
+      onEntry(next)
+      toast.success(t("agent.restarted"))
       onStopped()
     } catch (err) {
-      if (err instanceof MeshCallError && err.reason === "turns_running") setConfirmStop(true)
-      else toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(inspectRpcError(err).message)
     } finally {
-      setStopping(false)
+      setRestarting(false)
     }
   }
 
-  // Start it (the same warm start a new conversation uses): tells whether it can be used and what it offers.
   const runCheck = async () => {
     if (!tunnelManager || !device) return
     setCheck({ status: "starting" })
@@ -308,11 +342,12 @@ function AgentSettingsBody({
         onStopped()
         return
       } catch (err) {
-        if (err instanceof DeadlineExceededError) continue
+        if (isDeadlineExceeded(err)) continue
+        const info = inspectRpcError(err)
         setCheck({
           status: "failed",
-          reason: err instanceof MeshCallError ? (err.reason ?? err.code) : "error",
-          message: err instanceof Error ? err.message : String(err),
+          reason: info.reason ?? info.aapCode ?? info.code ?? "error",
+          message: info.message,
           signIn: signInNeeded(err),
         })
         return
@@ -320,20 +355,12 @@ function AgentSettingsBody({
     }
   }
 
-  // One that was just added: whether it speaks ACP shows only once it was started.
   const checked = useRef(false)
   useEffect(() => {
     if (!checkNow || checked.current) return
     checked.current = true
     queueMicrotask(() => void runCheck())
   })
-
-  const idleLabel = (minutes: number) =>
-    minutes === 0
-      ? t("agent.idleNever")
-      : minutes % 60 === 0
-        ? t("agent.idleHours", { count: minutes / 60 })
-        : t("agent.idleMinutes", { count: minutes })
 
   const signInMethods = (check.status === "failed" ? check.signIn?.methods : undefined) ?? entry?.sign_in ?? []
   let checkText: string | null = null
@@ -350,13 +377,31 @@ function AgentSettingsBody({
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(gateway || entry?.cc_switch || entry?.usage ? [{ id: "gateway" as const, label: t("agent.models"), Icon: CpuIcon }] : []),
+    ...(entry?.cc_switch || entry?.usage ? [{ id: "models" as const, label: t("agent.models"), Icon: SparklesIcon }] : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
-  // The gateway form: where CC Switch keeps no providers, or for a gateway set before (choosing a provider drops it).
-  const showGatewayForm = gateway !== undefined && (entry?.cc_switch?.available !== true || gateway.base_url !== undefined)
-  const formSection = (shown === "gateway" && showGatewayForm) || shown === "launch" || (shown === "general" && entry?.custom === true)
+  const formSection = shown === "launch" || (shown === "general" && entry?.custom === true)
+
+  const subtitleParts = [
+    entry?.version ? `v${entry.version}` : null,
+    entry?.custom ? t("agent.custom") : null,
+    customized ? t("agent.customized") : null,
+  ].filter(Boolean)
+
+  const processLabel = !entry
+    ? t("common.loading")
+    : entry.status === "starting"
+      ? t("device.agentStarting")
+      : entry.sleeping
+        ? t("device.agentSleeping")
+        : entry.status === "error"
+          ? t("agent.statusError")
+          : entry.running > 0
+            ? t("device.agentRunning")
+            : t("agent.notRunning")
+  const processHint = entry?.status === "error" && entry.last_error ? entry.last_error : undefined
+
   return (
     <>
       <SplitDialog
@@ -368,10 +413,11 @@ function AgentSettingsBody({
             <AgentIcon agent={agent.id} name={name} className="size-6 shrink-0" />
             <span className="min-w-0">
               <span className="block truncate">{name}</span>
-              <span className="block truncate text-xs font-normal text-muted-foreground">
-                {entry ? (entry.builtin ? t("agent.builtin") : t("agent.custom")) : agent.id}
-                {entry?.customized ? ` · ${t("agent.customized")}` : ""}
-              </span>
+              {subtitleParts.length > 0 && (
+                <span className="block truncate text-xs font-normal text-muted-foreground">
+                  {subtitleParts.join(" · ")}
+                </span>
+              )}
             </span>
           </span>
         }
@@ -392,9 +438,22 @@ function AgentSettingsBody({
         }
       >
         <div className="space-y-6">
+          {entry?.restart_required && entry.enabled && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-warning/10 px-4 py-3 text-sm">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AlertTriangleIcon className="size-4 shrink-0 text-warning" />
+                <p className="font-medium text-foreground">{t("agent.restartRequiredTitle")}</p>
+              </div>
+              <Button size="sm" variant="outline" disabled={!online || restarting} onClick={() => void restart()}>
+                {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
+                {t("agent.restartNow")}
+              </Button>
+            </div>
+          )}
+
           {shown === "general" && (
             <>
-              {!managed && <p className="rounded-2xl bg-card px-4 py-3 text-sm text-muted-foreground">{t("agent.unmanaged")}</p>}
+              {!managed && <p className="text-sm text-muted-foreground">{t("agent.unmanaged")}</p>}
               {managed && (
                 <Group>
                   <Card>
@@ -412,7 +471,7 @@ function AgentSettingsBody({
                         />
                       </div>
                     )}
-                    <Row label={t("agent.enabled")} hint={t("agent.enabledHint")}>
+                    <Row label={t("agent.enabled")}>
                       <Switch
                         checked={entry?.enabled ?? true}
                         disabled={!entry || !online}
@@ -420,76 +479,125 @@ function AgentSettingsBody({
                         aria-label={t("agent.enabled")}
                       />
                     </Row>
-                    {entry?.approvals !== undefined && (
-                      <Row label={t("agent.approvals")} hint={t("agent.approvalsHint", { agent: name })}>
-                        <Switch
-                          checked={entry.approvals}
-                          disabled={!online}
-                          onCheckedChange={async (v) => {
-                            const next = await update({ approvals: Boolean(v) })
-                            if (next && next.running > 0) toast.success(t("agent.savedRestart"))
-                          }}
-                          aria-label={t("agent.approvals")}
-                        />
-                      </Row>
-                    )}
                   </Card>
                 </Group>
               )}
               <Group title={managed ? t("agent.running") : undefined}>
                 <Card>
                   {managed && (
-                    <Row
-                      label={
-                        !entry
-                          ? t("common.loading")
-                          : entry.running > 0
-                            ? entry.sessions === 0
-                              ? t("agent.runningIdle")
-                              : t("agent.runningCount", { count: entry.sessions ?? entry.running })
-                            : t("agent.notRunning")
-                      }
-                      hint={entry && entry.busy > 0 ? t("agent.busyCount", { count: entry.busy }) : t("agent.runningHint")}
-                    >
+                    <Row label={processLabel} hint={processHint}>
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={!entry || entry.running === 0 || stopping || !online}
-                        onClick={() => void stop(false)}
+                        disabled={!entry || !entry.enabled || restarting || !online}
+                        onClick={() => void restart()}
                       >
-                        {stopping && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-                        {t("agent.stop")}
+                        {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
+                        {t("agent.restartNow")}
                       </Button>
                     </Row>
                   )}
-                  {managed && entry?.idle_close_minutes !== undefined && (
-                    <Row label={t("agent.idleClose")} hint={t("agent.idleCloseHint")}>
-                      <DropdownSelect
-                        value={String(entry.idle_close_minutes)}
-                        options={[...new Set([...IDLE_CLOSE_CHOICES, entry.idle_close_minutes])]
-                          .sort((a, b) => a - b)
-                          .map((minutes) => ({ value: String(minutes), label: idleLabel(minutes) }))}
-                        onChange={(v) => void update({ idle_close_minutes: Number(v) })}
-                        label={t("agent.idleClose")}
-                        align="end"
-                      />
-                    </Row>
-                  )}
-                  <Row label={t("agent.check")} hint={checkText ?? (check.status === "ready" ? t("agent.checkOk") : t("agent.checkHint"))}>
+                  <Row label={t("agent.check")} hint={checkText ?? (check.status === "ready" ? t("agent.checkOk") : undefined)}>
                     <Button variant="outline" size="sm" disabled={!online || check.status === "starting"} onClick={() => void runCheck()}>
                       {check.status === "starting" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
                       {t("agent.start")}
                     </Button>
                   </Row>
-                  {signInMethods.length > 0 && (
-                    <Row label={t("agentSignIn.row")} hint={t("agentSignIn.rowHint")}>
-                      <Button variant="outline" size="sm" disabled={!online} onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}>
-                        {t("agentSignIn.action")}
-                      </Button>
-                    </Row>
-                  )}
+                  <Row label={t("agentSignIn.row")}>
+                    <Button variant="outline" size="sm" disabled={!online} onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}>
+                      {t("agentSignIn.action")}
+                    </Button>
+                  </Row>
                 </Card>
               </Group>
+              {managed && entry && (
+                <Group
+                  title={t("agent.scratchDirs")}
+                  description={t("agent.scratchDirsHint")}
+                  action={
+                    scratchCustomized && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="text-muted-foreground"
+                        disabled={!online || savingScratch}
+                        onClick={() => void saveScratchDirs(null)}
+                      >
+                        {t("agent.reset")}
+                      </Button>
+                    )
+                  }
+                >
+                  <Card>
+                    {loadingSettings && !loadedSettings && entry.scratch_dirs === undefined ? (
+                      <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                        <span className="sr-only">{t("common.loading")}</span>
+                        <Skeleton className="h-4 w-44 rounded-full bg-foreground/10" />
+                        <Skeleton className="size-4 rounded-full bg-foreground/10" />
+                      </div>
+                    ) : (
+                      effectiveScratchDirs.map((dir) => (
+                        <div key={dir} className="flex items-center justify-between gap-3 py-2.5">
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                            <code className="min-w-0 truncate font-mono text-xs text-foreground" title={dir}>
+                              {tildePath(dir)}
+                            </code>
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t("agent.scratchDirsRemove", { path: tildePath(dir) })}
+                            disabled={!online || savingScratch}
+                            onClick={() => void saveScratchDirs(effectiveScratchDirs.filter((d) => d !== dir))}
+                          >
+                            <Trash2Icon className="size-3.5 text-muted-foreground" />
+                          </Button>
+                        </div>
+                      ))
+                    )}
+                    <div className="flex items-center gap-2 py-2.5">
+                      <Input
+                        value={newScratchDir}
+                        onChange={(e) => setNewScratchDir(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isImeComposing(e)) return
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            void addScratchDir(newScratchDir)
+                          }
+                        }}
+                        placeholder={t("agent.scratchDirsPlaceholder")}
+                        aria-label={t("agent.scratchDirs")}
+                        disabled={!online || savingScratch}
+                        className="h-8 flex-1 font-mono text-xs"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!online || savingScratch}
+                        onClick={() => setBrowseScratchOpen(true)}
+                      >
+                        <FolderIcon className="size-3.5" />
+                        {t("newConv.browse")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!online || savingScratch || !newScratchDir.trim()}
+                        onClick={() => void addScratchDir(newScratchDir)}
+                      >
+                        {t("agent.envAdd")}
+                      </Button>
+                    </div>
+                  </Card>
+                </Group>
+              )}
               {entry?.custom && (
                 <Group>
                   <Card>
@@ -510,7 +618,7 @@ function AgentSettingsBody({
             </>
           )}
 
-          {shown === "gateway" && entry && (
+          {shown === "models" && entry && (
             <AgentModels
               tunnelManager={tunnelManager}
               device={device}
@@ -518,75 +626,29 @@ function AgentSettingsBody({
               name={name}
               entry={entry}
               online={online}
-              update={update}
-              {...(signInMethods.length > 0 ? { onSignIn: () => setSignIn({ id: agent.id, name, methods: signInMethods }) } : {})}
+              onProviderSwitched={(providerId) => {
+                onEntry({
+                  ...entry,
+                  provider_id: providerId,
+                  ...(entry.cc_switch
+                    ? {
+                        cc_switch: {
+                          ...entry.cc_switch,
+                          ...(providerId ? { provider: { id: providerId } } : { provider: undefined }),
+                        },
+                      }
+                    : {}),
+                })
+                onStopped()
+              }}
+              onSignIn={() => setSignIn({ id: agent.id, name, methods: signInMethods })}
             />
-          )}
-
-          {shown === "gateway" && gateway && showGatewayForm && (
-            <Group
-              title={entry?.cc_switch ? t("gateway.title") : undefined}
-              description={t("gateway.hint", { agent: name, api: GATEWAY_APIS[gateway.api].name })}
-              action={
-                gateway.base_url && (
-                  <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={!online} onClick={() => void removeGateway()}>
-                    {t("gateway.remove")}
-                  </Button>
-                )
-              }
-            >
-              <Card>
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="gateway-url">
-                    {t("gateway.url")}
-                  </label>
-                  <Input
-                    id="gateway-url"
-                    value={form.gatewayUrl}
-                    onChange={(e) => setForm((f) => ({ ...f, gatewayUrl: e.target.value }))}
-                    placeholder={GATEWAY_APIS[gateway.api].example}
-                    className="font-mono text-sm"
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                </div>
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="gateway-key">
-                    API Key
-                  </label>
-                  <Input
-                    id="gateway-key"
-                    type="password"
-                    value={form.gatewayKey}
-                    onChange={(e) => setForm((f) => ({ ...f, gatewayKey: e.target.value }))}
-                    placeholder={keepsGatewayKey(gateway.base_url, gatewayUrl) ? t("gateway.keySaved") : undefined}
-                    className="font-mono text-sm"
-                    autoComplete="new-password"
-                  />
-                  <p className="text-xs text-muted-foreground">{t("gateway.keyHint")}</p>
-                </div>
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="gateway-model">
-                    {gateway.model_required ? t("gateway.model") : t("gateway.modelOptional")}
-                  </label>
-                  <Input
-                    id="gateway-model"
-                    value={form.gatewayModel}
-                    onChange={(e) => setForm((f) => ({ ...f, gatewayModel: e.target.value }))}
-                    className="font-mono text-sm"
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                </div>
-              </Card>
-            </Group>
           )}
 
           {shown === "launch" && entry && (
             <Group
-              description={t("agent.launchHint")}
               action={
-                entry.customized && (
+                customized && (
                   <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setConfirmReset(true)}>
                     {t("agent.reset")}
                   </Button>
@@ -594,69 +656,78 @@ function AgentSettingsBody({
               }
             >
               <Card>
-                {entry.install && (
-                  <div className="space-y-1.5 py-3">
-                    <label className="text-sm text-foreground" htmlFor="agent-program">
-                      {t("agent.program")}
-                    </label>
-                    <Input
-                      id="agent-program"
-                      value={form.program}
-                      onChange={(e) => setForm((f) => ({ ...f, program: e.target.value }))}
-                      placeholder={entry.program_set ? undefined : entry.program}
-                      className="font-mono text-sm"
-                      spellCheck={false}
-                    />
-                    <p className="text-xs text-muted-foreground">{t("agent.programHint")}</p>
+                {loadingSettings && !loadedSettings ? (
+                  <div role="status" aria-busy="true" className="divide-y divide-border">
+                    <span className="sr-only">{t("common.loading")}</span>
+                    <div aria-hidden="true" className="space-y-2 py-3">
+                      <Skeleton className="h-4 w-24 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-9 w-full rounded-full bg-foreground/10" />
+                    </div>
+                    <div aria-hidden="true" className="space-y-2 py-3">
+                      <Skeleton className="h-4 w-16 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-9 w-full rounded-full bg-foreground/10" />
+                    </div>
+                    <div aria-hidden="true" className="space-y-2 py-3">
+                      <Skeleton className="h-4 w-20 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-8 w-3/4 rounded-full bg-foreground/10" />
+                    </div>
                   </div>
+                ) : (
+                  <>
+                    {entry.builtin && entry.program && (
+                      <Row label={t("agent.detectedProgram")}>
+                        <code className="max-w-xs truncate font-mono text-xs text-muted-foreground" title={entry.program}>
+                          {entry.program}
+                        </code>
+                      </Row>
+                    )}
+                    <div className="space-y-1.5 py-3">
+                      <label className="text-sm text-foreground" htmlFor="agent-command">
+                        {entry.custom ? t("agent.command") : t("agent.commandOverride")}
+                      </label>
+                      <Input
+                        id="agent-command"
+                        value={form.commandOverride}
+                        onChange={(e) => setForm((f) => ({ ...f, commandOverride: e.target.value }))}
+                        placeholder={entry.custom ? undefined : t("agent.commandOverridePlaceholder")}
+                        className="font-mono text-sm"
+                        spellCheck={false}
+                      />
+                    </div>
+                    <div className="space-y-1.5 py-3">
+                      <label className="text-sm text-foreground" htmlFor="agent-args">
+                        {t("agent.args")}
+                      </label>
+                      <Input
+                        id="agent-args"
+                        value={form.args}
+                        onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
+                        className="font-mono text-sm"
+                        spellCheck={false}
+                      />
+                    </div>
+                    <EnvEditor saved={savedEnvKeys} draft={env} onDraft={setEnv} />
+                  </>
                 )}
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="agent-command">
-                    {t("agent.command")}
-                  </label>
-                  <Input
-                    id="agent-command"
-                    value={form.command}
-                    onChange={(e) => setForm((f) => ({ ...f, command: e.target.value }))}
-                    className="font-mono text-sm"
-                    spellCheck={false}
-                  />
-                </div>
-                <div className="space-y-1.5 py-3">
-                  <label className="text-sm text-foreground" htmlFor="agent-args">
-                    {t("agent.args")}
-                  </label>
-                  <Input
-                    id="agent-args"
-                    value={form.args}
-                    onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
-                    className="font-mono text-sm"
-                    spellCheck={false}
-                  />
-                </div>
-                <EnvEditor saved={entry.env_keys} draft={env} onDraft={setEnv} />
               </Card>
             </Group>
           )}
         </div>
       </SplitDialog>
 
+      <FolderPickerDialog
+        open={browseScratchOpen}
+        onOpenChange={setBrowseScratchOpen}
+        tunnelManager={tunnelManager}
+        device={device}
+        onPick={(pickedPath) => void addScratchDir(pickedPath)}
+      />
       <AgentSignInDialog
         target={signIn}
         onClose={() => setSignIn(null)}
         tunnelManager={tunnelManager}
         device={device}
         onSignedIn={() => void runCheck()}
-      />
-      <ConfirmDialog
-        open={confirmStop}
-        onOpenChange={setConfirmStop}
-        title={t("agent.stopBusyTitle", { agent: name })}
-        description={t("agent.stopBusyDesc", { count: entry?.busy ?? 0 })}
-        confirmLabel={t("agent.stop")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        onConfirm={() => void stop(true)}
       />
       <ConfirmDialog
         open={confirmRemove}

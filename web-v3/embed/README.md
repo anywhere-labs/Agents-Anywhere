@@ -57,5 +57,5 @@ corepack yarn embed:schema     # 由 src/protocol.ts 重新生成 protocol.schem
 ## 已知限制
 
 - 对话组件里的文字目前写死为中文（与 Web 端相同），`locale` 只影响渲染包自己的提示和终端。
-- Streamdown 的 HTML 清洗会去掉 `file://` 链接（Web 端同样显示为 `[blocked]`），所以 Agent 输出里的文件链接暂时点不了；`open_file` 目前来自工具步骤里的文件路径。要修需要给 `components/conversation/markdown.tsx` 的 Streamdown 放开 `file:` 协议。
+- Streamdown 的 HTML 清洗会去掉 `file://` 链接，Web 端和嵌入端都先在 Markdown 里改写成 `/file?path=…`（`lib/file-refs.ts`），再由链接处理器走 `open_file`，在侧边栏打开文件。
 - 没有在真机 WKWebView / Android WebView 上验证过（冒烟测试用的是 Chromium 无头浏览器，模拟 iOS 通道）。

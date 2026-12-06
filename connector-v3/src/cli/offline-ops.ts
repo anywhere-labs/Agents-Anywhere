@@ -10,17 +10,26 @@ import os from "node:os";
 
 import { InvalidArgumentError, MeshCallError } from "meshcall";
 
-import { EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
-import { canonicalizeServerUrl, computeProfileId } from "../common/paths.js";
+import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
+import {
+  canonicalizeServerUrl,
+  computeProfileId,
+  isPathWithinDir,
+  isTempCwd,
+  isWorktreeCwd,
+  resolveScratchDir,
+  resolveScratchWorkspacesDir,
+} from "../common/paths.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 import { CloudClient } from "../host/cloud-client.js";
 import {
-  CONNECTOR_VERSION,
   PENDING_LOGIN_KV_KEY,
   type PersistedPendingLogin,
 } from "../host/connector-host.js";
 import {
   AGENT_CATALOG,
+  defaultScratchDirsForAgent,
   findCatalogAgent,
   scanAgents,
   type ProbeBinary,
@@ -68,6 +77,7 @@ export interface OfflineStatusResult {
   device_id: string | null;
   device_name: string | null;
   allow_mcp: boolean;
+  mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline";
   last_error: string | null;
@@ -83,6 +93,7 @@ export interface OfflineAgentSettingsPatch {
   env_remove?: string[];
   gateway?: string | null;
   provider_id?: string | null;
+  scratch_dirs?: string[] | null;
 }
 
 function failedPrecondition(reason: string, message: string): MeshCallError {
@@ -93,21 +104,7 @@ function failedPrecondition(reason: string, message: string): MeshCallError {
 }
 
 function assertClientPubKey(raw: string): string {
-  const trimmed = raw.trim();
-  let bytes: Buffer;
-  try {
-    bytes = Buffer.from(trimmed, "base64url");
-  } catch {
-    throw new InvalidArgumentError("client_pub_key must be base64url", {
-      details: { field: "client_pub_key", reason: "invalid_pub_key" },
-    });
-  }
-  if (bytes.length !== 32 || bytes.toString("base64url") !== trimmed) {
-    throw new InvalidArgumentError("client_pub_key must be a 32-byte X25519 key in unpadded base64url", {
-      details: { field: "client_pub_key", reason: "invalid_pub_key" },
-    });
-  }
-  return trimmed;
+  return assertX25519PublicKey(raw, { field: "client_pub_key", reason: "invalid_pub_key" });
 }
 
 /** Checks whether `connector.lock` is held by a live but unresponsive Connector process. */
@@ -230,8 +227,9 @@ export async function offlineStatus(ctx: OfflineContext): Promise<OfflineStatusR
           }
         : null,
       device_id: binding?.deviceId ?? null,
-      device_name: binding?.deviceName ?? null,
-      allow_mcp: binding?.allowMcp ?? false,
+      device_name: db.getSettings().deviceName ?? binding?.deviceName ?? null,
+      allow_mcp: db.getEffectiveAllowMcp(binding),
+      mcp_url: null,
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: "offline",
       last_error: wedged ? `Connector process ${wedged.pid} holds lock but LocalAdmin is unresponsive` : null,
@@ -381,7 +379,7 @@ export async function offlineMode(
     if (nextMode === undefined) {
       return {
         mode: profile?.binding?.mode ?? null,
-        allow_mcp: profile?.binding?.allowMcp ?? false,
+        allow_mcp: db.getEffectiveAllowMcp(profile?.binding ?? null),
         device_id: profile?.binding?.deviceId ?? null,
       };
     }
@@ -389,13 +387,21 @@ export async function offlineMode(
       throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll via 'aa-connector online --mode <encrypted|normal>'");
     }
     const binding = profile.binding;
-    const allowMcp = nextMode === "encrypted" ? false : binding.allowMcp;
+    const allowMcp =
+      nextMode === "encrypted"
+        ? false
+        : binding.mode === "encrypted"
+          ? true
+          : binding.allowMcp;
     if (binding.mode !== nextMode || binding.allowMcp !== allowMcp) {
       db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,
         mode: nextMode,
         allowMcp,
       });
+      if (nextMode === "normal") {
+        db.updateSettings({ allowMcp });
+      }
       if (profile.auth) {
         const cloud = createCloud(ctx);
         await cloud
@@ -413,28 +419,32 @@ export async function offlineMode(
 export async function offlineMcp(
   ctx: OfflineContext,
   allow?: boolean,
-): Promise<{ allow_mcp: boolean; mode: DeviceMode | null }> {
+): Promise<{ allow_mcp: boolean; mode: DeviceMode | null; mcp_url: string | null }> {
   if (allow !== undefined) await assertNotWedged(ctx);
   return withStateDb(ctx.dataDir, (db) => {
     const profile = activeProfileOf(db);
+    const binding = profile?.binding ?? null;
     if (allow === undefined) {
       return {
-        allow_mcp: profile?.binding?.allowMcp ?? false,
-        mode: profile?.binding?.mode ?? null,
+        allow_mcp: db.getEffectiveAllowMcp(binding),
+        mode: binding?.mode ?? null,
+        mcp_url: null,
       };
     }
-    if (!profile?.binding) {
-      throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll first");
+    if (binding?.mode === "encrypted") {
+      if (allow) {
+        throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
+      }
+      return { allow_mcp: false, mode: "encrypted", mcp_url: null };
     }
-    if (allow && profile.binding.mode === "encrypted") {
-      throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
+    if (profile && binding) {
+      db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+        ...binding,
+        allowMcp: allow,
+      });
     }
-    const next = profile.binding.mode === "encrypted" ? false : allow;
-    db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
-      ...profile.binding,
-      allowMcp: next,
-    });
-    return { allow_mcp: next, mode: profile.binding.mode };
+    db.updateSettings({ allowMcp: allow });
+    return { allow_mcp: allow, mode: binding?.mode ?? null, mcp_url: null };
   });
 }
 
@@ -508,6 +518,8 @@ function agentSettingsView(db: StateDb, agentId: string) {
       env_keys: Object.keys(custom.env).sort(),
       gateway: custom.gateway,
       provider_id: custom.providerId,
+      scratch_dirs: [...custom.scratchDirs],
+      default_scratch_dirs: [] as string[],
       updated_at: custom.updatedAt,
     };
   }
@@ -519,6 +531,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
     });
   }
   const config = db.getAgentConfig(agentId);
+  const defaults = defaultScratchDirsForAgent(AGENT_CATALOG, agentId);
   return {
     agent_id: agentId,
     kind: "builtin" as const,
@@ -530,6 +543,8 @@ function agentSettingsView(db: StateDb, agentId: string) {
     env_keys: Object.keys(config?.env ?? {}).sort(),
     gateway: config?.gateway ?? null,
     provider_id: config?.providerId ?? null,
+    scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
+    default_scratch_dirs: defaults,
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -608,6 +623,28 @@ export async function offlineAgentSettings(
         details: { reason: "provider_unsupported" },
       });
     }
+    let normalizedScratchDirs: string[] | null | undefined = undefined;
+    if (patch.scratch_dirs !== undefined) {
+      if (patch.scratch_dirs === null) {
+        normalizedScratchDirs = null;
+      } else {
+        const deduped: string[] = [];
+        for (const raw of patch.scratch_dirs) {
+          if (!raw.trim()) continue;
+          let resolved: string;
+          try {
+            resolved = resolveScratchDir(raw);
+          } catch (err) {
+            throw new InvalidArgumentError(
+              err instanceof Error ? err.message : "Invalid scratch directory",
+              { details: { reason: "scratch_dir_too_broad" } },
+            );
+          }
+          if (!deduped.includes(resolved)) deduped.push(resolved);
+        }
+        normalizedScratchDirs = deduped;
+      }
+    }
     const touchesEnv = patch.env_set !== undefined || patch.env_remove !== undefined;
     const mergeEnv = (current: Record<string, string> | null | undefined): Record<string, string> => {
       const next = { ...(current ?? {}), ...(patch.env_set ?? {}) };
@@ -629,6 +666,7 @@ export async function offlineAgentSettings(
         env: touchesEnv ? mergeEnv(custom.env) : custom.env,
         gateway: patch.gateway === undefined ? custom.gateway : patch.gateway,
         providerId: patch.provider_id === undefined ? custom.providerId : patch.provider_id,
+        scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
         enabled: custom.enabled,
       });
     } else {
@@ -639,9 +677,40 @@ export async function offlineAgentSettings(
         ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
         ...(patch.gateway !== undefined ? { gateway: patch.gateway } : {}),
         ...(patch.provider_id !== undefined ? { providerId: patch.provider_id } : {}),
+        ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
       });
     }
+    if (normalizedScratchDirs !== undefined) {
+      const scratchRoot = resolveScratchWorkspacesDir(ctx.dataDir);
+      const allScratchDirs = new Set<string>();
+      for (const a of AGENT_CATALOG) {
+        const cfg = db.getAgentConfig(a.id);
+        const dirs = cfg && cfg.scratchDirs !== null ? cfg.scratchDirs : defaultScratchDirsForAgent(AGENT_CATALOG, a.id);
+        for (const dir of dirs) allScratchDirs.add(dir);
+      }
+      for (const c of db.listCustomAgents()) {
+        for (const dir of c.scratchDirs) allScratchDirs.add(dir);
+      }
+      const dirs = [...allScratchDirs];
+      db.pruneAutoProjectsMatching(
+        (cwd) =>
+          isPathWithinDir(cwd, scratchRoot) ||
+          isTempCwd(cwd) ||
+          isWorktreeCwd(cwd) ||
+          dirs.some((dir) => isPathWithinDir(cwd, dir)),
+      );
+    }
+    const launchChanged =
+      patch.command !== undefined ||
+      patch.args !== undefined ||
+      touchesEnv ||
+      patch.gateway !== undefined ||
+      patch.provider_id !== undefined;
     if (patch.provider_id !== undefined) cacheDb.invalidateSubscriptionUsage(agentId);
+    if (launchChanged) {
+      cacheDb.invalidateAgentCaps(agentId);
+      cacheDb.invalidateAgentsScan();
+    }
     return {
       settings: agentSettingsView(db, agentId),
       restart_required: false,

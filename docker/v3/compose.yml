@@ -1,0 +1,142 @@
+# Agents Anywhere v3 production & self-hosted stack
+# Services: Caddy (HTTPS) -> web-v3 · server-v3 (control plane) · meshcall-router (v0.5.0),
+# backed by PostgreSQL 17 and Redis 8.
+# Optional profiles:
+#   --profile drive     bundled S3-compatible object store (RustFS) for Cloud Drive
+#   --profile previews  bundled frps server for authenticated Port Previews (spec §5)
+name: agents-anywhere-v3
+
+x-control-env: &control-env
+  AA_CONTROL_DB_URL: postgresql+asyncpg://aa:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/aa
+  AA_CONTROL_REDIS_URL: redis://redis:6379/0
+  AA_CONTROL_SECRET: ${AA_CONTROL_SECRET:?set AA_CONTROL_SECRET in .env}
+  AA_CONTROL_AUTH_MODE: ${AA_CONTROL_AUTH_MODE:-local}
+  AA_CONTROL_SETUP_TOKEN: ${AA_CONTROL_SETUP_TOKEN:-}
+  AA_CONTROL_REGISTRATION_OPEN: ${AA_CONTROL_REGISTRATION_OPEN:-false}
+  AA_CONTROL_PUBLIC_ORIGIN: https://${AA_API_DOMAIN:?set AA_API_DOMAIN in .env}
+  AA_CONTROL_WEB_ORIGIN: https://${AA_DOMAIN:?set AA_DOMAIN in .env}
+  AA_CONTROL_CORS_ORIGINS: https://${AA_DOMAIN}
+  AA_CONTROL_ROUTER_URL: ${AA_CONTROL_ROUTER_URL:-ws://router:8765}
+  AA_CONTROL_ROUTER_PUBLIC_URL: wss://${AA_ROUTER_DOMAIN:?set AA_ROUTER_DOMAIN in .env}
+  AA_CONTROL_ROUTER_USERNAME: control
+  AA_CONTROL_ROUTER_PASSWORD: ${AA_ROUTER_PASSWORD:?set AA_ROUTER_PASSWORD in .env}
+  # Optional OIDC mode (e.g. account.agents-anywhere.com)
+  AA_CONTROL_OIDC_ISSUER: ${AA_CONTROL_OIDC_ISSUER:-}
+  AA_CONTROL_OIDC_CLIENT_ID: ${AA_CONTROL_OIDC_CLIENT_ID:-}
+  AA_CONTROL_OIDC_AUDIENCE: ${AA_CONTROL_OIDC_AUDIENCE:-}
+  AA_CONTROL_OIDC_STATUS_SYNC_URL: ${AA_CONTROL_OIDC_STATUS_SYNC_URL:-}
+  AA_CONTROL_OIDC_STATUS_SYNC_API_KEY: ${AA_CONTROL_OIDC_STATUS_SYNC_API_KEY:-}
+  # Optional Cloud Drive S3/R2
+  AA_CONTROL_S3_ENDPOINT: ${AA_S3_ENDPOINT:-}
+  AA_CONTROL_S3_PUBLIC_ENDPOINT: ${AA_S3_PUBLIC_ENDPOINT:-}
+  AA_CONTROL_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
+  AA_CONTROL_S3_REGION: ${AA_S3_REGION:-us-east-1}
+  AA_CONTROL_S3_ACCESS_KEY_ID: ${AA_S3_ACCESS_KEY_ID:-}
+  AA_CONTROL_S3_SECRET_ACCESS_KEY: ${AA_S3_SECRET_ACCESS_KEY:-}
+  AA_CONTROL_S3_PATH_STYLE: ${AA_S3_PATH_STYLE:-true}
+  # Optional Port Previews (spec §5)
+  AA_CONTROL_PREVIEW_ENABLED: ${AA_PREVIEW_ENABLED:-false}
+  AA_CONTROL_PREVIEW_PUBLIC_ENABLED: ${AA_PREVIEW_PUBLIC_ENABLED:-false}
+  AA_CONTROL_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-}
+  AA_CONTROL_PREVIEW_FRP_SERVER_ADDR: ${AA_PREVIEW_FRP_SERVER_ADDR:-}
+  AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: aa
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aa -d aa"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 30
+
+  router:
+    build: { context: ., dockerfile: router.Dockerfile }
+    restart: unless-stopped
+    environment:
+      MESHCALL_ROUTER_AUTH: ${MESHCALL_ROUTER_AUTH:?set MESHCALL_ROUTER_AUTH in .env}
+      MESHCALL_ROUTER_HTTP_CORS_ORIGIN: https://${AA_DOMAIN}
+
+  migrate:
+    build: { context: ../../server-v3 }
+    environment: *control-env
+    command: ["uv", "run", "--no-sync", "alembic", "upgrade", "head"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  control:
+    build: { context: ../../server-v3 }
+    restart: unless-stopped
+    environment: *control-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      router: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz')"]
+      interval: 10s
+      retries: 30
+
+  web:
+    build:
+      context: ../..
+      dockerfile: docker/v3/web.Dockerfile
+      args:
+        NEXT_PUBLIC_AA_CONTROL_URL: https://${AA_API_DOMAIN}
+    restart: unless-stopped
+    depends_on: [control]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      AA_DOMAIN: ${AA_DOMAIN}
+      AA_API_DOMAIN: ${AA_API_DOMAIN}
+      AA_ROUTER_DOMAIN: ${AA_ROUTER_DOMAIN}
+      AA_FILES_DOMAIN: ${AA_FILES_DOMAIN:-files.localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [web, control, router]
+
+  s3:
+    profiles: [drive]
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${AA_S3_ACCESS_KEY_ID:-aa-drive}
+      RUSTFS_SECRET_KEY: ${AA_S3_SECRET_ACCESS_KEY:-}
+    volumes: [s3:/data]
+
+  frps:
+    profiles: [previews]
+    image: snowdreamtech/frps:0.61.1
+    restart: unless-stopped
+    ports: ["7000:7000"]
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    depends_on: [control]
+
+volumes:
+  postgres:
+  redis:
+  caddy-data:
+  caddy-config:
+  s3:

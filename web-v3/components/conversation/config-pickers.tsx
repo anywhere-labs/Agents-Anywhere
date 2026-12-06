@@ -5,17 +5,20 @@
 // chip — an icon for how much the agent may do unasked (amber when it asks nothing) and the mode's name. Each choice
 // goes through set_config (before the conversation exists: kept and passed to create).
 import type * as React from "react"
+import { useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ClipboardListIcon,
   EyeIcon,
   LoaderCircleIcon,
+  LockIcon,
+  RefreshCwIcon,
   ShieldAlertIcon,
-  ShieldCheckIcon,
   ShieldIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -28,15 +31,35 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
+import { Skeleton } from "@/components/ui/skeleton"
+import type { SelectionValue } from "@/lib/aap/web-client"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { ConfigOption } from "@/lib/types/v3"
+import {
+  formatUsageReset,
+  usageWindowKey,
+  usePickerUsageExpanded,
+  useSubscriptionUsage,
+  type UsageTunnelDevice,
+} from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
+
+export interface ModelUsageContext {
+  tunnelManager: DeviceTunnelManager | null
+  device: UsageTunnelDevice | null
+  agentId: string
+  supported: boolean
+}
 
 type Choice = ConfigOption["options"][number]
 
-export const isModeOption = (o: ConfigOption) => o.category === "mode" || (!o.category && o.id === "mode")
+export const isModeOption = (o: ConfigOption) =>
+  o.category === "mode" ||
+  o.category === "permission" ||
+  (!o.category && (o.id === "mode" || o.id === "permission"))
 export const isModelOption = (o: ConfigOption) => o.category === "model" || (!o.category && o.id === "model")
 export const isThoughtOption = (o: ConfigOption) =>
-  o.category === "thought_level" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
+  o.category === "thought_level" || o.category === "effort" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
 
 const ON = /^(true|on|enabled?)$/i
 const OFF = /^(false|off|disabled?)$/i
@@ -50,21 +73,32 @@ function switchValues(o: ConfigOption) {
 const TRIGGER =
   "h-8 min-w-0 gap-1 rounded-full px-2.5 text-sm font-normal text-muted-foreground hover:text-foreground aria-expanded:bg-surface-hover aria-expanded:text-foreground"
 
+/**
+ * Geometry of the effort slider, in px: an h-5 track with an h-4 × w-6 thumb, inset 2px on every side — the same
+ * nesting as the app's switch, so at either end the two pills' end caps are concentric.
+ */
+const TRACK_H = 20
+const THUMB_H = 16
+const THUMB_W = 24
+const INSET = (TRACK_H - THUMB_H) / 2
+/** Thumb centre at either end of its travel; the caps then share a centre with the track's. */
+const EDGE = THUMB_W / 2 + INSET
+
 type Level = "read" | "plan" | "ask" | "auto" | "all"
 const LEVEL_ICON: Record<Level, React.ReactNode> = {
   read: <EyeIcon />,
   plan: <ClipboardListIcon />,
-  ask: <ShieldCheckIcon />,
+  ask: <LockIcon />,
   auto: <ShieldIcon />,
   all: <ShieldAlertIcon />,
 }
 
-/** How much a permission mode lets the agent do unasked, guessed from its value (Claude Code's and Codex's names). */
+/** How much a permission mode lets the agent do unasked, guessed from its value (Claude Code, Codex, Antigravity). */
 export function modeLevel(value: string): Level {
   const v = value.toLowerCase()
-  if (/bypass|full|yolo|danger|never/.test(v)) return "all"
+  if (/bypass|full|yolo|danger|never|turbo/.test(v)) return "all"
   if (/plan/.test(v)) return "plan"
-  if (/read/.test(v)) return "read"
+  if (/read|review/.test(v)) return "read"
   if (/accept|auto|edit|write|agent/.test(v)) return "auto"
   return "ask"
 }
@@ -77,12 +111,13 @@ function ModePicker({
 }: {
   option: ConfigOption
   agent: string
-  onChange: (id: string, value: string) => void
+  onChange: (id: string, value: SelectionValue) => void
   disabled?: boolean
 }) {
   const { t } = useI18n()
   const cur = option.options.find((x) => x.value === option.current) ?? { value: option.current, name: option.current }
   const level = modeLevel(cur.value)
+  const isDisabled = disabled || option.disabled
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -90,7 +125,8 @@ function ModePicker({
           <InputGroupButton
             size="sm"
             variant="ghost"
-            disabled={disabled}
+            disabled={isDisabled}
+            title={option.disabled_reason}
             aria-label={`${option.name}: ${cur.name}`}
             className={cn(TRIGGER, "shrink-0 [&_svg]:size-[15px]", level === "all" && "text-warning hover:text-warning")}
           />
@@ -135,10 +171,13 @@ function Radio({
   option,
   onChange,
   label,
+  scrollable = false,
 }: {
   option: ConfigOption
-  onChange: (id: string, value: string) => void
+  onChange: (id: string, value: SelectionValue) => void
   label?: string
+  /** Keep the label pinned while scrolling long option lists (e.g. agents with many models). */
+  scrollable?: boolean
 }) {
   // Choices with a group (a model's provider) are listed under it, so the names keep the whole row.
   const groups: { name: string | undefined; items: Choice[] }[] = []
@@ -147,27 +186,304 @@ function Radio({
     if (last && last.name === o.group) last.items.push(o)
     else groups.push({ name: o.group, items: [o] })
   }
+  const radioGroup = (
+    <DropdownMenuRadioGroup
+      value={option.current}
+      onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
+    >
+      {groups.map((g, i) => (
+        <div key={`${g.name ?? ""}-${i}`} role="presentation">
+          {g.name && groups.length > 1 && (
+            <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
+          )}
+          {g.items.map((o) => (
+            <DropdownMenuRadioItem
+              key={o.value}
+              value={o.value}
+              disabled={option.disabled}
+              closeOnClick
+              title={option.disabled_reason ?? o.description}
+            >
+              <span className="min-w-0 truncate">{modelName(o)}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </div>
+      ))}
+    </DropdownMenuRadioGroup>
+  )
   return (
-    <DropdownMenuGroup>
-      {label && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
-      <DropdownMenuRadioGroup
-        value={option.current}
-        onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
-      >
-        {groups.map((g, i) => (
-          <div key={`${g.name ?? ""}-${i}`} role="presentation">
-            {g.name && groups.length > 1 && (
-              <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
-            )}
-            {g.items.map((o) => (
-              <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick title={o.description}>
-                <span className="min-w-0 truncate">{modelName(o)}</span>
-              </DropdownMenuRadioItem>
-            ))}
-          </div>
-        ))}
-      </DropdownMenuRadioGroup>
+    <DropdownMenuGroup className={scrollable ? "flex min-h-0 flex-1 flex-col" : undefined}>
+      {label && <DropdownMenuLabel className={scrollable ? "shrink-0" : undefined}>{label}</DropdownMenuLabel>}
+      {scrollable ? (
+        <div className="aa-picker-scroll max-h-[min(16rem,38dvh)] min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {radioGroup}
+        </div>
+      ) : (
+        radioGroup
+      )}
     </DropdownMenuGroup>
+  )
+}
+
+function PickerUsageSection({
+  usageContext,
+  open,
+  withSeparator,
+}: {
+  usageContext: ModelUsageContext
+  open: boolean
+  withSeparator: boolean
+}) {
+  const { t, locale } = useI18n()
+  const deviceId = usageContext.device?.id ?? null
+  const online = usageContext.device?.presence === "online"
+  const active = usageContext.supported && online && Boolean(usageContext.agentId)
+  const [expanded, setExpanded] = usePickerUsageExpanded(deviceId, usageContext.agentId)
+  const { usage, loading, error, refresh } = useSubscriptionUsage({
+    tunnelManager: usageContext.tunnelManager,
+    device: usageContext.device,
+    agentId: usageContext.agentId,
+    enabled: open && active && expanded,
+  })
+
+  if (!active) return null
+
+  let body: React.ReactNode = null
+  if (expanded) {
+    if (error) {
+      body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error })}</p>
+    } else if (!usage) {
+      body = (
+        <div role="status" aria-busy="true" className="space-y-2">
+          <span className="sr-only">{t("common.loading")}</span>
+          <div aria-hidden="true" className="flex items-center justify-between gap-2">
+            <Skeleton className="h-3 w-14 rounded-full bg-foreground/10" />
+            <Skeleton className="h-3 w-12 rounded-full bg-foreground/10" />
+          </div>
+          <Skeleton aria-hidden="true" className="h-1 w-full rounded-full bg-foreground/10" />
+          <div aria-hidden="true" className="flex items-center justify-between gap-2 pt-0.5">
+            <Skeleton className="h-3 w-16 rounded-full bg-foreground/10" />
+            <Skeleton className="h-3 w-10 rounded-full bg-foreground/10" />
+          </div>
+          <Skeleton aria-hidden="true" className="h-1 w-full rounded-full bg-foreground/10" />
+        </div>
+      )
+    } else if (usage.status === "signed_out") {
+      body = <p className="text-xs text-muted-foreground">{t("models.signedOut", { agent: usageContext.agentId })}</p>
+    } else if (usage.status === "expired") {
+      body = <p className="text-xs text-muted-foreground">{t("models.expired")}</p>
+    } else if (usage.status === "refresh_pending") {
+      body = <p className="text-xs text-muted-foreground">{t("models.refreshPending", { agent: usageContext.agentId })}</p>
+    } else if (usage.status === "error") {
+      body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error: usage.error ?? "" })}</p>
+    } else if (usage.windows.length === 0) {
+      body = <p className="text-xs text-muted-foreground">{t("models.noWindows")}</p>
+    } else {
+      body = (
+        <div className="space-y-2">
+          {usage.windows.map((window) => {
+            const percent = Math.min(100, Math.max(0, window.used_percent))
+            const resets = window.resets_at
+              ? formatUsageReset(window.resets_at, usage.queried_at, locale, (when) => t("models.resetsIn", { when }))
+              : null
+            const key = usageWindowKey(window.name)
+            return (
+              <div key={window.name} className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="min-w-0 truncate text-foreground/90">{key ? t(key) : window.name}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                    {t("models.used", { percent: Math.round(percent) })}
+                    {resets ? ` · ${resets}` : ""}
+                  </span>
+                </div>
+                <div
+                  className="h-1 overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label={key ? t(key) : window.name}
+                  aria-valuenow={Math.round(percent)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className={cn(
+                      "h-full rounded-full bg-foreground/70 transition-[width] duration-200",
+                      percent >= 90 && "bg-destructive"
+                    )}
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )
+    }
+  }
+
+  return (
+    <>
+      {withSeparator && <DropdownMenuSeparator className="shrink-0" />}
+      <div className="shrink-0 px-1 py-0.5" data-slot="picker-usage" data-expanded={expanded ? "true" : "false"}>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setExpanded(!expanded)
+            }}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none"
+          >
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 shrink-0 opacity-75 motion-safe:transition-transform motion-safe:duration-150",
+                !expanded && "-rotate-90"
+              )}
+            />
+            <span className="shrink-0 font-medium">{t("models.usage")}</span>
+            {expanded && usage?.plan && <span className="truncate font-normal opacity-80">· {usage.plan}</span>}
+          </button>
+          {expanded && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="mr-1 size-6 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={t("common.refresh")}
+              disabled={loading}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void refresh()
+              }}
+            >
+              <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+            </Button>
+          )}
+        </div>
+        <div
+          className={cn(
+            "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200",
+            expanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+          )}
+        >
+          <div className="overflow-hidden">{expanded && <div className="px-2 pt-1 pb-2">{body}</div>}</div>
+        </div>
+      </div>
+    </>
+  )
+}
+
+/**
+ * Thinking effort as the app's switch, stretched into a slider: a white capsule fill follows the selected stop, a
+ * dark thumb pill sits inset 2px so the caps stay concentric, and a dot marks every level. It does not drag: hovering
+ * previews the name of the nearest level, and a click selects it — the fill and thumb land on the nearest dot.
+ */
+function EffortSlider({
+  option,
+  label,
+  onChange,
+}: {
+  option: ConfigOption
+  label: string
+  onChange: (id: string, value: SelectionValue) => void
+}) {
+  const levels = option.options
+  const trackRef = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const last = Math.max(0, levels.length - 1)
+  const index = Math.max(
+    0,
+    levels.findIndex((o) => o.value === option.current)
+  )
+  const ratio = last === 0 ? 0 : index / last
+  const shown = Math.min(last, Math.max(0, hover ?? index))
+  // The thumb's centre travels between the two concentric end positions.
+  const position = `calc(${EDGE}px + ${ratio} * (100% - ${EDGE * 2}px))`
+
+  const nearest = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= EDGE * 2) return 0
+    const ratio = (clientX - rect.left - EDGE) / (rect.width - EDGE * 2)
+    return Math.min(last, Math.max(0, Math.round(ratio * last)))
+  }
+  const select = (value: number) => {
+    if (option.disabled) return
+    const next = levels[Math.min(last, Math.max(0, value))]
+    if (next && next.value !== option.current) onChange(option.id, next.value)
+  }
+  const step = (delta: number) => select(index + delta)
+
+  if (!levels.length) return null
+  return (
+    <div className="px-2 pt-1 pb-2">
+      <div className="relative flex h-6 items-center justify-between gap-2 text-xs">
+        <span className="text-muted-foreground">{label}</span>
+        <span
+          className={cn(
+            "absolute left-1/2 -translate-x-1/2",
+            shown === index ? "font-medium text-foreground" : "text-muted-foreground"
+          )}
+        >
+          {levels[shown]?.name ?? option.current}
+        </span>
+        <span className="max-w-24 truncate text-muted-foreground">{levels[last]?.name}</span>
+      </div>
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={option.disabled ? -1 : 0}
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={last}
+        aria-valuenow={index}
+        aria-valuetext={levels[index]?.name}
+        aria-disabled={option.disabled || undefined}
+        onKeyDown={(event) => {
+          if (option.disabled) return
+          if (event.key === "ArrowRight" || event.key === "ArrowUp") step(1)
+          else if (event.key === "ArrowLeft" || event.key === "ArrowDown") step(-1)
+          else if (event.key === "Home") select(0)
+          else if (event.key === "End") select(last)
+          else return
+          event.preventDefault()
+        }}
+        onMouseMove={(event) => {
+          if (!option.disabled) setHover(nearest(event.clientX))
+        }}
+        onMouseLeave={() => setHover(null)}
+        onClick={(event) => {
+          if (!option.disabled) select(nearest(event.clientX))
+        }}
+        className={cn(
+          "relative h-5 select-none rounded-full bg-secondary focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none",
+          option.disabled ? "opacity-40" : "cursor-pointer"
+        )}
+      >
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-foreground transition-[width]"
+          style={{ width: `calc(${EDGE * 2}px + ${ratio} * (100% - ${EDGE * 2}px))` }}
+        />
+        {levels.map((level, i) => (
+          <span
+            key={level.value}
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full",
+              i <= index ? "bg-secondary" : "bg-foreground/25"
+            )}
+            style={{ left: `calc(${EDGE}px + ${last === 0 ? 0 : i / last} * (100% - ${EDGE * 2}px))` }}
+          />
+        ))}
+        <span
+          aria-hidden
+          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-background shadow-sm transition-[left] dark:bg-secondary"
+          style={{ left: position, width: THUMB_W, height: THUMB_H }}
+        />
+      </div>
+    </div>
   )
 }
 
@@ -182,15 +498,18 @@ export function ConfigPickers({
   disabled,
   loading,
   place,
+  usageContext,
 }: {
   config?: ConfigOption[]
   agent: string
-  onChange: (configId: string, value: string) => void
+  onChange: (configId: string, value: SelectionValue) => void
   disabled?: boolean
   loading?: boolean
   place: "model" | "mode"
+  usageContext?: ModelUsageContext
 }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(false)
   const options = config ?? []
   const mode = options.find(isModeOption)
   const model = options.find(isModelOption)
@@ -215,7 +534,7 @@ export function ConfigPickers({
   const level = thought?.options.find((x) => x.value === thought.current)
   const levelText = level && level.value !== "default" ? level.name : null
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         render={
           <InputGroupButton
@@ -231,32 +550,68 @@ export function ConfigPickers({
         {levelText && <span className="shrink-0 opacity-70">{levelText}</span>}
         <ChevronDownIcon className="size-3.5! shrink-0 opacity-60" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="max-h-[min(34rem,var(--available-height))] w-72">
-        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} />}
+      <DropdownMenuContent
+        align="start"
+        side="top"
+        className="flex max-h-[min(38rem,var(--available-height))] w-72 flex-col overflow-hidden"
+      >
+        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} scrollable />}
         {thought && (
-          <>
+          <div className="shrink-0">
             {model && <DropdownMenuSeparator />}
-            <Radio option={thought} onChange={onChange} label={t("composer.thinking")} />
-          </>
+            <EffortSlider option={thought} label={t("composer.thinking")} onChange={onChange} />
+          </div>
         )}
-        {rest.length > 0 && (model || thought) && <DropdownMenuSeparator />}
-        {rest.map((o) => {
-          const sw = switchValues(o)
-          if (sw) {
-            return (
-              <DropdownMenuGroup key={o.id}>
-                <DropdownMenuCheckboxItem
-                  checked={o.current === sw.on}
-                  onCheckedChange={(on) => onChange(o.id, on ? sw.on : sw.off)}
-                  title={o.description}
-                >
-                  {o.name}
-                </DropdownMenuCheckboxItem>
-              </DropdownMenuGroup>
-            )
-          }
-          return <Radio key={o.id} option={o} onChange={onChange} label={o.name} />
-        })}
+        {usageContext && (
+          <PickerUsageSection usageContext={usageContext} open={open} withSeparator={Boolean(model || thought)} />
+        )}
+        {rest.length > 0 && (
+          <div className="shrink-0">
+            {(model || thought || usageContext?.supported) && <DropdownMenuSeparator />}
+            {rest.map((o) => {
+              if (o.kind === "multi") {
+                const selected = new Set(o.values ?? (o.current ? [o.current] : []))
+                return (
+                  <DropdownMenuGroup key={o.id}>
+                    <DropdownMenuLabel>{o.name}</DropdownMenuLabel>
+                    {o.options.map((opt) => (
+                      <DropdownMenuCheckboxItem
+                        key={opt.value}
+                        checked={selected.has(opt.value)}
+                        disabled={o.disabled}
+                        title={o.disabled_reason ?? opt.description}
+                        onCheckedChange={(checked) => {
+                          const next = new Set(selected)
+                          if (checked) next.add(opt.value)
+                          else next.delete(opt.value)
+                          onChange(o.id, [...next])
+                        }}
+                      >
+                        {opt.name}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuGroup>
+                )
+              }
+              const sw = switchValues(o)
+              if (sw) {
+                return (
+                  <DropdownMenuGroup key={o.id}>
+                    <DropdownMenuCheckboxItem
+                      checked={o.current === sw.on}
+                      disabled={o.disabled}
+                      onCheckedChange={(on) => onChange(o.id, o.kind === "toggle" ? Boolean(on) : on ? sw.on : sw.off)}
+                      title={o.disabled_reason ?? o.description}
+                    >
+                      {o.name}
+                    </DropdownMenuCheckboxItem>
+                  </DropdownMenuGroup>
+                )
+              }
+              return <Radio key={o.id} option={o} onChange={onChange} label={o.name} />
+            })}
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

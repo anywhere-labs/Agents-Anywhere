@@ -84,6 +84,7 @@
 }
 
 :root {
+  color-scheme: light;
   /* Agents Anywhere type stack: CJK-only HarmonyOS Sans SC first (its
      unicode-range omits ASCII/Latin, so English falls straight through to
      SF Pro on Apple / Segoe UI on Windows while Chinese uses HarmonyOS Sans
@@ -197,6 +198,7 @@
  * hairline white borders, and white pill buttons with black text.
  */
 .dark {
+  color-scheme: dark;
   --background: #000000;
   --foreground: #ffffff;
   /* Page cards are borderless filled surfaces, so they sit one visible
@@ -428,8 +430,8 @@
 
 /*
  * Shape hierarchy (CSS Borders Level 4 `corner-shape`):
- * 1. Circles and capsules/pills (`rounded-full`, buttons, single-line inputs,
- *    badges, switches, pill tabs, sidebar & menu pills) stay strictly circular
+ * 1. Circles and capsules/pills (`rounded-full`, single-line buttons, single-line
+ *    inputs, badges, switches, pill tabs, single-line sidebar & menu pills) stay strictly circular
  *    (`corner-shape: round`) — any symmetric `superellipse(K > 1)` flattens
  *    the vertical equator when radius equals half-height, turning a pill into
  *    a rounded rectangle.
@@ -445,13 +447,13 @@
 
   :where(
     [class*="rounded-full"],
-    [data-slot="button"],
+    [data-slot="button"]:not([data-multiline]),
     [data-slot="input"],
     [data-slot="input-group"]:not(:has(textarea)),
     [data-slot="badge"],
     [data-slot="switch"],
     [data-slot="switch-thumb"],
-    [data-slot="sidebar-menu-button"],
+    [data-slot="sidebar-menu-button"]:not([data-size="lg"]):not([data-multiline]),
     [data-slot="tabs-list"]:not([data-variant="line"]),
     [data-slot="tabs-trigger"],
     [data-slot="user-avatar"],
@@ -463,155 +465,7 @@
   }
 }
 
-/*
- * Directional page transitions for the console content area (React
- * <ViewTransition> with `nav-forward` / `nav-back` types, see
- * components/console/page-transition.tsx). Going deeper slides the old page
- * out to the left and the new page in from the right; going back reverses it.
- */
-::view-transition {
-  pointer-events: none;
-}
-
-/* React starts a view transition for every navigation. Only the named
-   regions above should move; the browser's default crossfade of the rest of
-   the page would replay a stale frame, such as a mobile drawer that is
-   already closing. */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-}
-
-::view-transition-old(.nav-forward) {
-  --slide-offset: -48px;
-  animation:
-    150ms ease-in both page-fade reverse,
-    320ms cubic-bezier(0.22, 1, 0.36, 1) both page-slide reverse;
-}
-::view-transition-new(.nav-forward) {
-  --slide-offset: 48px;
-  animation:
-    210ms ease-out 90ms both page-fade,
-    320ms cubic-bezier(0.22, 1, 0.36, 1) both page-slide;
-}
-::view-transition-old(.nav-back) {
-  --slide-offset: 48px;
-  animation:
-    150ms ease-in both page-fade reverse,
-    320ms cubic-bezier(0.22, 1, 0.36, 1) both page-slide reverse;
-}
-::view-transition-new(.nav-back) {
-  --slide-offset: -48px;
-  animation:
-    210ms ease-out 90ms both page-fade,
-    320ms cubic-bezier(0.22, 1, 0.36, 1) both page-slide;
-}
-
-/* Untyped moves within the console (sidebar pages, history): the arriving
-   page rises a little, as the public pages' does (components/landing/
-   public-page.tsx); the old one leaves with the rest of the frame. */
-::view-transition-new(.nav-rise) {
-  animation: 360ms cubic-bezier(0.22, 1, 0.36, 1) both page-rise;
-}
-
-/* Arriving in the console from elsewhere: the whole console fades up into
-   view, a different motion from the moves within it. */
-::view-transition-new(.nav-enter) {
-  animation: 420ms cubic-bezier(0.22, 1, 0.36, 1) both console-enter;
-}
-
-@keyframes console-enter {
-  from {
-    opacity: 0;
-    scale: 0.98;
-  }
-}
-@keyframes page-rise {
-  from {
-    opacity: 0.25;
-    translate: 0 10px;
-  }
-}
-@keyframes page-fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes page-slide {
-  from {
-    translate: var(--slide-offset);
-  }
-  to {
-    translate: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(*),
-  ::view-transition-new(*),
-  ::view-transition-group(*) {
-    animation-duration: 0s !important;
-    animation-delay: 0s !important;
-  }
-}
-
-/* AA-landingpage's enterprise slide, between the home page and a standalone
-   page (pricing, the docs): all content moves together, a short way. */
-html[data-page-motion] {
-  --page-slide: clamp(16px, 2.5vw, 36px);
-}
-html[data-page-motion]::view-transition-old(root),
-html[data-page-motion]::view-transition-new(root) {
-  animation-duration: 380ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-  animation-fill-mode: both;
-  mix-blend-mode: normal;
-}
-html[data-page-motion="forward"]::view-transition-old(root) {
-  animation-name: page-out-left;
-}
-html[data-page-motion="forward"]::view-transition-new(root) {
-  animation-name: page-in-right;
-}
-html[data-page-motion="back"]::view-transition-old(root) {
-  animation-name: page-out-right;
-}
-html[data-page-motion="back"]::view-transition-new(root) {
-  animation-name: page-in-left;
-}
-@keyframes page-out-left {
-  to {
-    transform: translateX(calc(-1 * var(--page-slide)));
-    opacity: 0;
-  }
-}
-@keyframes page-out-right {
-  to {
-    transform: translateX(var(--page-slide));
-    opacity: 0;
-  }
-}
-@keyframes page-in-right {
-  from {
-    transform: translateX(var(--page-slide));
-    opacity: 0;
-  }
-}
-@keyframes page-in-left {
-  from {
-    transform: translateX(calc(-1 * var(--page-slide)));
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  html[data-page-motion]::view-transition-old(root),
-  html[data-page-motion]::view-transition-new(root) {
-    animation: none;
-  }
-}
+/* Page switches are intentionally instant (no ViewTransition slide/fade animation). */
 
 /* See LANGUAGE_PENDING_SCRIPT (optional SSR flash guard). */
 html[data-language-pending] body {
@@ -655,4 +509,237 @@ html[data-language-pending] body {
 .aa-md :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) {
   font-size: 0.875em;
   line-height: 1.6;
+}
+
+/* Desktop Electron frameless window drag regions & macOS traffic-light safe insets */
+.desktop-drag {
+  -webkit-app-region: drag;
+}
+.desktop-no-drag,
+.desktop-drag button,
+.desktop-drag a,
+.desktop-drag input,
+.desktop-drag textarea,
+.desktop-drag select,
+.desktop-drag [role="button"],
+.desktop-drag [data-slot="dialog-content"],
+.desktop-drag [data-slot="popover-content"],
+.desktop-drag [data-slot="dropdown-menu-content"] {
+  -webkit-app-region: no-drag;
+}
+
+.desktop-top-drag-strip {
+  display: none;
+}
+
+html[data-desktop-platform] .desktop-top-drag-strip {
+  display: block;
+  -webkit-app-region: drag;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {
+  padding-top: 2.25rem;
+  height: auto;
+  min-height: 0;
+  padding-bottom: 0.375rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-floating-reopen {
+  left: 5.75rem;
+  top: 0.5625rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-standalone-header {
+  padding-left: 5.75rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-collapsed-clearance {
+  padding-left: 5.75rem;
+}
+
+html[data-desktop-platform="win32"] .desktop-win-header-end {
+  padding-right: 8.5rem;
+}
+
+html[data-desktop-platform="win32"] .desktop-win-floating-end {
+  right: 8.5rem;
+}
+
+/* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 32%, transparent) transparent;
+}
+
+.no-scrollbar,
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Scroll-driven vertical edge fade for scrollable sidebar panes (Modern Web Guidance) */
+@property --sidebar-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --sidebar-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll()) {
+  @keyframes scroll-fade-x {
+    0% {
+      mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 20px), transparent 100%);
+    }
+    5%,
+    95% {
+      mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+    }
+    100% {
+      mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 100%);
+    }
+  }
+
+  @keyframes sidebar-reveal-fade-top {
+    from {
+      --sidebar-fade-top: 0px;
+    }
+    to {
+      --sidebar-fade-top: 20px;
+    }
+  }
+
+  @keyframes sidebar-hide-fade-bottom {
+    from {
+      --sidebar-fade-bottom: 20px;
+    }
+    to {
+      --sidebar-fade-bottom: 0px;
+    }
+  }
+
+  [data-slot="tabs-list"][data-scrollable="true"] {
+    animation: scroll-fade-x 1ms linear both;
+    animation-timeline: scroll(self inline);
+  }
+
+  .sidebar-scroll-fade {
+    scroll-padding-block: 20px;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation:
+      sidebar-reveal-fade-top 1ms linear both,
+      sidebar-hide-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0px 24px, calc(100% - 24px) 100%;
+  }
+}
+
+/* Compact scrollable list inside translucent popovers (e.g. model picker):
+   standard thin scrollbar with accessible thumb contrast + WebKit fallback + scroll-driven edge fade. */
+.aa-picker-scroll {
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 28%, transparent);
+  --scrollbar-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scroll-padding-block: 16px;
+}
+
+.dark .aa-picker-scroll {
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 34%, transparent);
+}
+
+@supports not (scrollbar-color: auto) {
+  .aa-picker-scroll {
+    scrollbar-width: auto;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .aa-picker-scroll {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation:
+      sidebar-reveal-fade-top 1ms linear both,
+      sidebar-hide-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0px 20px, calc(100% - 20px) 100%;
+  }
+}
+
+/* Smooth compositor-only entry motion for the attached queue tray and approval takeover sheet
+   (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
+.aa-dock-entry {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 180ms ease-out,
+    translate 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .aa-dock-entry {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-dock-entry {
+    translate: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @starting-style {
+    .aa-dock-entry {
+      translate: none;
+    }
+  }
 }

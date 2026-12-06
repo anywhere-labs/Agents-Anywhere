@@ -76,6 +76,19 @@ test("SecureStore encrypts atomically with 0600 mode, re-encrypts on rotation, a
   assert.equal(await reloaded.get("tokens.managed"), null);
   await assert.rejects(() => reloaded.set("", "x"), SecureStoreError);
 
+  // Decrypt failures must throw SecureStoreError (never return null and trick caller into wiping pairings).
+  const badDecryptStore = new SecureStore(file, {
+    isAvailable: async () => true,
+    encrypt: async (p) => Buffer.from(p),
+    decrypt: async () => {
+      throw new Error("keychain locked");
+    },
+  });
+  await assert.rejects(
+    () => badDecryptStore.get("e2e.private_key"),
+    (err: unknown) => err instanceof SecureStoreError && err.code === "keychain_decrypt_failed",
+  );
+
   // Linux basic_text backend must be refused (spec §2).
   const linuxBasicCipher = createElectronKeychainCipher(
     {
@@ -101,9 +114,19 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
   assert.equal(normalizeControlUrl("  "), "");
   assert.throws(() => normalizeControlUrl("ftp://bad.test"), /http\(s\)/);
 
-  store.update({ controlUrl: "https://aa.example.test/" });
+  store.update({
+    controlUrl: "https://aa.example.test/",
+    theme: "light",
+    locale: "en",
+    localOnlyProfiles: ["prof-1", "prof-1"],
+    windowBounds: { x: 100, y: 80, width: 1280, height: 800, maximized: false },
+  });
   const reloaded = new SettingsStore(path.join(dir, "settings.json"), { controlUrl: "" });
   assert.equal(reloaded.get().controlUrl, "https://aa.example.test");
+  assert.equal(reloaded.get().theme, "light");
+  assert.equal(reloaded.get().locale, "en");
+  assert.deepEqual(reloaded.get().localOnlyProfiles, ["prof-1"]);
+  assert.deepEqual(reloaded.get().windowBounds, { x: 100, y: 80, width: 1280, height: 800, maximized: false });
 });
 
 test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
@@ -111,6 +134,7 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
     deepLinkRoute("agents-anywhere://oauth/tokens/callback?code=abc&state=1"),
     "/oauth/tokens/callback?code=abc&state=1",
   );
+  assert.equal(deepLinkRoute("agents-anywhere://settings#encryption"), "/settings#encryption");
   assert.equal(deepLinkRoute("agents-anywhere://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
   assert.equal(deepLinkRoute("agents-anywhere://orches"), "/orches");
   assert.equal(deepLinkRoute("agents-anywhere://orches/conv-1"), "/orches/conv-1");

@@ -4,7 +4,7 @@
 // steps), double-click for the default width. `edge` is the side of the panel the handle is on: a left sidebar is
 // dragged by its right edge, a right panel by its left edge. `inside` keeps the handle within the panel (for panels
 // that clip); otherwise it straddles the edge.
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { cn } from "@/lib/utils"
 
@@ -37,22 +37,60 @@ export function ResizeHandle({
   onResizing?: (resizing: boolean) => void
   className?: string
 }) {
-  const start = useRef<{ x: number; width: number } | null>(null)
+  const start = useRef<{ x: number; width: number; moved: boolean } | null>(null)
   const latest = useRef(width)
   const [dragging, setDragging] = useState(false)
   // Dragging right widens a left sidebar and narrows a right panel.
   const sign = edge === "right" ? 1 : -1
 
+  const stateRef = useRef({ min, max, sign, onPreview, onCommit, onResizing })
+  useEffect(() => {
+    stateRef.current = { min, max, sign, onPreview, onCommit, onResizing }
+  }, [max, min, onCommit, onPreview, onResizing, sign])
+
   const setResizing = (value: boolean) => {
     setDragging(value)
-    onResizing?.(value)
+    stateRef.current.onResizing?.(value)
   }
+
+  const applyMove = (clientX: number) => {
+    const s = start.current
+    if (!s) return
+    const { min: curMin, max: curMax, sign: curSign, onPreview: curPreview } = stateRef.current
+    const next = Math.min(curMax, Math.max(curMin, s.width + curSign * (clientX - s.x)))
+    if (Math.abs(clientX - s.x) > 0) s.moved = true
+    latest.current = next
+    curPreview(next)
+  }
+
   const finish = () => {
-    if (!start.current) return
+    const s = start.current
+    if (!s) return
     start.current = null
     setResizing(false)
-    onCommit(latest.current)
+    if (s.moved) {
+      stateRef.current.onCommit(latest.current)
+    }
   }
+
+  // Listen on `window` while dragging as a safety net alongside pointer capture so releasing outside the
+  // handle or over a native view always commits the final width.
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (e: PointerEvent) => applyMove(e.clientX)
+    const onDone = () => finish()
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", onDone)
+    window.addEventListener("pointercancel", onDone)
+    window.addEventListener("blur", onDone)
+    return () => {
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", onDone)
+      window.removeEventListener("pointercancel", onDone)
+      window.removeEventListener("blur", onDone)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dragging])
 
   return (
     <>
@@ -83,17 +121,16 @@ export function ResizeHandle({
         onPointerDown={(e) => {
           if (e.button !== 0) return
           e.preventDefault()
-          e.currentTarget.setPointerCapture(e.pointerId)
-          start.current = { x: e.clientX, width }
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId)
+          } catch {
+            // Synthetic or unsupported pointer capture: window listeners handle the drag.
+          }
+          start.current = { x: e.clientX, width, moved: false }
           latest.current = width
           setResizing(true)
         }}
-        onPointerMove={(e) => {
-          const s = start.current
-          if (!s) return
-          latest.current = Math.min(max, Math.max(min, s.width + sign * (e.clientX - s.x)))
-          onPreview(latest.current)
-        }}
+        onPointerMove={(e) => applyMove(e.clientX)}
         onPointerUp={finish}
         onPointerCancel={finish}
         onLostPointerCapture={finish}

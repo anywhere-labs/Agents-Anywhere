@@ -21,6 +21,9 @@ export function Dock({
   open,
   spec,
   cap,
+  fallbackWidth,
+  onWidthCommit,
+  onWidthReset,
   overlay = false,
   keepMounted = false,
   resizeLabel,
@@ -32,6 +35,10 @@ export function Dock({
   spec: PanelWidthSpec
   /** The room there is now: the panel is never wider. */
   cap?: number
+  /** Fallback width (e.g. saved with a session on the device) when no local override exists yet. */
+  fallbackWidth?: number | null
+  onWidthCommit?: (width: number) => void
+  onWidthReset?: () => void
   overlay?: boolean
   keepMounted?: boolean
   resizeLabel: string
@@ -39,24 +46,38 @@ export function Dock({
   className?: string
   children: ReactNode
 }) {
-  const { width, preview, commit, reset } = usePanelWidth(spec)
+  const { width, preview, commit, reset } = usePanelWidth(spec, {
+    fallbackWidth,
+    onCommit: onWidthCommit,
+    onReset: onWidthReset,
+  })
   const [resizing, setResizing] = useState(false)
   const shown = clampWidth(spec, width, cap)
 
+  const [lastKey, setLastKey] = useState(spec.key)
+  const keyChanged = spec.key !== lastKey
+
   const [mounted, setMounted] = useState(open)
-  if (open && !mounted) setMounted(true)
+  if (keyChanged) {
+    setLastKey(spec.key)
+    setMounted(open || keepMounted)
+  } else if (open && !mounted) {
+    setMounted(true)
+  }
   useEffect(() => {
     if (open || keepMounted || !mounted) return
     const timer = window.setTimeout(() => setMounted(false), SLIDE_MS)
     return () => window.clearTimeout(timer)
   }, [open, keepMounted, mounted])
 
-  // Only opening and closing animate. Anything else that moves the panel (the window or a neighbouring panel changing
-  // the room it has, a switch between docked and overlay) applies at once: closed, the panel rests at zero width when
-  // docked but off the right edge as an overlay, and animating from one to the other slides it across the view.
+  // Only opening and closing within the same conversation animate. Switching conversations (`spec.key` changes)
+  // snaps cleanly to the target conversation's remembered open state and width without a ghost slide.
   const [wasOpen, setWasOpen] = useState(open)
   const [sliding, setSliding] = useState(false)
-  if (open !== wasOpen) {
+  if (keyChanged) {
+    if (open !== wasOpen) setWasOpen(open)
+    if (sliding) setSliding(false)
+  } else if (open !== wasOpen) {
     setWasOpen(open)
     setSliding(true)
   }

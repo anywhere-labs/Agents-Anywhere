@@ -5,6 +5,8 @@
 // request's own options as buttons (ACP gives allow_once / allow_always / reject_once / reject_always, not just yes/no).
 // Once anyone answers, `control.answered` turns it into a Marker: "已由 X 在 Y 上处理".
 import { CheckIcon, ShieldQuestionIcon, TerminalIcon, XIcon } from 'lucide-react'
+import { useI18n } from '@/components/i18n-provider'
+import { isAllowedOption } from '@/lib/aap/interactions'
 import type { PendingRequest, ToolPart } from '@/lib/types/v3'
 import { Button } from '@/components/ui/button'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
@@ -16,20 +18,20 @@ const ORDER = { reject_always: 0, reject_once: 1, allow_always: 2, allow_once: 3
 
 export function Confirmation({ request, tool }: { request: PendingRequest; tool: ToolPart }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const command = tool.kind === 'execute' ? commandOf(tool) : undefined
   const cwd = cwdOf(tool)
-  // Reject on the left, the plain "allow" last (the primary button), as in the pattern.
-  const options = [...request.options].sort((a, b) => ORDER[a.kind] - ORDER[b.kind])
+  const options = request.options.toSorted((a, b) => ORDER[a.kind] - ORDER[b.kind])
   return (
     <Item variant="outline" size="sm" className="flex-wrap" data-request-id={request.request_id}>
       <ItemMedia variant="icon">{command ? <TerminalIcon /> : <ShieldQuestionIcon />}</ItemMedia>
       <ItemContent className="min-w-48">
         <ItemTitle className="block">
-          {command ? '要运行 ' : '允许 '}
-          <span className="font-mono text-[0.92em] break-all">{command ?? request.title}</span>
-          {command ? ' 吗？' : '？'}
+          {command ? t('conv.confirmRun', { command }) : t('conv.confirmAllow', { title: request.title })}
         </ItemTitle>
-        <ItemDescription>{cwd ? `在 ${cwd} 中运行` : 'Agent 在等你确认后再继续。'}</ItemDescription>
+        <ItemDescription>
+          {cwd ? t('conv.confirmCwd', { cwd }) : t('conv.confirmWaitingDesc')}
+        </ItemDescription>
       </ItemContent>
       <ItemActions className="flex-wrap">
         {options.map((o, i) => (
@@ -52,13 +54,19 @@ export function Confirmation({ request, tool }: { request: PendingRequest; tool:
 
 export function Answered({ request, by, device, option_id }: { request: PendingRequest; by: string; device?: string; option_id: string }) {
   const env = useThreadEnv()
+  const { t, locale } = useI18n()
   const option = request.options.find((o) => o.id === option_id)
-  const allowed = option ? option.kind.startsWith('allow') : true
-  const who = (env.whoIs ? env.whoIs(by) === null : by === env.me) ? '你' : (env.whoIs?.(by) ?? by)
+  const allowed = isAllowedOption(option, option_id)
+  const isMe = env.whoIs ? env.whoIs(by) === null : by === env.me
+  const who = isMe ? t('conv.answeredYou') : (env.whoIs?.(by) ?? by)
+  const deviceText = device ? t('conv.answeredOnDevice', { device }) : ''
+  const optionText = option ? (locale === 'zh-CN' ? `：${option.name}` : `: ${option.name}`) : ''
   return (
     <Marker>
       <MarkerIcon>{allowed ? <CheckIcon /> : <XIcon />}</MarkerIcon>
-      <MarkerContent>{`已由${who === '你' ? '你' : ` ${who} `}${device ? `在 ${device} 上` : ''}处理${option ? `：${option.name}` : ''}`}</MarkerContent>
+      <MarkerContent>
+        {t('conv.answeredLine', { who, device: deviceText, option: optionText })}
+      </MarkerContent>
     </Marker>
   )
 }

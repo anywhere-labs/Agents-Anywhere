@@ -14,6 +14,8 @@ import type {
   DeviceMode,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
+  LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -22,8 +24,13 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  NativeContextMenuItem,
+  NativeContextMenuPosition,
   PairedClientsListResponse,
   RevokePairedClientResponse,
+  SideBrowserEvent,
+  SideBrowserLayoutSync,
+  SideBrowserTabState,
 } from "../shared/bridge.js";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -46,6 +53,7 @@ const IPC = {
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
   authLoginPoll: "aa:auth:login-poll",
+  authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
   authLogout: "aa:auth:logout",
   authEnrollOnline: "aa:auth:enroll-online",
@@ -53,6 +61,8 @@ const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authGetLocalMcp: "aa:auth:get-local-mcp",
+  authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
   pairingsList: "aa:pairings:list",
   pairingsResolve: "aa:pairings:resolve",
@@ -62,8 +72,27 @@ const IPC = {
 
   settingsGet: "aa:settings:get",
   settingsSetControlUrl: "aa:settings:set-control-url",
+  settingsUpdate: "aa:settings:update",
+  netAllowRemoteOrigin: "aa:net:allow-remote-origin",
+  netAllowWsEndpoint: "aa:net:allow-ws-endpoint",
   openExternal: "aa:open-external",
   deepLinkEvent: "aa:deep-link-event",
+  deepLinkConsumePending: "aa:deep-link-consume-pending",
+  openSettingsEvent: "aa:ui:open-settings",
+  showContextMenu: "aa:ui:context-menu",
+
+  browserOpen: "aa:browser:open",
+  browserGetState: "aa:browser:get-state",
+  browserSyncLayout: "aa:browser:sync-layout",
+  browserFreeze: "aa:browser:freeze",
+  browserGoBack: "aa:browser:go-back",
+  browserGoForward: "aa:browser:go-forward",
+  browserReload: "aa:browser:reload",
+  browserStop: "aa:browser:stop",
+  browserToggleDevTools: "aa:browser:toggle-devtools",
+  browserClose: "aa:browser:close",
+  browserHideAll: "aa:browser:hide-all",
+  browserEvent: "aa:browser:event",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -105,6 +134,7 @@ const bridge: DesktopBridge = {
     loginStart: (input?: { serverUrl?: string; openBrowser?: boolean; watch?: boolean }) =>
       invoke<LocalAdminLoginStart>(IPC.authLoginStart, input ?? {}),
     loginPoll: () => invoke<LocalAdminLoginState>(IPC.authLoginPoll),
+    loginCancel: () => invoke<LocalAdminLoginCancelResponse>(IPC.authLoginCancel),
     getAccessToken: (minValiditySeconds?: number) =>
       invoke<LocalAdminAccessToken>(IPC.authGetAccessToken, minValiditySeconds),
     logout: (options?: { unbind?: boolean }) =>
@@ -114,11 +144,13 @@ const bridge: DesktopBridge = {
     goOffline: () => invoke<LocalAdminStatus>(IPC.authGoOffline),
     switchMode: (mode: DeviceMode) => invoke<LocalAdminStatus>(IPC.authSwitchMode, mode),
     setMcp: (allow: boolean) => invoke<LocalAdminMcpResponse>(IPC.authSetMcp, allow),
+    getLocalMcp: () => invoke<LocalAdminLocalMcpConfig>(IPC.authGetLocalMcp),
+    rotateLocalMcpToken: () => invoke<LocalAdminLocalMcpConfig>(IPC.authRotateLocalMcpToken),
   }),
   pairings: Object.freeze({
     list: (includeTerminal?: boolean) =>
       invoke<LocalAdminPairing[]>(IPC.pairingsList, includeTerminal ?? false),
-    resolve: (input: { pairingId: string; decision: "approve" | "reject"; sasCode?: string }) =>
+    resolve: (input: { pairingId: string; decision: "allow" | "approve" | "reject"; sasCode?: string }) =>
       invoke<LocalAdminResolvePairingResponse>(IPC.pairingsResolve, input),
     listClients: () => invoke<PairedClientsListResponse>(IPC.pairingsClientsList),
     revokeClient: (clientPubKey: string) =>
@@ -129,9 +161,37 @@ const bridge: DesktopBridge = {
   settings: Object.freeze({
     get: () => invoke<DesktopSettings>(IPC.settingsGet),
     setControlUrl: (url: string) => invoke<DesktopSettings>(IPC.settingsSetControlUrl, url),
+    update: (patch: Partial<DesktopSettings>) => invoke<DesktopSettings>(IPC.settingsUpdate, patch ?? {}),
+  }),
+  network: Object.freeze({
+    allowRemoteOrigin: (urlOrOrigin: string) => invoke<void>(IPC.netAllowRemoteOrigin, urlOrOrigin),
+    allowWsEndpoint: (url: string) => invoke<void>(IPC.netAllowWsEndpoint, url),
+  }),
+  browser: Object.freeze({
+    open: (tabId: string, url?: string) => invoke<SideBrowserTabState>(IPC.browserOpen, tabId, url),
+    getState: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserGetState, tabId),
+    syncLayout: (input: SideBrowserLayoutSync) => invoke<void>(IPC.browserSyncLayout, input),
+    freeze: (tabId: string) => invoke<string | null>(IPC.browserFreeze, tabId),
+    goBack: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserGoBack, tabId),
+    goForward: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserGoForward, tabId),
+    reload: (tabId: string, ignoreCache?: boolean) =>
+      invoke<SideBrowserTabState | null>(IPC.browserReload, tabId, ignoreCache ?? false),
+    stop: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserStop, tabId),
+    toggleDevTools: (tabId: string) =>
+      invoke<SideBrowserTabState | null>(IPC.browserToggleDevTools, tabId),
+    close: (tabId: string) => invoke<void>(IPC.browserClose, tabId),
+    hideAll: () => invoke<void>(IPC.browserHideAll),
+    onEvent: (listener: (event: SideBrowserEvent) => void) =>
+      subscribe<SideBrowserEvent>(IPC.browserEvent, listener),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
+  showContextMenu: (
+    items: readonly NativeContextMenuItem[],
+    pos?: NativeContextMenuPosition,
+  ) => invoke<string | null>(IPC.showContextMenu, items, pos),
   onDeepLink: (listener: (route: string) => void) => subscribe<string>(IPC.deepLinkEvent, listener),
+  consumePendingDeepLinks: () => invoke<string[]>(IPC.deepLinkConsumePending),
+  onOpenSettings: (listener: () => void) => subscribe<void>(IPC.openSettingsEvent, () => listener()),
 };
 
 contextBridge.exposeInMainWorld("aaDesktop", Object.freeze(bridge));

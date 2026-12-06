@@ -107,6 +107,45 @@ export interface AssistantMcpServerConfig {
   grantId?: string
 }
 
+export interface OrchesConnection {
+  device_id: string
+  session_id: string
+  title?: string
+  created_by: "auto" | "manual"
+  connected_at: number
+}
+
+export interface OrchesConversationSettings {
+  model?: string
+  format?: AssistantModelPref["format"]
+  thinking?: AssistantModelPref["thinking"]
+  titleSource?: "placeholder" | "auto" | "user"
+  connections?: OrchesConnection[]
+  [key: string]: unknown
+}
+
+export interface SavedByokModel {
+  id: string
+  name: string
+  format: "anthropic-messages" | "openai-completions" | "openai-responses"
+  baseUrl: string
+  model: string
+  apiKey: string
+}
+
+export interface LocalTokensConnection {
+  tokensUrl: string
+  clientId: string
+  key: string
+  refreshToken: string | null
+  connectedAt: number
+}
+
+export interface TokensModelConfig {
+  enabled?: boolean
+  thinking?: AssistantModelPref["thinking"]
+}
+
 export interface AssistantModelPref {
   source: "tokens" | "byok"
   format: "anthropic-messages" | "openai-completions" | "openai-responses"
@@ -114,6 +153,8 @@ export interface AssistantModelPref {
   model: string
   modelName?: string
   apiKey?: string
+  /** Optional saved BYOK profile id when `source === "byok"`. */
+  byokId?: string
   thinking: "off" | "minimal" | "low" | "medium" | "high"
   webSearch: boolean
 }
@@ -144,19 +185,33 @@ export const DEFAULT_EXPERIMENTAL_PREFS: AssistantExperimentalPrefs = {
 }
 
 export interface UserPreferences {
+  /** Whether Orches is enabled in the workbench UI (sidebar, top bar, ⌘J, ⌘K); configurable in Settings › Orches. */
+  orchesEnabled: boolean
   assistantPrimary: boolean
   defaultServerUrl: string
   assistantModel?: AssistantModelPref | null
+  assistantByokModels?: SavedByokModel[]
+  assistantTokensModelConfigs?: Record<string, TokensModelConfig>
+  assistantApprovalMode?: "ask" | "auto" | "read_only"
+  /** Whether Orches attaches this Desktop machine's built-in local MCP server (undefined = default on when available and no cloud AA /mcp is enabled). */
+  assistantLocalMcpEnabled?: boolean
   assistantMcpServers: AssistantMcpServerConfig[]
   assistantExperimental: AssistantExperimentalPrefs
+  /** User-chosen semantic dot color id per device_id (empty = deterministic palette fallback). */
+  deviceColors?: Record<string, string>
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
+  orchesEnabled: true,
   assistantPrimary: false,
   defaultServerUrl: "",
   assistantModel: null,
+  assistantByokModels: [],
+  assistantTokensModelConfigs: {},
+  assistantApprovalMode: "ask",
   assistantMcpServers: [],
   assistantExperimental: DEFAULT_EXPERIMENTAL_PREFS,
+  deviceColors: {},
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +338,14 @@ function randomClientId(): string {
 // In the desktop app these secrets live in the OS keychain; IndexedDB keeps a placeholder (`lib/platform/desktop.ts`).
 const CLIENT_KEY_SECRET = "client_identity.private_key"
 const refreshTokenSecret = (accountId: string) => `account.${accountId}.refresh_token`
+const accessTokenSecret = (accountId: string) => `account.${accountId}.access_token`
+const assistantDekSecret = (accountId: string) => `assistant.${accountId}.dek`
+const controlledDeviceSecret = (accountId: string) => `controlled_device.${accountId}.secret`
+const ASSISTANT_MODEL_API_KEY_SECRET = "preferences.assistant_model.api_key"
+const byokModelApiKeySecret = (id: string) => `preferences.byok.${id}.api_key`
+const mcpServerTokenSecret = (serverId: string) => `preferences.mcp.${serverId}.token`
+const localTokensKeySecret = (accountId: string) => `assistant.${accountId}.tokens.key`
+const localTokensRefreshSecret = (accountId: string) => `assistant.${accountId}.tokens.refresh`
 
 async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> {
   const privateKey = (await sealSecret(CLIENT_KEY_SECRET, record.privateKey)) ?? record.privateKey
@@ -290,7 +353,15 @@ async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> 
 }
 
 async function openAccountSession(row: StoredAccountSession): Promise<StoredAccountSession> {
-  return { ...row, refreshToken: await openSecret(refreshTokenSecret(row.accountId), row.refreshToken) }
+  const [refreshToken, accessToken] = await Promise.all([
+    openSecret(refreshTokenSecret(row.accountId), row.refreshToken).catch(() => null),
+    openSecret(accessTokenSecret(row.accountId), row.accessToken).catch(() => ""),
+  ])
+  return {
+    ...row,
+    refreshToken,
+    accessToken: accessToken ?? "",
+  }
 }
 
 export const vault = {
@@ -299,9 +370,15 @@ export const vault = {
   async getOrCreateClientIdentity(): Promise<ClientIdentityRecord> {
     const existing = await backend.get<ClientIdentityRecord>("meta", "client_identity")
     if (existing?.clientId && existing.privateKey && existing.publicKey) {
-      const privateKey = await openSecret(CLIENT_KEY_SECRET, existing.privateKey)
+      let privateKey: string | null
+      try {
+        privateKey = await openSecret(CLIENT_KEY_SECRET, existing.privateKey)
+      } catch (err) {
+        // Transient OS keychain denial/lock must NEVER wipe device_trust pairings!
+        throw err
+      }
       if (privateKey) return { ...existing, privateKey }
-      // The key is gone from the OS keychain: devices pinned to the old identity must be paired again.
+      // The key is genuinely absent from the OS keychain: devices pinned to the old identity must be paired again.
       return this.regenerateClientIdentity()
     }
     const pair = await generateE2EKey()
@@ -346,14 +423,26 @@ export const vault = {
   },
 
   async saveAccountSession(session: StoredAccountSession): Promise<void> {
-    const refreshToken = await sealSecret(refreshTokenSecret(session.accountId), session.refreshToken)
-    await backend.put("account_sessions", session.accountId, { ...session, refreshToken })
+    const [refreshToken, accessToken] = await Promise.all([
+      sealSecret(refreshTokenSecret(session.accountId), session.refreshToken),
+      sealSecret(accessTokenSecret(session.accountId), session.accessToken),
+    ])
+    await backend.put("account_sessions", session.accountId, {
+      ...session,
+      refreshToken,
+      accessToken: accessToken ?? "",
+    })
     await backend.put("meta", "active_account_id", session.accountId)
   },
 
   async removeAccountSession(accountId: string): Promise<void> {
     await backend.del("account_sessions", accountId)
-    await forgetSecret(refreshTokenSecret(accountId))
+    await Promise.all([
+      forgetSecret(refreshTokenSecret(accountId)),
+      forgetSecret(accessTokenSecret(accountId)),
+      forgetSecret(assistantDekSecret(accountId)),
+      forgetSecret(controlledDeviceSecret(accountId)),
+    ])
     await backend.del("assistant_keys", accountId)
     const active = await this.getActiveAccountId()
     if (active === accountId) {
@@ -364,7 +453,14 @@ export const vault = {
 
   async clearAllAccountSessions(): Promise<void> {
     const rows = await backend.listAll<StoredAccountSession>("account_sessions")
-    await Promise.all(rows.map((row) => forgetSecret(refreshTokenSecret(row.accountId))))
+    await Promise.all(
+      rows.flatMap((row) => [
+        forgetSecret(refreshTokenSecret(row.accountId)),
+        forgetSecret(accessTokenSecret(row.accountId)),
+        forgetSecret(assistantDekSecret(row.accountId)),
+        forgetSecret(controlledDeviceSecret(row.accountId)),
+      ])
+    )
     await backend.clearStore("account_sessions")
     await backend.clearStore("assistant_keys")
     await backend.del("meta", "active_account_id")
@@ -432,6 +528,20 @@ export const vault = {
     })
   },
 
+  async deleteDeviceSessionCache(accountId: string, deviceId: string): Promise<void> {
+    await backend.del("session_cache", `${accountId}::${deviceId}`)
+  },
+
+  async pruneDeviceSessionCaches(accountId: string, validDeviceIds: Iterable<string>): Promise<void> {
+    const keep = new Set(validDeviceIds)
+    const all = await backend.listAll<CachedDeviceSessions>("session_cache")
+    for (const item of all) {
+      if (item.accountId === accountId && !keep.has(item.deviceId)) {
+        await backend.del("session_cache", item.key)
+      }
+    }
+  },
+
   // ── Local assistant conversations (dual-fingerprint sync) ──
 
   async listAssistantConversations(accountId: string): Promise<LocalAssistantConversation[]> {
@@ -464,15 +574,21 @@ export const vault = {
   // ── Cached unlocked assistant DEK ──
 
   async getCachedAssistantDek(accountId: string): Promise<CachedAssistantDek | null> {
-    return backend.get<CachedAssistantDek>("assistant_keys", accountId)
+    const row = await backend.get<CachedAssistantDek>("assistant_keys", accountId)
+    if (!row) return null
+    const dekB64 = await openSecret(assistantDekSecret(accountId), row.dekB64).catch(() => null)
+    if (!dekB64) return null
+    return { ...row, dekB64 }
   },
 
   async saveCachedAssistantDek(entry: CachedAssistantDek): Promise<void> {
-    await backend.put("assistant_keys", entry.accountId, entry)
+    const dekB64 = (await sealSecret(assistantDekSecret(entry.accountId), entry.dekB64)) ?? entry.dekB64
+    await backend.put("assistant_keys", entry.accountId, { ...entry, dekB64 })
   },
 
   async clearCachedAssistantDek(accountId: string): Promise<void> {
     await backend.del("assistant_keys", accountId)
+    await forgetSecret(assistantDekSecret(accountId))
   },
 
   // ── Assistant VFS entries (OPFS metadata + IDB fallback content) ──
@@ -499,25 +615,93 @@ export const vault = {
   // ── Experimental controlled mode: this browser's assistant as a device ──
 
   async getControlledDevice(accountId: string): Promise<ControlledDeviceCredential | null> {
-    return backend.get<ControlledDeviceCredential>("meta", `controlled_device::${accountId}`)
+    const row = await backend.get<ControlledDeviceCredential>("meta", `controlled_device::${accountId}`)
+    if (!row) return null
+    const deviceSecret = await openSecret(controlledDeviceSecret(accountId), row.deviceSecret).catch(() => null)
+    if (!deviceSecret) return null
+    return { ...row, deviceSecret }
   },
 
   async saveControlledDevice(entry: ControlledDeviceCredential): Promise<void> {
-    await backend.put("meta", `controlled_device::${entry.accountId}`, entry)
+    const deviceSecret =
+      (await sealSecret(controlledDeviceSecret(entry.accountId), entry.deviceSecret)) ?? entry.deviceSecret
+    await backend.put("meta", `controlled_device::${entry.accountId}`, { ...entry, deviceSecret })
   },
 
   async clearControlledDevice(accountId: string): Promise<void> {
     await backend.del("meta", `controlled_device::${accountId}`)
+    await forgetSecret(controlledDeviceSecret(accountId))
+  },
+
+  // ── Local Tokens Anywhere connection (RFC 8628 Device Flow on Desktop / offline mode) ──
+
+  async getLocalTokensConnection(accountId: string): Promise<LocalTokensConnection | null> {
+    const row = await backend.get<LocalTokensConnection>("meta", `local_tokens::${accountId}`)
+    if (!row) return null
+    const [key, refreshToken] = await Promise.all([
+      openSecret(localTokensKeySecret(accountId), row.key).catch(() => null),
+      openSecret(localTokensRefreshSecret(accountId), row.refreshToken).catch(() => null),
+    ])
+    if (!key) return null
+    return { ...row, key, refreshToken }
+  },
+
+  async saveLocalTokensConnection(accountId: string, conn: LocalTokensConnection): Promise<void> {
+    const sealedKey = (await sealSecret(localTokensKeySecret(accountId), conn.key)) ?? conn.key
+    let sealedRefresh: string | null = null
+    if (conn.refreshToken) {
+      sealedRefresh = (await sealSecret(localTokensRefreshSecret(accountId), conn.refreshToken)) ?? conn.refreshToken
+    } else {
+      await forgetSecret(localTokensRefreshSecret(accountId))
+    }
+    await backend.put("meta", `local_tokens::${accountId}`, {
+      ...conn,
+      key: sealedKey,
+      refreshToken: sealedRefresh,
+    })
+  },
+
+  async clearLocalTokensConnection(accountId: string): Promise<void> {
+    await backend.del("meta", `local_tokens::${accountId}`)
+    await Promise.all([
+      forgetSecret(localTokensKeySecret(accountId)),
+      forgetSecret(localTokensRefreshSecret(accountId)),
+    ])
   },
 
   // ── Preferences ──
 
   async getPreferences(): Promise<UserPreferences> {
     const saved = await backend.get<Partial<UserPreferences>>("meta", "preferences")
+    const mergedModel = saved?.assistantModel
+      ? {
+          ...saved.assistantModel,
+          apiKey:
+            (await openSecret(ASSISTANT_MODEL_API_KEY_SECRET, saved.assistantModel.apiKey).catch(() => undefined)) ??
+            undefined,
+        }
+      : undefined
+    const byokModels = await Promise.all(
+      (saved?.assistantByokModels ?? []).map(async (entry) => ({
+        ...entry,
+        apiKey:
+          (await openSecret(byokModelApiKeySecret(entry.id), entry.apiKey).catch(() => "")) ?? "",
+      }))
+    )
+    const servers = await Promise.all(
+      (saved?.assistantMcpServers ?? []).map(async (srv) => ({
+        ...srv,
+        token: srv.token
+          ? (await openSecret(mcpServerTokenSecret(srv.id), srv.token).catch(() => undefined)) ?? undefined
+          : undefined,
+      }))
+    )
     return {
       ...DEFAULT_PREFERENCES,
       ...saved,
-      assistantMcpServers: saved?.assistantMcpServers ?? [],
+      assistantModel: mergedModel,
+      assistantByokModels: byokModels,
+      assistantMcpServers: servers,
       assistantExperimental: { ...DEFAULT_EXPERIMENTAL_PREFS, ...saved?.assistantExperimental },
     }
   },
@@ -527,16 +711,69 @@ export const vault = {
     const next: UserPreferences = {
       ...current,
       ...patch,
+      assistantByokModels: patch.assistantByokModels ?? current.assistantByokModels ?? [],
       assistantMcpServers: patch.assistantMcpServers ?? current.assistantMcpServers,
       assistantExperimental: { ...current.assistantExperimental, ...patch.assistantExperimental },
     }
-    await backend.put("meta", "preferences", next)
+    const sealedApiKey = next.assistantModel?.apiKey
+      ? (await sealSecret(ASSISTANT_MODEL_API_KEY_SECRET, next.assistantModel.apiKey)) ?? undefined
+      : undefined
+    if (!next.assistantModel?.apiKey) {
+      await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
+    }
+    const removedByok = (current.assistantByokModels ?? []).filter(
+      (oldEntry) => !(next.assistantByokModels ?? []).some((m) => m.id === oldEntry.id)
+    )
+    await Promise.all(removedByok.map((m) => forgetSecret(byokModelApiKeySecret(m.id))))
+    const sealedByok = await Promise.all(
+      (next.assistantByokModels ?? []).map(async (entry) => {
+        if (!entry.apiKey) {
+          await forgetSecret(byokModelApiKeySecret(entry.id))
+          return entry
+        }
+        return {
+          ...entry,
+          apiKey: (await sealSecret(byokModelApiKeySecret(entry.id), entry.apiKey)) ?? entry.apiKey,
+        }
+      })
+    )
+    const removedServers = current.assistantMcpServers.filter(
+      (oldSrv) => !next.assistantMcpServers.some((s) => s.id === oldSrv.id)
+    )
+    await Promise.all(removedServers.map((s) => forgetSecret(mcpServerTokenSecret(s.id))))
+    const sealedServers = await Promise.all(
+      next.assistantMcpServers.map(async (srv) => {
+        if (!srv.token) {
+          await forgetSecret(mcpServerTokenSecret(srv.id))
+          return srv
+        }
+        return {
+          ...srv,
+          token: (await sealSecret(mcpServerTokenSecret(srv.id), srv.token)) ?? undefined,
+        }
+      })
+    )
+    const toStore: UserPreferences = {
+      ...next,
+      assistantModel: next.assistantModel ? { ...next.assistantModel, apiKey: sealedApiKey } : undefined,
+      assistantByokModels: sealedByok,
+      assistantMcpServers: sealedServers,
+    }
+    await backend.put("meta", "preferences", toStore)
     return next
   },
 
   async clearAll(): Promise<void> {
     await this.clearAllAccountSessions()
     await forgetSecret(CLIENT_KEY_SECRET)
+    await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
+    const saved = await backend.get<Partial<UserPreferences>>("meta", "preferences").catch(() => null)
+    await Promise.all([
+      ...(saved?.assistantByokModels ?? []).map((m) => forgetSecret(byokModelApiKeySecret(m.id))),
+      ...(saved?.assistantMcpServers ?? []).map((s) => forgetSecret(mcpServerTokenSecret(s.id))),
+      forgetSecret(localTokensKeySecret("local::offline")),
+      forgetSecret(localTokensRefreshSecret("local::offline")),
+    ])
     for (const s of STORES) await backend.clearStore(s)
   },
 

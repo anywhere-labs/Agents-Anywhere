@@ -4,12 +4,16 @@ import { createContext, useContext } from "react"
 
 import type { SettingsSection } from "@/components/workbench/settings-dialog"
 
-/** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, device dialogs, settings). */
+/** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, Orches sheet, device dialogs, settings, sign-in). */
 export interface WorkbenchUi {
   openPalette: () => void
   openRegisterDevice: () => void
-  openPairDevice: () => void
   openSettings: (section?: SettingsSection) => void
+  openSignIn: (opts?: { addAccount?: boolean }) => void
+  orchesEnabled: boolean
+  orchesSheetOpen: boolean
+  toggleOrches: () => void
+  closeOrchesSheet: () => void
 }
 
 const noop = () => {}
@@ -17,8 +21,12 @@ const noop = () => {}
 export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openPalette: noop,
   openRegisterDevice: noop,
-  openPairDevice: noop,
   openSettings: noop,
+  openSignIn: noop,
+  orchesEnabled: true,
+  orchesSheetOpen: false,
+  toggleOrches: noop,
+  closeOrchesSheet: noop,
 })
 
 export const useWorkbenchUi = () => useContext(WorkbenchUiContext)

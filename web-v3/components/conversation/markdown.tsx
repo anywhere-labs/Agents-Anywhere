@@ -13,8 +13,12 @@ import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceInco
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
+import { fileRefOfHref, remarkFileRefs } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
+import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
+import { getDesktopBridge } from '@/lib/platform/desktop'
 import { cn } from '@/lib/utils'
+import { useI18n } from '@/components/i18n-provider'
 import { useThreadEnv } from './env'
 
 /**
@@ -95,13 +99,32 @@ function MarkdownCodeBlock({ code, language }: { code: string; language: string 
   // True while the closing fence has not arrived yet.
   const incomplete = useIsCodeFenceIncomplete()
   const env = useThreadEnv()
+  const { t } = useI18n()
   const lines = useHighlightedCode(code, language, incomplete)
   return (
-    <CodeBlock size="sm">
+    <CodeBlock
+      size="sm"
+      onContextMenu={(e) => {
+        const hasSelection = selectedPageText().length > 0
+        openDesktopContextMenu(e, [
+          hasSelection
+            ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
+            : null,
+          hasSelection ? { type: 'separator' } : null,
+          {
+            id: 'copy-code',
+            label: t('contextMenu.copyAllCode'),
+            icon: 'code',
+            disabled: incomplete,
+            onSelect: () => env.copy(code),
+          },
+        ])
+      }}
+    >
       <CodeBlockHeader>
         <CodeBlockTitle className="font-mono font-normal text-muted-foreground">{language || 'text'}</CodeBlockTitle>
         <CodeBlockActions>
-          <CodeBlockCopyButton value={code} disabled={incomplete} aria-label="复制代码" onClick={() => env.copy(code)} />
+          <CodeBlockCopyButton value={code} disabled={incomplete} aria-label={t('conv.copyCode')} onClick={() => env.copy(code)} />
         </CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent>
@@ -134,6 +157,7 @@ function MarkdownCode(props: React.ComponentProps<'code'> & ExtraProps) {
 function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentProps<'a'> & ExtraProps) {
   void _node
   const env = useThreadEnv()
+  const { t } = useI18n()
   return (
     <a
       {...rest}
@@ -143,8 +167,92 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
       onClick={(e) => {
         e.preventDefault()
         if (!href) return
+        const file = fileRefOfHref(href)
+        if (file) return env.open({ kind: 'file', ...file })
         const ref = driveRefOfHref(href)
         env.open(ref !== null ? { kind: 'drive', ref } : { kind: 'url', url: href })
+      }}
+      onContextMenu={(e) => {
+        if (!href) return
+        const file = fileRefOfHref(href)
+        const ref = driveRefOfHref(href)
+        const hasSelection = selectedPageText().length > 0
+        const bridge = getDesktopBridge()
+        if (file) {
+          openDesktopContextMenu(e, [
+            {
+              id: 'open-file',
+              label: t('contextMenu.openFile'),
+              icon: 'file',
+              onSelect: () => env.open({ kind: 'file', ...file }),
+            },
+            {
+              id: 'copy-path',
+              label: t('panel.copyPath'),
+              icon: 'copy',
+              onSelect: () => env.copy(file.path),
+            },
+            ...(hasSelection
+              ? [
+                  { type: 'separator' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
+                ]
+              : []),
+          ])
+          return
+        }
+        if (ref !== null) {
+          openDesktopContextMenu(e, [
+            {
+              id: 'open-drive',
+              label: t('contextMenu.openFile'),
+              icon: 'file',
+              onSelect: () => env.open({ kind: 'drive', ref }),
+            },
+            {
+              id: 'copy-ref',
+              label: t('contextMenu.copyFileRef'),
+              icon: 'link',
+              onSelect: () => env.copy(ref),
+            },
+            ...(hasSelection
+              ? [
+                  { type: 'separator' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
+                ]
+              : []),
+          ])
+          return
+        }
+        const isHttp = /^https?:\/\//i.test(href)
+        openDesktopContextMenu(e, [
+          {
+            id: 'open-link',
+            label: t('contextMenu.openLink'),
+            icon: 'globe',
+            onSelect: () => env.open({ kind: 'url', url: href }),
+          },
+          isHttp && bridge
+            ? {
+                id: 'open-external',
+                label: t('panel.browserOpenExternal'),
+                icon: 'external-link',
+                onSelect: () => void bridge.openExternal(href),
+              }
+            : null,
+          {
+            id: 'copy-link',
+            label: t('contextMenu.copyLink'),
+            icon: 'link',
+            onSelect: () => env.copy(href),
+          },
+          ...(hasSelection
+            ? [
+                { type: 'separator' as const },
+                { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
+              ]
+            : []),
+        ])
       }}
     >
       {children}
@@ -153,8 +261,9 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
 }
 
 const components = { code: MarkdownCode, a: MarkdownLink }
-// Streamdown's own (GFM, code fence meta), then drive references.
-const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkDriveRefs]
+// Streamdown's own (GFM, code fence meta), then file and drive references. Files run first: they turn a bare path
+// into `/file?…`, and must not see the `/drive?…` links they would otherwise take for paths.
+const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkFileRefs, remarkDriveRefs]
 
 /**
  * `reading` is the size of a conversation (15px, line height 1.7, headings only a step above the text);
@@ -164,6 +273,7 @@ type MarkdownSize = 'reading' | 'compact'
 
 function MarkdownImpl({ children, streaming = false, className, size = 'reading' }: { children: string; streaming?: boolean; className?: string; size?: MarkdownSize }) {
   const env = useThreadEnv()
+  const { locale } = useI18n()
   const plugins = usePlugins(children)
   return (
     <Streamdown
@@ -171,7 +281,7 @@ function MarkdownImpl({ children, streaming = false, className, size = 'reading'
       plugins={plugins}
       remarkPlugins={remarkPlugins}
       components={components}
-      translations={translations}
+      translations={locale === 'zh-CN' ? translations : undefined}
       animated={!env.reduceMotion}
       isAnimating={streaming}
       lineNumbers={false}

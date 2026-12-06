@@ -9,6 +9,7 @@ export interface DeviceInfoDeviceSettings {
   idle_sleep_seconds: number | null;
   sort_mode: "recent" | "manual";
   default_cwd: string | null;
+  device_name: string | null;
 }
 
 export interface DeviceInfo {
@@ -18,9 +19,13 @@ export interface DeviceInfo {
   arch: string;
   hostname: string;
   os_release: string;
+  node_version: string;
+  uptime_seconds: number;
+  max_rpc_file_bytes: number;
   connector_version: string;
   mode: "encrypted" | "normal" | null;
   allow_mcp: boolean;
+  scratch_root: string;
   settings: DeviceInfoDeviceSettings;
 }
 
@@ -50,6 +55,17 @@ export const DeviceInfoSchema: JsonSchema = {
     "os_release": {
       "type": "string"
     },
+    "node_version": {
+      "type": "string"
+    },
+    "uptime_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_rpc_file_bytes": {
+      "type": "integer",
+      "exclusiveMinimum": 0
+    },
     "connector_version": {
       "type": "string"
     },
@@ -70,6 +86,9 @@ export const DeviceInfoSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "scratch_root": {
+      "type": "string"
+    },
     "settings": {
       "$ref": "#/$defs/DeviceSettings"
     }
@@ -81,9 +100,13 @@ export const DeviceInfoSchema: JsonSchema = {
     "arch",
     "hostname",
     "os_release",
+    "node_version",
+    "uptime_seconds",
+    "max_rpc_file_bytes",
     "connector_version",
     "mode",
     "allow_mcp",
+    "scratch_root",
     "settings"
   ],
   "$defs": {
@@ -113,12 +136,19 @@ export const DeviceInfoSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "device_name": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "idle_sleep_seconds",
         "sort_mode",
-        "default_cwd"
+        "default_cwd",
+        "device_name"
       ]
     }
   }
@@ -128,12 +158,14 @@ export interface DeviceServiceUpdateSettingsRequest {
   idle_sleep_seconds?: number | null;
   sort_mode?: "recent" | "manual";
   default_cwd?: string | null;
+  device_name?: string | null;
 }
 
 export interface DeviceSettings {
   idle_sleep_seconds: number | null;
   sort_mode: "recent" | "manual";
   default_cwd: string | null;
+  device_name: string | null;
 }
 
 export const DeviceSettingsSchema: JsonSchema = {
@@ -162,12 +194,19 @@ export const DeviceSettingsSchema: JsonSchema = {
         "string",
         "null"
       ]
+    },
+    "device_name": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
     "idle_sleep_seconds",
     "sort_mode",
-    "default_cwd"
+    "default_cwd",
+    "device_name"
   ]
 };
 
@@ -183,6 +222,7 @@ export interface ProjectsListResponseProjectRecord {
   pinned: boolean;
   sort_key: string;
   archived: boolean;
+  manual: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -226,6 +266,9 @@ export const ProjectsListResponseSchema: JsonSchema = {
         "archived": {
           "type": "boolean"
         },
+        "manual": {
+          "type": "boolean"
+        },
         "created_at": {
           "type": "string"
         },
@@ -240,6 +283,7 @@ export const ProjectsListResponseSchema: JsonSchema = {
         "pinned",
         "sort_key",
         "archived",
+        "manual",
         "created_at",
         "updated_at"
       ]
@@ -259,6 +303,7 @@ export interface ProjectRecord {
   pinned: boolean;
   sort_key: string;
   archived: boolean;
+  manual: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -284,6 +329,9 @@ export const ProjectRecordSchema: JsonSchema = {
     "archived": {
       "type": "boolean"
     },
+    "manual": {
+      "type": "boolean"
+    },
     "created_at": {
       "type": "string"
     },
@@ -298,6 +346,7 @@ export const ProjectRecordSchema: JsonSchema = {
     "pinned",
     "sort_key",
     "archived",
+    "manual",
     "created_at",
     "updated_at"
   ]
@@ -346,6 +395,22 @@ export interface DeviceServiceSetSessionPinnedRequest {
   pinned: boolean;
 }
 
+export interface SessionLayout {
+  tabs: Array<SessionLayoutTab>;
+  active: string | null;
+  open?: boolean;
+  width?: number;
+}
+
+export interface SessionLayoutTab {
+  id: string;
+  kind: "blank" | "files" | "diff" | "terminal" | "file" | "subagent";
+  terminal_id?: string;
+  path?: string;
+  subagent_id?: string;
+  title?: string;
+}
+
 export interface WorkbenchSessionMeta {
   id: string;
   native_session_id: string;
@@ -358,6 +423,7 @@ export interface WorkbenchSessionMeta {
   created_at: string;
   updated_at: string;
   selections: Record<string, unknown>;
+  layout: SessionLayout | null;
   forked_from?: string;
 }
 
@@ -401,6 +467,16 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
       },
       "additionalProperties": {}
     },
+    "layout": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionLayout"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "forked_from": {
       "type": "string"
     }
@@ -416,8 +492,80 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
     "unread",
     "created_at",
     "updated_at",
-    "selections"
-  ]
+    "selections",
+    "layout"
+  ],
+  "$defs": {
+    "SessionLayout": {
+      "type": "object",
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionLayoutTab"
+          }
+        },
+        "active": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 2000
+        }
+      },
+      "required": [
+        "tabs",
+        "active"
+      ]
+    },
+    "SessionLayoutTab": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "blank",
+            "files",
+            "diff",
+            "terminal",
+            "file",
+            "subagent"
+          ]
+        },
+        "terminal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subagent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ]
+    }
+  }
 };
 
 export interface DeviceServiceReorderSessionRequest {
@@ -429,6 +577,11 @@ export interface DeviceServiceReorderSessionRequest {
 export interface DeviceServiceMarkSessionReadRequest {
   session_id: string;
   unread?: boolean;
+}
+
+export interface DeviceServiceSetSessionLayoutRequest {
+  session_id: string;
+  layout: SessionLayout;
 }
 
 export interface DeviceServiceFsListRequest {
@@ -530,9 +683,92 @@ export const FsListResponseSchema: JsonSchema = {
   }
 };
 
+export interface DeviceServiceFsSearchRequest {
+  cwd: string;
+  query: string;
+  max_results?: number;
+}
+
+export interface FsSearchResponse {
+  root: string;
+  entries: Array<FsEntry>;
+  truncated: boolean;
+}
+
+export const FsSearchResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "root": {
+      "type": "string"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FsEntry"
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "root",
+    "entries",
+    "truncated"
+  ],
+  "$defs": {
+    "FsEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "dir",
+            "file",
+            "symlink",
+            "other"
+          ]
+        },
+        "is_dir": {
+          "type": "boolean"
+        },
+        "is_symlink": {
+          "type": "boolean"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "kind",
+        "is_dir",
+        "is_symlink",
+        "size_bytes",
+        "mtime"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceFsReadRequest {
   file_path: string;
   max_bytes?: number;
+  offset_bytes?: number;
 }
 
 export interface FsReadResponse {
@@ -540,8 +776,10 @@ export interface FsReadResponse {
   encoding: "utf8" | "base64";
   content: string;
   size_bytes: number;
+  offset_bytes: number;
   bytes_read: number;
   truncated: boolean;
+  eof: boolean;
   mtime: string;
 }
 
@@ -565,11 +803,18 @@ export const FsReadResponseSchema: JsonSchema = {
       "type": "integer",
       "minimum": 0
     },
+    "offset_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
     "bytes_read": {
       "type": "integer",
       "minimum": 0
     },
     "truncated": {
+      "type": "boolean"
+    },
+    "eof": {
       "type": "boolean"
     },
     "mtime": {
@@ -581,8 +826,10 @@ export const FsReadResponseSchema: JsonSchema = {
     "encoding",
     "content",
     "size_bytes",
+    "offset_bytes",
     "bytes_read",
     "truncated",
+    "eof",
     "mtime"
   ]
 };
@@ -816,6 +1063,7 @@ export interface DeviceServiceSaveAttachmentRequest {
   filename: string;
   data_base64: string;
   session_id?: string;
+  cwd?: string;
 }
 
 export interface SavedFileResponse {
@@ -986,12 +1234,13 @@ export class DeviceClient {
   }
 
   /**
-   * Update device global settings such as idle sleep duration, list sort mode, and default working directory.
+   * Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.
    */
   public update_settings(
     idle_sleep_seconds?: number | null,
     sort_mode?: "recent" | "manual",
     default_cwd?: string | null,
+    device_name?: string | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceSettings> {
     return this.rpc.unary<DeviceServiceUpdateSettingsRequest, DeviceSettings>(
@@ -1001,6 +1250,7 @@ export class DeviceClient {
         idle_sleep_seconds: idle_sleep_seconds,
         sort_mode: sort_mode,
         default_cwd: default_cwd,
+        device_name: device_name,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceSettingsSchema },
     );
@@ -1165,6 +1415,25 @@ export class DeviceClient {
   }
 
   /**
+   * Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.
+   */
+  public set_session_layout(
+    session_id: string,
+    layout: SessionLayout,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceSetSessionLayoutRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "set_session_layout",
+      {
+        session_id: session_id,
+        layout: layout,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
    * List files and subdirectories in a directory on this device.
    */
   public fs_list(
@@ -1184,11 +1453,33 @@ export class DeviceClient {
   }
 
   /**
-   * Read a regular file on this device (capped at 5 MiB), returning UTF-8 text or base64 for binary files.
+   * Search this device for files and directories whose name contains the query, under a directory (bounded depth and result count; heavy folders such as node_modules and .git are skipped).
+   */
+  public fs_search(
+    cwd: string,
+    query: string,
+    max_results?: number,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<FsSearchResponse> {
+    return this.rpc.unary<DeviceServiceFsSearchRequest, FsSearchResponse>(
+      "aa.v3.Device",
+      "fs_search",
+      {
+        cwd: cwd,
+        query: query,
+        max_results: max_results,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: FsSearchResponseSchema },
+    );
+  }
+
+  /**
+   * Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.
    */
   public fs_read(
     file_path: string,
     max_bytes?: number,
+    offset_bytes?: number,
     options?: Omit<CallOptions, "instance">,
   ): Promise<FsReadResponse> {
     return this.rpc.unary<DeviceServiceFsReadRequest, FsReadResponse>(
@@ -1197,6 +1488,7 @@ export class DeviceClient {
       {
         file_path: file_path,
         max_bytes: max_bytes,
+        offset_bytes: offset_bytes,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: FsReadResponseSchema },
     );
@@ -1262,12 +1554,13 @@ export class DeviceClient {
   }
 
   /**
-   * Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions under the Connector data directory.
+   * Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.
    */
   public save_attachment(
     filename: string,
     data_base64: string,
     session_id?: string,
+    cwd?: string,
     options?: Omit<CallOptions, "instance">,
   ): Promise<SavedFileResponse> {
     return this.rpc.unary<DeviceServiceSaveAttachmentRequest, SavedFileResponse>(
@@ -1277,6 +1570,7 @@ export class DeviceClient {
         filename: filename,
         data_base64: data_base64,
         session_id: session_id,
+        cwd: cwd,
       },
       { ...options, instance: this.#instance, responseSchema: SavedFileResponseSchema },
     );

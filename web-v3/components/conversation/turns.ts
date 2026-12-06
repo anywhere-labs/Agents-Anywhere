@@ -34,7 +34,10 @@ export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: 
       continue
     }
     const last = turns[turns.length - 1]
-    const turnId = last?.user?.id ?? last?.items.find((x): x is AssistantMessage => x.role === 'assistant')?.turn_id
+    const turnId =
+      last?.user?.turn_id ??
+      last?.user?.id ??
+      last?.items.find((x): x is AssistantMessage => x.role === 'assistant')?.turn_id
     if (last && turnId === m.turn_id) last.items.push(m)
     else turns.push({ key: `t-${m.turn_id}`, user: null, items: [m], sub: new Map(), firstSeq: m.seq })
   }

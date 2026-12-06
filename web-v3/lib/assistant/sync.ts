@@ -115,6 +115,8 @@ export async function pushConversationToCloud(
   ctx: AssistantSyncContext,
   conv: LocalAssistantConversation
 ): Promise<LocalAssistantConversation> {
+  // Never push empty placeholder conversations to cloud storage.
+  if (!conv.messages || conv.messages.length === 0) return conv
   const token = await ctx.getAccessToken()
   const enc = ctx.getEncryption()
   const hash = await computeConversationHash(conv.title, conv.messages, conv.settings)
@@ -237,6 +239,7 @@ export async function reconcileAssistantConversations(
       await pullConversationFromCloud(ctx, id)
     } else if (decision === "push" && local) {
       if (enc.enabled && !enc.dek) continue
+      if (!local.messages || local.messages.length === 0) continue
       await pushConversationToCloud(ctx, local)
     } else if (decision === "fork_local" && local && cloud) {
       // Auto-preserve both: fork local under a new id and accept cloud under original id.

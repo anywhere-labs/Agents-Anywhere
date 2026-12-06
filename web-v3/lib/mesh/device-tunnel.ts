@@ -13,12 +13,16 @@
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
 
-import { Mesh, Router, UnauthenticatedError, type RpcDuplex } from "meshcall/web"
+import { Mesh, Router, type RpcDuplex } from "meshcall/web"
 
+import { buildAapContentParts } from "@/lib/aap/parts"
 import {
   connectAapWeb,
   type AapSession,
+  type AgentDescriptor,
+  type CommandInvocation,
   type ContentPart,
+  type SelectionValue,
   type SessionsWatchEvent,
   type SlotSnapshot,
   type SlotWatchEvent,
@@ -30,14 +34,18 @@ import {
   mapAapTurnsToMessages,
   mapInspectContextToPrepared,
   reduceAapWatchEventToUiEvents,
+  resolveRewindAfterTurnId,
   turnSeqFromGlobalSeq,
   type AapSessionBridgeState,
 } from "@/lib/aap/timeline-adapter"
+import { isRouterRefusal } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
   type AgentsEvent,
   type AgentsListResponseAgentInfo,
   type AgentSettings as GeneratedAgentSettings,
+  type InstallAgentResponse,
+  type SignInResult,
 } from "@/lib/generated/agents"
 import {
   DeviceClient,
@@ -46,6 +54,7 @@ import {
   type FsReadResponse,
   type FsWriteResponse,
   type ProjectRecord,
+  type SessionLayout,
   type WorkbenchSessionMeta,
 } from "@/lib/generated/device"
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
@@ -72,8 +81,9 @@ import {
   generateRandomNonce,
   PairingError,
 } from "@/lib/mesh/pairing"
-import { clientPlatform, type DesktopLocalConnection } from "@/lib/platform/desktop"
+import { clientPlatform, ensureDesktopAllowedWs, type DesktopLocalConnection } from "@/lib/platform/desktop"
 import { vault } from "@/lib/storage/idb"
+import { base64ToBytes, textToBase64 } from "@/lib/terminal/base64"
 import type {
   AgentEntry,
   AgentUpdate,
@@ -91,8 +101,8 @@ import type {
   ProviderInput,
   ProviderList,
   ReadFileResult,
-  SasPairingChallenge,
-  SasPairingStatus,
+  SasPairingPollResult,
+  SasPairingRequest,
   Session,
   SessionListPayload,
   SignInMethod,
@@ -105,17 +115,22 @@ import type {
   WatchEvent,
 } from "@/lib/types/v3"
 
+const terminalUtf8Decoder = new TextDecoder()
+
 export type {
+  AgentDescriptor,
   DeviceInfo,
   FsListResponse,
   FsReadResponse,
   FsWriteResponse,
+  InstallAgentResponse,
   LogEntry,
   LogsListResponse,
   PreviewEvent,
   PreviewInfo,
   PreviewListResponse,
   ProjectRecord,
+  SignInResult,
   TerminalAttachRequest,
   TerminalInputFrame,
   TerminalOutputFrame,
@@ -157,7 +172,8 @@ function mapGeneratedAgentToEntry(
           },
         ]
       : undefined
-  const isCcSwitchApp = info.agent_id === "claude" || info.agent_id === "codex"
+  const supportsCcSwitch = info.cc_switch_supported
+  const supportsUsage = info.usage_supported
   return {
     id: info.agent_id,
     name: info.name,
@@ -189,15 +205,15 @@ function mapGeneratedAgentToEntry(
           },
         }
       : {}),
-    ...(isCcSwitchApp
+    ...(supportsCcSwitch
       ? {
           cc_switch: {
             available: true,
             ...(info.provider_id ? { provider: { id: info.provider_id } } : {}),
           },
-          usage: true,
         }
       : {}),
+    ...(supportsUsage ? { usage: true } : {}),
     status: info.status,
     sleeping: info.sleeping,
     restart_required: info.restart_required,
@@ -205,6 +221,9 @@ function mapGeneratedAgentToEntry(
     protocol: info.protocol,
     version: info.version,
     provider_id: info.provider_id,
+    command_override: settings ? settings.command : null,
+    scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
+    default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
   }
 }
 
@@ -219,6 +238,7 @@ function mapGeneratedTerminalInfo(raw: GeneratedTerminalInfo): TerminalInfo {
     : null
   return {
     id: raw.id,
+    title: raw.title,
     cwd: raw.cwd,
     shell: raw.shell,
     cols: raw.cols,
@@ -242,13 +262,13 @@ function mapGeneratedTerminalFrame(frame: GeneratedTerminalOutputFrame): Termina
     case "snapshot":
       return {
         type: "snapshot",
-        data: frame.data,
+        data: textToBase64(frame.data),
         seq: frame.seq,
         cols: frame.cols,
         rows: frame.rows,
       }
     case "output":
-      return { type: "output", data: frame.data, seq: frame.seq }
+      return { type: "output", data: textToBase64(frame.data), seq: frame.seq }
     case "control":
       return {
         type: "control",
@@ -276,11 +296,13 @@ function mapGeneratedTerminalFrame(frame: GeneratedTerminalOutputFrame): Termina
   }
 }
 
-function slugAgentId(name: string): string {
+export function slugAgentId(name: string): string {
   const slug = name
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/[-_.]+$/, "")
+    .slice(0, 64)
   return slug || `custom-${crypto.randomUUID().slice(0, 8)}`
 }
 
@@ -292,6 +314,11 @@ export class DeviceTunnelManager {
   private readonly connecting = new Map<string, Promise<PooledTunnel>>()
   /** Per `(deviceId:sessionId)` AAP state for queue/turn ID resolution & pagination. */
   private readonly sessionBridges = new Map<string, AapSessionBridgeState>()
+  /** Single-use client nonces held between `pairing_start` and host Allow -> `pairing_reveal`. */
+  private readonly pendingPairings = new Map<
+    string,
+    { deviceId: string; nonceC: Uint8Array; clientPub: string }
+  >()
 
   constructor(
     accountId: string,
@@ -322,24 +349,22 @@ export class DeviceTunnelManager {
     await Promise.all(entries.map((entry) => entry.mesh.close().catch(() => undefined)))
   }
 
-  // ── Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
+  // ── 4-Stage Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
 
   /**
-   * Step 1–4 of SAS pairing: send commitment (`pairing_start`), receive `(d_pub, nonce_d)`,
-   * reveal `nonce_c` (`pairing_reveal`), and compute the 8-character Crockford Base32 SAS code
-   * (`XXXX-XXXX`). Does NOT pin trust until the user confirms the code matches on both devices.
+   * Stage 1: send pairing request + commitment (`pairing_start`) and hold `nonce_c` locally.
+   * Neither key/nonce exchange nor the SAS code is shown until the target device user clicks Allow.
    */
   async startSasPairing(
     device: Pick<DeviceRecord, "id" | "name">,
     clientLabel: string
-  ): Promise<SasPairingChallenge> {
+  ): Promise<SasPairingRequest> {
     if (!this.control) {
       throw new PairingError("device_offline", "Sign in to pair remote encrypted devices")
     }
     const identity = await vault.getOrCreateClientIdentity()
     const pairingId = generatePairingId()
     const nonceC = generateRandomNonce()
-    const nonceCB64 = encodeBase64Url(nonceC)
 
     const commit = await computeSasCommit({
       deviceId: device.id,
@@ -348,7 +373,7 @@ export class DeviceTunnelManager {
       nonceC,
     })
 
-    let startRes: { device_id: string; d_pub: string; nonce_d: string; expires_at: string }
+    let startRes: { device_id: string; status: SasPairingRequest["status"]; expires_at: string }
     try {
       startRes = await this.control.pairingStart({
         deviceId: device.id,
@@ -369,66 +394,117 @@ export class DeviceTunnelManager {
       throw new PairingError("e2e_handshake_failed", msg)
     }
 
-    if (startRes.device_id !== device.id || !BASE64URL_32_RE.test(startRes.d_pub)) {
+    if (startRes.device_id !== device.id) {
       throw new PairingError(
         "e2e_handshake_failed",
-        "Device returned invalid public key or mismatched device ID during SAS pairing"
+        "Device returned mismatched device ID during SAS pairing"
       )
     }
 
-    const previous = await vault.getDeviceTrust(this.accountId, device.id)
-    if (previous && previous.device_pub !== startRes.d_pub) {
-      throw new PairingError(
-        "device_pub_mismatch",
-        "This device advertised a different encryption key than the one pinned locally. " +
-          "If the device was reset, remove its local trust record in Settings first."
-      )
-    }
-
-    try {
-      await this.control.pairingReveal({
-        deviceId: device.id,
-        pairingId,
-        nonceC: nonceCB64,
-      })
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (/expired/i.test(msg)) throw new PairingError("pairing_expired", msg)
-      if (/invalidat|commit/i.test(msg)) throw new PairingError("pairing_invalidated", msg)
-      throw new PairingError("e2e_handshake_failed", msg)
-    }
-
-    const [sasCode, fingerprint] = await Promise.all([
-      computeSasCode({
-        deviceId: device.id,
-        pairingId,
-        clientPub: identity.publicKey,
-        devicePub: startRes.d_pub,
-        nonceC,
-        nonceD: startRes.nonce_d,
-      }),
-      formatKeyFingerprint(startRes.d_pub),
-    ])
+    this.pendingPairings.set(pairingId, {
+      deviceId: device.id,
+      nonceC,
+      clientPub: identity.publicKey,
+    })
 
     return {
       pairingId,
       deviceId: device.id,
-      devicePub: startRes.d_pub,
-      sasCode,
-      fingerprint,
+      status: startRes.status,
       expiresAt: startRes.expires_at,
     }
   }
 
-  /** Advisory UI poll for whether the device user has clicked Approve. Never a trust signal. */
+  /**
+   * Stages 2–4 poll & automatic Commit-Reveal advancement:
+   * - While `awaiting_allow`, waits for the target device user to click Allow.
+   * - Once `pending_reveal` with `(d_pub, nonce_d)` arrives, verifies `d_pub`, performs the
+   *   single-use `pairing_reveal(nonce_c)`, computes the 8-char SAS code locally, and returns
+   *   `challenge` so both screens display the matching code simultaneously.
+   * - While `awaiting_approval` / `approved`, reports advisory remote status (never a trust signal).
+   */
   async pollSasPairingStatus(
     deviceId: string,
     pairingId: string
-  ): Promise<{ pairing_id: string; status: SasPairingStatus; expires_at: string }> {
+  ): Promise<SasPairingPollResult> {
     if (!this.control) {
       throw new PairingError("device_offline", "Not signed in to control plane")
     }
-    return this.control.pairingStatus({ deviceId, pairingId })
+    const res = await this.control.pairingStatus({ deviceId, pairingId })
+
+    if (res.status === "pending_reveal" && res.d_pub && res.nonce_d) {
+      const pending = this.pendingPairings.get(pairingId)
+      if (pending && pending.deviceId === deviceId) {
+        this.pendingPairings.delete(pairingId)
+        if (res.device_id !== deviceId || !BASE64URL_32_RE.test(res.d_pub)) {
+          throw new PairingError(
+            "e2e_handshake_failed",
+            "Device returned invalid public key or mismatched device ID during SAS pairing"
+          )
+        }
+        const previous = await vault.getDeviceTrust(this.accountId, deviceId)
+        if (previous && previous.device_pub !== res.d_pub) {
+          throw new PairingError(
+            "device_pub_mismatch",
+            "This device advertised a different encryption key than the one pinned locally. " +
+              "If the device was reset, remove its local trust record in Settings first."
+          )
+        }
+        let revealed: { status: SasPairingPollResult["status"]; expires_at: string }
+        try {
+          revealed = await this.control.pairingReveal({
+            deviceId,
+            pairingId,
+            nonceC: encodeBase64Url(pending.nonceC),
+          })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (/expired/i.test(msg)) throw new PairingError("pairing_expired", msg)
+          if (/invalidat|commit/i.test(msg)) throw new PairingError("pairing_invalidated", msg)
+          throw new PairingError("e2e_handshake_failed", msg)
+        }
+        const [sasCode, fingerprint] = await Promise.all([
+          computeSasCode({
+            deviceId,
+            pairingId,
+            clientPub: pending.clientPub,
+            devicePub: res.d_pub,
+            nonceC: pending.nonceC,
+            nonceD: res.nonce_d,
+          }),
+          formatKeyFingerprint(res.d_pub),
+        ])
+        const expiresAt = revealed.expires_at || res.expires_at
+        return {
+          pairing_id: pairingId,
+          status: revealed.status,
+          expires_at: expiresAt,
+          challenge: {
+            pairingId,
+            deviceId,
+            devicePub: res.d_pub,
+            sasCode,
+            fingerprint,
+            expiresAt,
+          },
+        }
+      }
+    }
+
+    if (
+      res.status === "approved" ||
+      res.status === "rejected" ||
+      res.status === "expired" ||
+      res.status === "invalidated"
+    ) {
+      this.pendingPairings.delete(pairingId)
+    }
+
+    return {
+      pairing_id: res.pairing_id,
+      status: res.status,
+      expires_at: res.expires_at,
+    }
   }
 
   /**
@@ -564,6 +640,8 @@ export class DeviceTunnelManager {
         deviceId: device.id,
         ...(trust ? { e2eKey: trust.device_pub } : {}),
       })
+      const remoteRouterUrl = toWebSocketUrl(opened.router_url)
+      await ensureDesktopAllowedWs(remoteRouterUrl)
 
       if (requireE2ee) {
         if (!opened.credential.startsWith("mtun_e2e.")) {
@@ -573,7 +651,7 @@ export class DeviceTunnelManager {
           )
         }
         const identity = await vault.getOrCreateClientIdentity()
-        const mesh = new Mesh(new Router(toWebSocketUrl(opened.router_url)), {
+        const mesh = new Mesh(new Router(remoteRouterUrl), {
           tunnel: opened.credential,
           e2eKey: trust!.device_pub,
           e2eIdentity: {
@@ -601,7 +679,7 @@ export class DeviceTunnelManager {
         return pooled
       }
 
-      const mesh = new Mesh(new Router(toWebSocketUrl(opened.router_url)), {
+      const mesh = new Mesh(new Router(remoteRouterUrl), {
         tunnel: opened.credential,
       })
       await mesh.connect()
@@ -632,7 +710,7 @@ export class DeviceTunnelManager {
       const pooled = await this.openTunnelForDevice(device, false)
       return await fn(pooled.mesh)
     } catch (err) {
-      if (err instanceof UnauthenticatedError) {
+      if (isRouterRefusal(err)) {
         const pooled = await this.openTunnelForDevice(device, true)
         return await fn(pooled.mesh)
       }
@@ -653,7 +731,7 @@ export class DeviceTunnelManager {
       }
       return
     } catch (err) {
-      if (!(err instanceof UnauthenticatedError)) throw err
+      if (!isRouterRefusal(err)) throw err
       if (yielded) {
         await this.evict(device.id, pooled)
         throw err
@@ -718,12 +796,50 @@ export class DeviceTunnelManager {
     })
   }
 
+  async getAapAgents(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<AgentDescriptor[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await connectAapWeb(mesh, { instance: device.id }).getAgents()
+      return res.agents
+    })
+  }
+
   async createSession(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    payload: { agent: string; cwd?: string; title?: string; config?: Record<string, string>; prepared_id?: string }
+    payload: {
+      agent: string
+      cwd?: string
+      title?: string
+      config?: Record<string, SelectionValue>
+      prepared_id?: string
+      initial_send?: {
+        client_msg_id: string
+        content?: string
+        command?: CommandInvocation
+        delivery?: "auto" | "steer" | "queue"
+        attachments?: { path: string; name?: string; mime?: string; size?: number }[]
+        file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
+      }
+    }
   ): Promise<Session> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
+      let initialSend: {
+        client_msg_id: string
+        parts: ContentPart[]
+        command?: CommandInvocation
+        delivery?: "auto" | "steer" | "queue"
+      } | undefined
+      if (payload.initial_send) {
+        const parts = buildAapContentParts(payload.initial_send)
+        initialSend = {
+          client_msg_id: payload.initial_send.client_msg_id,
+          parts,
+          ...(payload.initial_send.command ? { command: payload.initial_send.command } : {}),
+          ...(payload.initial_send.delivery ? { delivery: payload.initial_send.delivery } : {}),
+        }
+      }
       const res = await aap.createSession({
         client_request_id: `req_${crypto.randomUUID()}`,
         agent: payload.agent,
@@ -732,6 +848,7 @@ export class DeviceTunnelManager {
         ...(payload.config && Object.keys(payload.config).length > 0
           ? { selections: payload.config }
           : {}),
+        ...(initialSend ? { initial_send: initialSend } : {}),
       })
       return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
     })
@@ -821,36 +938,13 @@ export class DeviceTunnelManager {
       id: string
       client_msg_id: string
       content?: string
+      command?: CommandInvocation
       delivery?: "auto" | "steer" | "queue"
       attachments?: { path: string; name?: string; mime?: string; size?: number }[]
       file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
     }
   ): Promise<{ message_id: string; session_id: string; delivered: "started" | "steered" | "queued" }> {
-    const parts: ContentPart[] = []
-    if (payload.content) {
-      parts.push({ type: "text", text: payload.content })
-    }
-    for (const ref of payload.file_refs ?? []) {
-      parts.push({
-        type: "file_ref",
-        path: ref.path,
-        ...(ref.label ? { label: ref.label } : {}),
-        ...(ref.start_line != null ? { start_line: ref.start_line } : {}),
-        ...(ref.end_line != null ? { end_line: ref.end_line } : {}),
-      })
-    }
-    for (const att of payload.attachments ?? []) {
-      parts.push({
-        type: "attachment",
-        path: att.path,
-        ...(att.mime ? { media_type: att.mime } : {}),
-        ...(att.name ? { name: att.name } : {}),
-        ...(att.size != null ? { size_bytes: att.size } : {}),
-      })
-    }
-    if (parts.length === 0) {
-      parts.push({ type: "text", text: "" })
-    }
+    const parts = buildAapContentParts(payload)
 
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
@@ -858,6 +952,7 @@ export class DeviceTunnelManager {
         session_id: payload.id,
         client_msg_id: payload.client_msg_id,
         parts,
+        ...(payload.command ? { command: payload.command } : {}),
         ...(payload.delivery ? { delivery: payload.delivery } : {}),
       })
       if (res.outcome === "queued") {
@@ -873,17 +968,19 @@ export class DeviceTunnelManager {
     })
   }
 
-  async answerApproval(
+  async runSessionCommand(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { id: string; request_id: string; option_id: string; reason?: string }
-  ): Promise<{ ok: true }> {
-    await this.interactSession(device, {
-      session_id: payload.id,
-      interaction_id: payload.request_id,
-      action_id: payload.option_id,
-      ...(payload.reason ? { input: { reason: payload.reason } } : {}),
-    })
-    return { ok: true }
+    sessionId: string,
+    commandId: string,
+    args?: string
+  ): Promise<{ notice?: string }> {
+    return this.withRefresh(device, (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).runCommand({
+        session_id: sessionId,
+        command_id: commandId,
+        ...(args ? { args } : {}),
+      })
+    )
   }
 
   async interactSession(
@@ -908,12 +1005,11 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
     id: string,
     configId: string,
-    value: string
+    value: SelectionValue
   ): Promise<Session> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
-      const parsedValue = value === "true" ? true : value === "false" ? false : value
-      await aap.setSelections(id, { [configId]: parsedValue })
+      await aap.setSelections(id, { [configId]: value })
       const { session } = await aap.getSession(id)
       return mapAapSession(session, { id: device.id, name: device.name ?? device.id })
     })
@@ -923,13 +1019,14 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
     messageId: string,
-    content?: string
+    content?: string,
+    mode: "conversation" | "files" | "both" = "conversation"
   ): Promise<{ message_id?: string }> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
       const bridge = this.sessionBridges.get(this.bridgeKey(device.id, id))
-      const turnId = bridge?.turnIdByMessageId.get(messageId) ?? messageId
-      await aap.rewindSession({ session_id: id, after_turn_id: turnId, mode: "conversation" })
+      const afterTurnId = resolveRewindAfterTurnId(bridge, messageId)
+      await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
       if (content) {
         const sent = await aap.send({
           session_id: id,
@@ -987,6 +1084,24 @@ export class DeviceTunnelManager {
         ...(instructions ? { args: instructions } : {}),
       })
       return { message_id: `compact_${Date.now()}` }
+    })
+  }
+
+  async reloadSession(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
+    id: string
+  ): Promise<{ session?: Session; notice?: string }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
+        { session_id: id, action_id: "reload" },
+        { timeoutMs: 60_000 }
+      )
+      return {
+        ...(res.session
+          ? { session: mapAapSession(res.session, { id: device.id, name: device.name ?? device.id }) }
+          : {}),
+        ...(res.notice ? { notice: res.notice } : {}),
+      }
     })
   }
 
@@ -1056,7 +1171,11 @@ export class DeviceTunnelManager {
       ])
       const runtimes = agentsRes.agents
         .filter((a) => a.installed && a.enabled)
-        .map((a) => ({ id: a.agent_id, name: a.name }))
+        .map((a) => ({ id: a.agent_id, name: a.name, ...(a.usage_supported ? { usage: true } : {}) }))
+      const agentScratchDirs: Record<string, string[]> = {}
+      for (const a of agentsRes.agents) {
+        agentScratchDirs[a.agent_id] = a.scratch_dirs ?? []
+      }
       return {
         device_id: info.device_id,
         device_name: info.device_name,
@@ -1064,11 +1183,13 @@ export class DeviceTunnelManager {
         hostname: info.hostname,
         cwd: info.settings.default_cwd ?? "~",
         arch: info.arch,
-        node_version: info.os_release,
+        node_version: info.node_version ?? info.os_release,
         connector_version: info.connector_version,
-        uptime_seconds: 0,
+        uptime_seconds: info.uptime_seconds ?? 0,
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
+        scratch_root: info.scratch_root,
+        ...(Object.keys(agentScratchDirs).length > 0 ? { agent_scratch_dirs: agentScratchDirs } : {}),
         runtimes,
       }
     })
@@ -1083,7 +1204,7 @@ export class DeviceTunnelManager {
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
         require_pairing_confirm: true,
-        max_rpc_file_bytes: DEFAULT_MAX_RPC_FILE_BYTES,
+        max_rpc_file_bytes: info.max_rpc_file_bytes ?? DEFAULT_MAX_RPC_FILE_BYTES,
         device_name: info.device_name,
         idle_sleep_seconds: info.settings.idle_sleep_seconds,
         sort_mode: info.settings.sort_mode,
@@ -1101,7 +1222,8 @@ export class DeviceTunnelManager {
       await devClient.update_settings(
         patch.idle_sleep_seconds,
         patch.sort_mode,
-        patch.default_cwd
+        patch.default_cwd,
+        patch.device_name
       )
       return this.getDeviceSettings(device)
     })
@@ -1162,6 +1284,17 @@ export class DeviceTunnelManager {
   ): Promise<WorkbenchSessionMeta> {
     return this.withRefresh(device, (mesh) =>
       new DeviceClient(mesh, device.id).set_session_pinned(sessionId, pinned)
+    )
+  }
+
+  /** Save the conversation's side panel tabs on the device (the client also keeps a local copy as a fallback). */
+  setSessionLayout(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    layout: SessionLayout
+  ): Promise<WorkbenchSessionMeta> {
+    return this.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).set_session_layout(sessionId, layout)
     )
   }
 
@@ -1242,29 +1375,21 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
     method: string
-  ): Promise<AgentEntry> {
+  ): Promise<{ result: InstallAgentResponse; entry: AgentEntry | null }> {
     return this.withRefresh(device, async (mesh) => {
       const client = new AgentsClient(mesh, device.id)
-      await client.install(
+      const result = await client.install(
         id,
         method as "script" | "npm" | "brew" | "winget" | "uv",
-        { timeoutMs: 300_000 }
+        { timeoutMs: 30 * 60_000 }
       )
-      const list = await client.refresh_scan()
+      const list = await client.refresh_scan({ timeoutMs: 30_000 })
       const found = list.agents.find((a) => a.agent_id === id)
-      if (!found) throw new Error(`Agent ${id} not found after install`)
-      return mapGeneratedAgentToEntry(found)
+      return {
+        result,
+        entry: found ? mapGeneratedAgentToEntry(found) : null,
+      }
     })
-  }
-
-  async cancelInstall(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<AgentEntry> {
-    const res = await this.listAgents(device)
-    const found = res.agents.find((a) => a.id === id)
-    if (!found) throw new Error(`Agent ${id} not found`)
-    return found
   }
 
   async addAgent(
@@ -1281,7 +1406,7 @@ export class DeviceTunnelManager {
         agent.env,
         undefined,
         undefined,
-        agent.enabled ?? true
+        agent.enabled ?? false
       )
       return mapGeneratedAgentToEntry(info)
     })
@@ -1309,16 +1434,20 @@ export class DeviceTunnelManager {
       let latestSettings: GeneratedAgentSettings | undefined
 
       if (update.reset) {
+        const existingKeys =
+          update.existing_env_keys ??
+          (await client.get_settings(update.id).then((s) => s.env_keys).catch(() => []))
         const res = await client.update_settings(
           update.id,
           undefined,
           null,
           null,
           undefined,
-          undefined,
+          existingKeys.length > 0 ? existingKeys : undefined,
           null,
           null,
-          true
+          update.restart_if_running ?? true,
+          null
         )
         latestSettings = res.settings
       } else {
@@ -1334,9 +1463,9 @@ export class DeviceTunnelManager {
           update.name !== undefined ||
           update.command !== undefined ||
           update.args !== undefined ||
-          update.program !== undefined ||
           update.gateway !== undefined ||
           update.provider !== undefined ||
+          update.scratch_dirs !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -1344,13 +1473,14 @@ export class DeviceTunnelManager {
           const res = await client.update_settings(
             update.id,
             update.name,
-            update.command ?? (update.program === "" ? null : update.program),
+            update.command,
             update.args,
             Object.keys(envSet).length > 0 ? envSet : undefined,
             envRemove.length > 0 ? envRemove : undefined,
             update.gateway ? (update.gateway.base_url || null) : undefined,
             update.provider !== undefined ? (update.provider || null) : undefined,
-            false
+            update.restart_if_running ?? false,
+            update.scratch_dirs
           )
           latestSettings = res.settings
         }
@@ -1381,44 +1511,24 @@ export class DeviceTunnelManager {
     })
   }
 
-  async stopAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    force = false
-  ): Promise<{ stopped: number }> {
-    void force
-    await this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).disable(id, { timeoutMs: 30_000 })
-    )
-    return { stopped: 1 }
-  }
-
   async signInAgent(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
     method: string,
     input?: Record<string, string>
-  ): Promise<{ ok: true; url?: string; user_code?: string; instructions?: string }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).sign_in(id, method, input, {
+  ): Promise<SignInResult> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).sign_in(id, method, input, {
         timeoutMs: 120_000,
       })
-      return {
-        ok: true,
-        ...(res.url ? { url: res.url } : {}),
-        ...(res.user_code ? { user_code: res.user_code } : {}),
-        ...(res.instructions ? { instructions: res.instructions } : {}),
-      }
-    })
+    )
   }
 
   async cancelSignIn(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string
-  ): Promise<{ ok: true }> {
-    void device
-    void id
-    return { ok: true }
+  ): Promise<{ agent_id: string; cancelled: boolean }> {
+    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).cancel_sign_in(id))
   }
 
   async signInTerminal(
@@ -1509,6 +1619,22 @@ export class DeviceTunnelManager {
     return { ok: true }
   }
 
+  async switchProvider(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    id: string,
+    providerId: string | null,
+    restartIfRunning = true
+  ): Promise<{ provider_id: string | null; restart_required: boolean; restarted: boolean }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new AgentsClient(mesh, device.id).switch_provider(id, providerId, restartIfRunning)
+      return {
+        provider_id: res.provider_id,
+        restart_required: res.restart_required,
+        restarted: res.restarted,
+      }
+    })
+  }
+
   async subscriptionUsage(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string,
@@ -1569,19 +1695,44 @@ export class DeviceTunnelManager {
     })
   }
 
+  /** Files and folders whose name matches `query` under `cwd` on the device (bounded on the device side). */
+  async searchFiles(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    cwd: string,
+    query: string
+  ): Promise<{ root: string; entries: { name: string; path: string; is_dir: boolean; size: number }[]; truncated: boolean }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).fs_search(cwd, query)
+      return {
+        root: res.root,
+        entries: res.entries.map((e) => ({
+          name: e.name,
+          path: e.path,
+          is_dir: e.is_dir,
+          size: e.size_bytes,
+        })),
+        truncated: res.truncated,
+      }
+    })
+  }
+
   async readFile(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     filePath: string,
     options?: { offsetBytes?: number; maxBytes?: number }
   ): Promise<ReadFileResult> {
     return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_read(filePath, options?.maxBytes)
+      const res = await new DeviceClient(mesh, device.id).fs_read(
+        filePath,
+        options?.maxBytes,
+        options?.offsetBytes
+      )
       return {
         path: res.path,
         size: res.size_bytes,
-        offset: 0,
+        offset: res.offset_bytes,
         bytes_read: res.bytes_read,
-        eof: !res.truncated,
+        eof: res.eof,
         encoding: res.encoding,
         content: res.content,
         mtime: res.mtime,
@@ -1603,10 +1754,28 @@ export class DeviceTunnelManager {
   gitStatus(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     cwd: string
-  ): Promise<{ is_repo: boolean; [k: string]: unknown }> {
+  ): Promise<{
+    is_repo: boolean
+    branch: string | null
+    clean: boolean
+    staged: string[]
+    modified: string[]
+    untracked: string[]
+    conflicted: string[]
+    [k: string]: unknown
+  }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new DeviceClient(mesh, device.id).git_status(cwd)
-      return res as unknown as { is_repo: boolean; [k: string]: unknown }
+      return res as unknown as {
+        is_repo: boolean
+        branch: string | null
+        clean: boolean
+        staged: string[]
+        modified: string[]
+        untracked: string[]
+        conflicted: string[]
+        [k: string]: unknown
+      }
     })
   }
 
@@ -1622,13 +1791,14 @@ export class DeviceTunnelManager {
 
   async saveAttachment(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { name: string; base64: string; mime?: string; session_id?: string }
+    payload: { name: string; base64: string; mime?: string; session_id?: string; cwd?: string }
   ): Promise<{ id: string; path: string; name: string; mime: string; size: number }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new DeviceClient(mesh, device.id).save_attachment(
         payload.name,
         payload.base64,
-        payload.session_id
+        payload.session_id,
+        payload.cwd
       )
       return {
         id: res.sha256.slice(0, 16),
@@ -1712,7 +1882,7 @@ export class DeviceTunnelManager {
 
   async createTerminal(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    options?: { cwd?: string; shell?: string; cols?: number; rows?: number; title?: string }
+    options?: { cwd?: string; shell?: string; args?: string[]; cols?: number; rows?: number; title?: string }
   ): Promise<TerminalInfo> {
     return this.withRefresh(device, async (mesh) => {
       const info = await new TerminalsClient(mesh, device.id).create(
@@ -1722,7 +1892,8 @@ export class DeviceTunnelManager {
         options?.shell,
         undefined,
         options?.title,
-        "user"
+        "user",
+        options?.args
       )
       return mapGeneratedTerminalInfo(info)
     })
@@ -1765,13 +1936,18 @@ export class DeviceTunnelManager {
       signal ? { signal } : undefined
     )
     const evict = (err: unknown) => {
-      if (err instanceof UnauthenticatedError) void this.evict(device.id, pooled)
+      if (isRouterRefusal(err)) void this.evict(device.id, pooled)
     }
     const wrapped: RpcDuplex<TerminalInputFrame, TerminalOutputFrame> = {
       get trailers() {
         return duplex.trailers
       },
-      send: (item) => duplex.send(item),
+      send: (item) =>
+        duplex.send(
+          item.type === "input"
+            ? { ...item, data: terminalUtf8Decoder.decode(base64ToBytes(item.data)) }
+            : item
+        ),
       closeSend: () => duplex.closeSend(),
       cancel: (reason) => duplex.cancel(reason),
       next: async () => {

@@ -25,6 +25,10 @@ export interface AgentsListResponseAgentInfo {
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
+  usage_supported: boolean;
+  cc_switch_supported: boolean;
 }
 
 export interface AgentInstallMethod {
@@ -163,6 +167,24 @@ export const AgentsListResponseSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/AgentInstallMethod"
           }
+        },
+        "scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usage_supported": {
+          "type": "boolean"
+        },
+        "cc_switch_supported": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -184,7 +206,11 @@ export const AgentsListResponseSchema: JsonSchema = {
         "version",
         "website",
         "login",
-        "install_methods"
+        "install_methods",
+        "scratch_dirs",
+        "default_scratch_dirs",
+        "usage_supported",
+        "cc_switch_supported"
       ]
     },
     "AgentInstallMethod": {
@@ -364,6 +390,24 @@ export const AgentsEventSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/AgentInstallMethod"
           }
+        },
+        "scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usage_supported": {
+          "type": "boolean"
+        },
+        "cc_switch_supported": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -385,7 +429,11 @@ export const AgentsEventSchema: JsonSchema = {
         "version",
         "website",
         "login",
-        "install_methods"
+        "install_methods",
+        "scratch_dirs",
+        "default_scratch_dirs",
+        "usage_supported",
+        "cc_switch_supported"
       ]
     },
     "AgentInstallMethod": {
@@ -472,6 +520,8 @@ export interface AgentSettings {
   env_keys: Array<string>;
   gateway: string | null;
   provider_id: string | null;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
   updated_at: string | null;
 }
 
@@ -538,6 +588,18 @@ export const AgentSettingsSchema: JsonSchema = {
         "null"
       ]
     },
+    "scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "default_scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "updated_at": {
       "type": [
         "string",
@@ -556,6 +618,8 @@ export const AgentSettingsSchema: JsonSchema = {
     "env_keys",
     "gateway",
     "provider_id",
+    "scratch_dirs",
+    "default_scratch_dirs",
     "updated_at"
   ]
 };
@@ -570,6 +634,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   gateway?: string | null;
   provider_id?: string | null;
   restart_if_running?: boolean;
+  scratch_dirs?: Array<string> | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -583,6 +648,8 @@ export interface AgentSettingsResultAgentSettings {
   env_keys: Array<string>;
   gateway: string | null;
   provider_id: string | null;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
   updated_at: string | null;
 }
 
@@ -674,6 +741,18 @@ export const AgentSettingsResultSchema: JsonSchema = {
             "null"
           ]
         },
+        "scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_scratch_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "updated_at": {
           "type": [
             "string",
@@ -692,6 +771,8 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "env_keys",
         "gateway",
         "provider_id",
+        "scratch_dirs",
+        "default_scratch_dirs",
         "updated_at"
       ]
     }
@@ -730,6 +811,10 @@ export interface AgentInfo {
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  scratch_dirs: Array<string>;
+  default_scratch_dirs: Array<string>;
+  usage_supported: boolean;
+  cc_switch_supported: boolean;
 }
 
 export const AgentInfoSchema: JsonSchema = {
@@ -844,6 +929,24 @@ export const AgentInfoSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/AgentInstallMethod"
       }
+    },
+    "scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "default_scratch_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "usage_supported": {
+      "type": "boolean"
+    },
+    "cc_switch_supported": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -865,7 +968,11 @@ export const AgentInfoSchema: JsonSchema = {
     "version",
     "website",
     "login",
-    "install_methods"
+    "install_methods",
+    "scratch_dirs",
+    "default_scratch_dirs",
+    "usage_supported",
+    "cc_switch_supported"
   ],
   "$defs": {
     "AgentInstallMethod": {
@@ -1069,6 +1176,31 @@ export const SignInResultSchema: JsonSchema = {
   ]
 };
 
+export interface AgentsServiceCancelSignInRequest {
+  agent_id: string;
+}
+
+export interface CancelSignInResponse {
+  agent_id: string;
+  cancelled: boolean;
+}
+
+export const CancelSignInResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "cancelled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "cancelled"
+  ]
+};
+
 export interface AgentsServiceListProvidersRequest {
   agent_id: string;
 }
@@ -1174,6 +1306,46 @@ export const ListProvidersResponseSchema: JsonSchema = {
       ]
     }
   }
+};
+
+export interface AgentsServiceSwitchProviderRequest {
+  agent_id: string;
+  provider_id: string | null;
+  restart_if_running?: boolean;
+}
+
+export interface SwitchProviderResponse {
+  agent_id: string;
+  provider_id: string | null;
+  restart_required: boolean;
+  restarted: boolean;
+}
+
+export const SwitchProviderResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "provider_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "provider_id",
+    "restart_required",
+    "restarted"
+  ]
 };
 
 export interface AgentsServiceSaveProviderRequest {
@@ -1486,7 +1658,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / gateway / provider_id use null to clear; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -1498,6 +1670,7 @@ export class AgentsClient {
     gateway?: string | null,
     provider_id?: string | null,
     restart_if_running?: boolean,
+    scratch_dirs?: Array<string> | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -1513,6 +1686,7 @@ export class AgentsClient {
         gateway: gateway,
         provider_id: provider_id,
         restart_if_running: restart_if_running,
+        scratch_dirs: scratch_dirs,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -1660,7 +1834,24 @@ export class AgentsClient {
   }
 
   /**
-   * List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.
+   * Cancel an in-flight agent sign-in attempt on this device.
+   */
+  public cancel_sign_in(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<CancelSignInResponse> {
+    return this.rpc.unary<AgentsServiceCancelSignInRequest, CancelSignInResponse>(
+      "aa.v3.Agents",
+      "cancel_sign_in",
+      {
+        agent_id: agent_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: CancelSignInResponseSchema },
+    );
+  }
+
+  /**
+   * List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.
    */
   public list_providers(
     agent_id: string,
@@ -1677,7 +1868,28 @@ export class AgentsClient {
   }
 
   /**
-   * Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.
+   * Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.
+   */
+  public switch_provider(
+    agent_id: string,
+    provider_id: string | null,
+    restart_if_running?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<SwitchProviderResponse> {
+    return this.rpc.unary<AgentsServiceSwitchProviderRequest, SwitchProviderResponse>(
+      "aa.v3.Agents",
+      "switch_provider",
+      {
+        agent_id: agent_id,
+        provider_id: provider_id,
+        restart_if_running: restart_if_running,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: SwitchProviderResponseSchema },
+    );
+  }
+
+  /**
+   * Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
    */
   public save_provider(
     agent_id: string,
@@ -1723,7 +1935,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
+   * Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
    */
   public subscription_usage(
     agent_id: string,
