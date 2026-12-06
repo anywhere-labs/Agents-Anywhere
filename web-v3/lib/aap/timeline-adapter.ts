@@ -447,35 +447,45 @@ export function mapAapItemToMessage(
     }
   } else if (item.type === "notice") {
     if (item.kind === "compaction") {
+      const extStatus = item.ext?.["aap/status"]
       const status: "running" | "completed" | "failed" | "cancelled" =
-        turn.status === "running"
-          ? "running"
-          : turn.status === "error"
-            ? "failed"
-            : turn.status === "interrupted"
-              ? "cancelled"
-              : "completed"
-      const summary = item.detail?.trim()
+        extStatus === "running" || extStatus === "completed" || extStatus === "failed" || extStatus === "cancelled"
+          ? extStatus
+          : turn.status === "running"
+            ? "running"
+            : turn.status === "error"
+              ? "failed"
+              : turn.status === "interrupted"
+                ? "cancelled"
+                : "completed"
+      const rawTrigger = item.ext?.["aap/compaction_trigger"] ?? item.ext?.["dsh/compaction_trigger"]
+      const trigger = rawTrigger === "manual" || rawTrigger === "auto" ? rawTrigger : undefined
+      const positiveFiniteNumber = (v: unknown): number | undefined =>
+        typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : undefined
       const compExt = item.ext?.["aa/compaction"]
       const extObj =
         typeof compExt === "object" && compExt !== null && !Array.isArray(compExt)
           ? (compExt as Record<string, unknown>)
           : undefined
-      const tokensBefore =
-        typeof extObj?.tokens_before === "number" && Number.isFinite(extObj.tokens_before) && extObj.tokens_before > 0
-          ? Math.round(extObj.tokens_before)
-          : undefined
-      const tokensAfter =
-        typeof extObj?.tokens_after === "number" && Number.isFinite(extObj.tokens_after) && extObj.tokens_after > 0
-          ? Math.round(extObj.tokens_after)
-          : undefined
+      const compactedMessages = positiveFiniteNumber(
+        item.ext?.["aap/compacted_messages"] ?? item.ext?.["dsh/shadowed_count"]
+      )
+      const compactedTokens = positiveFiniteNumber(
+        item.ext?.["aap/compacted_tokens"] ?? item.ext?.["dsh/shadowed_tokens"]
+      )
+      const tokensBefore = positiveFiniteNumber(item.ext?.["aap/tokens_before"] ?? extObj?.tokens_before)
+      const tokensAfter = positiveFiniteNumber(item.ext?.["aap/tokens_after"] ?? extObj?.tokens_after)
+      const summary = item.detail?.trim()
       part = {
         type: "compaction",
         id: item.id,
         status,
-        ...(summary ? { summary } : {}),
+        ...(trigger ? { trigger } : {}),
+        ...(compactedMessages !== undefined ? { compacted_messages: compactedMessages } : {}),
+        ...(compactedTokens !== undefined ? { compacted_tokens: compactedTokens } : {}),
         ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { tokens_after: tokensAfter } : {}),
+        ...(summary ? { summary } : {}),
         at: turn.started_at,
         ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),
       }
@@ -497,7 +507,12 @@ export function mapAapItemToMessage(
   const msg: AssistantMessage = {
     id: item.id,
     seq,
-    done: item.type === "tool" ? item.status === "completed" || item.status === "failed" : done,
+    done:
+      item.type === "tool"
+        ? item.status === "completed" || item.status === "failed"
+        : part.type === "compaction"
+          ? part.status !== "running"
+          : done,
     role: "assistant",
     turn_id: turn.id,
     created_at: turn.started_at,

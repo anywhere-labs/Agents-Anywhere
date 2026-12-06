@@ -325,31 +325,31 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
                     {detail.recent_devices.map((dev) => (
                       <div
                         key={dev.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-border/60 px-3 py-2 text-xs"
+                        className="flex items-start gap-2.5 rounded-xl border border-border/60 px-3 py-2 text-xs"
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className={
-                              dev.presence === "online"
-                                ? "size-2 shrink-0 rounded-full bg-success"
-                                : "size-2 shrink-0 rounded-full bg-muted-foreground/40"
-                            }
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 truncate font-medium">
+                        <span
+                          className={
+                            dev.presence === "online"
+                              ? "mt-1.5 size-2 shrink-0 rounded-full bg-success"
+                              : "mt-1.5 size-2 shrink-0 rounded-full bg-muted-foreground/40"
+                          }
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5 font-medium">
                               <span className="truncate">{dev.name}</span>
                               {dev.mode_hint === "encrypted" && (
                                 <LockIcon className="size-3 shrink-0 text-primary" />
                               )}
                             </div>
-                            <div className="text-[11px] text-muted-foreground">
+                            <span className="shrink-0 text-[11px] text-muted-foreground">
                               {dev.platform} · v{dev.connector_version}
-                            </div>
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                            {dev.id}
                           </div>
                         </div>
-                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                          {dev.id}
-                        </span>
                       </div>
                     ))}
                   </div>

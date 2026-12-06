@@ -2,7 +2,7 @@ import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { isWindowsPosixShim } from "@anywhere-labs/aap/adapters";
+import { isWindowsPosixShim, resolveWindowsCmdShimToJs } from "@anywhere-labs/aap/adapters";
 
 function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
   let missing = false;
@@ -126,4 +126,49 @@ export function findExecutable(
     }
   }
   return undefined;
+}
+
+export interface ResolvedSpawnCommand {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+}
+
+/**
+ * Resolves a program + args for `child_process.spawn` / `execFile` on Windows so Node 22+
+ * does not reject `.cmd`/`.bat` launches with `EINVAL`:
+ * - When the `.cmd`/`.bat` file is an existing npm/pnpm/yarn/npx shim pointing to a JS entrypoint,
+ *   resolves directly to `node <entry.js> ...args` (no `cmd.exe`, clean argv & process cleanup).
+ * - Otherwise wraps `.cmd`/`.bat` scripts via `cmd.exe /d /s /c` with `windowsVerbatimArguments`.
+ */
+export function resolveSpawnCommand(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): ResolvedSpawnCommand {
+  if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(command)) {
+    const jsEntry = resolveWindowsCmdShimToJs(command);
+    if (jsEntry) {
+      const nodeBin = !process.versions.electron
+        ? process.execPath
+        : (findExecutable(["node.exe", "node"], { env, platform: "win32" }) ?? "node.exe");
+      return {
+        file: nodeBin,
+        args: [jsEntry, ...args],
+        windowsVerbatimArguments: false,
+      };
+    }
+    const quotedProgram = `"${command.replace(/"/gu, '""')}"`;
+    const quotedArgs = args.map((arg) =>
+      arg === "" || /[\s"&|<>^()%!]/u.test(arg) ? `"${arg.replace(/"/gu, '""')}"` : arg,
+    );
+    const cmdLine = `"${[quotedProgram, ...quotedArgs].join(" ")}"`;
+    return {
+      file: env.ComSpec || env.COMSPEC || "cmd.exe",
+      args: ["/d", "/s", "/c", cmdLine],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return { file: command, args: [...args], windowsVerbatimArguments: false };
 }

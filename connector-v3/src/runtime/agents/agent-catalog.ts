@@ -24,7 +24,7 @@ import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -137,6 +137,17 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
       powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
     ],
+  },
+  {
+    id: "dsh",
+    name: "DSH",
+    website: "https://github.com/anywhere-labs/dsh-agent-bridge",
+    protocol: "aap",
+    programs: ["dsh-agent-bridge"],
+    folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
+    native: "dsh",
+    scratchDirs: ["~/.dsh"],
+    install: [],
   },
   {
     id: "pi",
@@ -366,24 +377,28 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
   return new Promise((resolve) => {
     const childEnv = inheritedEnv(env);
     const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv });
-    execFile(
-      resolved.command,
-      resolved.args,
-      {
-        timeout: 3000,
-        env: childEnv,
-        windowsHide: true,
-        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      },
-      (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-        const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
-        resolve(line ? line.trim().slice(0, 120) : null);
-      },
-    );
+    try {
+      execFile(
+        resolved.command,
+        resolved.args,
+        {
+          timeout: 3000,
+          env: childEnv,
+          windowsHide: true,
+          ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+        (error, stdout) => {
+          if (error) {
+            resolve(null);
+            return;
+          }
+          const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
+          resolve(line ? line.trim().slice(0, 120) : null);
+        },
+      );
+    } catch {
+      resolve(null);
+    }
   });
 }
 
@@ -463,7 +478,7 @@ export interface AgentLaunchSpec {
   agentId: string;
   name: string;
   protocol: AgentProtocol;
-  /** Set when a native AAP adapter drives the agent (`protocol` is still `acp`: that is what the agent speaks). */
+  /** Set when a first-party native AAP adapter drives the agent instead of the generic ACP/stdio path. */
   native: NativeAdapterId | null;
   command: string;
   args: string[];

@@ -683,6 +683,8 @@ export interface CompactionPart {
   id: ID
   status: "running" | "completed" | "failed" | "cancelled"
   trigger?: "manual" | "auto"
+  compacted_messages?: number
+  compacted_tokens?: number
   summary?: string
   tokens_before?: number
   tokens_after?: number
