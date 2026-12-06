@@ -34,6 +34,7 @@
 
 ### Desktop
 
+- 桌面端对话右侧面板新增内置「浏览器」标签页：支持多网页标签保活、地址栏输入网址或 `:3000` 这类本机端口快捷直达、一键打开常用本机端口与当前设备的活跃预览、前进/后退/刷新、自适应/平板/手机视口切换、独立开发者工具以及右键检查元素，并采用独立隔离会话与弹窗自动截图替身防遮挡。（[d73f2fa6](https://github.com/anywhere-labs/Agents-Anywhere/commit/d73f2fa692077d6aa007487218d7f801472d8b71)）
 - Desktop 安装包自带 Pi 运行环境，第一次启动只需在本地复制，不再下载 Node 和 npm 依赖；准备失败时也不再停在启动页、点「重试」也进不去，Pi 会在第一次使用时再次准备并在会话里提示错误。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
 - 调整 macOS 窗口红绿灯与 Windows 标题栏按钮的垂直位置，与对话顶栏和右侧面板顶栏居中对齐，展开侧栏时顶部的留白同步加宽避免遮挡标题。（[699d2229](https://github.com/anywhere-labs/Agents-Anywhere/commit/699d22297156e46d70e5a9fd4f7f8640a1f1c9ac)）
 
