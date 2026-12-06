@@ -5,6 +5,19 @@ import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { modelSelectionId, permissionSelectionId } from './selections.js'
 import { BridgeError } from './errors.js'
 
+// DeepSeek's own routes accept `off` in requests, but conversations with thinking
+// disabled give poor results, so DSH's picker offers `off` only as the model's default.
+const OFF_HIDDEN_PROVIDERS: ReadonlySet<string> = new Set(['deepseek-account', 'deepseek-official'])
+
+export function visibleReasoningEfforts<T extends { id: string }>(
+  provider: string,
+  reasoning: { efforts: readonly T[], defaultEffort?: string } | undefined,
+): readonly T[] {
+  if (!reasoning?.efforts.length) return []
+  if (!OFF_HIDDEN_PROVIDERS.has(provider)) return reasoning.efforts
+  return reasoning.efforts.filter(effort => effort.id !== 'off' || effort.id === reasoning.defaultEffort)
+}
+
 export interface ReasoningItem { id: string, title: string, selectionId: string, enabled: boolean, description?: string }
 export interface ModelItem {
   id: string, title: string, selectionId: string, enabled: boolean, disabledReason?: string, description?: string,
@@ -62,7 +75,7 @@ export class RuntimeCatalogs {
           }
           try {
             const info = await llm.resolveModelInfo(provider.id, model.id)
-            entry.reasoningItems = (info.reasoning?.efforts ?? []).map(effort => ({
+            entry.reasoningItems = visibleReasoningEfforts(provider.id, info.reasoning).map(effort => ({
               id: effort.id, title: effort.name || effort.id, enabled: true,
               selectionId: modelSelectionId({ ...selection, reasoningEffort: effort.id }),
               ...(effort.description ? { description: effort.description } : {}),

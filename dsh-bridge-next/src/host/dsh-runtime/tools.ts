@@ -45,6 +45,65 @@ export function resultContent(blocks: unknown): { output: string, result: Json }
   return { output, result: json(values) }
 }
 
+function patchFileKinds(output: unknown): Map<string, 'add' | 'update' | 'delete'> {
+  const kinds = new Map<string, 'add' | 'update' | 'delete'>()
+  if (typeof output !== 'string') return kinds
+  const lines = output.replace(/\r\n/g, '\n').split('\n')
+  let reading = false
+  for (const line of lines) {
+    if (!reading) {
+      if (line === 'Success. Updated the following files:' || line === 'Completed:') reading = true
+      continue
+    }
+    const match = /^([AMD]) (.+)$/.exec(line)
+    if (!match) break
+    kinds.set(match[2]!, match[1] === 'A' ? 'add' : match[1] === 'D' ? 'delete' : 'update')
+  }
+  return kinds
+}
+
+function patchAddedFiles(patchText: unknown): Map<string, string> {
+  const files = new Map<string, string>()
+  if (typeof patchText !== 'string') return files
+  const lines = patchText.replace(/\r\n/g, '\n').split('\n')
+  let currentPath: string | undefined
+  let currentLines: string[] = []
+  const flush = () => {
+    if (currentPath !== undefined) files.set(currentPath, currentLines.join('\n'))
+    currentPath = undefined
+    currentLines = []
+  }
+  for (const line of lines) {
+    if (line.startsWith('*** Add File:')) {
+      flush()
+      currentPath = line.slice('*** Add File:'.length).trim()
+      continue
+    }
+    if (line.startsWith('*** ')) {
+      flush()
+      continue
+    }
+    if (currentPath !== undefined && line.startsWith('+')) {
+      currentLines.push(line.slice(1))
+    }
+  }
+  flush()
+  return files
+}
+
+function findAddedPatchContent(added: Map<string, string>, path: string): string | undefined {
+  if (added.has(path)) return added.get(path)
+  const normalizedPath = path.replace(/^\.\//, '')
+  for (const [raw, content] of added) {
+    if (raw.replace(/^\.\//, '') === normalizedPath) return content
+  }
+  const suffixMatches = [...added.entries()].filter(([raw]) => {
+    const clean = raw.replace(/^\.\//, '')
+    return clean.length > 0 && normalizedPath.endsWith(`/${clean}`)
+  })
+  return suffixMatches.length === 1 ? suffixMatches[0]![1] : undefined
+}
+
 export function enrichToolResult(content: Data, meta: unknown): Data {
   const result: Data = { ...content }
   if (meta !== undefined) result.dshResultMeta = json(meta)
@@ -63,21 +122,46 @@ export function enrichToolResult(content: Data, meta: unknown): Data {
     return result
   }
 
+  const toolName = String(content.toolName)
   const diffs = record(meta).diffs
-  if (['write', 'edit', 'str_replace_editor'].includes(String(content.toolName)) &&
-      Array.isArray(diffs) && diffs.length && diffs.every(diff => {
-        const d = record(diff)
-        return typeof d.path === 'string' && (d.oldText === null || typeof d.oldText === 'string') && typeof d.newText === 'string'
-      })) {
+  const hasValidDiffs = ['write', 'edit', 'str_replace_editor', 'apply_patch'].includes(toolName)
+    && Array.isArray(diffs) && diffs.length > 0 && diffs.every(diff => {
+      const d = record(diff)
+      return typeof d.path === 'string' && (d.oldText === null || typeof d.oldText === 'string') && typeof d.newText === 'string'
+    })
+  const patchKinds = toolName === 'apply_patch' ? patchFileKinds(content.output) : new Map<string, 'add' | 'update' | 'delete'>()
+  const changes: Data[] = []
+  if (toolName === 'apply_patch') {
+    const added = patchAddedFiles(input.input)
+    const diffPaths = new Set(hasValidDiffs ? (diffs as unknown[]).map(diff => String(record(diff).path)) : [])
+    for (const [path, kind] of patchKinds) {
+      if (kind !== 'add' || diffPaths.has(path)) continue
+      const addedContent = findAddedPatchContent(added, path)
+      if (addedContent !== undefined) {
+        changes.push({ path, kind: 'add', diff: diffLines(addedContent, '+'), contextual: false })
+      }
+    }
+  }
+  if (hasValidDiffs) {
+    for (const diff of diffs as unknown[]) {
+      const d = record(diff)
+      const path = d.path as string
+      const patchKind = toolName === 'apply_patch' ? patchKinds.get(path) : undefined
+      const kind = patchKind === 'delete' ? 'delete'
+        : patchKind === 'update' ? 'update'
+        : writeStatus === 'Updated' ? 'update'
+        : d.oldText === null ? 'add' : 'update'
+      changes.push({
+        path, kind,
+        diff: [diffLines(d.oldText as string | null, '-'), diffLines(d.newText as string, '+')].filter(Boolean).join('\n'),
+        contextual: patchKind === 'delete' ? false : true,
+      })
+    }
+  }
+  if (changes.length > 0) {
     result.kind = 'file_change'
     // Native diffs are contextual excerpts, NOT complete before/after files.
-    result.changes = diffs.map(diff => {
-      const d = record(diff)
-      // A pure insertion hunk can have oldText=null even in an existing file.
-      return { path: d.path as string, kind: writeStatus === 'Updated' ? 'update' : d.oldText === null ? 'add' : 'update',
-        diff: [diffLines(d.oldText as string | null, '-'), diffLines(d.newText as string, '+')].filter(Boolean).join('\n'),
-        contextual: true }
-    })
+    result.changes = changes
   }
   return result
 }

@@ -103,6 +103,7 @@ export class NativeSessionSource {
   }
 
   observe(session: Session, event?: SessionEvent): void {
+    if (isHiddenOrigin(session.header.origin)) return
     this.evict(session.id)
     this.retry(session.id)
     // Retain the identity even if the session leaves memory before the feed consumes it.
@@ -122,7 +123,8 @@ export class NativeSessionSource {
 
   private async refreshRecords(signal?: AbortSignal): Promise<void> {
     const previous = new Map(this.records)
-    const entries = await this.diagnostics.measure('inventory.query', {}, () => this.ctx.sessionQuery.listSessions(signal))
+    const entries = (await this.diagnostics.measure('inventory.query', {}, () => this.ctx.sessionQuery.listSessions(signal)))
+      .filter(entry => !isHiddenOrigin(entry.header.origin))
     signal?.throwIfAborted()
     // Explicit refresh invalidates retained observations; routine reads use initialize().
     this.revisions.clear()
@@ -209,7 +211,8 @@ export class NativeSessionSource {
     const observedAt = new Date().toISOString()
     // Only the authoritative archive set establishes an archived fact.
     if (this.archived.has(id)) return { availability: 'archived', reason: 'archived_in_dsh', observedAt }
-    if (!this.records.has(id) && !this.ctx.sessions.get(id as SessionId)) {
+    const live = this.ctx.sessions.get(id as SessionId)
+    if (!this.records.has(id) && (!live || isHiddenOrigin(live.header.origin))) {
       return { availability: 'missing', reason: 'not_found_in_dsh', observedAt }
     }
     return await this.visible(id) ? { availability: 'available', reason: null, observedAt }

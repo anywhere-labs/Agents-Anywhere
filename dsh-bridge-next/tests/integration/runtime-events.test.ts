@@ -1020,6 +1020,22 @@ test('side conversations (persisted and live) stay hidden while ordinary forks s
   })
   const native = fixture.ctx.agentsAnywhereRuntime.native
   const router = new RuntimeRouter({ native, query: fixture.ctx.sessionQuery, status: id => native.status(id) }, 'test')
+  const observedIds: string[] = []
+  const statIds: string[] = []
+  const observeSession = fixture.ctx.sessionQuery.observeSession.bind(fixture.ctx.sessionQuery)
+  fixture.ctx.sessionQuery.observeSession = (id, options) => {
+    observedIds.push(id)
+    return observeSession(id, options)
+  }
+  const stat = fixture.ctx.sessionPersistence.stat.bind(fixture.ctx.sessionPersistence)
+  fixture.ctx.sessionPersistence.stat = (id) => {
+    statIds.push(id)
+    return stat(id)
+  }
+  const emittedIds: string[] = []
+  const unwatch = native.watch(change => {
+    if ('id' in change) emittedIds.push(change.id)
+  })
   const stream = follow(native)
   const signal = new AbortController().signal
   try {
@@ -1027,6 +1043,13 @@ test('side conversations (persisted and live) stay hidden while ordinary forks s
     const capturedIds = () => new Set(stream.captures.map(capture => capture.request.sessionId))
     assert.ok(capturedIds().has(sessionId('test', 'ordinary-fork')), 'ordinary forks still sync to AA')
     assert.ok(!capturedIds().has(sessionId('test', 'persisted-side')), 'persisted side conversations are excluded from sync')
+    assert.ok(!native.candidates().includes('persisted-side'), 'persisted side conversations are never scanned into candidates')
+    assert.ok(!observedIds.includes('persisted-side'), 'persisted side conversations are never observed')
+    assert.ok(!statIds.includes('persisted-side'), 'persisted side conversations are never stated')
+    const complete = notifications(stream.ops()).find(n => n.method === 'session.inventory.complete')!
+    const reportedIds = new Set((complete.params.sessions as { externalSessionId: string }[]).map(item => item.externalSessionId))
+    assert.ok(reportedIds.has('ordinary-fork'))
+    assert.ok(!reportedIds.has('persisted-side'), 'persisted side conversations are omitted from inventory completion')
     assert.equal(await native.visible('persisted-side'), false)
 
     const listed = await router.request('listSessions', {}, signal) as { sessions: { externalSessionId: string }[] }
@@ -1036,17 +1059,26 @@ test('side conversations (persisted and live) stay hidden while ordinary forks s
     const sideParams = { sessionId: sessionId('test', 'persisted-side'), externalSessionId: 'persisted-side' }
     const state = await router.request('getSessionState', sideParams, signal) as { status: string, sourceState: { availability: string, reason: string } }
     assert.equal(state.status, 'blocked')
-    assert.equal(state.sourceState.availability, 'unavailable')
-    assert.equal(state.sourceState.reason, 'not_visible_in_dsh')
+    assert.equal(state.sourceState.availability, 'missing')
+    assert.equal(state.sourceState.reason, 'not_found_in_dsh')
     await assert.rejects(router.request('getSessionSnapshot', sideParams, signal), { code: 'SESSION_NOT_FOUND' })
 
-    // A live side conversation forked after startup must stay hidden even after receiving new user turns.
+    // A live side conversation forked after startup must stay hidden and never trigger scans or events.
     const liveSide = await forkSession(fixture.ctx, fixture.session, SessionId('live-side'), { cwd: home, parentSession: fixture.session.id, origin: 'side' }, true)
     appendTurn(liveSide, 2, '侧边会话提问')
     await delay(SYNC_FLUSH_MS * 3)
     assert.equal(await native.visible('live-side'), false)
+    assert.ok(!native.candidates().includes('live-side'), 'live side conversations are never added to candidates')
+    assert.ok(!emittedIds.includes('live-side'), 'live side conversations never emit NativeChange events')
+    assert.ok(!observedIds.includes('live-side'), 'live side conversations are never observed')
+    assert.ok(!statIds.includes('live-side'), 'live side conversations are never stated')
     assert.ok(!capturedIds().has(sessionId('test', 'live-side')), 'live side conversations are never synced')
     assert.ok(!JSON.stringify(stream.ops()).includes('侧边会话提问'))
+    const liveSideState = await router.request('getSessionState', { sessionId: sessionId('test', 'live-side'), externalSessionId: 'live-side' }, signal) as { status: string, sourceState: { availability: string, reason: string } }
+    assert.equal(liveSideState.status, 'blocked')
+    assert.equal(liveSideState.sourceState.availability, 'missing')
+    assert.equal(liveSideState.sourceState.reason, 'not_found_in_dsh')
+    await assert.rejects(router.request('getSessionSnapshot', { sessionId: sessionId('test', 'live-side'), externalSessionId: 'live-side' }, signal), { code: 'SESSION_NOT_FOUND' })
     assert.deepEqual(stream.errors, [])
-  } finally { router.close(); stream.feed.close(); await fixture.ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { unwatch(); router.close(); stream.feed.close(); await fixture.ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) }
 })

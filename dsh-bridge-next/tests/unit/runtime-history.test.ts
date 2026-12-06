@@ -5,6 +5,7 @@ import { createProjection, projectHistory, replayHistory } from '../../src/host/
 import { contentHash, sessionId, itemId } from '../../src/host/dsh-runtime/identity.js'
 import { RuntimeRouter } from '../../src/host/dsh-runtime/router.js'
 import { isHiddenOrigin, sessionVisible } from '../../src/host/dsh-runtime/visibility.js'
+import { visibleReasoningEfforts } from '../../src/host/dsh-runtime/catalogs.js'
 import { decodeModelSelection, decodePermissionSelection, modelSelectionId, permissionSelectionId } from '../../src/host/dsh-runtime/selections.js'
 import { readFile } from 'node:fs/promises'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -448,4 +449,142 @@ test('session visibility hides subagent and side conversations while keeping ord
   assert.equal(sessionVisible({ id: 'main', hasUserMessage: true }, archived), true)
   assert.equal(sessionVisible({ id: 'sub', origin: 'subagent', hasUserMessage: true }, archived), false)
   assert.equal(sessionVisible({ id: 'side', origin: 'side', hasUserMessage: true }, archived), false)
+})
+
+test('visibleReasoningEfforts hides non-default off on DeepSeek routes while keeping it elsewhere', () => {
+  const efforts = [
+    { id: 'off', name: 'Off' },
+    { id: 'low', name: 'Low' },
+    { id: 'high', name: 'High' },
+  ]
+  for (const provider of ['deepseek-account', 'deepseek-official']) {
+    assert.deepEqual(visibleReasoningEfforts(provider, { efforts, defaultEffort: 'high' }).map(e => e.id), ['low', 'high'])
+    assert.deepEqual(visibleReasoningEfforts(provider, { efforts }).map(e => e.id), ['low', 'high'])
+    assert.deepEqual(visibleReasoningEfforts(provider, { efforts, defaultEffort: 'off' }).map(e => e.id), ['off', 'low', 'high'])
+  }
+  for (const provider of ['openai', 'test']) {
+    assert.deepEqual(visibleReasoningEfforts(provider, { efforts, defaultEffort: 'high' }).map(e => e.id), ['off', 'low', 'high'])
+    assert.deepEqual(visibleReasoningEfforts(provider, { efforts }).map(e => e.id), ['off', 'low', 'high'])
+  }
+  assert.deepEqual(visibleReasoningEfforts('deepseek-official', undefined), [])
+})
+
+test('apply_patch enriches completed add, update, delete, and stopped partial commits into file_change diffs', () => {
+  const patchText = [
+    '*** Begin Patch',
+    '*** Add File: ./new.ts',
+    '+export const x = 1',
+    '+export const y = 2',
+    '*** Update File: mod.ts',
+    '@@',
+    ' keep',
+    '+inserted',
+    '*** Update File: mod2.ts',
+    '@@',
+    '-old',
+    '+new',
+    '*** Delete File: dead.ts',
+    '*** End Patch',
+  ].join('\n')
+  const multiEvents = [
+    ...start,
+    { type: 'tool/call', data: { turn: 1, step: 1, callId: 'patch-1', name: 'apply_patch', arguments: JSON.stringify({ input: patchText }) } },
+    { type: 'tool/result', data: {
+      turn: 1, step: 1,
+      meta: {
+        diffs: [
+          { path: 'mod.ts', oldText: null, newText: 'keep\ninserted' },
+          { path: 'mod2.ts', oldText: 'old', newText: 'new' },
+          { path: 'dead.ts', oldText: 'gone', newText: '' },
+        ],
+        stopped: false,
+      },
+      message: {
+        content: [{
+          type: 'tool-result', toolCallId: 'patch-1', isError: false,
+          content: [{ type: 'text', text: 'Success. Updated the following files:\nA new.ts\nM mod.ts\nM mod2.ts\nD dead.ts' }],
+        }],
+      },
+    } },
+  ]
+  const multiItem = projectHistory(log(multiEvents), 'platform').find(item => item.type === 'tool')!
+  assert.equal(multiItem.content.kind, 'file_change')
+  assert.deepEqual(multiItem.content.changes, [
+    { path: 'new.ts', kind: 'add', diff: '+export const x = 1\n+export const y = 2', contextual: false },
+    { path: 'mod.ts', kind: 'update', diff: '+keep\n+inserted', contextual: true },
+    { path: 'mod2.ts', kind: 'update', diff: '-old\n+new', contextual: true },
+    { path: 'dead.ts', kind: 'delete', diff: '-gone', contextual: false },
+  ])
+
+  const pureAddEvents = [
+    ...start,
+    { type: 'tool/call', data: { turn: 1, step: 1, callId: 'patch-add', name: 'apply_patch',
+      arguments: JSON.stringify({ input: '*** Begin Patch\n*** Add File: solo.txt\n+hello\n*** End Patch' }) } },
+    { type: 'tool/result', data: {
+      turn: 1, step: 1, meta: { diffs: [], stopped: false },
+      message: { content: [{ type: 'tool-result', toolCallId: 'patch-add', isError: false,
+        content: [{ type: 'text', text: 'Success. Updated the following files:\nA solo.txt' }] }] },
+    } },
+  ]
+  const addItem = projectHistory(log(pureAddEvents), 'platform').find(item => item.type === 'tool')!
+  assert.equal(addItem.content.kind, 'file_change')
+  assert.deepEqual(addItem.content.changes, [
+    { path: 'solo.txt', kind: 'add', diff: '+hello', contextual: false },
+  ])
+
+  const stoppedPatch = [
+    '*** Begin Patch',
+    '*** Add File: created.ts',
+    '+created',
+    '*** Update File: skipped.ts',
+    '@@',
+    '-a',
+    '+b',
+    '*** Add File: unexecuted.ts',
+    '+never',
+    '*** End Patch',
+  ].join('\n')
+  const stoppedEvents = [
+    ...start,
+    { type: 'tool/call', data: { turn: 1, step: 1, callId: 'patch-stop', name: 'apply_patch', arguments: JSON.stringify({ input: stoppedPatch }) } },
+    { type: 'tool/result', data: {
+      turn: 1, step: 1,
+      meta: { diffs: [{ path: 'done.ts', oldText: '1', newText: '2' }], stopped: true },
+      message: {
+        content: [{
+          type: 'tool-result', toolCallId: 'patch-stop', isError: false,
+          content: [{ type: 'text', text: [
+            'Patch stopped after 2 of 4 operations.',
+            'Completed:',
+            'A created.ts',
+            'M done.ts',
+            'Failed:',
+            '- operation 3 (update skipped.ts, patch line 4): mismatch',
+            'Not executed:',
+            '- operation 4 (add unexecuted.ts',
+          ].join('\n') }],
+        }],
+      },
+    } },
+  ]
+  const stoppedItem = projectHistory(log(stoppedEvents), 'platform').find(item => item.type === 'tool')!
+  assert.equal(stoppedItem.content.kind, 'file_change')
+  assert.deepEqual(stoppedItem.content.changes, [
+    { path: 'created.ts', kind: 'add', diff: '+created', contextual: false },
+    { path: 'done.ts', kind: 'update', diff: '-1\n+2', contextual: true },
+  ])
+
+  const failedEvents = [
+    ...start,
+    { type: 'tool/call', data: { turn: 1, step: 1, callId: 'patch-fail', name: 'apply_patch',
+      arguments: JSON.stringify({ input: '*** Begin Patch\n*** Add File: fail.ts\n+no\n*** End Patch' }) } },
+    { type: 'tool/result', data: {
+      turn: 1, step: 1, meta: { diffs: [{ path: 'fail.ts', oldText: 'a', newText: 'b' }] },
+      message: { content: [{ type: 'tool-result', toolCallId: 'patch-fail', isError: true,
+        content: [{ type: 'text', text: 'Failed' }] }] },
+    } },
+  ]
+  const failedItem = projectHistory(log(failedEvents), 'platform').find(item => item.type === 'tool')!
+  assert.equal(failedItem.content.kind, 'tool_call')
+  assert.equal(failedItem.content.changes, undefined)
 })
