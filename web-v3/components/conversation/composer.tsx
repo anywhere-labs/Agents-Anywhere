@@ -158,6 +158,7 @@ export function Composer({
 }) {
   const { t } = useI18n()
   const form = useRef<HTMLFormElement>(null)
+  const commandListRef = useRef<HTMLDivElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<{ key?: string; text: string }>(() => ({ key: draftKey, text: readDraft(draftKey) }))
@@ -238,19 +239,29 @@ export function Composer({
             : t("composer.placeholderRunningQueue")
       : placeholder
 
-  // The "/" menu: built-in commands whose name starts with what is typed.
+  // The "/" menu: built-in commands and skills — prefix matches first, then substring matches.
   const token = commandToken(text)
-  const matches = useMemo(
-    () =>
-      token === null
-        ? menuForced
-          ? commands
-          : []
-        : commands.filter((c) => c.name.startsWith(token.toLowerCase())),
-    [commands, menuForced, token]
-  )
+  const matches = useMemo(() => {
+    if (token === null) return menuForced ? commands : []
+    const q = token.toLowerCase()
+    if (!q) return commands
+    const prefix: ComposerCommand[] = []
+    const contains: ComposerCommand[] = []
+    for (const c of commands) {
+      const name = c.name.toLowerCase()
+      if (name.startsWith(q)) prefix.push(c)
+      else if (name.includes(q)) contains.push(c)
+    }
+    return [...prefix, ...contains]
+  }, [commands, menuForced, token])
   const menuOpen = !menuClosed && matches.length > 0
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const el = commandListRef.current?.querySelector<HTMLElement>(`[data-cmd-index="${active}"]`)
+    el?.scrollIntoView({ block: "nearest" })
+  }, [active, menuOpen])
 
   const runCommandLine = async (line: string): Promise<boolean> => {
     const m = /^\/([a-z][\w:.-]*)(?:\s+([\s\S]*))?$/i.exec(line.trim())
@@ -303,40 +314,56 @@ export function Composer({
 
   return (
     <div className={cn("relative", className)}>
-      {menuOpen && (
-        <div
-          role="listbox"
-          aria-label={t("composer.commands")}
-          className="absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-2xl bg-popover p-1.5 shadow-lg ring-1 ring-foreground/5"
-        >
-          <p className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground">
-            <SlashIcon className="size-3" />
-            {t("composer.commands")}
-          </p>
-          {matches.map((c, i) => (
-            <button
-              key={c.name}
-              type="button"
-              role="option"
-              aria-selected={i === active}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseMove={() => setMenuIndex(i)}
-              onClick={() => pickCommand(c)}
-              className={cn(
-                "flex h-9 w-full items-center gap-3 rounded-full px-3 text-left text-sm",
-                i === active && "bg-surface-hover"
-              )}
-            >
-              <span className="font-mono text-foreground">/{c.name}</span>
-              <span className="min-w-0 truncate text-xs text-muted-foreground">{c.description}</span>
-            </button>
-          ))}
-        </div>
-      )}
       {above}
       {drafts && <DraftChips drafts={drafts} />}
-      <form
-        ref={form}
+      <div className="relative">
+        {menuOpen && (
+          <div
+            role="listbox"
+            aria-label={t("composer.commands")}
+            className="aa-dock-entry absolute inset-x-6 bottom-full z-30 -mb-px overflow-hidden rounded-t-2xl rounded-b-none border border-b-0 border-input bg-card/90 backdrop-blur-xl backdrop-saturate-150 dark:bg-card/90"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-foreground-secondary">{t("composer.commands")}</span>
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1.5 text-xs font-medium text-foreground tabular-nums">
+                  {matches.length}
+                </span>
+              </div>
+              <span className="text-xs text-muted-foreground max-sm:hidden">↑↓ · Tab / Enter · Esc</span>
+            </div>
+            <div
+              ref={commandListRef}
+              className="max-h-[min(17rem,42dvh)] divide-y divide-border/50 overflow-y-auto overscroll-contain"
+            >
+              {matches.map((c, i) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  role="option"
+                  data-cmd-index={i}
+                  aria-selected={i === active}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setMenuIndex(i)}
+                  onClick={() => pickCommand(c)}
+                  className={cn(
+                    "flex w-full items-center gap-3 px-3.5 py-2 text-left transition-colors",
+                    i === active ? "bg-surface-hover/85 text-foreground" : "text-foreground hover:bg-surface-hover/55"
+                  )}
+                >
+                  <span className="max-w-[50%] shrink-0 truncate whitespace-nowrap font-mono text-sm font-medium text-foreground">
+                    /{c.name}
+                  </span>
+                  {c.description && (
+                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.description}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <form
+          ref={form}
         onSubmit={(e) => {
           e.preventDefault()
           void submit(running ? effectiveRunningDelivery : "auto")
@@ -609,6 +636,7 @@ export function Composer({
           </InputGroupAddon>
         </InputGroup>
       </form>
+      </div>
       {drafts && (
         <>
           <input
