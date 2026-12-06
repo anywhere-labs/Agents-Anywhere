@@ -4,6 +4,7 @@ import type { SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import { createProjection, projectHistory, replayHistory } from '../../src/host/dsh-runtime/history.js'
 import { contentHash, sessionId, itemId } from '../../src/host/dsh-runtime/identity.js'
 import { RuntimeRouter } from '../../src/host/dsh-runtime/router.js'
+import { isHiddenOrigin, sessionVisible } from '../../src/host/dsh-runtime/visibility.js'
 import { decodeModelSelection, decodePermissionSelection, modelSelectionId, permissionSelectionId } from '../../src/host/dsh-runtime/selections.js'
 import { readFile } from 'node:fs/promises'
 import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -437,4 +438,14 @@ test('multi-page list and snapshot captures release on final page or timer expir
   await new Promise(resolve => setTimeout(resolve, 80))
   assert.equal(router.hasInventoryPage, false)
   assert.equal(router.hasHistoryPage, false)
+})
+
+test('session visibility hides subagent and side conversations while keeping ordinary sessions', () => {
+  const archived = new Set<string>()
+  assert.equal(isHiddenOrigin(undefined), false)
+  assert.equal(isHiddenOrigin('subagent'), true)
+  assert.equal(isHiddenOrigin('side'), true)
+  assert.equal(sessionVisible({ id: 'main', hasUserMessage: true }, archived), true)
+  assert.equal(sessionVisible({ id: 'sub', origin: 'subagent', hasUserMessage: true }, archived), false)
+  assert.equal(sessionVisible({ id: 'side', origin: 'side', hasUserMessage: true }, archived), false)
 })

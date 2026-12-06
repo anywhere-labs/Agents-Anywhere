@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir, userInfo } from 'node:os'
+import { homedir, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { resolveConfig, stateRoot } from '../../src/host/config.js'
+import { legacyBridgeDirectory, resolveConfig, stateRoot } from '../../src/host/config.js'
 import { acquireManagerLock, readJson, writeJson } from '../../src/host/storage/files.js'
 import { migrateStateRoot } from '../../src/host/storage/migration.js'
 import { OnboardingManager } from '../../src/host/onboarding/manager.js'
@@ -134,4 +134,16 @@ test('manager migrates before reading settings and serializes startup; failed mi
     try { await assert.rejects(failed.initialize(), /冲突/); assert.equal(reads, 0) }
     finally { await failed.dispose() }
   })
+})
+
+test('legacyBridgeDirectory ignores blank DSH_HOME and expands leading tilde like dsh-home-paths', () => {
+  assert.equal(legacyBridgeDirectory({}, {}), join(homedir(), '.dsh', 'agents-anywhere', 'bridge'))
+  assert.equal(legacyBridgeDirectory({}, { DSH_HOME: '   ' }), join(homedir(), '.dsh', 'agents-anywhere', 'bridge'))
+  assert.equal(legacyBridgeDirectory({}, { DSH_HOME: '~/custom-dsh' }), join(homedir(), 'custom-dsh', 'agents-anywhere', 'bridge'))
+  assert.equal(legacyBridgeDirectory({}, { DSH_HOME: '~' }), join(homedir(), 'agents-anywhere', 'bridge'))
+  assert.equal(legacyBridgeDirectory({}, { DSH_HOME: '~alice/dsh' }), undefined)
+  assert.equal(legacyBridgeDirectory({}, { DSH_HOME: 'relative/dsh' }), undefined)
+  const explicit = join(tmpdir(), 'explicit-dsh')
+  assert.equal(legacyBridgeDirectory({ dshHome: explicit }, { DSH_HOME: '~/ignored' }), join(explicit, 'agents-anywhere', 'bridge'))
+  assert.equal(legacyBridgeDirectory({ dshHome: '~/configured-dsh' }, { DSH_HOME: '/ignored' }), join(homedir(), 'configured-dsh', 'agents-anywhere', 'bridge'))
 })

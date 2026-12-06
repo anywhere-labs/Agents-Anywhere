@@ -1,12 +1,10 @@
-import { loadTestLocale, localeEntry } from './test-locale.ts'
+import { loadTestLocale, loadTestPrimitives, localeEntry } from './test-locale.ts'
 import { LOCALE_NS, type Translate } from '../src/client/locales.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createRequire, registerHooks } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import { JSDOM } from 'jsdom'
-import { transform } from 'lightningcss'
 import { act, createElement, type ComponentType, type ReactElement } from 'react'
 import { Context } from '@deepseek-ai/cordis'
 import type { DesktopDetection, OnboardingHostApi, OnboardingSnapshot } from '../src/contracts/index.ts'
@@ -24,24 +22,26 @@ export async function checkClient(source: string, packageId: string): Promise<vo
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value })
 
-  // npm primitives contain CSS imports. Supply their real CSS Modules maps for
-  // Node; the browser receives the official module from DSH's platform registry.
-  const hooks = registerHooks({
-    load(url, context, nextLoad) {
-      if (!url.endsWith('.css')) return nextLoad(url, context)
-      const filename = fileURLToPath(url)
-      const result = transform({ filename, code: readFileSync(filename), cssModules: filename.endsWith('.module.css') })
-      const classes = Object.fromEntries(Object.entries(result.exports ?? {}).map(([key, value]) => [key, value.name]))
-      return { format: 'module', source: `export default ${JSON.stringify(classes)};`, shortCircuit: true }
-    },
-  })
   const ctx = new Context()
   let unmount: (() => void) | undefined
   try {
     const { createRoot } = await import('react-dom/client')
     const require = createRequire(import.meta.url)
+    const primitives = loadTestPrimitives(require, dom.window as unknown as Record<string, unknown>, {
+      document, navigator: dom.window.navigator, console, performance, queueMicrotask,
+      setTimeout, clearTimeout, setInterval, clearInterval, crypto, Error, URL,
+      requestAnimationFrame: (callback: (time: number) => void) => Number(setTimeout(() => callback(performance.now()), 16).unref()),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+      getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+      Element: dom.window.Element, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement,
+      HTMLButtonElement: dom.window.HTMLButtonElement, HTMLIFrameElement: dom.window.HTMLIFrameElement,
+      MutationObserver: dom.window.MutationObserver,
+    })
+    const requireModule = (id: string): unknown =>
+      id === '@deepseek-ai/dsh-client-ui-primitives' || id === '@deepseek-ai/dsh-client-ui-primitives/client'
+        ? primitives : require(id)
     type Client = { apply: (ctx: unknown) => void; inject: string[] }
-    const registrations: { id: string; factory: (require: NodeRequire) => Client }[] = []
+    const registrations: { id: string; factory: (require: (id: string) => unknown) => Client }[] = []
     const openedUrls: { url: string; target: string; features: string }[] = []
     runInNewContext(source, {
       window: {
@@ -58,7 +58,7 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     assert.equal(registrations.length, 1)
     const registration = registrations[0]!
     assert.equal(registration.id, packageId)
-    const client = registration.factory(require)
+    const client = registration.factory(requireModule)
     assert.deepEqual(Array.from(client.inject), ['slots', 'connection', 'locale'])
 
     const ownedStyles = () => Array.from(document.querySelectorAll('style')).filter(style => style.dataset.plugin === packageId)
@@ -68,13 +68,13 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     const font = readFileSync(new URL('../src/client/assets/caveat-latin.woff2', import.meta.url))
     assert.ok(ownedStyles().some(style => style.textContent?.includes(`data:font/woff2;base64,${font.toString('base64')}`)),
       'The wordmark font must be embedded in the published factory without a static asset server')
-    registration.factory(require)
+    registration.factory(requireModule)
     assert.equal(ownedStyles().length, styleCount, 'Re-evaluating the factory must not duplicate styles')
     // DSH 0.2.3 keeps these tags when it replaces the factory (HMR or a plugin update); the new factory rewrites them.
     const kept = ownedStyles()
     const texts = kept.map(style => style.textContent)
     for (const style of kept) style.textContent = '/* stale */'
-    registration.factory(require)
+    registration.factory(requireModule)
     assert.ok(ownedStyles().length === kept.length && ownedStyles().every((style, index) => style === kept[index]),
       'A replaced factory must reuse its existing style tags')
     assert.deepEqual(ownedStyles().map(style => style.textContent), texts, 'A replaced factory must rewrite stale stylesheet text in place')
@@ -82,7 +82,7 @@ export async function checkClient(source: string, packageId: string): Promise<vo
     foreignStyle.dataset.plugin = 'another-plugin'
     document.head.appendChild(foreignStyle)
     for (const style of ownedStyles()) style.remove()
-    registration.factory(require)
+    registration.factory(requireModule)
     assert.equal(ownedStyles().length, styleCount, 'Factory must restore its stylesheets after DSH HMR cleanup')
     assert.ok(foreignStyle.isConnected)
 
@@ -186,7 +186,7 @@ export async function checkClient(source: string, packageId: string): Promise<vo
         }
         return { ok: true, value: snapshot }
       } } })
-    const locale = loadTestLocale(ctx, require)
+    const locale = loadTestLocale(ctx, requireModule)
     ctx.provide('locale', locale)
     ctx.provide('slots', {
         inject(name: string, register: () => () => void) {
@@ -733,7 +733,6 @@ export async function checkClient(source: string, packageId: string): Promise<vo
   } finally {
     if (unmount) await act(async () => unmount!())
     await ctx.fiber.dispose()
-    hooks.deregister()
     dom.window.close()
     for (const key of Object.keys(globals)) {
       const descriptor = previous[key]

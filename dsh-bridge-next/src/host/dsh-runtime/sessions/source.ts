@@ -4,7 +4,7 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation, SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query'
 import { BridgeError } from '../errors.js'
-import { isUserMessage, sessionVisible } from '../visibility.js'
+import { isHiddenOrigin, isUserMessage, sessionVisible } from '../visibility.js'
 import { quietDiagnostics, type RuntimeDiagnostics } from '../diagnostics.js'
 
 export interface SourceState {
@@ -176,7 +176,7 @@ export class NativeSessionSource {
   async visible(id: string): Promise<boolean> {
     const live = this.ctx.sessions.get(id as SessionId)
     const header = live?.header ?? this.records.get(id)?.header
-    if (!header || header.origin === 'subagent' || this.archived.has(id)) return false
+    if (!header || isHiddenOrigin(header.origin) || this.archived.has(id)) return false
     if (this.failedReads.has(id)) return false
     if (!this.withUserMessages.has(id)) {
       if (!live && this.records.get(id)?.persisted === false) return false

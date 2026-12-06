@@ -14,7 +14,7 @@
 ## 首次同步
 
 1. 先订阅官方事件并建立有界缓冲，再枚举会话。
-2. 排除 subagent 和归档；只有历史中存在 `user/message` 且 `source.kind === 'user'` 才同步。空会话即使当前被选中也不导入；`turn/start`、系统/插件注入不算用户消息，用户发送的纯附件消息计入。启动、实时事件和重连使用同一条件，headless 不依赖客户端选择。
+2. 排除 subagent、侧边会话（`origin: 'side'`）和归档；只有历史中存在 `user/message` 且 `source.kind === 'user'` 才同步。空会话即使当前被选中也不导入；`turn/start`、系统/插件注入不算用户消息，用户发送的纯附件消息计入。启动、实时事件和重连使用同一条件，headless 不依赖客户端选择。
 3. 只对有效会话读取完整历史，捕获末尾 seq，使用与实时消息相同的投影器。
 4. 插件以同一捕获分页发送。Connector 收齐所有页、验证 ID 和总数后，一次提交 `session.meta.upsert` 和 `timeline.sync {complete: true}`，不逐页替换。
 5. 重放大于基线 seq 的缓冲事件。首次同步允许读取正在运行的会话。
