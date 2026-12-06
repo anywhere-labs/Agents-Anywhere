@@ -30,6 +30,7 @@ import {
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { DesktopUpdateSettingsGroup } from "@/components/desktop/desktop-update-provider"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
@@ -625,6 +626,8 @@ export function DesktopThisComputer({
             </Group>
           </>
         )}
+
+        <DesktopUpdateSettingsGroup />
 
         {confirmDialogs}
       </>

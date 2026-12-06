@@ -90,6 +90,18 @@ export const IPC = {
   openSettingsEvent: "aa:ui:open-settings",
   showContextMenu: "aa:ui:context-menu",
 
+  // Desktop application updates (seamless Generic HTTPS Feed + v2 /healthz fallback)
+  updatesGetState: "aa:updates:get-state",
+  updatesCheck: "aa:updates:check",
+  updatesSyncSession: "aa:updates:sync-session",
+  updatesDownload: "aa:updates:download",
+  updatesInstall: "aa:updates:install",
+  updatesIgnore: "aa:updates:ignore",
+  updatesOpenDialog: "aa:updates:open-dialog",
+  updatesCloseDialog: "aa:updates:close-dialog",
+  updatesSetPreferences: "aa:updates:set-preferences",
+  updatesStateEvent: "aa:updates:state-event",
+
   // Native Desktop side browser (Electron WebContentsView pool)
   browserOpen: "aa:browser:open",
   browserGetState: "aa:browser:get-state",
@@ -162,6 +174,56 @@ export interface DesktopSettings {
   locale?: DesktopLocale;
   windowBounds?: DesktopWindowBounds;
   localOnlyProfiles?: string[];
+  updateAutoDownload?: boolean;
+  updateAllowPrerelease?: boolean;
+}
+
+export type DesktopUpdateStatus =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "upToDate"
+  | "error";
+
+export type DesktopUpdateMode = "auto" | "installer";
+export type DesktopUpdateSource = "feed" | "server" | null;
+export type DesktopUpdateErrorCode =
+  | "checkFailed"
+  | "downloadNotConfigured"
+  | "downloadFailed"
+  | "installFailed"
+  | "openFailed"
+  | "ignoreFailed";
+
+export interface DesktopUpdatePreferences {
+  autoDownload?: boolean;
+  allowPrerelease?: boolean;
+}
+
+export interface DesktopUpdateState {
+  revision: number;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseNotes: string | null;
+  releaseDate: string | null;
+  status: DesktopUpdateStatus;
+  mode: DesktopUpdateMode;
+  source: DesktopUpdateSource;
+  canAutoInstall: boolean;
+  autoDownload: boolean;
+  allowPrerelease: boolean;
+  ignored: boolean;
+  dialogOpen: boolean;
+  progressPercent: number | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  bytesPerSecond: number | null;
+  lastCheckedAt: string | null;
+  error: DesktopUpdateErrorCode | null;
+  errorDetail: string | null;
 }
 
 export interface SideBrowserBounds {
@@ -282,6 +344,18 @@ export interface DesktopBridge {
     get(): Promise<DesktopSettings>;
     setControlUrl(url: string): Promise<DesktopSettings>;
     update(patch: Partial<DesktopSettings>): Promise<DesktopSettings>;
+  };
+  readonly updates: {
+    getState(): Promise<DesktopUpdateState>;
+    check(): Promise<DesktopUpdateState>;
+    syncSession(serverUrl: string | null): Promise<DesktopUpdateState>;
+    download(): Promise<DesktopUpdateState>;
+    install(): Promise<DesktopUpdateState>;
+    ignore(): Promise<DesktopUpdateState>;
+    openDialog(): Promise<DesktopUpdateState>;
+    closeDialog(): Promise<DesktopUpdateState>;
+    setPreferences(patch: DesktopUpdatePreferences): Promise<DesktopUpdateState>;
+    onState(listener: (state: DesktopUpdateState) => void): () => void;
   };
   readonly network: {
     allowRemoteOrigin(urlOrOrigin: string): Promise<void>;

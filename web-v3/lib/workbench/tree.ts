@@ -119,10 +119,36 @@ export interface TemporarySessionContext {
   deviceAgentScratchDirs?: Record<string, Record<string, readonly string[] | undefined> | undefined>
 }
 
+/** True when `path` is a Windows drive path (e.g. `C:\`, `D:\code`, `d:/work`). */
+export function isWindowsPath(path: string | null | undefined): boolean {
+  return Boolean(path && /^[A-Za-z]:(?:[\\/]|$)/.test(path.trim()))
+}
+
+/** True when a directory entry represents a Windows drive root (`C:\`, `D:\`). */
+export function isWindowsDriveEntry(entry: { path: string; is_dir: boolean }): boolean {
+  return entry.is_dir && /^[A-Za-z]:[\\/]?$/.test(entry.path.trim())
+}
+
+/** True when a `ListDirsResult` is the Windows virtual drives root (`/` -> `C:\`, `D:\`, ...). */
+export function isWindowsDrivesRoot(
+  listing:
+    | { path: string; parent: string | null; entries: readonly { path: string; is_dir: boolean }[] }
+    | null
+    | undefined
+): boolean {
+  return Boolean(
+    listing &&
+      listing.path === "/" &&
+      listing.parent === null &&
+      listing.entries.length > 0 &&
+      listing.entries.every(isWindowsDriveEntry)
+  )
+}
+
 function normalizeSlashPath(raw: string): string {
   const replaced = raw.trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "")
   const macNormalized = replaced.replace(/^\/private\/(tmp|var)(?=\/|$)/, "/$1")
-  return /^[A-Za-z]:\//.test(macNormalized) ? macNormalized.toLowerCase() : macNormalized
+  return /^[A-Za-z]:(?:\/|$)/.test(macNormalized) ? macNormalized.toLowerCase() : macNormalized
 }
 
 function normalizeTildeSlashPath(raw: string): string {

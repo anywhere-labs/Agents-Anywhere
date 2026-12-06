@@ -66,13 +66,31 @@ export function writeAtomicFileSync(
   renameSync(tmpPath, filePath);
 }
 
-export function normalizeProjectCwd(cwd: string): string {
-  const resolved = path.resolve(cwd);
-  const root = path.parse(resolved).root;
-  if (resolved.length > root.length && (resolved.endsWith("/") || resolved.endsWith("\\"))) {
-    return resolved.slice(0, -1);
+const WINDOWS_DRIVE_ONLY_RE = /^[A-Za-z]:$/;
+const WINDOWS_DRIVE_PREFIX_RE = /^([A-Za-z]):([\\/])/;
+
+export function normalizeProjectCwd(cwd: string, platform: NodeJS.Platform = process.platform): string {
+  let input = cwd.trim();
+  if (platform === "win32") {
+    if (WINDOWS_DRIVE_ONLY_RE.test(input)) {
+      input = `${input[0]!.toUpperCase()}:\\`;
+    } else {
+      const m = WINDOWS_DRIVE_PREFIX_RE.exec(input);
+      if (m) input = `${m[1]!.toUpperCase()}:${m[2]}${input.slice(3)}`;
+    }
   }
-  return resolved;
+  const pathImpl = platform === "win32" ? path.win32 : path;
+  const resolved = pathImpl.resolve(input);
+  const root = pathImpl.parse(resolved).root;
+  let normalized = resolved;
+  if (normalized.length > root.length && (normalized.endsWith("/") || normalized.endsWith("\\"))) {
+    normalized = normalized.slice(0, -1);
+  }
+  if (platform === "win32") {
+    const m = WINDOWS_DRIVE_PREFIX_RE.exec(normalized);
+    if (m) normalized = `${m[1]!.toUpperCase()}:${m[2]}${normalized.slice(3)}`;
+  }
+  return normalized;
 }
 
 /**

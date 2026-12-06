@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { SearchIcon } from "lucide-react"
 
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
+import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provider"
 import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
@@ -266,6 +267,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
   return (
     <WorkbenchUiContext.Provider value={ui}>
+      <DesktopUpdateProvider>
       <SidebarProvider
         open={sidebarOpen}
         onOpenChange={setSidebarOpen}
@@ -421,6 +423,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
       </SidebarProvider>
+      </DesktopUpdateProvider>
     </WorkbenchUiContext.Provider>
   )
 }

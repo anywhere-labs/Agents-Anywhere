@@ -121,26 +121,84 @@ const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
 const SESSION_DIR_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const IS_POSIX = process.platform !== "win32";
 
+export const WINDOWS_DRIVES_ROOT = "/";
+const WINDOWS_DRIVE_LETTER_RE = /^[A-Za-z]:$/;
+const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]+$/;
+const WINDOWS_DRIVE_PREFIX_RE = /^([A-Za-z]):([\\/])/;
+
 export function devicePlatform(platform: NodeJS.Platform = process.platform): DevicePlatform {
   if (platform === "darwin") return "macos";
   if (platform === "win32") return "windows";
   return "linux";
 }
 
-export function resolveUserPath(input: string, baseDir: string = os.homedir()): string {
+/**
+ * Normalize user-typed paths before `path.resolve`:
+ * - strips surrounding whitespace and matching outer quotes (e.g. Windows Explorer "Copy as path")
+ * - expands bare Windows drive letters (`D:` -> `D:\`) so `path.resolve` never treats them as drive-relative
+ * - uppercases Windows drive letters (`d:\code` -> `D:\code`) for consistent project/cache keys
+ */
+export function normalizeWindowsInputPath(
+  input: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  let trimmed = input.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (platform !== "win32") return trimmed;
+  if (WINDOWS_DRIVE_LETTER_RE.test(trimmed) || WINDOWS_DRIVE_ROOT_RE.test(trimmed)) {
+    return `${trimmed[0]!.toUpperCase()}:\\`;
+  }
+  const prefix = WINDOWS_DRIVE_PREFIX_RE.exec(trimmed);
+  if (prefix) {
+    return `${prefix[1]!.toUpperCase()}:${prefix[2]}${trimmed.slice(3)}`;
+  }
+  return trimmed;
+}
+
+export function isWindowsDrivesRootInput(
+  input: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== "win32") return false;
+  const trimmed = input.trim();
+  return trimmed === "/" || trimmed === "\\";
+}
+
+export function resolveUserPath(
+  input: string,
+  baseDir: string = os.homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (typeof input !== "string" || input.trim().length === 0) {
     throw new DeviceOpsError("invalid_path", "path must be a non-empty string");
   }
   if (input.includes("\0")) {
     throw new DeviceOpsError("invalid_path", "path must not contain NUL bytes");
   }
-  let expanded = input;
-  if (expanded === "~") {
-    expanded = os.homedir();
-  } else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-    expanded = path.join(os.homedir(), expanded.slice(2));
+  const pathImpl = platform === "win32" ? path.win32 : path;
+  let expanded = normalizeWindowsInputPath(input, platform);
+  if (!expanded) {
+    throw new DeviceOpsError("invalid_path", "path must be a non-empty string");
   }
-  return path.resolve(baseDir, expanded);
+  if (expanded === "~") {
+    expanded = baseDir;
+  } else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+    expanded = pathImpl.join(baseDir, expanded.slice(2));
+  }
+  let resolved = pathImpl.resolve(baseDir, expanded);
+  if (platform === "win32") {
+    const prefix = WINDOWS_DRIVE_PREFIX_RE.exec(resolved);
+    if (prefix) {
+      resolved = `${prefix[1]!.toUpperCase()}:${prefix[2]}${resolved.slice(3)}`;
+    }
+  }
+  return resolved;
 }
 
 function mapFsError(err: unknown, target: string): DeviceOpsError {
@@ -232,6 +290,58 @@ export interface FsListResult {
 export interface FsListOptions {
   showHidden?: boolean;
   maxEntries?: number;
+  /** Internal overrides for cross-platform unit testing. */
+  platform?: NodeJS.Platform;
+  baseDir?: string;
+  probeDrive?: (driveRoot: string) => Promise<boolean>;
+}
+
+/**
+ * Enumerate existing Windows drive roots (`A:\`–`Z:\`) via parallel `fs.stat` probes (works on all
+ * Windows 10/11 releases including 24H2 where `wmic` was removed, with zero subprocess spawning).
+ */
+export async function listWindowsDrives(
+  probeDrive: (driveRoot: string) => Promise<boolean> = async (driveRoot) => {
+    try {
+      const st = await fs.stat(driveRoot);
+      return st.isDirectory();
+    } catch {
+      return false;
+    }
+  },
+): Promise<FsEntry[]> {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+  const found = await Promise.all(
+    letters.map(async (letter) => {
+      const root = `${letter}:\\`;
+      return (await probeDrive(root)) ? root : null;
+    }),
+  );
+  return found
+    .filter((root): root is string => root !== null)
+    .map((root) => ({
+      name: root,
+      path: root,
+      kind: "dir" as const,
+      is_dir: true,
+      is_symlink: false,
+      size_bytes: 0,
+      mtime: null,
+    }));
+}
+
+export function parentPathForFsList(
+  target: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const pathImpl = platform === "win32" ? path.win32 : path;
+  const dirname = pathImpl.dirname(target);
+  if (dirname !== target) return dirname;
+  // At a Windows drive root (`C:\`, `D:\`), going up reveals the virtual drives list (`/`).
+  if (platform === "win32" && /^[A-Za-z]:\\$/.test(target)) {
+    return WINDOWS_DRIVES_ROOT;
+  }
+  return null;
 }
 
 async function describeDirEntry(dir: string, dirent: Dirent): Promise<FsEntry> {
@@ -263,7 +373,18 @@ async function describeDirEntry(dir: string, dirent: Dirent): Promise<FsEntry> {
 }
 
 export async function fsList(dirPath: string, opts: FsListOptions = {}): Promise<FsListResult> {
-  const target = resolveUserPath(dirPath);
+  const platform = opts.platform ?? process.platform;
+  if (isWindowsDrivesRootInput(dirPath, platform)) {
+    const entries = await listWindowsDrives(opts.probeDrive);
+    return {
+      path: WINDOWS_DRIVES_ROOT,
+      parent: null,
+      entries,
+      truncated: false,
+    };
+  }
+
+  const target = resolveUserPath(dirPath, opts.baseDir ?? os.homedir(), platform);
   const showHidden = opts.showHidden ?? false;
   const maxEntries = requirePositiveInt(
     opts.maxEntries ?? DEFAULT_FS_LIST_MAX_ENTRIES,
@@ -295,10 +416,9 @@ export async function fsList(dirPath: string, opts: FsListOptions = {}): Promise
     return a.name.localeCompare(b.name);
   });
 
-  const parent = path.dirname(target);
   return {
     path: target,
-    parent: parent === target ? null : parent,
+    parent: parentPathForFsList(target, platform),
     entries,
     truncated,
   };

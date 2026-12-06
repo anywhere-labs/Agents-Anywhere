@@ -74,6 +74,14 @@ export class SettingsStore {
     const locale = normalizeLocale(stored.locale, this.#defaults.locale);
     const windowBounds = normalizeBounds(stored.windowBounds ?? this.#defaults.windowBounds);
     const localOnlyProfiles = normalizeStringList(stored.localOnlyProfiles ?? this.#defaults.localOnlyProfiles);
+    const updateAutoDownload =
+      typeof stored.updateAutoDownload === "boolean"
+        ? stored.updateAutoDownload
+        : this.#defaults.updateAutoDownload;
+    const updateAllowPrerelease =
+      typeof stored.updateAllowPrerelease === "boolean"
+        ? stored.updateAllowPrerelease
+        : this.#defaults.updateAllowPrerelease;
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
@@ -81,6 +89,8 @@ export class SettingsStore {
       ...(locale !== undefined ? { locale } : {}),
       ...(windowBounds !== undefined ? { windowBounds } : {}),
       ...(localOnlyProfiles !== undefined ? { localOnlyProfiles } : {}),
+      ...(updateAutoDownload !== undefined ? { updateAutoDownload } : {}),
+      ...(updateAllowPrerelease !== undefined ? { updateAllowPrerelease } : {}),
     };
     return this.#cache;
   }
@@ -105,6 +115,12 @@ export class SettingsStore {
     }
     if (patch.localOnlyProfiles !== undefined) {
       next.localOnlyProfiles = normalizeStringList(patch.localOnlyProfiles) ?? [];
+    }
+    if (typeof patch.updateAutoDownload === "boolean") {
+      next.updateAutoDownload = patch.updateAutoDownload;
+    }
+    if (typeof patch.updateAllowPrerelease === "boolean") {
+      next.updateAllowPrerelease = patch.updateAllowPrerelease;
     }
     mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;

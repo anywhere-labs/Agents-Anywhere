@@ -32,6 +32,7 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { readFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,6 +45,8 @@ import {
   type DesktopSettings,
   type DesktopStateSnapshot,
   type DesktopThemeMode,
+  type DesktopUpdatePreferences,
+  type DesktopUpdateState,
   type DesktopWindowBounds,
   type DeviceMode,
   type LocalAdminPairing,
@@ -65,6 +68,7 @@ import { ConnectorSupervisor } from "./connector-supervisor.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
+  resolveBuildInfoPath,
   resolveConfigPath,
   resolveConnectorDataDir,
   resolveConnectorEntry,
@@ -76,6 +80,11 @@ import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
 import { SideBrowserManager } from "./side-browser.js";
+import {
+  createElectronAutoUpdaterAdapter,
+  DesktopUpdateService,
+  type DesktopUpdateConfig,
+} from "./update-service.js";
 
 const APP_NAME = "Agents Anywhere";
 const APP_USER_MODEL_ID = "dev.agentsanywhere.desktop.v3";
@@ -117,6 +126,8 @@ let supervisor: ConnectorSupervisor;
 let settings: SettingsStore;
 let secrets: SecureStore;
 let sideBrowser: SideBrowserManager;
+let updates: DesktopUpdateService | null = null;
+let lastMenuUpdateSignature = "";
 
 // ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
 
@@ -130,15 +141,51 @@ function tr(zh: string, en: string): string {
 
 // ── Config, Origins & Theme Helpers ──────────────────────────────────────────────────────────────────────────────
 
-function readConfig(): { defaultControlUrl: string } {
+function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig } {
   try {
     const parsed = JSON.parse(readFileSync(resolveConfigPath(app.getAppPath()), "utf8")) as {
       defaultControlUrl?: string;
+      updates?: DesktopUpdateConfig;
     };
-    return { defaultControlUrl: parsed.defaultControlUrl ?? "" };
+    const cfg = parsed.updates ?? {};
+    const feedUrl = process.env.AA_DESKTOP_UPDATE_FEED_URL?.trim() || cfg.feedUrl;
+    const prereleaseFeedUrl =
+      process.env.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL?.trim() || cfg.prereleaseFeedUrl;
+    return {
+      defaultControlUrl: parsed.defaultControlUrl ?? "",
+      updates: {
+        ...cfg,
+        ...(feedUrl ? { feedUrl } : {}),
+        ...(prereleaseFeedUrl ? { prereleaseFeedUrl } : {}),
+      },
+    };
   } catch {
-    return { defaultControlUrl: "" };
+    return {
+      defaultControlUrl: "",
+      updates: {
+        ...(process.env.AA_DESKTOP_UPDATE_FEED_URL?.trim()
+          ? { feedUrl: process.env.AA_DESKTOP_UPDATE_FEED_URL.trim() }
+          : {}),
+        ...(process.env.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL?.trim()
+          ? { prereleaseFeedUrl: process.env.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL.trim() }
+          : {}),
+      },
+    };
   }
+}
+
+function readBuildInfo(): { serverVersion: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(resolveBuildInfoPath(app.getAppPath()), "utf8")) as {
+      serverVersion?: string;
+    };
+    if (typeof parsed.serverVersion === "string" && parsed.serverVersion.trim()) {
+      return { serverVersion: parsed.serverVersion.trim() };
+    }
+  } catch {
+    // Fallback to app version when build-info.json is not present.
+  }
+  return { serverVersion: app.getVersion() };
 }
 
 function appUrl(route = "/"): string {
@@ -563,9 +610,55 @@ function ownershipLabel(state: DesktopStateSnapshot): string {
   }
 }
 
+function updateMenuItem(): MenuItemConstructorOptions {
+  const u = updates?.getState();
+  if (u?.status === "ready" && u.latestVersion) {
+    return {
+      label:
+        u.mode === "auto"
+          ? tr(`重启以更新至 v${u.latestVersion}…`, `Restart to Update to v${u.latestVersion}…`)
+          : tr(`打开 v${u.latestVersion} 安装包…`, `Open v${u.latestVersion} Installer…`),
+      click: () => {
+        void updates?.install();
+      },
+    };
+  }
+  if (u?.status === "downloading") {
+    const pct = u.progressPercent !== null ? ` (${u.progressPercent}%)` : "";
+    return {
+      label: tr(`正在下载更新${pct}…`, `Downloading Update${pct}…`),
+      click: () => {
+        showWindow();
+        updates?.openDialog();
+      },
+    };
+  }
+  if (u?.status === "available" && u.latestVersion) {
+    return {
+      label: tr(`发现新版本 v${u.latestVersion}…`, `Update Available (v${u.latestVersion})…`),
+      click: () => {
+        showWindow();
+        updates?.openDialog();
+      },
+    };
+  }
+  return {
+    label: tr("检查更新…", "Check for Updates…"),
+    click: () => {
+      showWindow();
+      void updates?.check({ manual: true }).then((next) => {
+        if (next && (next.status === "available" || next.status === "ready" || next.status === "error")) {
+          updates?.openDialog();
+        }
+      });
+    },
+  };
+}
+
 function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   if (!tray) return;
   const s = state ?? supervisor.getState();
+  const u = updates?.getState();
   const signature = JSON.stringify([
     currentLocale(),
     s.ownership,
@@ -574,6 +667,10 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
     s.localConnection?.routerUrl ?? null,
     s.pendingPairings.length,
     s.dataDir,
+    u?.status ?? null,
+    u?.latestVersion ?? null,
+    u?.mode ?? null,
+    u?.status === "downloading" ? u.progressPercent : null,
   ]);
   if (!force && signature === lastTraySignature) return;
   lastTraySignature = signature;
@@ -583,6 +680,7 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`), click: () => showWindow() },
+      updateMenuItem(),
       { type: "separator" },
       { label: ownershipLabel(s), enabled: false },
       ...(s.localConnection
@@ -635,6 +733,7 @@ function createMenu(): void {
             label: APP_NAME,
             submenu: [
               { role: "about" },
+              updateMenuItem(),
               { type: "separator" },
               { label: tr("设置…", "Settings…"), accelerator: "Cmd+,", click: () => openSettingsInWindow() },
               { type: "separator" },
@@ -835,6 +934,21 @@ function installIpc(): void {
     return pendingDeepLinks.splice(0, pendingDeepLinks.length);
   });
 
+  // Desktop application updates (seamless Generic HTTPS Feed + v2 /healthz fallback)
+  handleIpc(IPC.updatesGetState, () => updates?.getState() ?? null);
+  handleIpc(IPC.updatesCheck, () => updates?.check({ manual: true }) ?? null);
+  handleIpc(IPC.updatesSyncSession, (serverUrl) =>
+    updates?.syncSession(typeof serverUrl === "string" ? serverUrl : null) ?? null,
+  );
+  handleIpc(IPC.updatesDownload, () => updates?.download({ silent: false }) ?? null);
+  handleIpc(IPC.updatesInstall, () => updates?.install() ?? null);
+  handleIpc(IPC.updatesIgnore, () => updates?.ignore() ?? null);
+  handleIpc(IPC.updatesOpenDialog, () => updates?.openDialog() ?? null);
+  handleIpc(IPC.updatesCloseDialog, () => updates?.closeDialog() ?? null);
+  handleIpc(IPC.updatesSetPreferences, (patch) =>
+    updates?.setPreferences((patch ?? {}) as DesktopUpdatePreferences) ?? null,
+  );
+
   // Native Desktop side browser (WebContentsView pool)
   handleIpc(IPC.browserOpen, (tabId, url) =>
     sideBrowser.openOrNavigate(String(tabId ?? ""), typeof url === "string" ? url : undefined),
@@ -952,6 +1066,56 @@ if (!app.requestSingleInstanceLock()) {
       onEvent: (event) => broadcast(IPC.browserEvent, event),
     });
 
+    const buildInfo = readBuildInfo();
+    const autoUpdaterAdapter = app.isPackaged
+      ? await createElectronAutoUpdaterAdapter().catch(() => null)
+      : null;
+    const currentSettings = settings.get();
+    updates = new DesktopUpdateService({
+      directory: path.join(app.getPath("userData"), "updates"),
+      currentVersion: app.getVersion(),
+      serverVersion: buildInfo.serverVersion,
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      config: config.updates,
+      initialAutoDownload: currentSettings.updateAutoDownload,
+      initialAllowPrerelease: currentSettings.updateAllowPrerelease,
+      onPersistPreferences: (prefs) => {
+        settings.update({
+          updateAutoDownload: prefs.autoDownload,
+          updateAllowPrerelease: prefs.allowPrerelease,
+        });
+      },
+      fetcher: (input, init) => net.fetch(String(input), init),
+      openInstaller: async (filePath) => {
+        if (process.platform === "linux") await fsPromises.chmod(filePath, 0o700);
+        const err = await shell.openPath(filePath);
+        if (err) throw new Error(err);
+      },
+      beforeQuitAndInstall: async () => {
+        quitting = true;
+        sideBrowser?.disposeAll();
+        if (boundsSaveTimer) {
+          clearTimeout(boundsSaveTimer);
+          boundsSaveTimer = null;
+        }
+        if (!supervisorStopped && supervisor) {
+          supervisorStopped = true;
+          await supervisor.stopForQuit().catch(() => undefined);
+        }
+      },
+      autoUpdater: autoUpdaterAdapter,
+      onState: (state: DesktopUpdateState) => {
+        broadcast(IPC.updatesStateEvent, state);
+        refreshTray();
+        const menuSig = `${state.status}:${state.latestVersion ?? ""}:${state.mode}:${state.status === "downloading" ? state.progressPercent ?? "" : ""}`;
+        if (menuSig !== lastMenuUpdateSignature) {
+          lastMenuUpdateSignature = menuSig;
+          createMenu();
+        }
+      },
+    });
+
     if (process.platform === "darwin" && app.dock) {
       app.dock.setIcon(appIconPath());
     }
@@ -961,6 +1125,7 @@ if (!app.requestSingleInstanceLock()) {
     createTray();
     mainWindow = createWindow();
     void supervisor.start();
+    updates.startBackgroundSchedule();
   });
 
   app.on("activate", () => showWindow());
@@ -969,6 +1134,9 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("before-quit", (event) => {
     quitting = true;
+    if (updates?.getState().status !== "installing") {
+      updates?.dispose();
+    }
     sideBrowser?.disposeAll();
     if (boundsSaveTimer) {
       clearTimeout(boundsSaveTimer);

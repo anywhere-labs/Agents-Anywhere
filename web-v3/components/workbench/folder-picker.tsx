@@ -9,6 +9,7 @@ import {
   EyeIcon,
   EyeOffIcon,
   FolderIcon,
+  HardDriveIcon,
   HomeIcon,
   LoaderCircleIcon,
   MessageSquareDashedIcon,
@@ -22,7 +23,13 @@ import { Input } from "@/components/ui/input"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, ListDirsResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { isHomeDirectory, tildePath } from "@/lib/workbench/tree"
+import {
+  isHomeDirectory,
+  isWindowsDriveEntry,
+  isWindowsDrivesRoot,
+  isWindowsPath,
+  tildePath,
+} from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -57,13 +64,14 @@ export function FolderPickerDialog({
       setError(null)
       try {
         const res = await tunnelManager.listDirs(device, path || "~", effectiveHidden)
-        setListing({
+        const nextListing: ListDirsResult = {
           ...res,
           entries: res.entries
             .filter((e) => e.is_dir && (effectiveHidden || !e.name.startsWith(".")))
             .sort((a, b) => a.name.localeCompare(b.name)),
-        })
-        setTyped(res.path)
+        }
+        setListing(nextListing)
+        setTyped(isWindowsDrivesRoot(nextListing) ? "" : nextListing.path)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       } finally {
@@ -83,6 +91,9 @@ export function FolderPickerDialog({
       alive = false
     }
   }, [load, open, start])
+
+  const atDrivesRoot = isWindowsDrivesRoot(listing)
+  const showDrivesShortcut = isWindowsPath(listing?.path)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -107,11 +118,23 @@ export function FolderPickerDialog({
           >
             <ArrowUpIcon className="size-4" />
           </Button>
+          {showDrivesShortcut && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("panel.drives")}
+              title={t("panel.drives")}
+              onClick={() => void load("/")}
+            >
+              <HardDriveIcon className="size-4" />
+            </Button>
+          )}
           <Input
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
             aria-label={t("newConv.typePath")}
-            placeholder={t("newConv.typePath")}
+            placeholder={atDrivesRoot ? t("panel.thisPcDrives") : t("newConv.typePath")}
             className="font-mono text-xs"
           />
           <Button
@@ -150,7 +173,11 @@ export function FolderPickerDialog({
                   onClick={() => void load(e.path)}
                   className="flex h-8 w-full min-w-0 items-center gap-2 rounded-full px-3 text-left text-sm hover:bg-surface-hover"
                 >
-                  <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                  {isWindowsDriveEntry(e) ? (
+                    <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                  )}
                   <span className="min-w-0 truncate">{e.name}</span>
                 </button>
               </li>
@@ -162,9 +189,9 @@ export function FolderPickerDialog({
             {t("common.cancel")}
           </Button>
           <Button
-            disabled={!listing}
+            disabled={!listing || atDrivesRoot}
             onClick={() => {
-              if (!listing) return
+              if (!listing || atDrivesRoot) return
               onPick(listing.path)
               onOpenChange(false)
             }}

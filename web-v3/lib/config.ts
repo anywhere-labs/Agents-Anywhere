@@ -4,6 +4,6 @@ export const APP_CONFIG = {
   defaultLocale: "zh-CN" as "en" | "zh-CN",
   enableAdminConsole: true,
   cloudServerUrl:
-    (process.env.NEXT_PUBLIC_AA_CLOUD_URL ?? "https://web.agents-anywhere.com").trim().replace(/\/+$/, "") ||
-    "https://web.agents-anywhere.com",
+    (process.env.NEXT_PUBLIC_AA_CLOUD_URL ?? "https://v3.agents-anywhere.com").trim().replace(/\/+$/, "") ||
+    "https://v3.agents-anywhere.com",
 } as const

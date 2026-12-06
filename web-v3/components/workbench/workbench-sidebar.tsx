@@ -88,6 +88,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { DesktopUpdateBanner } from "@/components/desktop/desktop-update-provider"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
@@ -2279,6 +2280,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       {/* Bottom Footer Account Switcher (or Offline Desktop Sign-In + Settings shortcut) */}
       {!activeAccount && (
         <SidebarFooter className="p-2">
+          <DesktopUpdateBanner />
           <div className="flex items-center gap-1">
             <Button
               type="button"
@@ -2324,6 +2326,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       )}
       {activeAccount && (
         <SidebarFooter className="p-2">
+          <DesktopUpdateBanner />
           <DropdownMenu>
             <DropdownMenuTrigger
               render={

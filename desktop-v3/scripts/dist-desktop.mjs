@@ -1,0 +1,329 @@
+#!/usr/bin/env node
+/**
+ * Credential-aware release entry point behind `yarn dist:mac` / `yarn dist:win` / `yarn dist:linux`.
+ *
+ * Order of operations (inherited from AA v2 and extended for v3 seamless `electron-updater` feeds):
+ *
+ * 1. Read and validate the signing / notarization environment (all-or-nothing).
+ * 2. Build main process, `web-v3` static export, and bundled `connector-v3` with every secret stripped.
+ * 3. Hand secrets to `electron-builder` only (produces `.dmg` + `.zip` + `latest-mac.yml` + `.blockmap`
+ *    on macOS, NSIS `.exe` + `latest.yml` + `.blockmap` on Windows, AppImage/deb + `latest-linux.yml`
+ *    on Linux).
+ * 4. On notarized macOS releases, submit and staple the enclosing `.dmg`, verify all bundled Connector
+ *    Mach-O binaries (`meshcall-router`, `node-pty`, etc.), verify `codesign --deep --strict`, and
+ *    validate `xcrun stapler` tickets on both `.app` and `.dmg`.
+ */
+
+import { spawnSync } from "node:child_process";
+import { existsSync, openSync, readSync, closeSync, readdirSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  applyKeychainIdentity,
+  parseDeveloperIdIdentities,
+  readMacReleaseCredentials,
+  readWindowsReleaseCredentials,
+  withoutReleaseSecrets,
+} from "./release-credentials.mjs";
+
+const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const OUTPUT_DIR = join(PROJECT_ROOT, "release");
+const ARCH_FLAGS = new Set(["--arm64", "--x64", "--universal"]);
+const PASSTHROUGH_FLAGS = new Set(["--dir"]);
+
+function log(message) {
+  console.log(`[dist] ${message}`);
+}
+
+function fail(message) {
+  console.error(`[dist] ${message}`);
+  process.exit(1);
+}
+
+function run(command, args, env) {
+  const result = spawnSync(command, args, {
+    cwd: PROJECT_ROOT,
+    env,
+    stdio: "inherit",
+    shell: process.platform === "win32" && command.endsWith(".cmd"),
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`${command} ${args.join(" ")} exited with ${result.status ?? "null"}`);
+  }
+}
+
+function yarn(args, env) {
+  run(process.platform === "win32" ? "corepack.cmd" : "corepack", ["yarn", ...args], env);
+}
+
+function electronBuilder(args, env) {
+  const require = createRequire(import.meta.url);
+  run(process.execPath, [require.resolve("electron-builder/cli.js"), ...args], env);
+}
+
+function parseArguments(argv) {
+  const explicitPlatform = argv[0] === "mac" || argv[0] === "win" || argv[0] === "linux";
+  const platform = explicitPlatform
+    ? argv[0]
+    : process.platform === "darwin"
+      ? "mac"
+      : process.platform === "win32"
+        ? "win"
+        : process.platform === "linux"
+          ? "linux"
+          : null;
+  const flags = explicitPlatform ? argv.slice(1) : argv;
+  if (platform !== "mac" && platform !== "win" && platform !== "linux") {
+    fail("Usage: node scripts/dist-desktop.mjs <mac|win|linux> [--arm64|--x64|--universal] [--dir] [--skip-build]");
+  }
+  const archFlags = flags.filter((v) => ARCH_FLAGS.has(v));
+  const passthrough = flags.filter((v) => PASSTHROUGH_FLAGS.has(v));
+  const unknown = flags.filter(
+    (v) => !ARCH_FLAGS.has(v) && !PASSTHROUGH_FLAGS.has(v) && v !== "--skip-build",
+  );
+  if (unknown.length > 0) fail(`Unknown argument(s): ${unknown.join(" ")}`);
+  if (archFlags.length > 1) fail(`Choose one architecture flag, received ${archFlags.join(" ")}`);
+  return {
+    platform,
+    archFlag: archFlags[0] ?? null,
+    passthrough,
+    skipBuild: flags.includes("--skip-build"),
+  };
+}
+
+function resolveBuilderFlags({ platform, archFlag }) {
+  if (platform === "win") {
+    if (archFlag === "--universal") fail("--universal is macOS only");
+    const arch = archFlag === "--arm64" ? "arm64" : "x64";
+    return [`--${arch}`];
+  }
+  if (platform === "linux") {
+    if (archFlag === "--universal") fail("--universal is macOS only");
+    const arch = archFlag === "--arm64" ? "arm64" : archFlag === "--x64" ? "x64" : process.arch;
+    return [`--${arch}`];
+  }
+  if (archFlag === "--universal") return ["--universal"];
+  const arch = archFlag === "--x64" || archFlag === "--arm64" ? archFlag.slice(2) : process.arch;
+  if (arch !== "arm64" && arch !== "x64") fail(`Unsupported macOS architecture: ${arch}`);
+  return [`--${arch}`];
+}
+
+function keychainDeveloperIdIdentity() {
+  const result = spawnSync("security", ["find-identity", "-v", "-p", "codesigning"], {
+    encoding: "utf8",
+  });
+  if (result.status !== 0) return null;
+  return parseDeveloperIdIdentities(result.stdout ?? "")[0] ?? null;
+}
+
+function describeSigning(credentials, missingLabel) {
+  const { source, identity } = credentials.signing;
+  if (source === "none") return `none (${credentials.reason ?? missingLabel})`;
+  if (source === "keychain" && identity === null) return "keychain (auto-discovered identity)";
+  return `${source} (${identity})`;
+}
+
+function artifactPaths() {
+  if (!existsSync(OUTPUT_DIR)) return [];
+  return readdirSync(OUTPUT_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(dmg|exe|zip|pkg|AppImage|deb|yml|blockmap)$/.test(entry.name))
+    .map((entry) => join(OUTPUT_DIR, entry.name))
+    .sort();
+}
+
+function isMachO(filePath) {
+  try {
+    const fd = openSync(filePath, "r");
+    const buf = Buffer.alloc(4);
+    const bytesRead = readSync(fd, buf, 0, 4, 0);
+    closeSync(fd);
+    if (bytesRead < 4) return false;
+    const magic = buf.readUInt32BE(0);
+    return (
+      magic === 0xfeedface ||
+      magic === 0xcefaedfe ||
+      magic === 0xfeedfacf ||
+      magic === 0xcffaedfe ||
+      magic === 0xcafebabe ||
+      magic === 0xbebafeca
+    );
+  } catch {
+    return false;
+  }
+}
+
+function findMachOBinaries(rootDir) {
+  if (!existsSync(rootDir)) return [];
+  const results = [];
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        const st = statSync(full);
+        if (st.size >= 4 && ((st.mode & 0o111) !== 0 || full.endsWith(".node") || full.endsWith(".dylib"))) {
+          if (isMachO(full)) results.push(full);
+        }
+      }
+    }
+  }
+  return results.sort();
+}
+
+function verifyMac({ signed, notarized, dmgArtifact }) {
+  const app = readdirSync(OUTPUT_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac"))
+    .map((entry) => join(OUTPUT_DIR, entry.name, "Agents Anywhere.app"))
+    .find((candidate) => existsSync(candidate));
+  if (!app) {
+    fail("The packaged application was not found under release/, so it could not be verified.");
+  }
+
+  const connectorDir = join(app, "Contents", "Resources", "connector");
+  const connectorBinaries = findMachOBinaries(connectorDir);
+  log(`Discovered ${connectorBinaries.length} native Mach-O binaries inside bundled connector`);
+
+  if (!signed) {
+    log("Artifact is unsigned; Gatekeeper will prompt on first launch and Squirrel.Mac auto-update will fall back to DMG download.");
+    return;
+  }
+
+  for (const bin of connectorBinaries) {
+    log(`Verifying signature: ${relative(app, bin)}`);
+    run("codesign", ["--verify", "--strict", bin], process.env);
+  }
+  log(`Verifying deep code signature of ${app}`);
+  run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app], process.env);
+  const described = spawnSync("codesign", ["-dvv", app], { encoding: "utf8" });
+  const authority = /Authority=([^\n]+)/.exec(`${described.stderr ?? ""}`)?.[1];
+  log(`Signature authority: ${authority ?? "unknown"}`);
+
+  if (notarized) {
+    log(`Verifying notarization ticket on ${app}`);
+    run("xcrun", ["stapler", "validate", app], process.env);
+    if (dmgArtifact) {
+      log(`Verifying notarization ticket on ${dmgArtifact}`);
+      run("xcrun", ["stapler", "validate", dmgArtifact], process.env);
+    }
+  }
+}
+
+async function main() {
+  const { platform, archFlag, passthrough, skipBuild } = parseArguments(process.argv.slice(2));
+  if (platform === "mac" && process.platform !== "darwin") {
+    fail("dist:mac must run on macOS: signing and notarization require the Keychain and notarytool.");
+  }
+  if (platform === "win" && process.platform !== "win32") {
+    fail("dist:win must run on Windows: NSIS packaging and Authenticode signing run natively on Windows.");
+  }
+
+  const builderFlags = resolveBuilderFlags({ platform, archFlag });
+  let credentials =
+    platform === "mac"
+      ? readMacReleaseCredentials(process.env)
+      : platform === "win"
+        ? readWindowsReleaseCredentials(process.env)
+        : { environment: { ...process.env }, signing: { source: "none", identity: null }, notarization: "none", reason: null };
+
+  if (platform === "mac" && credentials.signing.source === "keychain" && credentials.signing.identity === null) {
+    // Auto-discovery would pick Apple Development certificates that fail notarization; restrict to Developer ID.
+    credentials = applyKeychainIdentity(credentials, keychainDeveloperIdIdentity());
+  }
+
+  const cleanEnvironment = withoutReleaseSecrets(process.env);
+  const signed = credentials.signing.source !== "none";
+  const notarized = platform === "mac" && credentials.notarization !== "none";
+
+  if (platform === "mac") {
+    log(`Signing: ${describeSigning(credentials, "no Developer ID credentials")}`);
+    log(`Notarization: ${notarized ? credentials.notarization : "none — artifact stays unnotarized"}`);
+  } else if (platform === "win") {
+    log(`Signing: ${describeSigning(credentials, "no signing certificate")}`);
+  }
+
+  if (skipBuild) {
+    const required = [
+      "dist/src/main/main.js",
+      "build/web/index.html",
+      "build/connector/desktop-entry.mjs",
+      "build/build-info.json",
+    ];
+    for (const rel of required) {
+      if (!existsSync(join(PROJECT_ROOT, rel))) {
+        fail(`--skip-build requires ${rel}; run a full build first.`);
+      }
+    }
+    log("Reusing compiled main, web-v3 static export, and connector-v3 bundle (--skip-build)");
+  } else {
+    yarn(["build"], cleanEnvironment);
+  }
+
+  rmSync(OUTPUT_DIR, { recursive: true, force: true });
+
+  const builderEnvironment = { ...credentials.environment };
+  electronBuilder(
+    [
+      ...(process.env.AA_ELECTRON_DIST ? [`--config.electronDist=${resolve(process.env.AA_ELECTRON_DIST)}`] : []),
+      `--${platform}`,
+      ...builderFlags,
+      "--publish",
+      "never",
+      ...(platform === "mac" ? [`--config.mac.notarize=${notarized}`] : []),
+      `--config.directories.output=${OUTPUT_DIR}`,
+      ...passthrough,
+    ],
+    Object.fromEntries(Object.entries(builderEnvironment).filter(([, entry]) => entry !== undefined)),
+  );
+
+  const artifacts = artifactPaths();
+  if (artifacts.length === 0 && !passthrough.includes("--dir")) {
+    fail("electron-builder finished without producing any release artifacts.");
+  }
+  for (const artifact of artifacts) log(`Artifact: ${relative(PROJECT_ROOT, artifact)}`);
+
+  if (platform === "mac") {
+    const dmgArtifact = artifacts.find((p) => p.endsWith(".dmg"));
+    if (notarized && dmgArtifact) {
+      // App notarization staples the `.app` (and therefore the `.zip` used by electron-updater),
+      // while the enclosing `.dmg` needs its own notarization submission and staple ticket.
+      const require = createRequire(import.meta.url);
+      const { notarize } = require("@electron/notarize");
+      const env = credentials.environment;
+      const notarizeOptions =
+        credentials.notarization === "apple-id"
+          ? {
+              appleId: env.APPLE_ID,
+              appleIdPassword: env.APPLE_APP_SPECIFIC_PASSWORD,
+              teamId: env.APPLE_TEAM_ID,
+            }
+          : credentials.notarization === "api-key"
+            ? {
+                appleApiKey: env.APPLE_API_KEY,
+                appleApiKeyId: env.APPLE_API_KEY_ID,
+                appleApiIssuer: env.APPLE_API_ISSUER,
+              }
+            : {
+                keychainProfile: env.APPLE_KEYCHAIN_PROFILE,
+                ...(env.APPLE_KEYCHAIN ? { keychain: env.APPLE_KEYCHAIN } : {}),
+              };
+      log("Submitting the DMG for notarization and stapling its ticket");
+      await notarize({ appPath: dmgArtifact, ...notarizeOptions });
+      // Stapling modifies DMG bytes, invalidating the pre-staple blockmap.
+      rmSync(`${dmgArtifact}.blockmap`, { force: true });
+    }
+    verifyMac({ signed, notarized, dmgArtifact });
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}

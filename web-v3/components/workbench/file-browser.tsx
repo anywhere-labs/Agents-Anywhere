@@ -19,6 +19,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderXIcon,
+  HardDriveIcon,
   ImageIcon,
   LoaderCircleIcon,
   PencilIcon,
@@ -40,7 +41,15 @@ import { openContextMenu } from "@/lib/platform/context-menu"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { formatSize } from "@/lib/workbench/time"
-import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
+import {
+  isWindowsDriveEntry,
+  isWindowsDrivesRoot,
+  isWindowsPath,
+  isWorktreePath,
+  projectCwdOf,
+  projectName,
+  tildePath,
+} from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 type DirEntry = ListDirsResult["entries"][number]
@@ -540,7 +549,9 @@ export function FileBrowser({
             ) : (
               <span className="size-3.5 shrink-0" />
             )}
-            {entry.is_dir ? (
+            {isWindowsDriveEntry(entry) ? (
+              <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
+            ) : entry.is_dir ? (
               open ? (
                 <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : (
@@ -574,6 +585,9 @@ export function FileBrowser({
       )
     })
 
+  const atDrivesRoot = isWindowsDrivesRoot(listing)
+  const showDrivesShortcut = isWindowsPath(listing?.path)
+
   const list = (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-1">
@@ -586,11 +600,28 @@ export function FileBrowser({
         >
           <ArrowUpIcon className="size-3.5" />
         </Button>
+        {showDrivesShortcut && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("panel.drives")}
+            title={t("panel.drives")}
+            onClick={() => void load("/")}
+          >
+            <HardDriveIcon className="size-3.5" />
+          </Button>
+        )}
         <span
           className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
-          title={listing?.path ?? missingPath ?? initialPath}
+          title={atDrivesRoot ? t("panel.thisPcDrives") : (listing?.path ?? missingPath ?? initialPath)}
         >
-          {listing ? tildePath(listing.path) : missingPath ? tildePath(missingPath) : ""}
+          {atDrivesRoot
+            ? t("panel.thisPcDrives")
+            : listing
+              ? tildePath(listing.path)
+              : missingPath
+                ? tildePath(missingPath)
+                : ""}
         </span>
         <Button
           variant={showHidden ? "secondary" : "ghost"}
