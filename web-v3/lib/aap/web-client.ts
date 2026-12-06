@@ -98,21 +98,27 @@ export class AapClientError extends Error {
   readonly code: AapErrorCode
   readonly retryable: boolean
   readonly details?: Record<string, unknown>
+  readonly meshCode?: string
 
   constructor(
     code: AapErrorCode,
     message: string,
-    opts?: { retryable?: boolean; details?: Record<string, unknown> }
+    opts?: { retryable?: boolean; details?: Record<string, unknown>; meshCode?: string; cause?: unknown }
   ) {
-    super(message)
+    super(message, opts?.cause !== undefined ? { cause: opts.cause } : undefined)
     this.name = "AapClientError"
     this.code = code
     this.retryable = opts?.retryable ?? false
     this.details = opts?.details
+    this.meshCode = opts?.meshCode
   }
 }
 
-function isRouterAuthRefusal(err: unknown): boolean {
+/**
+ * True ONLY when the MeshCall Router itself refused the tunnel/router credential
+ * (HTTP 401 / close 4401), never for application-level `agent_auth_required` or `client_revoked`.
+ */
+export function isRouterRefusal(err: unknown): boolean {
   if (!(err instanceof UnauthenticatedError)) return false
   const details = err.details as Record<string, unknown> | undefined
   return details?.source === "router"
@@ -121,7 +127,10 @@ function isRouterAuthRefusal(err: unknown): boolean {
 function fromMeshCallError(err: unknown): AapClientError {
   if (err instanceof AapClientError) return err
   if (err instanceof CallCancelledError) {
-    return new AapClientError("cancelled", err.message)
+    return new AapClientError("cancelled", err.message, {
+      meshCode: ErrorCode.CANCELLED,
+      cause: err,
+    })
   }
   if (err instanceof MeshCallError) {
     const details = err.details as Record<string, unknown> | undefined
@@ -140,22 +149,53 @@ function fromMeshCallError(err: unknown): AapClientError {
       return new AapClientError(aapCode, err.message, {
         retryable: err.retryable,
         details: preserved,
+        meshCode: err.code,
+        cause: err,
       })
     }
     switch (err.code) {
       case ErrorCode.INVALID_ARGUMENT:
-        return new AapClientError("invalid_argument", err.message, { details: preserved })
+        return new AapClientError("invalid_argument", err.message, {
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
       case ErrorCode.UNAUTHENTICATED:
-        return new AapClientError("unauthenticated", err.message, { details: preserved })
+        return new AapClientError("unauthenticated", err.message, {
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
       case ErrorCode.CANCELLED:
-        return new AapClientError("cancelled", err.message, { details: preserved })
+        return new AapClientError("cancelled", err.message, {
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
       case ErrorCode.RESOURCE_EXHAUSTED:
-        return new AapClientError("payload_too_large", err.message, { retryable: err.retryable, details: preserved })
+        return new AapClientError("payload_too_large", err.message, {
+          retryable: err.retryable,
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
+      case ErrorCode.DEADLINE_EXCEEDED:
+        return new AapClientError("internal", err.message, {
+          retryable: true,
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
       default:
-        return new AapClientError("internal", err.message, { retryable: err.retryable, details: preserved })
+        return new AapClientError("internal", err.message, {
+          retryable: err.retryable,
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
     }
   }
-  return new AapClientError("internal", err instanceof Error ? err.message : String(err))
+  return new AapClientError("internal", err instanceof Error ? err.message : String(err), { cause: err })
 }
 
 export interface AapCallOptions {
@@ -186,7 +226,7 @@ export class AapWebClient {
         ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       })
     } catch (err) {
-      if (isRouterAuthRefusal(err)) {
+      if (isRouterRefusal(err)) {
         throw err
       }
       throw fromMeshCallError(err)
@@ -220,7 +260,7 @@ export class AapWebClient {
           if (options?.signal?.aborted || err instanceof CallCancelledError) {
             return
           }
-          if (isRouterAuthRefusal(err)) {
+          if (isRouterRefusal(err)) {
             throw err
           }
           throw fromMeshCallError(err)
@@ -554,6 +594,35 @@ export function applySessionsWatchEvent(
   const map = new Map(sessions.map((s) => [s.id, s]))
   map.set(event.session.id, event.session)
   return [...map.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+}
+
+export function applySlotWatchEvent(
+  state: SlotSnapshot | null,
+  event: SlotWatchEvent
+): SlotSnapshot | null {
+  switch (event.type) {
+    case "slot_snapshot":
+      return event.snapshot.kind === "timeline"
+        ? { ...event.snapshot, turns: sortTurns(event.snapshot.turns) }
+        : event.snapshot
+    case "slot_summary_upsert":
+      if (!state || event.slot.kind !== state.kind) return state
+      return { ...state, slot: event.slot } as SlotSnapshot
+    case "turn_upsert":
+      if (!state || state.kind !== "timeline" || event.epoch !== state.epoch) return state
+      return { ...state, turns: upsertTurnInList(state.turns, event.turn) }
+    case "item_upsert": {
+      if (!state || state.kind !== "timeline" || event.epoch !== state.epoch) return state
+      const idx = state.turns.findIndex((t) => t.id === event.turn_id)
+      if (idx === -1) return state
+      const target = state.turns[idx]
+      const nextTurns = [...state.turns]
+      nextTurns[idx] = { ...target, items: upsertItemInList(target.items, event.item) }
+      return { ...state, turns: nextTurns }
+    }
+    case "slot_deleted":
+      return null
+  }
 }
 
 export function resolveItemRenderKey(item: TimelineItem): string {

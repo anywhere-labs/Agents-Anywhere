@@ -2,12 +2,15 @@
 // Avoids broken `err instanceof MeshCallError` checks when AapWebClient wraps transport errors
 // into AapClientError while preserving `details.reason`, `details.aap_code`, and `details.source`.
 
-import { MeshCallError, UnauthenticatedError } from "meshcall/web"
+import { DeadlineExceededError, ErrorCode, MeshCallError } from "meshcall/web"
 
-import { AapClientError } from "@/lib/aap/web-client"
+import { AapClientError, isRouterRefusal } from "@/lib/aap/web-client"
+
+export { isRouterRefusal }
 
 export interface InspectedRpcError {
   code?: string
+  meshCode?: string
   reason?: string
   aapCode?: string
   source?: string
@@ -22,16 +25,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-/**
- * True ONLY when the MeshCall Router itself refused the tunnel/router credential
- * (HTTP 401 / close 4401), never for application-level `agent_auth_required` or `client_revoked`.
- */
-export function isRouterRefusal(err: unknown): boolean {
-  if (!(err instanceof UnauthenticatedError)) return false
-  const details = asRecord(err.details)
-  return details?.source === "router"
-}
-
 export function inspectRpcError(err: unknown): InspectedRpcError {
   if (err instanceof AapClientError) {
     const details = asRecord(err.details)
@@ -39,6 +32,7 @@ export function inspectRpcError(err: unknown): InspectedRpcError {
     const source = typeof details?.source === "string" ? details.source : undefined
     return {
       code: err.code,
+      ...(err.meshCode ? { meshCode: err.meshCode } : {}),
       aapCode: err.code,
       ...(reason ? { reason } : {}),
       ...(source ? { source } : {}),
@@ -55,6 +49,7 @@ export function inspectRpcError(err: unknown): InspectedRpcError {
     const source = typeof details?.source === "string" ? details.source : undefined
     return {
       code: err.code,
+      meshCode: err.code,
       ...(reason ? { reason } : {}),
       ...(aapCode ? { aapCode } : {}),
       ...(source ? { source } : {}),
@@ -63,10 +58,33 @@ export function inspectRpcError(err: unknown): InspectedRpcError {
       ...(details ? { details } : {}),
     }
   }
+  const obj = asRecord(err)
+  const rawCode = typeof obj?.code === "string" ? obj.code : undefined
+  const rawReason = typeof obj?.reason === "string" ? obj.reason : undefined
   return {
-    message: err instanceof Error ? err.message : String(err),
+    ...(rawCode ? { code: rawCode } : {}),
+    ...(rawReason ? { reason: rawReason } : {}),
+    message: err instanceof Error ? err.message : typeof obj?.message === "string" ? obj.message : String(err),
     retryable: false,
   }
+}
+
+export function isDeadlineExceeded(err: unknown): boolean {
+  if (err instanceof DeadlineExceededError) return true
+  const info = inspectRpcError(err)
+  return info.meshCode === ErrorCode.DEADLINE_EXCEEDED || info.code === ErrorCode.DEADLINE_EXCEEDED
+}
+
+export function isMethodNotFound(err: unknown): boolean {
+  const info = inspectRpcError(err)
+  const code = info.meshCode ?? info.code
+  return (
+    code === ErrorCode.METHOD_NOT_FOUND ||
+    code === "method_not_found" ||
+    code === "unimplemented" ||
+    info.code === "method_not_found" ||
+    info.code === "unimplemented"
+  )
 }
 
 const MISSING_CWD_RE =

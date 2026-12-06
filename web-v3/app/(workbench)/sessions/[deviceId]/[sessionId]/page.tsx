@@ -54,7 +54,8 @@ import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { usePanelOpen } from "@/hooks/use-panel-open"
 import type { PanelWidthSpec } from "@/hooks/use-panel-width"
-import { AapClientError, type SelectionValue } from "@/lib/aap/web-client"
+import { formatCommandInvocationText } from "@/lib/aap/parts"
+import { AapClientError, type CommandInvocation, type SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
@@ -353,7 +354,7 @@ export default function SessionWorkspacePage() {
 
   // ── Sending ──
   const handleSubmit = useCallback(
-    async (text: string, delivery: Delivery): Promise<boolean> => {
+    async (text: string, delivery: Delivery, command?: CommandInvocation): Promise<boolean> => {
       if (!tunnelManager || !tunnelDevice) return false
       const refs = drafts.items.map((d) => d.ref).filter((r): r is NonNullable<typeof r> => Boolean(r))
       if (refs.length !== drafts.items.length) {
@@ -364,13 +365,21 @@ export default function SessionWorkspacePage() {
       const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
       const clientMsgId = `msg_${crypto.randomUUID()}`
       const sentIds = drafts.items.map((d) => d.id)
+      const optimisticText = command ? formatCommandInvocationText(command) : text
       const parts: (ImagePart | FilePart | { type: "text"; text: string })[] = [
         ...refs.map((a) =>
           !a.isFileRef && a.mime.startsWith("image/")
-            ? ({ type: "image", ...a } as const)
-            : ({ type: "file", ...a } as const)
+            ? ({ type: "image", path: a.path, mime: a.mime, name: a.name, size: a.size } as const)
+            : ({
+                type: "file",
+                path: a.path,
+                mime: a.mime,
+                name: a.name,
+                size: a.size,
+                ...(a.isFileRef ? { isFileRef: true as const } : {}),
+              } as const)
         ),
-        ...(text ? [{ type: "text" as const, text }] : []),
+        ...(optimisticText ? [{ type: "text" as const, text: optimisticText }] : []),
       ]
       store.addOutgoing({
         id: clientMsgId,
@@ -385,7 +394,8 @@ export default function SessionWorkspacePage() {
         await tunnelManager.sendMessage(tunnelDevice, {
           id: sessionId,
           client_msg_id: clientMsgId,
-          content: text || undefined,
+          content: command ? undefined : text || undefined,
+          ...(command ? { command } : {}),
           delivery,
           attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
           file_refs: fileRefs.length ? fileRefs : undefined,
@@ -928,23 +938,20 @@ export default function SessionWorkspacePage() {
       list.push({
         name: cmdName,
         description: cmd.description ?? "",
-        run: async (arg) => {
-          if (!tunnelManager || !tunnelDevice) return
+        ...(cmd.execution !== "action" ? { allowAttachments: true } : {}),
+        run: async (arg, delivery) => {
+          if (!tunnelManager || !tunnelDevice) return false
           if (cmd.execution === "action") {
             const res = await call(() =>
               tunnelManager.runSessionCommand(tunnelDevice, sessionId, cmd.id, arg || undefined)
             )
-            if (res) toast.success(res.notice || t("composer.commandDone"))
-          } else {
-            await call(() =>
-              tunnelManager.sendMessage(tunnelDevice, {
-                id: sessionId,
-                client_msg_id: `msg_${crypto.randomUUID()}`,
-                command: { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) },
-                delivery: running ? "queue" : "auto",
-              })
-            )
+            if (res) {
+              toast.success(res.notice || t("composer.commandDone"))
+              return true
+            }
+            return false
           }
+          return handleSubmit("", delivery, { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) })
         },
       })
     }
@@ -967,7 +974,7 @@ export default function SessionWorkspacePage() {
       list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
     }
     return list
-  }, [call, canCompact, canFork, canInterrupt, canRename, compact, deviceId, forkAt, handleStop, lastAssistantId, panelActiveId, panelTabs, persistPanel, rename, running, session?.commands, sessionId, setPanel, t, tunnelDevice, tunnelManager])
+  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -982,8 +989,18 @@ export default function SessionWorkspacePage() {
       void call(async () => {
         await tunnelManager.cancelQueued(tunnelDevice, sessionId, q.client_msg_id)
         setInject((prev) => ({ text: q.content, nonce: (prev?.nonce ?? 0) + 1 }))
-        // Its files are already on the device: they come back as ready chips.
-        if (q.attachments?.length) drafts.restore(q.attachments.map(({ path, name, mime, size }) => ({ path, name, mime, size })))
+        // Its files are already on the device: they come back as ready chips (preserving device file_ref flags).
+        if (q.attachments?.length) {
+          drafts.restore(
+            q.attachments.map((att) => ({
+              path: att.path,
+              name: att.name,
+              mime: att.mime,
+              size: att.size,
+              ...(att.type === "file" && att.isFileRef ? { isFileRef: true } : {}),
+            }))
+          )
+        }
       })
     },
   }

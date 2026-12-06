@@ -14,6 +14,7 @@
 //
 // Limits are checked when the file is picked (planTransfer), not after a failed upload.
 
+import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import type { DriveQuotaView, DriveFileView, PresignedHttpTarget } from "@/lib/types/v3"
 
 export const DEFAULT_RPC_MAX_BYTES = 8 * 1024 * 1024
@@ -117,8 +118,7 @@ export class TransferError extends Error {
 
 /** A device that does not know the method yet (older Connector): MeshCall `method_not_found` / `unimplemented`. */
 export function isUnimplemented(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code
-  return code === "method_not_found" || code === "unimplemented"
+  return isMethodNotFound(err)
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

@@ -64,8 +64,30 @@ export function Thread({
         const forThis = (r: PendingRequest) => r.tool_call_id === part.id || r.message_id === id
         // The latest control is the truth: an answer it no longer lists is not shown (no client-side memory of it).
         const answered = (control?.answered ?? []).flatMap((a) => {
-          const request = state.requests[a.request_id]
-          return request && forThis(request) ? [{ request, by: a.by, device: a.device, option_id: a.option_id }] : []
+          const remembered = state.requests[a.request_id]
+          if (remembered) {
+            return forThis(remembered)
+              ? [{ request: remembered, by: a.by, device: a.device, option_id: a.option_id }]
+              : []
+          }
+          // After a page reload, historical answered items are keyed by the tool item ID without an in-memory pending copy.
+          if (a.request_id === part.id || a.request_id === id) {
+            return [
+              {
+                request: {
+                  request_id: a.request_id,
+                  message_id: id,
+                  tool_call_id: part.id,
+                  title: part.title,
+                  options: [],
+                },
+                by: a.by,
+                device: a.device,
+                option_id: a.option_id,
+              },
+            ]
+          }
+          return []
         })
         return { pending: control?.pending.find(forThis), answered }
       },

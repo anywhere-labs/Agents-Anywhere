@@ -29,6 +29,7 @@ import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { isDesktopApp } from "@/lib/platform/desktop"
+import { isImeComposing } from "@/lib/ui/ime"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
@@ -376,6 +377,7 @@ export function CommandPalette({
               setIndex(0)
             }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault()
                 const n = flat.length
@@ -384,7 +386,7 @@ export function CommandPalette({
                   setIndex(next)
                   document.getElementById(`palette-opt-${next}`)?.scrollIntoView({ block: "nearest" })
                 }
-              } else if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+              } else if (e.key === "Enter") {
                 e.preventDefault()
                 pick(flat[active])
               }

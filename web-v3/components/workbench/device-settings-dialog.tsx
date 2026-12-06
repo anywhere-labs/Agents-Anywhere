@@ -21,6 +21,7 @@ import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
@@ -182,7 +183,8 @@ export function DeviceSettingsDialog({
                       onChange={(e) => setDraftName(e.target.value)}
                       onBlur={saveName}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                        if (isImeComposing(e)) return
+                        if (e.key === "Enter") {
                           e.currentTarget.blur()
                         }
                       }}

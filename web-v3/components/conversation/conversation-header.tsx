@@ -43,6 +43,7 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
+import { isImeComposing } from "@/lib/ui/ime"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
@@ -170,7 +171,7 @@ export function ConversationHeader({
               onChange={(e) => setEditing(e.target.value)}
               onBlur={() => void commitRename()}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                if (isImeComposing(e)) return
                 if (e.key === "Enter") {
                   e.preventDefault()
                   void commitRename()

@@ -27,11 +27,13 @@ import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
-import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
+import { useSlotWatch } from "@/lib/aap/use-slot-watch"
+import type { SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import {
   browserTabOrdinal,
@@ -218,6 +220,7 @@ export function PanelNewTab({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return
             if (e.key === "Enter") {
               e.preventDefault()
               submit()
@@ -768,35 +771,31 @@ function SlotCard({
   slot: SlotSummary
 }) {
   const { t } = useI18n()
-  const [snap, setSnap] = useState<SlotSnapshot | null>(null)
   // Documents and logs open on demand: a session may hold dozens of artifacts and hundreds of task logs, and the
   // new-tab page should stay a list of what exists until one is asked for.
   const [open, setOpen] = useState(false)
 
-  useEffect(() => {
-    if (!tunnelManager || !device || device.presence !== "online") return
-    const abort = new AbortController()
-    let alive = true
-    ;(async () => {
-      try {
-        for await (const ev of tunnelManager.watchSlot(device, sessionId, slot.id, abort.signal)) {
-          if (!alive || abort.signal.aborted) break
-          if (ev.type === "slot_snapshot") {
-            setSnap(ev.snapshot)
-          }
-        }
-      } catch {
-        if (alive && !abort.signal.aborted) {
-          const fallback = await tunnelManager.getSlot(device, sessionId, slot.id).catch(() => null)
-          if (alive && fallback) setSnap(fallback)
-        }
-      }
-    })()
-    return () => {
-      alive = false
-      abort.abort()
-    }
-  }, [device, sessionId, slot.id, tunnelManager])
+  const watchSlotFn = useMemo(
+    () =>
+      tunnelManager && device && device.presence === "online"
+        ? (id: string, signal?: AbortSignal) => tunnelManager.watchSlot(device, sessionId, id, signal)
+        : undefined,
+    [device, sessionId, tunnelManager]
+  )
+  const getSlotFn = useMemo(
+    () =>
+      tunnelManager && device && device.presence === "online"
+        ? (id: string) => tunnelManager.getSlot(device, sessionId, id)
+        : undefined,
+    [device, sessionId, tunnelManager]
+  )
+  const { snapshot: snap } = useSlotWatch({
+    slotId: slot.id,
+    enabled: Boolean(watchSlotFn),
+    watchSlot: watchSlotFn,
+    getSlot: getSlotFn,
+    resetKey: `${device?.id ?? ""}:${sessionId}`,
+  })
 
   if (!snap) {
     if (slot.kind === "checklist") {

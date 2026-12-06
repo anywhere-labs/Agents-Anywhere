@@ -655,6 +655,7 @@ export interface FilePart {
   name: string
   mime: string
   size: number
+  isFileRef?: true
 }
 
 export interface SubagentPart {
@@ -703,6 +704,7 @@ export interface UserMessage {
   seq: number
   done: boolean
   role: "user"
+  turn_id?: ID
   created_at: Instant
   author?: string
   client_msg_id?: string

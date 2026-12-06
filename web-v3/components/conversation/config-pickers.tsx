@@ -35,7 +35,10 @@ import { cn } from "@/lib/utils"
 
 type Choice = ConfigOption["options"][number]
 
-export const isModeOption = (o: ConfigOption) => o.category === "mode" || (!o.category && o.id === "mode")
+export const isModeOption = (o: ConfigOption) =>
+  o.category === "mode" ||
+  o.category === "permission" ||
+  (!o.category && (o.id === "mode" || o.id === "permission"))
 export const isModelOption = (o: ConfigOption) => o.category === "model" || (!o.category && o.id === "model")
 export const isThoughtOption = (o: ConfigOption) =>
   o.category === "thought_level" || o.category === "effort" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
@@ -226,6 +229,7 @@ function EffortSlider({
     return Math.min(last, Math.max(0, Math.round(ratio * last)))
   }
   const select = (value: number) => {
+    if (option.disabled) return
     const next = levels[Math.min(last, Math.max(0, value))]
     if (next && next.value !== option.current) onChange(option.id, next.value)
   }
@@ -257,6 +261,7 @@ function EffortSlider({
         aria-valuetext={levels[index]?.name}
         aria-disabled={option.disabled || undefined}
         onKeyDown={(event) => {
+          if (option.disabled) return
           if (event.key === "ArrowRight" || event.key === "ArrowUp") step(1)
           else if (event.key === "ArrowLeft" || event.key === "ArrowDown") step(-1)
           else if (event.key === "Home") select(0)
@@ -264,9 +269,13 @@ function EffortSlider({
           else return
           event.preventDefault()
         }}
-        onMouseMove={(event) => setHover(nearest(event.clientX))}
+        onMouseMove={(event) => {
+          if (!option.disabled) setHover(nearest(event.clientX))
+        }}
         onMouseLeave={() => setHover(null)}
-        onClick={(event) => select(nearest(event.clientX))}
+        onClick={(event) => {
+          if (!option.disabled) select(nearest(event.clientX))
+        }}
         className={cn(
           "relative h-5 select-none rounded-full bg-secondary focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none",
           option.disabled ? "opacity-40" : "cursor-pointer"

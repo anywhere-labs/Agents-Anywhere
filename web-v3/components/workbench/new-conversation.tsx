@@ -23,7 +23,7 @@ import {
 import { toast } from "sonner"
 
 import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from "@/components/conversation/attachments"
-import { Composer, writeDraft } from "@/components/conversation/composer"
+import { Composer, writeDraft, type ComposerCommand } from "@/components/conversation/composer"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
@@ -43,7 +43,8 @@ import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picke
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import type { SelectionValue } from "@/lib/aap/web-client"
+import { formatCommandInvocationText } from "@/lib/aap/parts"
+import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
@@ -185,17 +186,9 @@ function NewConversationInner() {
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
   const [picked, setPicked] = useState<{ key: string | null; values: Record<string, SelectionValue> }>({ key: null, values: {} })
   const ownPicks = useMemo(() => (picked.key === agentKey ? picked.values : {}), [agentKey, picked])
-  const stringPicks = useMemo(() => {
-    const out: Record<string, string> = {}
-    for (const [k, v] of Object.entries(ownPicks)) {
-      if (typeof v === "string") out[k] = v
-      else if (typeof v === "boolean") out[k] = v ? "true" : "false"
-    }
-    return out
-  }, [ownPicks])
   const shownConfig = useMemo(
-    () => (prep.status === "ready" ? withPicks(prep.prepared.config, stringPicks) : []),
-    [stringPicks, prep]
+    () => (prep.status === "ready" ? withPicks(prep.prepared.config, ownPicks) : []),
+    [ownPicks, prep]
   )
 
   const drop = useDropZone((files) => drafts.add(files), Boolean(ready))
@@ -209,27 +202,23 @@ function NewConversationInner() {
     return true
   }
 
-  const start = async (text: string): Promise<boolean> => {
+  const start = async (text: string, command?: CommandInvocation): Promise<boolean> => {
     if (!tunnelManager || !tunnelDevice || !agent || !deviceId) return false
     setStarting(true)
     let created: string | null = null
+    const fallbackText = command ? formatCommandInvocationText(command) : text
     try {
       const prepared = prep.status === "ready" ? prep.prepared : null
-      const baseChanged: Record<string, SelectionValue> = prepared
-        ? changedPicks(prepared.config, withPicks(prepared.config, stringPicks))
-        : {}
-      const config: Record<string, SelectionValue> = { ...baseChanged }
-      for (const [k, v] of Object.entries(ownPicks)) {
-        if (Array.isArray(v) || typeof v === "boolean") config[k] = v
-        else if (!prepared) config[k] = v
-      }
-      const title = titleFromMessage(text)
+      const config: Record<string, SelectionValue> = prepared
+        ? changedPicks(prepared.config, withPicks(prepared.config, ownPicks))
+        : { ...ownPicks }
+      const title = titleFromMessage(fallbackText)
       const needsUpload = drafts.items.some((d) => !d.ref)
       const readyFileRefs = drafts.items
         .map((d) => d.ref)
         .filter((r): r is NonNullable<typeof r> => Boolean(r?.isFileRef))
         .map((r) => ({ path: r.path, label: r.name }))
-      const canSingleRpc = !needsUpload && (Boolean(text) || readyFileRefs.length > 0)
+      const canSingleRpc = !needsUpload && (Boolean(text) || Boolean(command) || readyFileRefs.length > 0)
 
       const session = await tunnelManager.createSession(tunnelDevice, {
         agent,
@@ -240,7 +229,8 @@ function NewConversationInner() {
           ? {
               initial_send: {
                 client_msg_id: `msg_${crypto.randomUUID()}`,
-                content: text || undefined,
+                content: command ? undefined : text || undefined,
+                ...(command ? { command } : {}),
                 file_refs: readyFileRefs.length ? readyFileRefs : undefined,
                 delivery: "auto",
               },
@@ -254,15 +244,16 @@ function NewConversationInner() {
         const refs = drafts.items.length ? await drafts.upload(session.id) : []
         if (refs === null) {
           toast.error(t("attach.blocked"))
-          return handOver(session.id, text)
+          return handOver(session.id, fallbackText)
         }
         const uploadedAttachments = refs.filter((r) => !r.isFileRef)
         const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
-        if (text || uploadedAttachments.length || fileRefs.length) {
+        if (text || command || uploadedAttachments.length || fileRefs.length) {
           await tunnelManager.sendMessage(tunnelDevice, {
             id: session.id,
             client_msg_id: `msg_${crypto.randomUUID()}`,
-            content: text || undefined,
+            content: command ? undefined : text || undefined,
+            ...(command ? { command } : {}),
             delivery: "auto",
             attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
             file_refs: fileRefs.length ? fileRefs : undefined,
@@ -283,7 +274,7 @@ function NewConversationInner() {
             : errInfo.message
       if (created) {
         toast.error(t("newConv.sendFailed", { error }))
-        return handOver(created, text)
+        return handOver(created, fallbackText)
       }
       toast.error(t("newConv.failed", { error }))
       return false
@@ -291,6 +282,25 @@ function NewConversationInner() {
       setStarting(false)
     }
   }
+
+  const startCommands = useMemo<ComposerCommand[]>(() => {
+    if (prep.status !== "ready" || !prep.prepared.commands?.length) return []
+    const list: ComposerCommand[] = []
+    const seen = new Set<string>()
+    for (const cmd of prep.prepared.commands) {
+      if (cmd.disabled || cmd.execution === "action") continue
+      const cmdName = cmd.name.replace(/^\//, "")
+      if (!cmdName || seen.has(cmdName.toLowerCase())) continue
+      seen.add(cmdName.toLowerCase())
+      list.push({
+        name: cmdName,
+        description: cmd.description ?? "",
+        allowAttachments: true,
+        run: (arg) => start("", { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) }),
+      })
+    }
+    return list
+  }, [prep, start])
 
   if (devices.length === 0) {
     return (
@@ -482,6 +492,7 @@ function NewConversationInner() {
           config={shownConfig}
           configLoading={prep.status === "starting"}
           onConfig={(id, value) => setPicked({ key: agentKey, values: { ...ownPicks, [id]: value } })}
+          commands={startCommands}
           disabled={!ready || starting}
           autoFocus
           placeholder={starting ? t("newConv.starting") : t("newConv.placeholder", { agent: agentName })}

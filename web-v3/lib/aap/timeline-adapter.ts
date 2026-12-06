@@ -4,6 +4,7 @@
 // Keeps all existing conversation renderers (Markdown, Shiki, diffs, approval cards, subagents,
 // queued pills, composer selectors) working seamlessly on top of live AAP v0.1 streams.
 
+import { inferPermissionKind } from "@/lib/aap/interactions"
 import type {
   AapSession,
   AapSnapshot,
@@ -28,7 +29,6 @@ import type {
   Message,
   PendingRequest,
   PermissionOption,
-  PermissionOptionKind,
   PreparedAgent,
   QueuedMessage,
   Session,
@@ -301,6 +301,7 @@ function contentPartsToUserParts(parts: readonly ContentPart[], command?: Comman
         name,
         mime: "text/plain",
         size: 0,
+        isFileRef: true,
       }
       out.push(file)
     }
@@ -317,7 +318,7 @@ function contentPartsToUserParts(parts: readonly ContentPart[], command?: Comman
   return out
 }
 
-function mapSlotStatus(
+export function mapSlotStatus(
   status: string
 ): "running" | "completed" | "failed" | "cancelled" {
   switch (status) {
@@ -346,14 +347,18 @@ export function mapAapItemToMessage(
     const ext = item.ext ?? {}
     const author =
       typeof ext["aa/author_label"] === "string" ? ext["aa/author_label"] : undefined
+    const firstUser = turn.items.find((entry) => entry.type === "user")
+    const steered = firstUser != null && firstUser.id !== item.id
     const msg: UserMessage = {
       id: item.id,
       seq,
       done: true,
       role: "user",
+      turn_id: turn.id,
       created_at: turn.started_at,
       ...(author ? { author } : {}),
       ...(item.client_msg_id ? { client_msg_id: item.client_msg_id } : {}),
+      ...(steered ? { steered: true } : {}),
       ...(turn.checkpoint?.files_restorable || snapshot.session.capabilities?.rewind?.available
         ? { rewindable: true }
         : {}),
@@ -488,25 +493,6 @@ export function mapAapTurnsToMessages(
     }
   }
   return messages.sort((a, b) => a.seq - b.seq)
-}
-
-function inferPermissionKind(id: string, tone?: string): PermissionOptionKind {
-  const lower = id.toLowerCase()
-  if (lower.includes("always") && (lower.includes("allow") || lower.includes("approve"))) {
-    return "allow_always"
-  }
-  if (lower.includes("always") && (lower.includes("deny") || lower.includes("reject"))) {
-    return "reject_always"
-  }
-  if (
-    tone === "danger" ||
-    lower.includes("deny") ||
-    lower.includes("reject") ||
-    lower.includes("cancel")
-  ) {
-    return "reject_once"
-  }
-  return "allow_once"
 }
 
 export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
@@ -700,6 +686,7 @@ export function reduceAapWatchEventToUiEvents(
   event: AapWatchEvent,
   device: { id: string; name: string }
 ): WatchEvent[] {
+  const prevSlots = bridge.view?.slots ?? []
   const next = applyAapWatchEvent(bridge.view, event)
   bridge.view = next
   if (!next) return []
@@ -755,12 +742,21 @@ export function reduceAapWatchEventToUiEvents(
     }
     case "slot_summary_upsert":
     case "slot_deleted": {
-      // Re-emit any slot_ref item referencing this slot AND update control.slots live.
+      // Re-emit any slot_ref OR parent tool item referencing this slot AND update control.slots live.
       const slotId = event.type === "slot_summary_upsert" ? event.slot.id : event.slot_id
+      const parentItemIds = new Set<string>()
+      const prevParent = prevSlots.find((s) => s.id === slotId)?.parent_item_id
+      if (prevParent) parentItemIds.add(prevParent)
+      if (event.type === "slot_summary_upsert" && event.slot.parent_item_id) {
+        parentItemIds.add(event.slot.parent_item_id)
+      }
       const out: WatchEvent[] = [{ type: "control", control: syncControl() }]
       for (const turn of next.turns) {
         for (const item of turn.items) {
-          if (item.type === "slot_ref" && item.slot_id === slotId) {
+          if (
+            (item.type === "slot_ref" && item.slot_id === slotId) ||
+            (item.type === "tool" && parentItemIds.has(item.id))
+          ) {
             const msg = mapAapItemToMessage(item, turn, next)
             if (msg) out.push({ type: "item", message: msg })
           }

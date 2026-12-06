@@ -652,6 +652,9 @@
           "type": "string",
           "const": "user"
         },
+        "turn_id": {
+          "$ref": "#/definitions/ID"
+        },
         "created_at": {
           "$ref": "#/definitions/Instant"
         },
@@ -762,6 +765,10 @@
         },
         "size": {
           "type": "number"
+        },
+        "isFileRef": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [

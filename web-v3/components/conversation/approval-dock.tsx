@@ -29,8 +29,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { isDeclineAction } from "@/lib/aap/interactions"
 import type { FormField, InteractionAction } from "@/lib/aap/web-client"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { guardImeFormEnter, isImeComposing } from "@/lib/ui/ime"
 import type { Message, PendingRequest, ToolPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { tildePath } from "@/lib/workbench/tree"
@@ -210,8 +212,7 @@ function ApprovalDockCard({
     () =>
       decisionItems.find(
         (d): d is Extract<DecisionItem, { kind: "button" }> =>
-          d.kind === "button" &&
-          (d.action.tone === "danger" || d.action.id === "deny" || d.action.id === "decline" || d.action.id === "reject")
+          d.kind === "button" && isDeclineAction(d.action.id, d.action.tone)
       )?.action ?? null,
     [decisionItems]
   )
@@ -266,7 +267,7 @@ function ApprovalDockCard({
   useEffect(() => {
     if (formAction || decisionItems.length === 0 || disabled || answering !== null) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return
+      if (isImeComposing(e)) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       // Never steal keys when a modal dialog or menu is open on top.
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
@@ -490,6 +491,9 @@ function ApprovalDockCard({
                     updateFormField(actId, field.id, "__custom__")
                     setCustomInputs((prev) => ({ ...prev, [customKey]: e.target.value }))
                   }}
+                  onKeyDown={(e) => {
+                    guardImeFormEnter(e)
+                  }}
                   placeholder={t("conv.approvalOtherPlaceholder")}
                   className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
                 />
@@ -557,6 +561,9 @@ function ApprovalDockCard({
                   type="text"
                   value={customInputs[customKey] ?? ""}
                   onChange={(e) => setCustomInputs((prev) => ({ ...prev, [customKey]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    guardImeFormEnter(e)
+                  }}
                   placeholder={t("conv.approvalOtherPlaceholder")}
                   className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
                 />
@@ -579,6 +586,9 @@ function ApprovalDockCard({
           type={field.input.secret ? "password" : "text"}
           value={typeof current === "string" ? current : ""}
           onChange={(e) => updateFormField(actId, field.id, e.target.value)}
+          onKeyDown={(e) => {
+            guardImeFormEnter(e)
+          }}
           placeholder={field.input.placeholder}
           className="h-9 text-sm"
           autoComplete="off"
@@ -898,7 +908,7 @@ function ApprovalDockCard({
                           onFocus={() => setSelectedIdx(idx)}
                           onChange={(e) => setTextValues((prev) => ({ ...prev, [act.id]: e.target.value }))}
                           onKeyDown={(e) => {
-                            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                            if (guardImeFormEnter(e)) return
                             if (e.key === "ArrowUp" && !val) {
                               e.preventDefault()
                               e.currentTarget.blur()

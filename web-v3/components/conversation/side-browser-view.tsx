@@ -42,6 +42,7 @@ import {
   type SideBrowserTabState,
   type SideBrowserViewportPreset,
 } from "@/lib/platform/desktop"
+import { guardImeFormEnter } from "@/lib/ui/ime"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { classifyBrowserError } from "@/lib/workbench/browser-errors"
@@ -416,7 +417,7 @@ export function SideBrowserView({
             }}
             onFocus={(e) => e.currentTarget.select()}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
+              if (guardImeFormEnter(e)) return
               if (e.key === "Escape") {
                 setAddressInput(state.url === "about:blank" ? "" : state.url)
                 e.currentTarget.blur()

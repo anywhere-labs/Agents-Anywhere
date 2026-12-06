@@ -27,6 +27,7 @@ import {
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { guardImeFormEnter } from "@/lib/ui/ime"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { projectName, tildePath } from "@/lib/workbench/tree"
 
@@ -218,7 +219,7 @@ function ProjectDialogBody({
                 setNameEdited(e.target.value.trim().length > 0)
               }}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                guardImeFormEnter(e)
               }}
               className="h-full min-w-0 flex-1 bg-transparent px-3.5 text-sm text-foreground placeholder:text-muted-foreground outline-none disabled:opacity-50"
             />

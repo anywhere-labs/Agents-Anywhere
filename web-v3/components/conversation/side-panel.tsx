@@ -24,7 +24,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { diffCounts, lineDiff } from "@/components/conversation/diff"
+import { diffCounts, isUnifiedDiffPatch, lineDiff } from "@/components/conversation/diff"
 import type { ThreadEnv } from "@/components/conversation/env"
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { SideBrowserView } from "@/components/conversation/side-browser-view"
@@ -587,10 +587,7 @@ export function conversationEdits(messages: Message[]): DiffFile[] {
     const part = m.parts[0]
     if (part.type !== "tool") continue
     for (const d of (part as ToolPart).diffs ?? []) {
-      const looksUnified =
-        !d.old_text &&
-        (d.new_text.startsWith("diff --git") || d.new_text.startsWith("--- ") || d.new_text.includes("\n@@ "))
-      if (looksUnified) {
+      if (isUnifiedDiffPatch(d.old_text, d.new_text)) {
         const parsed = parseUnifiedDiff(d.new_text)
         if (parsed.length > 0) {
           for (const pf of parsed) {

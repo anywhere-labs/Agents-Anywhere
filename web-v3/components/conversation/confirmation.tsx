@@ -6,6 +6,7 @@
 // Once anyone answers, `control.answered` turns it into a Marker: "已由 X 在 Y 上处理".
 import { CheckIcon, ShieldQuestionIcon, TerminalIcon, XIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
+import { isAllowedOption } from '@/lib/aap/interactions'
 import type { PendingRequest, ToolPart } from '@/lib/types/v3'
 import { Button } from '@/components/ui/button'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
@@ -55,7 +56,7 @@ export function Answered({ request, by, device, option_id }: { request: PendingR
   const env = useThreadEnv()
   const { t, locale } = useI18n()
   const option = request.options.find((o) => o.id === option_id)
-  const allowed = option ? option.kind.startsWith('allow') : true
+  const allowed = isAllowedOption(option, option_id)
   const isMe = env.whoIs ? env.whoIs(by) === null : by === env.me
   const who = isMe ? t('conv.answeredYou') : (env.whoIs?.(by) ?? by)
   const deviceText = device ? t('conv.answeredOnDevice', { device }) : ''

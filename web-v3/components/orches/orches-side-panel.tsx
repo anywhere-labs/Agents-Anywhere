@@ -31,8 +31,9 @@ import {
 import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
-import { formatBytes } from "@/components/conversation/text"
 import { useI18n } from "@/components/i18n-provider"
+import { isImeComposing } from "@/lib/ui/ime"
+import { formatSize } from "@/lib/workbench/time"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { Button } from "@/components/ui/button"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
@@ -494,7 +495,7 @@ export function OrchesSidePanel({
                       <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</span>
                       <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                        {formatBytes(file.size)}
+                        {formatSize(file.size)}
                       </span>
                       <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/60" />
                     </button>
@@ -707,7 +708,8 @@ function WorkspaceFilesTab({
             placeholder={t("assistant.fileCreatePlaceholder")}
             className="h-8 font-mono text-xs"
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+              if (isImeComposing(e)) return
+              if (e.key === "Enter") {
                 e.preventDefault()
                 void handleCreate()
               }
@@ -810,7 +812,7 @@ function WorkspaceFilesTab({
                   <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</span>
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                    {formatBytes(file.size)}
+                    {formatSize(file.size)}
                   </span>
                 </button>
                 <Button

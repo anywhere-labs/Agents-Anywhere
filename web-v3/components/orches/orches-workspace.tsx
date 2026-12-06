@@ -53,6 +53,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
+import { isImeComposing } from "@/lib/ui/ime"
 import { Input } from "@/components/ui/input"
 import {
   MessageScroller,
@@ -881,7 +882,7 @@ export function OrchesWorkspace({
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onBlur={() => void commitRename()}
                       onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                        if (isImeComposing(e)) return
                         if (e.key === "Enter") {
                           e.preventDefault()
                           void commitRename()

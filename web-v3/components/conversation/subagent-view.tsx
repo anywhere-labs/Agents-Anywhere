@@ -2,7 +2,7 @@
 
 // Side-panel tab viewer for a subagent's own timeline: subscribes live to the subagent's AAP timeline slot
 // (`watchSlot` / `getSlot`) and falls back to any inline `subagent_id` messages already in the parent session.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useMemo, useRef } from "react"
 import { BotIcon, LoaderCircleIcon } from "lucide-react"
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
@@ -11,14 +11,8 @@ import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { mapAapTurnsToMessages } from "@/lib/aap/timeline-adapter"
-import {
-  sortTurns,
-  upsertItemInList,
-  upsertTurnInList,
-  type AapSession,
-  type AapTurn,
-  type SlotSnapshot,
-} from "@/lib/aap/web-client"
+import { mapSlotStatus, useSlotWatch } from "@/lib/aap/use-slot-watch"
+import type { AapSession } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { TimelineState } from "@/lib/timeline/store"
 import type { AssistantMessage, Control, DeviceRecord, Message, SubagentPart } from "@/lib/types/v3"
@@ -36,13 +30,6 @@ function findParentSubagent(messages: Message[], subagentId: string): SubagentPa
     if (part.type === "subagent" && part.id === subagentId) return part
   }
   return null
-}
-
-function statusFromSlot(status: string): SubagentPart["status"] {
-  if (status === "completed" || status === "ready") return "completed"
-  if (status === "failed") return "failed"
-  if (status === "cancelled") return "cancelled"
-  return "running"
 }
 
 export function SubagentPanelView({
@@ -77,74 +64,40 @@ export function SubagentPanelView({
     [messages, subagentId]
   )
 
-  const [slotTurns, setSlotTurns] = useState<AapTurn[] | null>(null)
-  const [slotMeta, setSlotMeta] = useState<{ title?: string; summary?: string; status?: SubagentPart["status"] } | null>(
-    null
+  const watchSlotFn = useMemo(
+    () =>
+      tunnelManager && device && device.presence === "online"
+        ? (id: string, signal?: AbortSignal) => tunnelManager.watchSlot(device, sessionId, id, signal)
+        : undefined,
+    [device, sessionId, tunnelManager]
   )
-  const [loaded, setLoaded] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    setSlotTurns(null)
-    setSlotMeta(null)
-    setLoaded(false)
-    setError(null)
-    if (!tunnelManager || !device || device.presence !== "online") {
-      setLoaded(true)
-      return
-    }
-    const abort = new AbortController()
-    let alive = true
-    const applySnapshot = (snap: SlotSnapshot) => {
-      if (snap.kind !== "timeline") return
-      setSlotTurns(sortTurns(snap.turns))
-      setSlotMeta({
-        title: snap.slot.title || undefined,
-        summary: snap.slot.summary || undefined,
-        status: statusFromSlot(snap.slot.status),
-      })
-      setError(null)
-      setLoaded(true)
-    }
-    ;(async () => {
-      try {
-        for await (const ev of tunnelManager.watchSlot(device, sessionId, subagentId, abort.signal)) {
-          if (!alive || abort.signal.aborted) break
-          if (ev.type === "slot_snapshot") {
-            applySnapshot(ev.snapshot)
-          } else if (ev.type === "turn_upsert") {
-            setSlotTurns((prev) => upsertTurnInList(prev ?? [], ev.turn))
-            setLoaded(true)
-          } else if (ev.type === "item_upsert") {
-            setSlotTurns((prev) =>
-              (prev ?? []).map((turn) =>
-                turn.id === ev.turn_id ? { ...turn, items: upsertItemInList(turn.items, ev.item) } : turn
-              )
-            )
-            setLoaded(true)
+  const getSlotFn = useMemo(
+    () =>
+      tunnelManager && device && device.presence === "online"
+        ? (id: string) => tunnelManager.getSlot(device, sessionId, id)
+        : undefined,
+    [device, sessionId, tunnelManager]
+  )
+  const { snapshot, loaded, error } = useSlotWatch({
+    slotId: subagentId,
+    enabled: Boolean(watchSlotFn),
+    watchSlot: watchSlotFn,
+    getSlot: getSlotFn,
+    resetKey: `${device?.id ?? ""}:${sessionId}`,
+  })
+  const timelineSnap = snapshot?.kind === "timeline" ? snapshot : null
+  const slotTurns = timelineSnap ? timelineSnap.turns : null
+  const slotMeta = useMemo(
+    () =>
+      timelineSnap
+        ? {
+            title: timelineSnap.slot.title || undefined,
+            summary: timelineSnap.slot.summary || undefined,
+            status: mapSlotStatus(timelineSnap.slot.status),
           }
-        }
-      } catch (watchErr) {
-        if (!alive || abort.signal.aborted) return
-        try {
-          const fallback = await tunnelManager.getSlot(device, sessionId, subagentId)
-          if (alive) applySnapshot(fallback)
-        } catch (getErr) {
-          if (alive && !abort.signal.aborted) {
-            const err = getErr ?? watchErr
-            setError(err instanceof Error ? err.message : String(err))
-            setLoaded(true)
-          }
-        }
-      } finally {
-        if (alive) setLoaded(true)
-      }
-    })()
-    return () => {
-      alive = false
-      abort.abort()
-    }
-  }, [device, sessionId, subagentId, tunnelManager])
+        : null,
+    [timelineSnap]
+  )
 
   const mappedMessages = useMemo<Message[] | null>(() => {
     if (!slotTurns) return null

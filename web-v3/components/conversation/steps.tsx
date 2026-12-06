@@ -11,9 +11,9 @@ import { ChevronRightIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon,
 import { useI18n } from '@/components/i18n-provider'
 import type { Locale } from '@/lib/i18n'
 import { mapAapTurnsToMessages } from '@/lib/aap/timeline-adapter'
-import { sortTurns, upsertItemInList, upsertTurnInList, type AapSession, type AapTurn, type SlotSnapshot } from '@/lib/aap/web-client'
+import { mapSlotStatus, useSlotWatch } from '@/lib/aap/use-slot-watch'
+import type { AapSession } from '@/lib/aap/web-client'
 import type { AssistantMessage, PendingRequest, PlanPart, SubagentPart, ThinkingPart, ToolPart } from '@/lib/types/v3'
-import { parseUnifiedDiff } from '@/lib/workbench/unified-diff'
 import { Badge } from '@/components/ui/badge'
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import {
@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/trace'
 import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { cn } from '@/lib/utils'
-import { diffCounts, lineDiff } from './diff'
+import { computeToolDiffRows, diffCounts } from './diff'
 import { useThreadEnv } from './env'
 import { threadMemory } from './virtual'
 import { Markdown } from './markdown'
@@ -91,28 +91,11 @@ export const StepRow = memo(function StepRow({ step, ctx }: { step: Step; ctx: S
       return <PlanStep message={step} part={part} />
     case 'tool': {
       const { pending, answered } = ctx.requestsFor(part, step.id)
-      const fallbackAnswered: AnsweredRequest[] =
-        answered.length === 0 && part.resolved_by
-          ? [
-              {
-                request: {
-                  request_id: part.id,
-                  message_id: step.id,
-                  tool_call_id: part.id,
-                  title: part.title,
-                  options: [],
-                },
-                by: part.resolved_by,
-                option_id: part.status === 'failed' ? 'reject' : 'allow',
-              },
-            ]
-          : []
-      const shownAnswered = answered.length > 0 ? answered : fallbackAnswered
       return (
         <>
           <ToolStep message={step} part={part} request={pending} />
           {pending && env.approvals === 'inline' && <Confirmation request={pending} tool={part} />}
-          {shownAnswered.map((a) => (
+          {answered.map((a) => (
             <Answered key={a.request.request_id} request={a.request} by={a.by} device={a.device} option_id={a.option_id} />
           ))}
         </>
@@ -386,7 +369,7 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
   const diffs = part.diffs ?? []
   const counts = diffs.reduce(
     (s, d) => {
-      const c = diffCounts(lineDiff(d.old_text ?? '', d.new_text))
+      const c = diffCounts(computeToolDiffRows(d.old_text, d.new_text))
       return { additions: s.additions + c.additions, deletions: s.deletions + c.deletions }
     },
     { additions: 0, deletions: 0 },
@@ -570,28 +553,11 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
   )
 }
 
-function computeDiffRows(oldText: string, newText: string) {
-  if (!oldText && (newText.startsWith('diff --git') || newText.startsWith('--- ') || newText.includes('\n@@ '))) {
-    const parsed = parseUnifiedDiff(newText)
-    if (parsed.length > 0) {
-      return parsed.flatMap((f) =>
-        f.lines
-          .filter((l) => l.kind !== 'hunk')
-          .map((l) => ({
-            kind: l.kind === 'add' ? ('add' as const) : l.kind === 'del' ? ('del' as const) : ('same' as const),
-            text: l.text,
-          }))
-      )
-    }
-  }
-  return lineDiff(oldText, newText)
-}
-
 /** ACP/AAP diffs: supports both (oldText, newText) pairs and unified diff patches when oldText is empty. */
 function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; newText: string }) {
   const env = useThreadEnv()
   const { t } = useI18n()
-  const rows = useMemo(() => computeDiffRows(oldText, newText), [oldText, newText])
+  const rows = useMemo(() => computeToolDiffRows(oldText, newText), [oldText, newText])
   const { additions, deletions } = diffCounts(rows)
   const [limit, setLimit] = useState(PREVIEW)
   const shownRows = rows.length > limit ? rows.slice(0, limit) : rows
@@ -659,61 +625,19 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
   const env = useThreadEnv()
   const opensInPanel = Boolean(env.openSubagent)
   const state = useOpen(false)
-  const [slotTurns, setSlotTurns] = useState<AapTurn[] | null>(null)
-  const [slotSummary, setSlotSummary] = useState<string | null>(null)
-  const [slotStatus, setSlotStatus] = useState<SubagentPart['status'] | null>(null)
-  const [loadedSlotId, setLoadedSlotId] = useState<string | null>(null)
+  const slotWatch = useSlotWatch({
+    slotId: part.id,
+    enabled: !opensInPanel && state.open && Boolean(env.watchSlot || env.getSlot),
+    watchSlot: env.watchSlot,
+    getSlot: env.getSlot,
+    resetKey: env.sessionMeta?.id,
+  })
+  const timelineSnap = slotWatch.snapshot?.kind === 'timeline' ? slotWatch.snapshot : null
+  const slotTurns = timelineSnap ? timelineSnap.turns : null
+  const slotSummary = timelineSnap?.slot.summary ?? null
+  const slotStatus = timelineSnap ? mapSlotStatus(timelineSnap.slot.status) : null
   const loadingSlot =
-    !opensInPanel && state.open && Boolean(env.watchSlot || env.getSlot) && loadedSlotId !== part.id && slotTurns === null
-
-  useEffect(() => {
-    if (opensInPanel || !state.open || (!env.watchSlot && !env.getSlot)) return
-    const abort = new AbortController()
-    let alive = true
-    const applySnapshot = (snap: SlotSnapshot) => {
-      if (snap.kind !== 'timeline') return
-      setSlotTurns(sortTurns(snap.turns))
-      if (snap.slot.summary) setSlotSummary(snap.slot.summary)
-      if (snap.slot.status === 'completed' || snap.slot.status === 'ready') setSlotStatus('completed')
-      else if (snap.slot.status === 'failed') setSlotStatus('failed')
-      else if (snap.slot.status === 'cancelled') setSlotStatus('cancelled')
-      else setSlotStatus('running')
-      setLoadedSlotId(part.id)
-    }
-    ;(async () => {
-      try {
-        if (env.watchSlot) {
-          for await (const ev of env.watchSlot(part.id, abort.signal)) {
-            if (!alive || abort.signal.aborted) break
-            if (ev.type === 'slot_snapshot') {
-              applySnapshot(ev.snapshot)
-            } else if (ev.type === 'turn_upsert') {
-              setSlotTurns((prev) => upsertTurnInList(prev ?? [], ev.turn))
-              setLoadedSlotId(part.id)
-            } else if (ev.type === 'item_upsert') {
-              setSlotTurns((prev) =>
-                (prev ?? []).map((t) =>
-                  t.id === ev.turn_id ? { ...t, items: upsertItemInList(t.items, ev.item) } : t
-                )
-              )
-              setLoadedSlotId(part.id)
-            }
-          }
-        } else if (env.getSlot) {
-          const snap = await env.getSlot(part.id)
-          if (alive) applySnapshot(snap)
-        }
-      } catch {
-        // Ignore cancelled or failed slot watches; loaded state clears below.
-      } finally {
-        if (alive) setLoadedSlotId(part.id)
-      }
-    })()
-    return () => {
-      alive = false
-      abort.abort()
-    }
-  }, [env, opensInPanel, part.id, state.open])
+    !opensInPanel && state.open && Boolean(env.watchSlot || env.getSlot) && !slotWatch.loaded && slotTurns === null
 
   const liveMessages = useMemo(() => {
     if (!slotTurns) return null

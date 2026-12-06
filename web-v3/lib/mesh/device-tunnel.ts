@@ -15,6 +15,7 @@
 
 import { Mesh, Router, type RpcDuplex } from "meshcall/web"
 
+import { buildAapContentParts } from "@/lib/aap/parts"
 import {
   connectAapWeb,
   type AapSession,
@@ -830,31 +831,7 @@ export class DeviceTunnelManager {
         delivery?: "auto" | "steer" | "queue"
       } | undefined
       if (payload.initial_send) {
-        const parts: ContentPart[] = []
-        if (payload.initial_send.content) {
-          parts.push({ type: "text", text: payload.initial_send.content })
-        }
-        for (const ref of payload.initial_send.file_refs ?? []) {
-          parts.push({
-            type: "file_ref",
-            path: ref.path,
-            ...(ref.label ? { label: ref.label } : {}),
-            ...(ref.start_line != null ? { start_line: ref.start_line } : {}),
-            ...(ref.end_line != null ? { end_line: ref.end_line } : {}),
-          })
-        }
-        for (const att of payload.initial_send.attachments ?? []) {
-          parts.push({
-            type: "attachment",
-            path: att.path,
-            ...(att.mime ? { media_type: att.mime } : {}),
-            ...(att.name ? { name: att.name } : {}),
-            ...(att.size != null ? { size_bytes: att.size } : {}),
-          })
-        }
-        if (parts.length === 0 && !payload.initial_send.command) {
-          parts.push({ type: "text", text: "" })
-        }
+        const parts = buildAapContentParts(payload.initial_send)
         initialSend = {
           client_msg_id: payload.initial_send.client_msg_id,
           parts,
@@ -966,31 +943,7 @@ export class DeviceTunnelManager {
       file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
     }
   ): Promise<{ message_id: string; session_id: string; delivered: "started" | "steered" | "queued" }> {
-    const parts: ContentPart[] = []
-    if (payload.content) {
-      parts.push({ type: "text", text: payload.content })
-    }
-    for (const ref of payload.file_refs ?? []) {
-      parts.push({
-        type: "file_ref",
-        path: ref.path,
-        ...(ref.label ? { label: ref.label } : {}),
-        ...(ref.start_line != null ? { start_line: ref.start_line } : {}),
-        ...(ref.end_line != null ? { end_line: ref.end_line } : {}),
-      })
-    }
-    for (const att of payload.attachments ?? []) {
-      parts.push({
-        type: "attachment",
-        path: att.path,
-        ...(att.mime ? { media_type: att.mime } : {}),
-        ...(att.name ? { name: att.name } : {}),
-        ...(att.size != null ? { size_bytes: att.size } : {}),
-      })
-    }
-    if (parts.length === 0 && !payload.command) {
-      parts.push({ type: "text", text: "" })
-    }
+    const parts = buildAapContentParts(payload)
 
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
@@ -1029,19 +982,6 @@ export class DeviceTunnelManager {
     )
   }
 
-  async answerApproval(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { id: string; request_id: string; option_id: string; reason?: string }
-  ): Promise<{ ok: true }> {
-    await this.interactSession(device, {
-      session_id: payload.id,
-      interaction_id: payload.request_id,
-      action_id: payload.option_id,
-      ...(payload.reason ? { input: { reason: payload.reason } } : {}),
-    })
-    return { ok: true }
-  }
-
   async interactSession(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     payload: { session_id: string; interaction_id: string; action_id: string; input?: unknown }
@@ -1068,9 +1008,7 @@ export class DeviceTunnelManager {
   ): Promise<Session> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
-      const parsedValue: SelectionValue =
-        typeof value === "string" ? (value === "true" ? true : value === "false" ? false : value) : value
-      await aap.setSelections(id, { [configId]: parsedValue })
+      await aap.setSelections(id, { [configId]: value })
       const { session } = await aap.getSession(id)
       return mapAapSession(session, { id: device.id, name: device.name ?? device.id })
     })

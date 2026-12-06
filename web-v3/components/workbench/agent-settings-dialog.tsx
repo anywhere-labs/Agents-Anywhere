@@ -5,7 +5,6 @@
 // - Models: CC Switch providers + subscription usage (for supported built-in agents)
 // - Launch: hydrated from `aa.v3.Agents/get_settings`, separating read-only detected executable from optional command override, args, and write-only env vars
 import { useEffect, useRef, useState } from "react"
-import { DeadlineExceededError } from "meshcall/web"
 import {
   AlertTriangleIcon,
   CpuIcon,
@@ -31,7 +30,8 @@ import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
-import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { inspectRpcError, isDeadlineExceeded } from "@/lib/errors/rpc-error"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -342,7 +342,7 @@ function AgentSettingsBody({
         onStopped()
         return
       } catch (err) {
-        if (err instanceof DeadlineExceededError) continue
+        if (isDeadlineExceeded(err)) continue
         const info = inspectRpcError(err)
         setCheck({
           status: "failed",
@@ -565,7 +565,7 @@ function AgentSettingsBody({
                         value={newScratchDir}
                         onChange={(e) => setNewScratchDir(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                          if (isImeComposing(e)) return
                           if (e.key === "Enter") {
                             e.preventDefault()
                             void addScratchDir(newScratchDir)

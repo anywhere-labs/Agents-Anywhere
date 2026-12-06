@@ -44,7 +44,9 @@ import {
 } from "@/components/ui/input-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { findMatchingCommand } from "@/lib/aap/parts"
 import type { SelectionValue } from "@/lib/aap/web-client"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { ConfigOption } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -61,8 +63,10 @@ export interface ComposerCommand {
   /** Without the slash: "compact". */
   name: string
   description: string
-  /** Takes the rest of the line as its argument. */
-  run: (arg: string) => void | Promise<void>
+  /** True when the command sends a conversation turn and should keep attached files/images. */
+  allowAttachments?: boolean
+  /** Takes the rest of the line as its argument and the active delivery mode. Return false to keep draft text. */
+  run: (arg: string, delivery: Delivery) => void | boolean | Promise<void | boolean>
 }
 
 const isMac = () =>
@@ -263,12 +267,15 @@ export function Composer({
     el?.scrollIntoView({ block: "nearest" })
   }, [active, menuOpen])
 
-  const runCommandLine = async (line: string): Promise<boolean> => {
-    const m = /^\/([a-z][\w:.-]*)(?:\s+([\s\S]*))?$/i.exec(line.trim())
-    const cmd = m ? commands.find((c) => c.name.toLowerCase() === m[1].toLowerCase()) : undefined
-    if (!cmd) return false
-    await cmd.run((m?.[2] ?? "").trim())
-    return true
+  const runCommandLine = async (
+    line: string,
+    delivery: Delivery
+  ): Promise<"not_found" | "ran" | "failed"> => {
+    const matched = findMatchingCommand(commands, line)
+    if (!matched) return "not_found"
+    if (hasFiles && !matched.command.allowAttachments) return "not_found"
+    const res = await matched.command.run(matched.args, delivery)
+    return res === false ? "failed" : "ran"
   }
 
   const submit = async (delivery: Delivery) => {
@@ -278,10 +285,14 @@ export function Composer({
     }
     setSending(true)
     try {
-      if (!hasFiles && (await runCommandLine(text))) {
+      const cmdStatus = await runCommandLine(text, delivery)
+      if (cmdStatus === "ran") {
         setText("")
         unsaved.current = null
         if (draftKey) writeDraft(draftKey, "")
+        return
+      }
+      if (cmdStatus === "failed") {
         return
       }
       const raw = onSubmit(text.trim(), delivery)
@@ -409,7 +420,7 @@ export function Composer({
             className="max-h-60 min-h-12 px-4 pt-3.5 pb-1 text-base leading-relaxed md:text-reading"
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+              if (isImeComposing(e)) return
               if (menuOpen) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault()
