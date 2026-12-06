@@ -208,15 +208,16 @@ export function Composer({
   const hasFiles = !!drafts?.items.length
   const hasText = Boolean(text.trim())
   const uploadsReady = !drafts?.blocked && !drafts?.busy
-  const canSend = !disabled && !sending && (hasText || hasFiles) && uploadsReady
   const canSteer = steer !== "none"
+  const canSendWhileRunning = canQueue || canSteer
+  const canSend = !disabled && !sending && !(running && !canSendWhileRunning) && (hasText || hasFiles) && uploadsReady
   const mod = isMac() ? "⌘" : "Ctrl"
   const phone = useIsMobile()
   // While the agent works the field says what Enter does (Effi Cloud keeps this in the placeholder too): a hint line
   // under the box pushed it up whenever a turn started or ended. An empty field is as tall as its placeholder, so that
   // stays one line: phones, which have no shortcuts, get the short one.
   const shownPlaceholder =
-    running && !disabled
+    running && !disabled && canSendWhileRunning
       ? phone
         ? t("composer.placeholderRunningShort")
         : canSteer

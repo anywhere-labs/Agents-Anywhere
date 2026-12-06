@@ -1,28 +1,31 @@
 "use client"
 
-// Orches configuration inside Settings › Orches (`settings-dialog.tsx`):
-// - Always available (online & offline Desktop): Local BYOK model + Thinking/WebSearch + External MCP + Local /workspace VFS.
-// - Online with cloud account: Tokens Anywhere OAuth + One-click AA `/mcp` mount + Cloud Sync E2EE Password + Drive link.
+// Streamlined Settings › Orches (`settings-dialog.tsx`):
+// Everyday controls (model switching, thinking slider, web search, tool approval mode, workspace file editor)
+// now live directly in the Orches conversation workspace. Settings keeps only low-frequency configuration:
+//   1. Model sources: Tokens Anywhere connection + saved local BYOK model profiles
+//   2. MCP tool servers: AA `/mcp` mount + external Streamable HTTP MCP list
+//   3. Cloud sync & E2EE (when signed in): Drive `/Orches` shortcut + any-password encryption
+
 import Link from "next/link"
 import { useMemo, useState } from "react"
 import {
+  AlertCircleIcon,
+  CheckIcon,
   CloudIcon,
   ExternalLinkIcon,
-  FilePlus2Icon,
-  FileTextIcon,
   KeyRoundIcon,
   LockIcon,
   LockOpenIcon,
   PlugIcon,
   PlusIcon,
-  SaveIcon,
+  RefreshCwIcon,
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { PasswordInput } from "@/components/auth/password-input"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
-import { formatBytes } from "@/components/conversation/text"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
@@ -39,15 +42,19 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
 import { assessPassphraseStrength } from "@/lib/assistant/crypto"
-import { startTokensConnect, type ModelFormat } from "@/lib/assistant/tokens"
+import {
+  launchTokensAuthorize,
+  startTokensConnect,
+  type ModelFormat,
+} from "@/lib/assistant/tokens"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AssistantMcpServerConfig } from "@/lib/storage/idb"
+import type { AssistantMcpServerConfig, SavedByokModel } from "@/lib/storage/idb"
 import type { McpScope } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
 
 const FORMAT_OPTIONS: readonly { value: ModelFormat; label: string }[] = [
   { value: "anthropic-messages", label: "Anthropic Messages" },
@@ -83,40 +90,24 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
     disableEncryption,
     tokensStatus,
     tokensModels,
+    tokensLoading,
+    tokensError,
+    refreshTokens,
     disconnectTokens,
     activeModel,
     setActiveModel,
-    vfsFiles,
-    writeVfsFile,
-    readVfsFile,
-    deleteVfsFile,
+    byokModels,
+    saveByokModel,
+    deleteByokModel,
   } = useAssistant()
 
-  const thinkingOptions = useMemo(
-    () =>
-      [
-        { value: "off", label: t("assistant.thinkingOff") },
-        { value: "minimal", label: t("assistant.thinkingMinimal") },
-        { value: "low", label: t("assistant.thinkingLow") },
-        { value: "medium", label: t("assistant.thinkingMedium") },
-        { value: "high", label: t("assistant.thinkingHigh") },
-      ] as const,
-    [t]
-  )
-
-  // Local BYOK form state
-  const [byokFormat, setByokFormat] = useState<ModelFormat>(
-    activeModel?.source === "byok" ? activeModel.format : "openai-completions"
-  )
-  const [byokBaseUrl, setByokBaseUrl] = useState(
-    activeModel?.source === "byok" ? activeModel.baseUrl : ""
-  )
-  const [byokModel, setByokModel] = useState(
-    activeModel?.source === "byok" ? activeModel.model : ""
-  )
-  const [byokApiKey, setByokApiKey] = useState(
-    activeModel?.source === "byok" ? (activeModel.apiKey ?? "") : ""
-  )
+  // BYOK add form
+  const [byokFormOpen, setByokFormOpen] = useState(byokModels.length === 0)
+  const [byokName, setByokName] = useState("")
+  const [byokFormat, setByokFormat] = useState<ModelFormat>("openai-completions")
+  const [byokBaseUrl, setByokBaseUrl] = useState("")
+  const [byokModel, setByokModel] = useState("")
+  const [byokApiKey, setByokApiKey] = useState("")
   const [disconnectTokensOpen, setDisconnectTokensOpen] = useState(false)
 
   // MCP Mount Dialog & External MCP
@@ -138,20 +129,9 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
   const [disableOpen, setDisableOpen] = useState(false)
   const [e2eeBusy, setE2eeBusy] = useState(false)
 
-  // Offline local VFS quick editor
-  const [selectedVfsPath, setSelectedVfsPath] = useState<string | null>(null)
-  const [vfsContent, setVfsContent] = useState("")
-  const [newVfsPath, setNewVfsPath] = useState("")
-  const [savingVfs, setSavingVfs] = useState(false)
-
   const passphraseStrength = useMemo(
     () => assessPassphraseStrength(e2eePassword || newE2eePassword),
     [e2eePassword, newE2eePassword]
-  )
-
-  const tokenModelOptions = useMemo(
-    () => tokensModels.map((m) => ({ value: m.id, label: `${m.name} (${m.format})` })),
-    [tokensModels]
   )
 
   const handleConnectTokens = async () => {
@@ -165,29 +145,53 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
         clientId: tokensStatus.client_id,
         returnTo: "/orches?settings=orches",
       })
-      window.location.assign(url)
+      await launchTokensAuthorize(url)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
   }
 
-  const handleSaveByok = async () => {
+  const handleAddByok = async (e: React.FormEvent) => {
+    e.preventDefault()
     if (!byokBaseUrl.trim() || !byokModel.trim() || !byokApiKey.trim()) {
       toast.error(t("assistant.byokFillRequired"))
       return
     }
+    const entry: SavedByokModel = {
+      id: `byok_${Date.now().toString(36)}`,
+      name: byokName.trim() || byokModel.trim(),
+      format: byokFormat,
+      baseUrl: byokBaseUrl.trim(),
+      model: byokModel.trim(),
+      apiKey: byokApiKey.trim(),
+    }
+    await saveByokModel(entry, true)
+    setByokName("")
+    setByokBaseUrl("")
+    setByokModel("")
+    setByokApiKey("")
+    setByokFormOpen(false)
+    toast.success(t("common.saved"))
+  }
+
+  const activateByok = async (m: SavedByokModel) => {
     await setActiveModel({
       source: "byok",
-      format: byokFormat,
-      baseUrl: byokBaseUrl.trim().replace(/\/+$/, ""),
-      model: byokModel.trim(),
-      modelName: byokModel.trim(),
-      apiKey: byokApiKey.trim(),
+      byokId: m.id,
+      format: m.format,
+      baseUrl: m.baseUrl,
+      model: m.model,
+      modelName: m.name,
+      apiKey: m.apiKey,
       thinking: activeModel?.thinking ?? "medium",
       webSearch: activeModel?.webSearch ?? false,
     })
     toast.success(t("common.saved"))
   }
+
+  const isByokActive = (m: SavedByokModel) =>
+    activeModel?.source === "byok" &&
+    (activeModel.byokId === m.id || (activeModel.baseUrl === m.baseUrl && activeModel.model === m.model))
 
   const handleMountAaMcp = async () => {
     if (!activeAccount || mountDeviceIds.length === 0 || mountScopes.length === 0) {
@@ -250,32 +254,6 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
     })
   }
 
-  const openVfsFile = async (path: string) => {
-    try {
-      const content = await readVfsFile(path)
-      setSelectedVfsPath(path)
-      setVfsContent(content)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const handleSaveVfs = async () => {
-    const target = selectedVfsPath || newVfsPath.trim()
-    if (!target) return
-    setSavingVfs(true)
-    try {
-      const saved = await writeVfsFile(target, vfsContent)
-      setSelectedVfsPath(saved.path)
-      setNewVfsPath("")
-      toast.success(t("common.saved"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSavingVfs(false)
-    }
-  }
-
   return (
     <>
       {!activeAccount && (
@@ -286,16 +264,27 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
         </Group>
       )}
 
-      {/* Tokens Anywhere (cloud only) */}
+      {/* 1. Model Sources: Tokens Anywhere + Saved Custom BYOK Profiles */}
       {activeAccount && (
         <Group
           title="Tokens Anywhere"
           description={t("assistant.tokensSharedNote")}
           action={
             tokensStatus?.connected ? (
-              <Button variant="outline" size="sm" onClick={() => setDisconnectTokensOpen(true)}>
-                {t("common.disconnect")}
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("common.refresh")}
+                  disabled={tokensLoading}
+                  onClick={() => void refreshTokens()}
+                >
+                  <RefreshCwIcon className={cn("size-3.5", tokensLoading && "animate-spin")} />
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setDisconnectTokensOpen(true)}>
+                  {t("common.disconnect")}
+                </Button>
+              </div>
             ) : (
               <Button
                 size="sm"
@@ -308,92 +297,129 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
             )
           }
         >
-          {tokensStatus?.connected && (
+          {(tokensStatus?.connected || tokensError) && (
             <Card>
-              <div className="space-y-4 py-3.5">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <Badge variant="default">{t("assistant.tokensConnected")}</Badge>
-                  {tokensStatus.prefix && <span className="font-mono">{tokensStatus.prefix}…</span>}
-                </div>
-                {tokenModelOptions.length > 0 && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label={t("assistant.model")}>
-                      <DropdownSelect
-                        value={activeModel?.model ?? tokenModelOptions[0]!.value}
-                        options={tokenModelOptions}
-                        label={t("assistant.model")}
-                        onChange={(id) => {
-                          const picked = tokensModels.find((m) => m.id === id)
-                          if (!picked) return
-                          void setActiveModel({
-                            source: "tokens",
-                            format: picked.format,
-                            baseUrl: picked.baseUrl,
-                            model: picked.id,
-                            modelName: picked.name,
-                            thinking: activeModel?.thinking ?? "medium",
-                            webSearch: activeModel?.webSearch ?? false,
-                          })
-                          toast.success(t("common.saved"))
-                        }}
-                      />
-                    </Field>
-                    <Field label={t("assistant.thinkingEffort")}>
-                      <DropdownSelect
-                        value={activeModel?.thinking ?? "medium"}
-                        options={thinkingOptions}
-                        label={t("assistant.thinkingEffort")}
-                        onChange={(level) => {
-                          if (!activeModel) return
-                          void setActiveModel({ ...activeModel, thinking: level })
-                        }}
-                      />
-                    </Field>
+              {tokensStatus?.connected && (
+                <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="default">{t("assistant.tokensConnected")}</Badge>
+                    {tokensStatus.prefix && <span className="font-mono">{tokensStatus.prefix}…</span>}
                   </div>
-                )}
-                {activeModel && (
-                  <Row label={t("assistant.webSearch")}>
-                    <Switch
-                      checked={Boolean(activeModel.webSearch)}
-                      onCheckedChange={(checked) =>
-                        void setActiveModel({ ...activeModel, webSearch: Boolean(checked) })
-                      }
-                    />
-                  </Row>
-                )}
-              </div>
+                  <span className="tabular-nums">
+                    {tokensModels.length} {t("assistant.model")}
+                  </span>
+                </div>
+              )}
+              {tokensError && (
+                <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
+                  <div className="flex min-w-0 items-center gap-2 text-destructive">
+                    <AlertCircleIcon className="size-4 shrink-0" />
+                    <span className="break-words">
+                      {t("assistant.tokensErrorBanner", { message: tokensError.message })}
+                    </span>
+                  </div>
+                  {tokensError.isAuthError && tokensStatus?.tokens_url && tokensStatus?.client_id ? (
+                    <Button size="xs" onClick={() => void handleConnectTokens()}>
+                      {t("assistant.tokensReconnect")}
+                    </Button>
+                  ) : (
+                    <Button variant="outline" size="xs" onClick={() => void refreshTokens()}>
+                      {t("wb.retry")}
+                    </Button>
+                  )}
+                </div>
+              )}
             </Card>
           )}
         </Group>
       )}
 
-      {/* Local BYOK Model (works online & offline) */}
-      <Group title={t("assistant.byokTitle")} description={t("assistant.byokDesc")}>
+      <Group
+        title={t("assistant.byokTitle")}
+        description={t("assistant.byokDesc")}
+        action={
+          <Button variant="outline" size="sm" onClick={() => setByokFormOpen((v) => !v)}>
+            <PlusIcon className="size-3.5" />
+            {byokFormOpen ? t("assistant.quickSetupCancel") : t("assistant.byokAddTitle")}
+          </Button>
+        }
+      >
         <Card>
-          <div className="space-y-4 py-3.5">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label={t("assistant.protocol")}>
-                <DropdownSelect
-                  value={byokFormat}
-                  options={FORMAT_OPTIONS}
-                  onChange={setByokFormat}
-                  label={t("assistant.protocol")}
-                />
-              </Field>
-              <Field label={t("assistant.modelId")}>
-                <Input
-                  value={byokModel}
-                  onChange={(e) => setByokModel(e.target.value)}
-                  placeholder="claude-sonnet-4-5 / gpt-4.1"
-                />
-              </Field>
-              <Field label={t("assistant.baseUrl")}>
-                <Input
-                  value={byokBaseUrl}
-                  onChange={(e) => setByokBaseUrl(e.target.value)}
-                  placeholder="https://api.example.com/v1"
-                />
-              </Field>
+          {byokModels.length === 0 && !byokFormOpen && (
+            <div className="py-3 text-xs text-muted-foreground">{t("assistant.byokEmpty")}</div>
+          )}
+          {byokModels.map((m) => {
+            const active = isByokActive(m)
+            return (
+              <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <p className="truncate text-sm font-medium text-foreground">{m.name || m.model}</p>
+                    <Badge variant="secondary" className="text-[11px]">
+                      {FORMAT_OPTIONS.find((f) => f.value === m.format)?.label ?? m.format}
+                    </Badge>
+                  </div>
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {m.model} · {m.baseUrl}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {active ? (
+                    <Badge variant="default" className="gap-1">
+                      <CheckIcon className="size-3" />
+                      {t("assistant.byokInUse")}
+                    </Badge>
+                  ) : (
+                    <Button variant="outline" size="xs" onClick={() => void activateByok(m)}>
+                      {t("assistant.byokUse")}
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("common.delete")}
+                    onClick={() => void deleteByokModel(m.id)}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
+
+          {byokFormOpen && (
+            <form onSubmit={handleAddByok} className="space-y-3.5 py-3.5">
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <Field label={t("assistant.byokName")}>
+                  <Input
+                    value={byokName}
+                    onChange={(e) => setByokName(e.target.value)}
+                    placeholder={t("assistant.byokNamePlaceholder")}
+                  />
+                </Field>
+                <Field label={t("assistant.protocol")}>
+                  <DropdownSelect
+                    value={byokFormat}
+                    options={FORMAT_OPTIONS}
+                    onChange={setByokFormat}
+                    label={t("assistant.protocol")}
+                  />
+                </Field>
+                <Field label={t("assistant.modelId")}>
+                  <Input
+                    value={byokModel}
+                    onChange={(e) => setByokModel(e.target.value)}
+                    placeholder="claude-sonnet-4-5 / gpt-4.1"
+                  />
+                </Field>
+                <Field label={t("assistant.baseUrl")}>
+                  <Input
+                    value={byokBaseUrl}
+                    onChange={(e) => setByokBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                  />
+                </Field>
+              </div>
               <Field label={t("assistant.apiKey")}>
                 <PasswordInput
                   value={byokApiKey}
@@ -403,38 +429,22 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
                   hideLabel={t("common.hidePassword")}
                 />
               </Field>
-            </div>
-            {activeModel?.source === "byok" && (
-              <div className="grid gap-4 border-t border-border pt-3 sm:grid-cols-2">
-                <Field label={t("assistant.thinkingEffort")}>
-                  <DropdownSelect
-                    value={activeModel.thinking ?? "medium"}
-                    options={thinkingOptions}
-                    label={t("assistant.thinkingEffort")}
-                    onChange={(level) => void setActiveModel({ ...activeModel, thinking: level })}
-                  />
-                </Field>
-                <div className="flex items-end pb-1">
-                  <div className="flex w-full items-center justify-between gap-3">
-                    <span className="text-sm text-foreground">{t("assistant.webSearch")}</span>
-                    <Switch
-                      checked={Boolean(activeModel.webSearch)}
-                      onCheckedChange={(checked) =>
-                        void setActiveModel({ ...activeModel, webSearch: Boolean(checked) })
-                      }
-                    />
-                  </div>
-                </div>
+              <div className="flex items-center gap-2">
+                <Button type="submit" size="sm">
+                  {t("common.save")}
+                </Button>
+                {byokModels.length > 0 && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setByokFormOpen(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                )}
               </div>
-            )}
-            <Button variant="outline" size="sm" onClick={() => void handleSaveByok()}>
-              {t("common.save")}
-            </Button>
-          </div>
+            </form>
+          )}
         </Card>
       </Group>
 
-      {/* MCP Tool Servers */}
+      {/* 2. MCP Tool Servers */}
       <Group
         title={t("assistant.mcpTitle")}
         description={t("assistant.mcpDesc")}
@@ -469,7 +479,12 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
                   checked={srv.enabled}
                   onCheckedChange={(checked) => void toggleMcpServer(srv.id, Boolean(checked))}
                 />
-                <Button variant="ghost" size="icon-xs" aria-label={t("common.delete")} onClick={() => void removeMcpServer(srv.id)}>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("common.delete")}
+                  onClick={() => void removeMcpServer(srv.id)}
+                >
                   <Trash2Icon className="size-3.5" />
                 </Button>
               </div>
@@ -509,107 +524,7 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
         </Card>
       </Group>
 
-      {/* Workspace Files: Drive link when online, local /workspace manager when offline */}
-      {activeAccount ? (
-        <Group title={t("assistant.tabVfs")}>
-          <Card>
-            <Row label="/Orches" hint={t("assistant.openOrchesFiles")}>
-              <Button
-                variant="outline"
-                size="sm"
-                render={<Link href="/drive?path=%2FOrches" onClick={onClose} />}
-                nativeButton={false}
-              >
-                <CloudIcon className="size-3.5" />
-                {t("settings.openDrive")}
-                <ExternalLinkIcon className="size-3.5" />
-              </Button>
-            </Row>
-          </Card>
-        </Group>
-      ) : (
-        <Group title={t("assistant.localVfsTitle")} description={t("assistant.localVfsDesc")}>
-          <Card>
-            <div className="space-y-3 py-3.5">
-              <div className="flex gap-2">
-                <Input
-                  value={newVfsPath}
-                  onChange={(e) => setNewVfsPath(e.target.value)}
-                  placeholder="/workspace/notes.md"
-                  className="font-mono text-xs"
-                />
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  aria-label={t("assistant.vfsNewFile")}
-                  onClick={() => {
-                    if (!newVfsPath.trim()) return
-                    setSelectedVfsPath(newVfsPath.trim())
-                    setVfsContent("")
-                  }}
-                >
-                  <FilePlus2Icon className="size-4" />
-                </Button>
-              </div>
-              {vfsFiles.length > 0 && (
-                <div className="divide-y divide-border rounded-xl bg-background px-3">
-                  {vfsFiles.map((f) => (
-                    <div key={f.path} className="flex items-center justify-between gap-2 py-2">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        onClick={() => void openVfsFile(f.path)}
-                      >
-                        <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate font-mono text-xs text-foreground">{f.path}</span>
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                          {formatBytes(f.size)}
-                        </span>
-                      </button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("common.delete")}
-                        onClick={() => {
-                          void deleteVfsFile(f.path)
-                          if (selectedVfsPath === f.path) {
-                            setSelectedVfsPath(null)
-                            setVfsContent("")
-                          }
-                        }}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {(selectedVfsPath || newVfsPath.trim()) && (
-                <div className="space-y-2 pt-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-xs text-muted-foreground">
-                      {selectedVfsPath || newVfsPath}
-                    </span>
-                    <Button size="xs" disabled={savingVfs} onClick={() => void handleSaveVfs()}>
-                      <SaveIcon className="size-3.5" />
-                      {savingVfs ? t("common.saving") : t("common.save")}
-                    </Button>
-                  </div>
-                  <Textarea
-                    rows={6}
-                    className="font-mono text-xs leading-relaxed"
-                    value={vfsContent}
-                    onChange={(e) => setVfsContent(e.target.value)}
-                    placeholder={t("assistant.vfsPlaceholder")}
-                  />
-                </div>
-              )}
-            </div>
-          </Card>
-        </Group>
-      )}
-
-      {/* Any-Password Cloud E2EE (cloud only) */}
+      {/* 3. Cloud Sync & E2EE (signed-in only; workspace file browsing now lives in the Orches side panel) */}
       {activeAccount && (
         <Group
           title={t("assistant.e2eeTitle")}
@@ -624,6 +539,19 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
           }
         >
           <Card>
+            <Row label="/Orches" hint={t("assistant.openOrchesFiles")}>
+              <Button
+                variant="outline"
+                size="sm"
+                render={<Link href="/drive?path=%2FOrches" onClick={onClose} />}
+                nativeButton={false}
+              >
+                <CloudIcon className="size-3.5" />
+                {t("settings.openDrive")}
+                <ExternalLinkIcon className="size-3.5" />
+              </Button>
+            </Row>
+
             {!encryptionEnabled ? (
               <div className="space-y-3 py-3.5">
                 <Field label={t("signIn.passwordLabel")}>

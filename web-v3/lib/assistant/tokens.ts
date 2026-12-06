@@ -6,7 +6,7 @@ import {
   fetchAssistantTokens,
   putAssistantTokens,
 } from "@/lib/api/control-http"
-import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
+import { controlFetchUrl, desktopBridge, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { AssistantModelPref } from "@/lib/storage/idb"
 
 export type ModelFormat = AssistantModelPref["format"]
@@ -19,7 +19,17 @@ export interface TokensModelItem {
   name: string
 }
 
+export class TokensAuthError extends Error {
+  readonly status: number
+  constructor(message: string, status = 401) {
+    super(message)
+    this.name = "TokensAuthError"
+    this.status = status
+  }
+}
+
 const PENDING_TOKENS_KEY = "aa.v3.tokens.pending"
+const PENDING_TOKENS_TTL_MS = 15 * 60 * 1000
 
 interface PendingTokensFlow {
   tokensUrl: string
@@ -28,6 +38,47 @@ interface PendingTokensFlow {
   state: string
   redirectUri: string
   returnTo: string
+  createdAt?: number
+}
+
+function writePendingFlow(pending: PendingTokensFlow): void {
+  const serialized = JSON.stringify(pending)
+  try {
+    window.localStorage.setItem(PENDING_TOKENS_KEY, serialized)
+  } catch {
+    // Fallback to sessionStorage if localStorage is blocked (e.g. private browsing quota).
+    window.sessionStorage.setItem(PENDING_TOKENS_KEY, serialized)
+  }
+}
+
+function consumePendingFlow(): PendingTokensFlow | null {
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(PENDING_TOKENS_KEY)
+    window.localStorage.removeItem(PENDING_TOKENS_KEY)
+  } catch {
+    // ignore
+  }
+  try {
+    const sess = window.sessionStorage.getItem(PENDING_TOKENS_KEY)
+    window.sessionStorage.removeItem(PENDING_TOKENS_KEY)
+    if (!raw) raw = sess
+  } catch {
+    // ignore
+  }
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as PendingTokensFlow
+    if (
+      typeof parsed.createdAt === "number" &&
+      Date.now() - parsed.createdAt > PENDING_TOKENS_TTL_MS
+    ) {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
 }
 
 function randomBase64Url(numBytes = 32): string {
@@ -73,9 +124,10 @@ export async function startTokensConnect(options: {
     verifier,
     state,
     redirectUri,
-    returnTo: options.returnTo ?? "/assistant",
+    returnTo: options.returnTo ?? "/orches?settings=orches",
+    createdAt: Date.now(),
   }
-  sessionStorage.setItem(PENDING_TOKENS_KEY, JSON.stringify(pending))
+  writePendingFlow(pending)
 
   const q = new URLSearchParams({
     response_type: "code",
@@ -87,6 +139,16 @@ export async function startTokensConnect(options: {
     code_challenge_method: "S256",
   })
   return `${tokensUrl}/oauth/authorize/?${q.toString()}`
+}
+
+/** Open the Tokens Anywhere authorize URL: uses OS browser explicitly on Desktop, top-level navigation on Web. */
+export async function launchTokensAuthorize(url: string): Promise<void> {
+  const bridge = desktopBridge()
+  if (bridge) {
+    await bridge.openExternal(url)
+    return
+  }
+  window.location.assign(url)
 }
 
 async function revokeAtTokens(tokensUrl: string, clientId: string, token: string): Promise<void> {
@@ -113,11 +175,9 @@ export async function completeTokensCallback(params: {
   serverUrl: string
   userAccessToken: string
 }): Promise<{ key: string; tokensUrl: string; kept: boolean; returnTo: string }> {
-  const raw = sessionStorage.getItem(PENDING_TOKENS_KEY)
-  sessionStorage.removeItem(PENDING_TOKENS_KEY)
-  if (!raw) throw new Error("Missing Tokens authorization state; please reconnect")
+  const pending = consumePendingFlow()
+  if (!pending) throw new Error("Missing or expired Tokens authorization state; please reconnect")
 
-  const pending = JSON.parse(raw) as PendingTokensFlow
   if (pending.state !== params.state) {
     throw new Error("Tokens OAuth state mismatch")
   }
@@ -161,16 +221,24 @@ export async function completeTokensCallback(params: {
   })
   const keyData = (await keyRes.json().catch(() => ({}))) as { secret?: string }
   if (keyRes.status === 409) {
+    if (tokData.refresh_token) await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
     throw new Error("Tokens managed key limit (50) reached; remove unused keys in Tokens")
   }
   if (!keyRes.ok || !keyData.secret) {
+    if (tokData.refresh_token) await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
     throw new Error(`Failed to fetch managed key from Tokens (${keyRes.status})`)
   }
 
-  const saved = await putAssistantTokens(params.serverUrl, params.userAccessToken, {
-    key: keyData.secret,
-    refresh: tokData.refresh_token ?? null,
-  })
+  let saved
+  try {
+    saved = await putAssistantTokens(params.serverUrl, params.userAccessToken, {
+      key: keyData.secret,
+      refresh: tokData.refresh_token ?? null,
+    })
+  } catch (err) {
+    if (tokData.refresh_token) await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
+    throw err
+  }
   if (saved.kept && tokData.refresh_token) {
     // Another browser connected first; revoke the duplicate grant we just created.
     await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
@@ -293,8 +361,11 @@ export async function fetchTokensModels(
   const res = await fetch(controlFetchUrl(url), {
     headers: { Authorization: `Bearer ${apiKey}` },
   })
-  if (res.status === 401) {
-    throw new Error("Tokens key is invalid or revoked (401); please reconnect")
+  if (res.status === 401 || res.status === 403) {
+    throw new TokensAuthError(
+      `Tokens key is invalid or revoked (${res.status}); please reconnect`,
+      res.status
+    )
   }
   const data = (await res.json().catch(() => ({}))) as { data?: RawTokensModel[] }
   if (!res.ok) throw new Error(`Failed to list Tokens models (${res.status})`)

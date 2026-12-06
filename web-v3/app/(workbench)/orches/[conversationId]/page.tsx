@@ -1,6 +1,6 @@
 "use client"
 
-import { AssistantPanel } from "@/components/workbench/assistant-panel"
+import { OrchesWorkspace } from "@/components/orches/orches-workspace"
 import { useRouteParams } from "@/lib/platform/route-params"
 
 export default function OrchesConversationPage() {
@@ -8,7 +8,10 @@ export default function OrchesConversationPage() {
   const conversationId = decodeURIComponent(params.conversationId ?? "")
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <AssistantPanel conversationId={conversationId || undefined} />
+      <OrchesWorkspace
+        mode={conversationId ? "conversation" : "draft"}
+        conversationId={conversationId || undefined}
+      />
     </div>
   )
 }

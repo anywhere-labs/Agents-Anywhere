@@ -1,7 +1,7 @@
 "use client"
 
 import { DesktopThisComputer } from "@/components/desktop/this-computer"
-import { AssistantPanel } from "@/components/workbench/assistant-panel"
+import { OrchesWorkspace } from "@/components/orches/orches-workspace"
 import { NewConversation } from "@/components/workbench/new-conversation"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -10,7 +10,7 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 export function HomeContent() {
   const { preferences } = useWorkbench()
   // Assistant-first: Orches is the main view (client-experience-proposal §2.2).
-  if (preferences.assistantPrimary) return <AssistantPanel />
+  if (preferences.assistantPrimary) return <OrchesWorkspace mode="draft" />
   // Device-first: home stays cleanly focused on starting a new conversation.
   // Inside Desktop, `<DesktopThisComputer variant="banner" />` renders ONLY when user attention is required
   // (lock conflict, error/stopped Connector, or undecided first-time cloud enrollment).

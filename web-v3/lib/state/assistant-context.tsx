@@ -28,6 +28,7 @@ import {
   unwrapDekWithPassword,
   wrapDekWithPassword,
 } from "@/lib/assistant/crypto"
+import type { AssistantApprovalMode, AssistantModelChoice } from "@/lib/assistant/runtime"
 import {
   newConversationId,
   pullConversationFromCloud,
@@ -38,10 +39,20 @@ import {
   type AssistantSyncContext,
 } from "@/lib/assistant/sync"
 import {
+  classifyAndSanitizeTurn,
+  extractAssistantSummary,
+  hasMeaningfulTurnOutput,
+  removeConversationConnection,
+  upsertConversationConnection,
+  type OrchesLiveRunView,
+  type OrchesPendingToolConfirm,
+} from "@/lib/assistant/timeline-adapter"
+import {
   disconnectAccountTokens,
   fetchTokensModels,
   loadAccountTokens,
   pickDefaultTokensModel,
+  TokensAuthError,
   type TokensModelItem,
 } from "@/lib/assistant/tokens"
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
@@ -51,19 +62,43 @@ import {
   vault,
   type AssistantModelPref,
   type LocalAssistantConversation,
+  type OrchesConnection,
+  type OrchesConversationSettings,
+  type SavedByokModel,
 } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
   AssistantTokensView,
 } from "@/lib/types/v3"
+import { titleFromMessage } from "@/lib/workbench/title"
 
 const OFFLINE_ACCOUNT_ID = "local::offline"
+export const DRAFT_RUN_ID = "__draft__"
 
-export interface PendingToolConfirm {
-  id: string
-  name: string
-  args: Record<string, unknown>
+export interface PendingToolConfirm extends OrchesPendingToolConfirm {
+  conversationId: string
   resolve: (allowed: boolean) => void
+}
+
+export interface ConversationRunState extends OrchesLiveRunView {
+  pendingConfirm: PendingToolConfirm | null
+}
+
+export interface TokensErrorState {
+  message: string
+  isAuthError: boolean
+}
+
+export type SendMessageResult =
+  | { outcome: "completed"; conversationId: string }
+  | { outcome: "aborted"; conversationId: string | null; restoredInput?: string }
+  | { outcome: "error"; conversationId: string | null; error: string; restoredInput?: string }
+
+export interface SendMessageOptions {
+  /** Target conversation ID; omit or pass `null` to start a new draft conversation. */
+  conversationId?: string | null
+  /** Fired synchronously once a draft conversation produces its first real chunk and gets its permanent ID. */
+  onPromoted?: (conversationId: string) => void
 }
 
 export interface AssistantChatEntry {
@@ -80,16 +115,35 @@ export interface AssistantContextValue {
   conversations: LocalAssistantConversation[]
   activeConversationId: string | null
   activeConversation: LocalAssistantConversation | null
-  selectConversation: (id: string) => void
+  selectConversation: (id: string | null) => void
+  /** Enters draft mode (`/orches`) without persisting an empty placeholder record. */
   startNewConversation: () => Promise<LocalAssistantConversation | null>
+  renameConversation: (id: string, title: string) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
+  // Per-conversation run isolation
+  runsById: Record<string, ConversationRunState>
+  getRunState: (conversationId: string | null | undefined) => ConversationRunState | null
+  draftError: string | null
+  clearDraftError: () => void
+  /** Backward-compatible active-conversation running flag. */
   running: boolean
-  streamingText: string
-  streamingThinking: string
-  sendMessage: (text: string) => Promise<void>
-  stopRun: () => void
+  sendMessage: (text: string, options?: SendMessageOptions) => Promise<SendMessageResult>
+  retryLastTurn: (conversationId: string) => Promise<SendMessageResult>
+  rewindBeforeMessage: (conversationId: string, userMessageIndex: number) => Promise<string | null>
+  stopRun: (conversationId?: string | null) => void
+  // Device session connections (spec §2.3)
+  connectDeviceSession: (
+    conversationId: string,
+    conn: Omit<OrchesConnection, "connected_at">
+  ) => Promise<void>
+  disconnectDeviceSession: (
+    conversationId: string,
+    deviceId: string,
+    sessionId: string
+  ) => Promise<void>
   // Sync & Conflict
   syncing: boolean
+  syncError: string | null
   syncNow: () => Promise<void>
   conflict: AssistantSyncConflict | null
   resolveConflictKeepLocal: () => Promise<void>
@@ -104,13 +158,20 @@ export interface AssistantContextValue {
   changeEncryptionPassword: (newPassword: string) => Promise<void>
   resetEncryption: (newPassword?: string) => Promise<{ wipedConversations: number; wipedDriveFiles: number }>
   disableEncryption: (confirmWipe: boolean) => Promise<void>
-  // Tokens Anywhere & Models
+  // Tokens Anywhere, BYOK & Models
   tokensStatus: AssistantTokensView | null
   tokensModels: TokensModelItem[]
+  tokensLoading: boolean
+  tokensError: TokensErrorState | null
   refreshTokens: () => Promise<void>
   disconnectTokens: () => Promise<void>
   activeModel: AssistantModelPref | null
-  setActiveModel: (pref: AssistantModelPref) => Promise<void>
+  setActiveModel: (pref: AssistantModelPref | null) => Promise<void>
+  byokModels: SavedByokModel[]
+  saveByokModel: (model: SavedByokModel, activate?: boolean) => Promise<void>
+  deleteByokModel: (id: string) => Promise<void>
+  approvalMode: AssistantApprovalMode
+  setApprovalMode: (mode: AssistantApprovalMode) => Promise<void>
   // VFS
   vfsFiles: VfsFileView[]
   vfsSyncing: boolean
@@ -119,23 +180,18 @@ export interface AssistantContextValue {
   readVfsFile: (path: string) => Promise<string>
   deleteVfsFile: (path: string) => Promise<void>
   syncVfsWithDrive: () => Promise<{ uploaded: number; downloaded: number; enabled: boolean }>
-  // Tool confirmation modal
+  // Per-conversation tool confirmation (rendered in ApprovalDock)
+  answerToolConfirm: (allowed: boolean, conversationId?: string | null) => void
+  /** Backward-compatible accessor for the currently active conversation's confirmation, if any. */
   pendingToolConfirm: PendingToolConfirm | null
-  answerToolConfirm: (allowed: boolean) => void
 }
 
 const AssistantContext = createContext<AssistantContextValue | null>(null)
 
 const DEFAULT_SYSTEM_PROMPT =
-  "You are Orches, the assistant in Agents Anywhere. Be concise, helpful, and transparent when invoking Cloud VFS or MCP tools."
+  "You are Orches, the orchestration assistant in Agents Anywhere. Be concise, helpful, and transparent when invoking Cloud VFS or MCP tools."
 
-function extractMessageText(msg: Record<string, unknown>): {
-  role: "user" | "assistant" | "tool"
-  text: string
-  thinking?: string
-  toolName?: string
-  timestamp: number
-} | null {
+function extractMessageText(msg: Record<string, unknown>): AssistantChatEntry | null {
   const role = msg.role
   const ts = typeof msg.timestamp === "number" ? msg.timestamp : Date.now()
   if (role === "user") {
@@ -193,6 +249,16 @@ export function extractChatEntries(messages: Record<string, unknown>[]): Assista
     .filter((item): item is NonNullable<typeof item> => item !== null)
 }
 
+function readUserMessageText(msg: Record<string, unknown>): string {
+  const content = msg.content
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content
+    .map((c) => (c && typeof c === "object" && "text" in c ? String((c as { text: unknown }).text) : ""))
+    .filter(Boolean)
+    .join("\n")
+}
+
 export function AssistantProvider({ children }: { children: ReactNode }) {
   const {
     activeAccount,
@@ -207,10 +273,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [conversations, setConversations] = useState<LocalAssistantConversation[]>([])
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
-  const [running, setRunning] = useState(false)
-  const [streamingText, setStreamingText] = useState("")
-  const [streamingThinking, setStreamingThinking] = useState("")
+  const [runsById, setRunsById] = useState<Record<string, ConversationRunState>>({})
+  const [draftError, setDraftError] = useState<string | null>(null)
   const [syncing, setSyncing] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [conflict, setConflict] = useState<AssistantSyncConflict | null>(null)
 
   const [encryptionEnabled, setEncryptionEnabled] = useState(false)
@@ -219,18 +285,27 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const [tokensStatus, setTokensStatus] = useState<AssistantTokensView | null>(null)
   const [tokensModels, setTokensModels] = useState<TokensModelItem[]>([])
+  const [tokensLoading, setTokensLoading] = useState(false)
+  const [tokensError, setTokensError] = useState<TokensErrorState | null>(null)
 
   const [vfsFiles, setVfsFiles] = useState<VfsFileView[]>([])
   const [vfsSyncing, setVfsSyncing] = useState(false)
-  const [pendingToolConfirm, setPendingToolConfirm] = useState<PendingToolConfirm | null>(null)
 
-  const abortRunRef = useRef<AbortController | null>(null)
+  const conversationsRef = useRef<LocalAssistantConversation[]>([])
+  const runsRef = useRef<Record<string, ConversationRunState>>({})
+  const runAbortsRef = useRef<Map<string, AbortController>>(new Map())
+  const titleAbortsRef = useRef<Map<string, AbortController>>(new Map())
   const dekRef = useRef<Uint8Array<ArrayBuffer> | null>(null)
   const envelopeRef = useRef<AssistantKeyEnvelopeView | null>(null)
   const encryptionEnabledRef = useRef(false)
   const activeConvIdRef = useRef<string | null>(null)
-  const runningRef = useRef(false)
 
+  useEffect(() => {
+    conversationsRef.current = conversations
+  }, [conversations])
+  useEffect(() => {
+    runsRef.current = runsById
+  }, [runsById])
   useEffect(() => {
     dekRef.current = dekBytes
   }, [dekBytes])
@@ -243,14 +318,51 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     activeConvIdRef.current = activeConversationId
   }, [activeConversationId])
+
+  // Abort any in-flight runs when the page unloads or provider unmounts.
   useEffect(() => {
-    runningRef.current = running
-  }, [running])
+    const abortAll = () => {
+      for (const ctrl of runAbortsRef.current.values()) ctrl.abort()
+      runAbortsRef.current.clear()
+      for (const ctrl of titleAbortsRef.current.values()) ctrl.abort()
+      titleAbortsRef.current.clear()
+    }
+    window.addEventListener("beforeunload", abortAll)
+    return () => {
+      window.removeEventListener("beforeunload", abortAll)
+      abortAll()
+    }
+  }, [])
 
   const desktopMode = isDesktopApp()
   const effectiveAccountId = activeAccount?.accountId ?? (desktopMode ? OFFLINE_ACCOUNT_ID : null)
 
-  // Cmd/Ctrl+J is handled by WorkbenchShell (navigating to /orches per spec §6.2).
+  const byokModels = useMemo<SavedByokModel[]>(() => {
+    const saved = preferences.assistantByokModels ?? []
+    // Seamlessly surface legacy single BYOK activeModel if user hasn't saved a profile list yet.
+    const active = preferences.assistantModel
+    if (
+      active?.source === "byok" &&
+      active.baseUrl &&
+      active.model &&
+      !saved.some((m) => m.id === active.byokId || (m.baseUrl === active.baseUrl && m.model === active.model))
+    ) {
+      return [
+        {
+          id: active.byokId ?? "byok-legacy",
+          name: active.modelName || active.model,
+          format: active.format,
+          baseUrl: active.baseUrl,
+          model: active.model,
+          apiKey: active.apiKey ?? "",
+        },
+        ...saved,
+      ]
+    }
+    return saved
+  }, [preferences.assistantByokModels, preferences.assistantModel])
+
+  const approvalMode: AssistantApprovalMode = preferences.assistantApprovalMode ?? "ask"
 
   const makeSyncCtx = useCallback((): AssistantSyncContext | null => {
     if (!activeAccount) return null
@@ -293,8 +405,28 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setVfsFiles(await vfs.listFiles())
   }, [makeVfs])
 
+  const pushNonBlocking = useCallback(
+    (conv: LocalAssistantConversation) => {
+      const ctx = makeSyncCtx()
+      if (!ctx || conv.messages.length === 0) return
+      if (encryptionEnabledRef.current && !dekRef.current) return
+      void pushConversationToCloud(ctx, conv)
+        .then((synced) => {
+          setSyncError(null)
+          setConversations((prev) =>
+            prev.map((c) => (c.id === synced.id && c.hash === synced.hash ? synced : c))
+          )
+        })
+        .catch((err) => {
+          setSyncError(err instanceof Error ? err.message : String(err))
+        })
+    },
+    [makeSyncCtx]
+  )
+
   const refreshTokens = useCallback(async () => {
     if (!activeAccount) return
+    setTokensLoading(true)
     try {
       const tok = await getFreshAccessToken()
       const status = await loadAccountTokens(activeAccount.serverUrl, tok)
@@ -303,6 +435,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         try {
           const models = await fetchTokensModels(status.tokens_url, status.key)
           setTokensModels(models)
+          setTokensError(null)
           if (!preferences.assistantModel && models.length > 0) {
             const picked = pickDefaultTokensModel(models)
             if (picked) {
@@ -319,14 +452,26 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
               })
             }
           }
-        } catch {
+        } catch (err) {
           setTokensModels([])
+          setTokensError({
+            message: err instanceof Error ? err.message : String(err),
+            isAuthError: err instanceof TokensAuthError,
+          })
         }
       } else {
         setTokensModels([])
+        setTokensError(null)
       }
-    } catch {
+    } catch (err) {
       setTokensStatus(null)
+      setTokensModels([])
+      setTokensError({
+        message: err instanceof Error ? err.message : String(err),
+        isAuthError: false,
+      })
+    } finally {
+      setTokensLoading(false)
     }
   }, [activeAccount, getFreshAccessToken, preferences.assistantModel, updatePreferences])
 
@@ -335,12 +480,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     if (!ctx) return
     setSyncing(true)
     try {
+      const openId = activeConvIdRef.current
+      const isOpenRunning = Boolean(openId && runsRef.current[openId]?.running)
       const res = await reconcileAssistantConversations(ctx, {
-        openConversationId: activeConvIdRef.current,
-        isOpenRunning: runningRef.current,
+        openConversationId: openId,
+        isOpenRunning,
       })
-      setConversations(res.conversations)
+      setConversations(res.conversations.filter((c) => c.messages.length > 0 || Boolean(c.syncedHash)))
+      setSyncError(null)
       if (res.conflict) setConflict(res.conflict)
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : String(err))
     } finally {
       setSyncing(false)
     }
@@ -355,11 +505,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         if (abort.signal.aborted) return
         setConversations([])
         setActiveConversationId(null)
+        setRunsById({})
+        setDraftError(null)
         setEnvelope(null)
         setEncryptionEnabled(false)
         setDekBytes(null)
         setTokensStatus(null)
         setTokensModels([])
+        setTokensError(null)
         setVfsFiles([])
       })
       return () => {
@@ -373,8 +526,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         acct ? vault.getCachedAssistantDek(effectiveAccountId) : Promise.resolve(null),
       ])
       if (abort.signal.aborted) return
-      setConversations(localConvs)
-      setActiveConversationId((prev) => prev ?? localConvs[0]?.id ?? null)
+
+      // Prune legacy empty never-synced placeholder conversations ("New chat") cleanly on startup.
+      const staleEmpty = localConvs.filter((c) => c.messages.length === 0 && !c.syncedHash)
+      if (staleEmpty.length > 0) {
+        void Promise.all(
+          staleEmpty.map((c) => vault.deleteAssistantConversation(effectiveAccountId, c.id).catch(() => undefined))
+        )
+      }
+      const validConvs = localConvs.filter((c) => c.messages.length > 0 || Boolean(c.syncedHash))
+      setConversations(validConvs)
 
       const vfs = makeVfs()
       if (vfs) setVfsFiles(await vfs.listFiles())
@@ -388,9 +549,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         dekRef.current = null
         setTokensStatus(null)
         setTokensModels([])
+        setTokensError(null)
         return
       }
 
+      // Decoupled hydration: encryption, Tokens Anywhere, and sync succeed or fail independently.
       try {
         const token = await getFreshAccessToken()
         const enc = await fetchAssistantEncryption(acct.serverUrl, token)
@@ -414,12 +577,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           setDekBytes(null)
           dekRef.current = null
         }
-
-        await refreshTokens()
-        await syncNow()
       } catch {
-        // Offline or server unreachable; local IndexedDB conversations remain usable.
+        // Control plane may not expose /assistant/encryption yet; keep Tokens & local chats working.
       }
+
+      if (abort.signal.aborted) return
+      await Promise.allSettled([refreshTokens(), syncNow()])
 
       // Live SSE stream from server-v3 Redis Pub/Sub
       while (!abort.signal.aborted) {
@@ -445,7 +608,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   encryptionEnabledRef.current = fresh.enabled
                   setEnvelope(fresh.envelope)
                   envelopeRef.current = fresh.envelope
-                })()
+                })().catch(() => undefined)
               } else if (msg.event === "assistant_tokens") {
                 void refreshTokens()
               }
@@ -470,35 +633,66 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [conversations, activeConversationId]
   )
 
-  const selectConversation = useCallback((id: string) => {
+  const selectConversation = useCallback((id: string | null) => {
     setActiveConversationId(id)
   }, [])
 
+  // Draft-first: never persists an empty placeholder to IndexedDB or sidebar.
   const startNewConversation = useCallback(async () => {
-    if (!effectiveAccountId) return null
-    const id = newConversationId()
-    const hash = await computeConversationHash("New chat", [], null)
-    const created: LocalAssistantConversation = {
-      key: `${effectiveAccountId}::${id}`,
-      accountId: effectiveAccountId,
-      id,
-      title: "New chat",
-      updatedAt: Date.now(),
-      hash,
-      syncedHash: null,
-      encrypted: Boolean(activeAccount) && encryptionEnabledRef.current,
-      messages: [],
-      settings: null,
+    setActiveConversationId(null)
+    setDraftError(null)
+    return null
+  }, [])
+
+  const renameConversation = useCallback(
+    async (id: string, rawTitle: string) => {
+      const nextTitle = rawTitle.trim()
+      if (!nextTitle) return
+      const existing = conversationsRef.current.find((c) => c.id === id)
+      if (!existing) return
+      // Cancel any in-flight auto-title generation for this conversation.
+      titleAbortsRef.current.get(id)?.abort()
+      titleAbortsRef.current.delete(id)
+
+      const nextSettings: OrchesConversationSettings = {
+        ...(existing.settings ?? {}),
+        titleSource: "user",
+      }
+      const nextHash = await computeConversationHash(nextTitle, existing.messages, nextSettings)
+      const updated: LocalAssistantConversation = {
+        ...existing,
+        title: nextTitle,
+        updatedAt: Date.now(),
+        hash: nextHash,
+        settings: nextSettings,
+      }
+      await vault.saveAssistantConversation(updated)
+      setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)))
+      pushNonBlocking(updated)
+    },
+    [pushNonBlocking]
+  )
+
+  const stopRun = useCallback((conversationId?: string | null) => {
+    const key = conversationId === undefined ? (activeConvIdRef.current ?? DRAFT_RUN_ID) : (conversationId ?? DRAFT_RUN_ID)
+    const pending = runsRef.current[key]?.pendingConfirm
+    if (pending) {
+      pending.resolve(false)
     }
-    await vault.saveAssistantConversation(created)
-    setConversations((prev) => [created, ...prev])
-    setActiveConversationId(id)
-    return created
-  }, [activeAccount, effectiveAccountId])
+    const ctrl = runAbortsRef.current.get(key)
+    if (ctrl) {
+      ctrl.abort()
+    }
+  }, [])
 
   const deleteConversation = useCallback(
     async (id: string) => {
       if (!effectiveAccountId) return
+      // Abort any active run or auto-title request for this conversation before removing it.
+      stopRun(id)
+      titleAbortsRef.current.get(id)?.abort()
+      titleAbortsRef.current.delete(id)
+
       const ctx = makeSyncCtx()
       if (ctx) {
         await removeConversationEverywhere(ctx, id).catch(() =>
@@ -508,30 +702,129 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         await vault.deleteAssistantConversation(effectiveAccountId, id)
       }
       setConversations((prev) => prev.filter((c) => c.id !== id))
+      setRunsById((prev) => {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
       setActiveConversationId((prev) => (prev === id ? null : prev))
     },
-    [effectiveAccountId, makeSyncCtx]
+    [effectiveAccountId, makeSyncCtx, stopRun]
   )
 
-  const answerToolConfirm = useCallback(
-    (allowed: boolean) => {
-      if (!pendingToolConfirm) return
-      pendingToolConfirm.resolve(allowed)
-      setPendingToolConfirm(null)
-    },
-    [pendingToolConfirm]
-  )
-
-  const stopRun = useCallback(() => {
-    abortRunRef.current?.abort()
-    abortRunRef.current = null
-    setRunning(false)
+  const answerToolConfirm = useCallback((allowed: boolean, conversationId?: string | null) => {
+    const key =
+      conversationId !== undefined
+        ? (conversationId ?? DRAFT_RUN_ID)
+        : (activeConvIdRef.current ?? DRAFT_RUN_ID)
+    const confirm =
+      runsRef.current[key]?.pendingConfirm ??
+      Object.values(runsRef.current).find((r) => r.pendingConfirm)?.pendingConfirm
+    if (!confirm) return
+    confirm.resolve(allowed)
+    setRunsById((prev) => {
+      const targetKey = confirm.conversationId
+      const existing = prev[targetKey]
+      if (!existing) return prev
+      return {
+        ...prev,
+        [targetKey]: { ...existing, pendingConfirm: null },
+      }
+    })
   }, [])
 
+  const connectDeviceSession = useCallback(
+    async (conversationId: string, conn: Omit<OrchesConnection, "connected_at">) => {
+      const existing = conversationsRef.current.find((c) => c.id === conversationId)
+      if (!existing) return
+      const nextSettings = upsertConversationConnection(existing.settings, conn)
+      const nextHash = await computeConversationHash(existing.title, existing.messages, nextSettings)
+      const updated: LocalAssistantConversation = {
+        ...existing,
+        updatedAt: Date.now(),
+        hash: nextHash,
+        settings: nextSettings,
+      }
+      await vault.saveAssistantConversation(updated)
+      setConversations((prev) => prev.map((c) => (c.id === conversationId ? updated : c)))
+      pushNonBlocking(updated)
+    },
+    [pushNonBlocking]
+  )
+
+  const disconnectDeviceSession = useCallback(
+    async (conversationId: string, deviceId: string, sessionId: string) => {
+      const existing = conversationsRef.current.find((c) => c.id === conversationId)
+      if (!existing) return
+      const nextSettings = removeConversationConnection(existing.settings, deviceId, sessionId)
+      const nextHash = await computeConversationHash(existing.title, existing.messages, nextSettings)
+      const updated: LocalAssistantConversation = {
+        ...existing,
+        updatedAt: Date.now(),
+        hash: nextHash,
+        settings: nextSettings,
+      }
+      await vault.saveAssistantConversation(updated)
+      setConversations((prev) => prev.map((c) => (c.id === conversationId ? updated : c)))
+      pushNonBlocking(updated)
+    },
+    [pushNonBlocking]
+  )
+
+  const maybeGenerateAutoTitle = useCallback(
+    (conversationId: string, choice: AssistantModelChoice, userMessage: string, assistantSummary: string) => {
+      titleAbortsRef.current.get(conversationId)?.abort()
+      const ctrl = new AbortController()
+      titleAbortsRef.current.set(conversationId, ctrl)
+
+      void (async () => {
+        try {
+          const { generateConversationTitle } = await import("@/lib/assistant/runtime")
+          const generated = await generateConversationTitle({
+            choice,
+            userMessage,
+            assistantSummary,
+            signal: ctrl.signal,
+          })
+          if (!generated || ctrl.signal.aborted) return
+          const latest = conversationsRef.current.find((c) => c.id === conversationId)
+          if (!latest) return
+          const latestSettings = (latest.settings ?? {}) as OrchesConversationSettings
+          // Respect manual renames or already-upgraded titles.
+          if (latestSettings.titleSource && latestSettings.titleSource !== "placeholder") return
+          const nextSettings: OrchesConversationSettings = {
+            ...latestSettings,
+            titleSource: "auto",
+          }
+          const nextHash = await computeConversationHash(generated, latest.messages, nextSettings)
+          const updated: LocalAssistantConversation = {
+            ...latest,
+            title: generated,
+            hash: nextHash,
+            settings: nextSettings,
+          }
+          await vault.saveAssistantConversation(updated)
+          setConversations((prev) => prev.map((c) => (c.id === conversationId ? updated : c)))
+          pushNonBlocking(updated)
+        } catch {
+          // Silent fallback: keep the immediate placeholder title without bothering the user.
+        } finally {
+          if (titleAbortsRef.current.get(conversationId) === ctrl) {
+            titleAbortsRef.current.delete(conversationId)
+          }
+        }
+      })()
+    },
+    [pushNonBlocking]
+  )
+
   const sendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, options?: SendMessageOptions): Promise<SendMessageResult> => {
       const trimmed = text.trim()
-      if (!trimmed || !effectiveAccountId || runningRef.current) return
+      if (!trimmed || !effectiveAccountId) {
+        return { outcome: "aborted", conversationId: options?.conversationId ?? null }
+      }
 
       const modelPref = preferences.assistantModel
       const apiKey =
@@ -541,135 +834,442 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             : ""
           : (modelPref?.apiKey ?? "")
       if (!modelPref || !apiKey) {
-        throw new Error("Configure Tokens Anywhere or a local BYOK API key first")
+        const msg = t("assistant.noModelTitle")
+        return { outcome: "error", conversationId: options?.conversationId ?? null, error: msg, restoredInput: trimmed }
       }
 
-      let conv = activeConversation
-      if (!conv) {
-        conv = await startNewConversation()
-        if (!conv) return
+      const explicitId = options && "conversationId" in options ? (options.conversationId ?? null) : activeConvIdRef.current
+      const existingConv = explicitId ? conversationsRef.current.find((c) => c.id === explicitId) ?? null : null
+      const initialRunKey = existingConv ? existingConv.id : DRAFT_RUN_ID
+      if (runsRef.current[initialRunKey]?.running) {
+        return { outcome: "aborted", conversationId: existingConv?.id ?? null }
       }
 
-      const title =
-        conv.messages.length === 0 ? trimmed.slice(0, 60) : conv.title
+      if (!existingConv) setDraftError(null)
+
+      const priorMessages = existingConv ? existingConv.messages.filter((m) => m && m.role !== "system") : []
+      const priorCount = priorMessages.length
+      const isFirstTurn = priorCount === 0
       const userMsg: Record<string, unknown> = {
         role: "user",
         content: [{ type: "text", text: trimmed }],
         timestamp: Date.now(),
       }
-      const nextMessages = [...conv.messages, userMsg]
-      const draftHash = await computeConversationHash(title, nextMessages, conv.settings)
-      const optimistic: LocalAssistantConversation = {
-        ...conv,
-        title,
-        updatedAt: Date.now(),
-        hash: draftHash,
-        messages: nextMessages,
-      }
-      await vault.saveAssistantConversation(optimistic)
-      setConversations((prev) => [optimistic, ...prev.filter((c) => c.id !== optimistic.id)])
+      const initialLiveMessages = [...priorMessages, userMsg]
+      let activeTitle = existingConv
+        ? existingConv.title
+        : (titleFromMessage(trimmed) ?? t("wb.untitled"))
+      let toolSetTitle = false
 
-      setRunning(true)
-      setStreamingText("")
-      setStreamingThinking("")
       const abort = new AbortController()
-      abortRunRef.current = abort
+      let currentKey = initialRunKey
+      const promo: {
+        conv: LocalAssistantConversation | null
+        promise: Promise<void> | null
+      } = { conv: existingConv, promise: null }
+      let pendingSettings: Record<string, unknown> = {
+        ...(existingConv?.settings ?? {}),
+        model: modelPref.model,
+        format: modelPref.format,
+        thinking: modelPref.thinking,
+        ...(!existingConv ? { titleSource: "placeholder" as const } : {}),
+      }
+
+      runAbortsRef.current.set(currentKey, abort)
+      setRunsById((prev) => ({
+        ...prev,
+        [currentKey]: {
+          running: true,
+          liveMessages: initialLiveMessages,
+          streamingMessage: null,
+          pendingToolCalls: new Set(),
+          pendingConfirm: null,
+          error: null,
+        },
+      }))
+
+      const promoteDraftIfNeeded = (snapshotMessages: Record<string, unknown>[]) => {
+        if (promo.conv) return
+        const newId = newConversationId()
+        const created: LocalAssistantConversation = {
+          key: `${effectiveAccountId}::${newId}`,
+          accountId: effectiveAccountId,
+          id: newId,
+          title: activeTitle,
+          updatedAt: Date.now(),
+          hash: `pending_${newId}`,
+          syncedHash: null,
+          encrypted: Boolean(activeAccount) && encryptionEnabledRef.current,
+          messages: snapshotMessages,
+          settings: pendingSettings,
+        }
+        promo.conv = created
+        const oldKey = currentKey
+        currentKey = newId
+        runAbortsRef.current.delete(oldKey)
+        runAbortsRef.current.set(newId, abort)
+
+        setConversations((prev) => [created, ...prev.filter((c) => c.id !== newId)])
+        setActiveConversationId(newId)
+        setRunsById((prev) => {
+          const next = { ...prev }
+          const existingRun = next[oldKey]
+          delete next[oldKey]
+          if (existingRun) {
+            next[newId] = {
+              ...existingRun,
+              pendingConfirm: existingRun.pendingConfirm
+                ? { ...existingRun.pendingConfirm, conversationId: newId }
+                : null,
+            }
+          }
+          return next
+        })
+        options?.onPromoted?.(newId)
+
+        promo.promise = (async () => {
+          const hash = await computeConversationHash(created.title, created.messages, created.settings)
+          const withHash: LocalAssistantConversation = { ...created, hash }
+          promo.conv = withHash
+          await vault.saveAssistantConversation(withHash)
+        })()
+      }
+
+      const choice: AssistantModelChoice = {
+        format: modelPref.format,
+        baseUrl: modelPref.baseUrl,
+        model: modelPref.model,
+        apiKey,
+        name: modelPref.modelName,
+        thinking: modelPref.thinking,
+        webSearch: modelPref.webSearch,
+      }
+
+      let rawMessages: Record<string, unknown>[] = initialLiveMessages
+      let agentErrorMessage: string | null = null
+      let thrownError: string | null = null
 
       try {
         // Dynamically lazy-load Pi Lite runtime only when actually chatting!
         const { createPiLiteAgent } = await import("@/lib/assistant/runtime")
         const vfs = makeVfs() ?? undefined
         const { agent, mcpErrors } = await createPiLiteAgent({
-          choice: {
-            format: modelPref.format,
-            baseUrl: modelPref.baseUrl,
-            model: modelPref.model,
-            apiKey,
-            name: modelPref.modelName,
-            thinking: modelPref.thinking,
-            webSearch: modelPref.webSearch,
-          },
+          choice,
           systemPrompt: DEFAULT_SYSTEM_PROMPT,
-          messages: conv.messages as never,
+          messages: priorMessages as never,
           vfs,
           mcpServers: preferences.assistantMcpServers,
+          approvalMode,
           experimental: { jsExecution: preferences.assistantExperimental.jsExecution },
           onWorkspaceChanged: () => void refreshVfs(),
+          onSetTitle: isFirstTurn
+            ? (nextTitle) => {
+                // Respect manual rename if the user already edited the title mid-turn.
+                const curInState = promo.conv
+                  ? conversationsRef.current.find((c) => c.id === promo.conv!.id)
+                  : null
+                if (
+                  curInState?.settings &&
+                  (curInState.settings as OrchesConversationSettings).titleSource === "user"
+                ) {
+                  return
+                }
+                activeTitle = nextTitle
+                toolSetTitle = true
+                pendingSettings = { ...pendingSettings, titleSource: "auto" }
+                if (promo.conv) {
+                  const targetId = promo.conv.id
+                  promo.conv = { ...promo.conv, title: nextTitle, settings: pendingSettings }
+                  setConversations((prev) =>
+                    prev.map((c) => (c.id === targetId ? { ...c, title: nextTitle, settings: pendingSettings } : c))
+                  )
+                }
+              }
+            : undefined,
+          onAaDeviceSession: (hit) => {
+            pendingSettings = upsertConversationConnection(pendingSettings, {
+              device_id: hit.deviceId,
+              session_id: hit.sessionId,
+              title: hit.title,
+              created_by: "auto",
+            })
+            if (promo.conv) {
+              const targetId = promo.conv.id
+              setConversations((prev) =>
+                prev.map((c) => (c.id === targetId ? { ...c, settings: pendingSettings } : c))
+              )
+            }
+          },
           confirm: (call) =>
             new Promise<boolean>((resolve) => {
-              setPendingToolConfirm({ ...call, resolve })
+              const keyAtConfirm = currentKey
+              setRunsById((prev) => {
+                const cur = prev[keyAtConfirm]
+                if (!cur) return prev
+                return {
+                  ...prev,
+                  [keyAtConfirm]: {
+                    ...cur,
+                    pendingConfirm: { ...call, conversationId: keyAtConfirm, resolve },
+                  },
+                }
+              })
             }),
         })
         for (const failure of mcpErrors) {
           toast.warning(t("assistant.mcpUnavailable", { name: failure.server, message: failure.message }))
         }
 
-        let accText = ""
-        let accThinking = ""
-        agent.subscribe((ev) => {
-          if (ev.type === "message_update" && "assistantMessageEvent" in ev) {
-            const ame = (ev as { assistantMessageEvent: { type: string; delta?: string } })
-              .assistantMessageEvent
-            if (ame.type === "text_delta" && ame.delta) {
-              accText += ame.delta
-              setStreamingText(accText)
-            } else if (ame.type === "thinking_delta" && ame.delta) {
-              accThinking += ame.delta
-              setStreamingThinking(accThinking)
-            }
+        const syncLiveSnapshot = () => {
+          const nonSystem = (agent.state.messages as unknown as Record<string, unknown>[]).filter(
+            (m) => m && m.role !== "system"
+          )
+          const streaming = (agent.state.streamingMessage as unknown as Record<string, unknown> | undefined) ?? null
+          const pendingTools = new Set(agent.state.pendingToolCalls)
+
+          // Promote draft conversation on first meaningful assistant output (text, thinking, or tool call).
+          if (!promo.conv && hasMeaningfulTurnOutput(nonSystem, priorCount, streaming)) {
+            promoteDraftIfNeeded(nonSystem)
           }
+
+          const liveKey = currentKey
+          setRunsById((prev) => {
+            const cur = prev[liveKey]
+            if (!cur) return prev
+            return {
+              ...prev,
+              [liveKey]: {
+                ...cur,
+                running: true,
+                liveMessages: nonSystem,
+                streamingMessage: streaming,
+                pendingToolCalls: pendingTools,
+              },
+            }
+          })
+        }
+
+        agent.subscribe(() => {
+          syncLiveSnapshot()
         })
 
         abort.signal.addEventListener("abort", () => agent.abort(), { once: true })
         await agent.prompt(trimmed)
 
-        const finalMessages = (agent.state.messages as unknown as Record<string, unknown>[]) ?? nextMessages
-        const finalHash = await computeConversationHash(title, finalMessages, {
-          model: modelPref.model,
-          format: modelPref.format,
-          thinking: modelPref.thinking,
-        })
-        const completed: LocalAssistantConversation = {
-          ...optimistic,
-          updatedAt: Date.now(),
-          hash: finalHash,
-          messages: finalMessages,
-          settings: {
-            model: modelPref.model,
-            format: modelPref.format,
-            thinking: modelPref.thinking,
-          },
-        }
-        await vault.saveAssistantConversation(completed)
-        setConversations((prev) => [completed, ...prev.filter((c) => c.id !== completed.id)])
-        await refreshVfs()
-
-        const syncCtx = makeSyncCtx()
-        if (syncCtx && (!encryptionEnabledRef.current || dekRef.current)) {
-          const synced = await pushConversationToCloud(syncCtx, completed)
-          setConversations((prev) => [synced, ...prev.filter((c) => c.id !== synced.id)])
+        rawMessages = (agent.state.messages as unknown as Record<string, unknown>[]) ?? initialLiveMessages
+        agentErrorMessage = agent.state.errorMessage ?? null
+      } catch (err) {
+        if (!abort.signal.aborted) {
+          thrownError = err instanceof Error ? err.message : String(err)
         }
       } finally {
-        abortRunRef.current = null
-        setRunning(false)
-        setStreamingText("")
-        setStreamingThinking("")
+        runAbortsRef.current.delete(currentKey)
+        if (promo.promise) await promo.promise.catch(() => undefined)
       }
+
+      const outcome = classifyAndSanitizeTurn(
+        rawMessages,
+        priorCount,
+        thrownError ?? agentErrorMessage,
+        abort.signal.aborted
+      )
+
+      // Auto-refresh Tokens status when a Tokens-backed request hits 401/403.
+      if (
+        outcome.status === "error" &&
+        modelPref.source === "tokens" &&
+        outcome.errorMessage &&
+        /\b401\b|\b403\b|unauthoriz|invalid.*key|revoked/i.test(outcome.errorMessage)
+      ) {
+        void refreshTokens()
+      }
+
+      // Case 1: Brand-new draft never produced any real output (failed or aborted early) -> zero DB/sidebar pollution!
+      if (!promo.conv && !outcome.hasOutput) {
+        setRunsById((prev) => {
+          const next = { ...prev }
+          delete next[currentKey]
+          return next
+        })
+        if (outcome.status === "error") {
+          const errMsg = outcome.errorMessage ?? t("conv.turnFailed")
+          setDraftError(errMsg)
+          return { outcome: "error", conversationId: null, error: errMsg, restoredInput: trimmed }
+        }
+        return { outcome: "aborted", conversationId: null, restoredInput: trimmed }
+      }
+
+      // Case 2: Existing conversation aborted before producing any output -> cleanly restore input without dangling user message.
+      if (existingConv && outcome.status === "aborted" && !outcome.hasOutput) {
+        setRunsById((prev) => {
+          const next = { ...prev }
+          delete next[existingConv.id]
+          return next
+        })
+        return { outcome: "aborted", conversationId: existingConv.id, restoredInput: trimmed }
+      }
+
+      // Case 3: Ensure draft with output is promoted (e.g., instant non-streaming response).
+      if (!promo.conv) {
+        promoteDraftIfNeeded(outcome.persistedMessages)
+        if (promo.promise) await promo.promise.catch(() => undefined)
+      }
+
+      const targetConv = promo.conv!
+      const latestInState = conversationsRef.current.find((c) => c.id === targetConv.id) ?? targetConv
+      const userRenamed =
+        latestInState.settings &&
+        (latestInState.settings as OrchesConversationSettings).titleSource === "user"
+      const finalTitle = userRenamed ? latestInState.title : (toolSetTitle ? activeTitle : (latestInState.title || activeTitle))
+      const mergedSettings: Record<string, unknown> = {
+        ...(latestInState.settings ?? {}),
+        ...pendingSettings,
+        // Keep manual rename titleSource if the user renamed mid-turn!
+        ...(userRenamed ? { titleSource: "user" } : {}),
+      }
+
+      const finalHash = await computeConversationHash(finalTitle, outcome.persistedMessages, mergedSettings)
+      const completed: LocalAssistantConversation = {
+        ...latestInState,
+        title: finalTitle,
+        updatedAt: Date.now(),
+        hash: finalHash,
+        messages: outcome.persistedMessages,
+        settings: mergedSettings,
+      }
+      await vault.saveAssistantConversation(completed)
+      setConversations((prev) => [completed, ...prev.filter((c) => c.id !== completed.id)])
+      await refreshVfs()
+
+      setRunsById((prev) => {
+        if (outcome.status === "error") {
+          return {
+            ...prev,
+            [completed.id]: {
+              running: false,
+              liveMessages: undefined,
+              streamingMessage: null,
+              pendingToolCalls: new Set(),
+              pendingConfirm: null,
+              error: outcome.errorMessage ?? t("conv.turnFailed"),
+            },
+          }
+        }
+        const next = { ...prev }
+        delete next[completed.id]
+        return next
+      })
+
+      // Decoupled non-blocking cloud sync — never turns a completed local turn into a send failure.
+      pushNonBlocking(completed)
+
+      // Stage 2 async LLM auto-title after first successful turn.
+      if (
+        outcome.status === "ok" &&
+        isFirstTurn &&
+        (mergedSettings as OrchesConversationSettings).titleSource === "placeholder"
+      ) {
+        const assistantSummary = extractAssistantSummary(outcome.persistedMessages, priorCount)
+        maybeGenerateAutoTitle(completed.id, choice, trimmed, assistantSummary)
+      }
+
+      if (outcome.status === "error") {
+        return {
+          outcome: "error",
+          conversationId: completed.id,
+          error: outcome.errorMessage ?? t("conv.turnFailed"),
+        }
+      }
+      if (outcome.status === "aborted") {
+        return { outcome: "aborted", conversationId: completed.id }
+      }
+      return { outcome: "completed", conversationId: completed.id }
     },
     [
       activeAccount,
-      activeConversation,
+      approvalMode,
       effectiveAccountId,
-      makeSyncCtx,
       makeVfs,
+      maybeGenerateAutoTitle,
       preferences.assistantExperimental.jsExecution,
       preferences.assistantMcpServers,
       preferences.assistantModel,
+      pushNonBlocking,
+      refreshTokens,
       refreshVfs,
-      startNewConversation,
       t,
       tokensStatus?.key,
     ]
+  )
+
+  const retryLastTurn = useCallback(
+    async (conversationId: string): Promise<SendMessageResult> => {
+      const conv = conversationsRef.current.find((c) => c.id === conversationId)
+      if (!conv || runsRef.current[conversationId]?.running) {
+        return { outcome: "aborted", conversationId }
+      }
+      const msgs = conv.messages.filter((m) => m && m.role !== "system")
+      let lastUserIdx = -1
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i]?.role === "user") {
+          lastUserIdx = i
+          break
+        }
+      }
+      if (lastUserIdx < 0) return { outcome: "aborted", conversationId }
+      const promptText = readUserMessageText(msgs[lastUserIdx]!)
+      if (!promptText.trim()) return { outcome: "aborted", conversationId }
+
+      const truncated = msgs.slice(0, lastUserIdx)
+      const nextHash = await computeConversationHash(conv.title, truncated, conv.settings)
+      const updated: LocalAssistantConversation = {
+        ...conv,
+        messages: truncated,
+        updatedAt: Date.now(),
+        hash: nextHash,
+      }
+      await vault.saveAssistantConversation(updated)
+      conversationsRef.current = conversationsRef.current.map((c) => (c.id === conversationId ? updated : c))
+      setConversations((prev) => prev.map((c) => (c.id === conversationId ? updated : c)))
+
+      return sendMessage(promptText, { conversationId })
+    },
+    [sendMessage]
+  )
+
+  const rewindBeforeMessage = useCallback(
+    async (conversationId: string, userMessageIndex: number): Promise<string | null> => {
+      const conv = conversationsRef.current.find((c) => c.id === conversationId)
+      if (!conv || runsRef.current[conversationId]?.running) return null
+      const msgs = conv.messages.filter((m) => m && m.role !== "system")
+      const target = msgs[userMessageIndex]
+      if (!target || target.role !== "user") return null
+      const restored = readUserMessageText(target)
+      const truncated = msgs.slice(0, userMessageIndex)
+      if (truncated.length === 0) {
+        // Rewinding before the very first message returns to clean draft state with no empty shell!
+        await deleteConversation(conversationId)
+        return restored
+      }
+      const nextHash = await computeConversationHash(conv.title, truncated, conv.settings)
+      const updated: LocalAssistantConversation = {
+        ...conv,
+        messages: truncated,
+        updatedAt: Date.now(),
+        hash: nextHash,
+      }
+      await vault.saveAssistantConversation(updated)
+      setConversations((prev) => prev.map((c) => (c.id === conversationId ? updated : c)))
+      setRunsById((prev) => {
+        if (!(conversationId in prev)) return prev
+        const next = { ...prev }
+        delete next[conversationId]
+        return next
+      })
+      pushNonBlocking(updated)
+      return restored
+    },
+    [deleteConversation, pushNonBlocking]
   )
 
   const resolveConflictKeepLocal = useCallback(async () => {
@@ -859,8 +1459,80 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [activeAccount, getFreshAccessToken, refreshTokens])
 
   const setActiveModel = useCallback(
-    async (pref: AssistantModelPref) => {
+    async (pref: AssistantModelPref | null) => {
       await updatePreferences({ assistantModel: pref })
+    },
+    [updatePreferences]
+  )
+
+  const saveByokModel = useCallback(
+    async (entry: SavedByokModel, activate = true) => {
+      const normalized: SavedByokModel = {
+        ...entry,
+        name: entry.name.trim() || entry.model.trim(),
+        baseUrl: entry.baseUrl.trim().replace(/\/+$/, ""),
+        model: entry.model.trim(),
+        apiKey: entry.apiKey.trim(),
+      }
+      const nextList = [
+        normalized,
+        ...byokModels.filter((m) => m.id !== normalized.id),
+      ]
+      const patch: Partial<typeof preferences> = { assistantByokModels: nextList }
+      if (activate || !preferences.assistantModel) {
+        patch.assistantModel = {
+          source: "byok",
+          byokId: normalized.id,
+          format: normalized.format,
+          baseUrl: normalized.baseUrl,
+          model: normalized.model,
+          modelName: normalized.name,
+          apiKey: normalized.apiKey,
+          thinking: preferences.assistantModel?.thinking ?? "medium",
+          webSearch: preferences.assistantModel?.webSearch ?? false,
+        }
+      }
+      await updatePreferences(patch)
+    },
+    [byokModels, preferences, updatePreferences]
+  )
+
+  const deleteByokModel = useCallback(
+    async (id: string) => {
+      const nextList = byokModels.filter((m) => m.id !== id)
+      const current = preferences.assistantModel
+      const removedActive =
+        current?.source === "byok" &&
+        (current.byokId === id ||
+          !nextList.some((m) => m.baseUrl === current.baseUrl && m.model === current.model))
+      const fallback = nextList[0]
+      await updatePreferences({
+        assistantByokModels: nextList,
+        ...(removedActive
+          ? {
+              assistantModel: fallback
+                ? {
+                    source: "byok",
+                    byokId: fallback.id,
+                    format: fallback.format,
+                    baseUrl: fallback.baseUrl,
+                    model: fallback.model,
+                    modelName: fallback.name,
+                    apiKey: fallback.apiKey,
+                    thinking: current?.thinking ?? "medium",
+                    webSearch: current?.webSearch ?? false,
+                  }
+                : null,
+            }
+          : {}),
+      })
+    },
+    [byokModels, preferences.assistantModel, updatePreferences]
+  )
+
+  const setApprovalMode = useCallback(
+    async (mode: AssistantApprovalMode) => {
+      await updatePreferences({ assistantApprovalMode: mode })
     },
     [updatePreferences]
   )
@@ -909,6 +1581,19 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [activeAccount, makeVfs, refreshVfs])
 
+  const getRunState = useCallback(
+    (conversationId: string | null | undefined): ConversationRunState | null => {
+      const key = conversationId ?? DRAFT_RUN_ID
+      return runsById[key] ?? null
+    },
+    [runsById]
+  )
+
+  const activeRun = runsById[activeConversationId ?? DRAFT_RUN_ID] ?? null
+  const running = Boolean(activeRun?.running)
+  const pendingToolConfirm = activeRun?.pendingConfirm ?? null
+  const clearDraftError = useCallback(() => setDraftError(null), [])
+
   const value = useMemo<AssistantContextValue>(
     () => ({
       drawerOpen,
@@ -918,13 +1603,21 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       activeConversation,
       selectConversation,
       startNewConversation,
+      renameConversation,
       deleteConversation,
+      runsById,
+      getRunState,
+      draftError,
+      clearDraftError,
       running,
-      streamingText,
-      streamingThinking,
       sendMessage,
+      retryLastTurn,
+      rewindBeforeMessage,
       stopRun,
+      connectDeviceSession,
+      disconnectDeviceSession,
       syncing,
+      syncError,
       syncNow,
       conflict,
       resolveConflictKeepLocal,
@@ -940,10 +1633,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       disableEncryption,
       tokensStatus,
       tokensModels,
+      tokensLoading,
+      tokensError,
       refreshTokens,
       disconnectTokens,
       activeModel: preferences.assistantModel ?? null,
       setActiveModel,
+      byokModels,
+      saveByokModel,
+      deleteByokModel,
+      approvalMode,
+      setApprovalMode,
       vfsFiles,
       vfsSyncing,
       refreshVfs,
@@ -961,13 +1661,21 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       activeConversation,
       selectConversation,
       startNewConversation,
+      renameConversation,
       deleteConversation,
+      runsById,
+      getRunState,
+      draftError,
+      clearDraftError,
       running,
-      streamingText,
-      streamingThinking,
       sendMessage,
+      retryLastTurn,
+      rewindBeforeMessage,
       stopRun,
+      connectDeviceSession,
+      disconnectDeviceSession,
       syncing,
+      syncError,
       syncNow,
       conflict,
       resolveConflictKeepLocal,
@@ -983,10 +1691,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       disableEncryption,
       tokensStatus,
       tokensModels,
+      tokensLoading,
+      tokensError,
       refreshTokens,
       disconnectTokens,
       preferences.assistantModel,
       setActiveModel,
+      byokModels,
+      saveByokModel,
+      deleteByokModel,
+      approvalMode,
+      setApprovalMode,
       vfsFiles,
       vfsSyncing,
       refreshVfs,

@@ -63,14 +63,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const router = useRouter()
   const pathname = usePathname()
-  const hideMobileBar = pathname.startsWith("/sessions/")
-  const { ready, activeAccount } = useWorkbench()
+  const { ready, activeAccount, preferences } = useWorkbench()
   const desktopMode = isDesktopApp()
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
 
   const {
-    pendingToolConfirm,
-    answerToolConfirm,
     conflict,
     resolveConflictKeepLocal,
     resolveConflictUseCloud,
@@ -87,6 +84,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
   const lastNonOrchesPathRef = useRef<string>("/")
   const onOrchesRoute = pathname === "/orches" || pathname.startsWith("/orches/") || pathname === "/assistant"
+  const hideMobileBar =
+    pathname.startsWith("/sessions/") ||
+    onOrchesRoute ||
+    (preferences.assistantPrimary && pathname === "/")
   useEffect(() => {
     if (!onOrchesRoute) {
       lastNonOrchesPathRef.current = pathname || "/"
@@ -307,58 +308,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         {/* Global Desktop SAS Pairing Approval Modal */}
         {desktopMode && <SasApprovalDialog />}
-
-        {/* Global Orches `beforeToolCall` High-Risk Confirmation Dialog */}
-        <Dialog
-          open={Boolean(pendingToolConfirm)}
-          onOpenChange={(open) => {
-            if (!open) answerToolConfirm(false)
-          }}
-        >
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("assistant.toolConfirmTitle")}</DialogTitle>
-              <DialogDescription>{t("assistant.toolConfirmDesc")}</DialogDescription>
-            </DialogHeader>
-            {pendingToolConfirm && (
-              <div className="space-y-2 rounded-xl bg-background p-4 text-xs">
-                <div className="font-mono font-semibold text-foreground">
-                  {pendingToolConfirm.name}
-                </div>
-                {typeof pendingToolConfirm.args.code === "string" ? (
-                  <>
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-foreground">
-                      {pendingToolConfirm.args.code}
-                    </pre>
-                    {Object.keys(pendingToolConfirm.args).some((k) => k !== "code") && (
-                      <pre className="max-h-32 overflow-auto whitespace-pre-wrap font-mono text-muted-foreground">
-                        {JSON.stringify(
-                          Object.fromEntries(
-                            Object.entries(pendingToolConfirm.args).filter(([k]) => k !== "code")
-                          ),
-                          null,
-                          2
-                        )}
-                      </pre>
-                    )}
-                  </>
-                ) : (
-                  <pre className="max-h-52 overflow-auto whitespace-pre-wrap font-mono text-muted-foreground">
-                    {JSON.stringify(pendingToolConfirm.args, null, 2)}
-                  </pre>
-                )}
-              </div>
-            )}
-            <DialogFooter>
-              <Button variant="outline" onClick={() => answerToolConfirm(false)}>
-                {t("assistant.toolDeny")}
-              </Button>
-              <Button onClick={() => answerToolConfirm(true)}>
-                {t("assistant.toolApprove")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
 
         {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
         <Dialog open={Boolean(conflict)} onOpenChange={() => undefined}>

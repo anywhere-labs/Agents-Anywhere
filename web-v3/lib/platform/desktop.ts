@@ -201,6 +201,69 @@ export function controlFetchUrl(url: string): string {
   return `/api/remote?url=${encodeURIComponent(url)}`
 }
 
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.startsWith("127.") ||
+      host.startsWith("169.254.") ||
+      host.startsWith("fe80:")
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Fetch wrapper for Desktop (`app://aa/`): routes non-loopback `http(s)` requests through the Electron
+ * main-process reverse proxy (`/api/remote?url=...`) after registering the origin, avoiding CORS blocks
+ * against Tokens Anywhere, BYOK LLM providers, and external Streamable HTTP MCP servers. Loopback URLs
+ * (e.g. local Ollama/vLLM) pass straight through to `globalThis.fetch` so SSRF guards are respected.
+ * Returns `undefined` in a normal web browser.
+ */
+export function createDesktopProxyFetch(): typeof globalThis.fetch | undefined {
+  if (!isDesktopApp()) return undefined
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+    if (!/^https?:\/\//i.test(rawUrl) || isLoopbackUrl(rawUrl)) {
+      return globalThis.fetch(input, init)
+    }
+    await ensureDesktopAllowedOrigin(rawUrl)
+    const proxied = controlFetchUrl(rawUrl)
+    if (input instanceof Request) {
+      const headers = new Headers(input.headers)
+      if (init?.headers) {
+        new Headers(init.headers).forEach((v, k) => headers.set(k, v))
+      }
+      const method = init?.method ?? input.method
+      const body =
+        init?.body !== undefined
+          ? init.body
+          : method !== "GET" && method !== "HEAD"
+            ? await input.clone().arrayBuffer()
+            : undefined
+      return globalThis.fetch(proxied, {
+        ...init,
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: init?.signal ?? input.signal,
+      })
+    }
+    return globalThis.fetch(proxied, init)
+  }) as typeof globalThis.fetch
+}
+
 export async function ensureDesktopAllowedOrigin(url: string): Promise<void> {
   const bridge = getDesktopBridge()
   if (!bridge?.network?.allowRemoteOrigin || !/^https?:\/\//i.test(url)) return

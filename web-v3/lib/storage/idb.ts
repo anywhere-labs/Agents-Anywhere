@@ -107,6 +107,32 @@ export interface AssistantMcpServerConfig {
   grantId?: string
 }
 
+export interface OrchesConnection {
+  device_id: string
+  session_id: string
+  title?: string
+  created_by: "auto" | "manual"
+  connected_at: number
+}
+
+export interface OrchesConversationSettings {
+  model?: string
+  format?: AssistantModelPref["format"]
+  thinking?: AssistantModelPref["thinking"]
+  titleSource?: "placeholder" | "auto" | "user"
+  connections?: OrchesConnection[]
+  [key: string]: unknown
+}
+
+export interface SavedByokModel {
+  id: string
+  name: string
+  format: "anthropic-messages" | "openai-completions" | "openai-responses"
+  baseUrl: string
+  model: string
+  apiKey: string
+}
+
 export interface AssistantModelPref {
   source: "tokens" | "byok"
   format: "anthropic-messages" | "openai-completions" | "openai-responses"
@@ -114,6 +140,8 @@ export interface AssistantModelPref {
   model: string
   modelName?: string
   apiKey?: string
+  /** Optional saved BYOK profile id when `source === "byok"`. */
+  byokId?: string
   thinking: "off" | "minimal" | "low" | "medium" | "high"
   webSearch: boolean
 }
@@ -147,6 +175,8 @@ export interface UserPreferences {
   assistantPrimary: boolean
   defaultServerUrl: string
   assistantModel?: AssistantModelPref | null
+  assistantByokModels?: SavedByokModel[]
+  assistantApprovalMode?: "ask" | "auto" | "read_only"
   assistantMcpServers: AssistantMcpServerConfig[]
   assistantExperimental: AssistantExperimentalPrefs
   /** User-chosen semantic dot color id per device_id (empty = deterministic palette fallback). */
@@ -157,6 +187,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   assistantPrimary: false,
   defaultServerUrl: "",
   assistantModel: null,
+  assistantByokModels: [],
+  assistantApprovalMode: "ask",
   assistantMcpServers: [],
   assistantExperimental: DEFAULT_EXPERIMENTAL_PREFS,
   deviceColors: {},

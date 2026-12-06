@@ -205,6 +205,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   } = useWorkbench()
 
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
+  const [renamingOrches, setRenamingOrches] = useState<{ id: string; title: string } | null>(null)
+  const [deletingOrches, setDeletingOrches] = useState<{ id: string; title: string } | null>(null)
   const [deletingSession, setDeletingSession] = useState<SessionSummary | null>(null)
   const [deletingSessionPending, setDeletingSessionPending] = useState(false)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
@@ -232,7 +234,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     activeConversationId,
     selectConversation,
     startNewConversation,
+    renameConversation,
     deleteConversation,
+    runsById,
     encryptionEnabled,
   } = useAssistant()
 
@@ -1474,7 +1478,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarMenuItem>
   )
 
-  const renderOrchesConversationItems = (baseHome: boolean) => (
+  const renderOrchesConversationItems = () => (
     <SidebarMenu>
       {conversations.length === 0 && (
         <SidebarMenuItem>
@@ -1483,8 +1487,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       )}
       {conversations.slice(0, 30).map((conv) => {
         const href = `/orches/${encodeURIComponent(conv.id)}`
-        const isActive =
-          (baseHome ? pathname === "/" || onOrchesRoute : onOrchesRoute) && conv.id === activeConversationId
+        const isActive = pathname === href || (pathname.startsWith("/orches/") && conv.id === activeConversationId)
+        const run = runsById[conv.id]
+        const runStatus: SessionSummary["state"] = run?.pendingConfirm
+          ? "waiting"
+          : run?.running
+            ? "running"
+            : run?.error
+              ? "error"
+              : "idle"
         return (
           <SidebarMenuItem key={conv.id}>
             <SidebarMenuButton
@@ -1497,18 +1508,43 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             >
               {encryptionEnabled && <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />}
               <span className="min-w-0 flex-1 truncate">{conv.title || t("wb.untitled")}</span>
-              <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
-                {shortAgo(conv.updatedAt, locale)}
-              </span>
+              {runStatus !== "idle" ? (
+                <span className="flex shrink-0 items-center group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
+                  <SessionStatus state={runStatus} unread={false} />
+                </span>
+              ) : (
+                <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
+                  {shortAgo(conv.updatedAt, locale)}
+                </span>
+              )}
             </SidebarMenuButton>
-            <SidebarMenuAction
-              showOnHover
-              className="top-1/2! right-1.5! -translate-y-1/2"
-              aria-label={t("common.delete")}
-              onClick={() => void deleteConversation(conv.id)}
-            >
-              <Trash2Icon />
-            </SidebarMenuAction>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <SidebarMenuAction
+                    showOnHover
+                    className="top-1/2! right-1.5! -translate-y-1/2"
+                    aria-label={t("conv.more")}
+                  />
+                }
+              >
+                <EllipsisIcon />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="right" align="start" className="w-44">
+                <DropdownMenuItem onClick={() => setRenamingOrches({ id: conv.id, title: conv.title })}>
+                  <PencilIcon />
+                  {t("conv.rename")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onClick={() => setDeletingOrches({ id: conv.id, title: conv.title || t("wb.untitled") })}
+                >
+                  <Trash2Icon />
+                  {t("common.delete")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </SidebarMenuItem>
         )
       })}
@@ -1637,9 +1673,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
+                isActive={pathname === "/orches"}
                 onClick={async () => {
-                  const created = await startNewConversation()
-                  go(created ? `/orches/${encodeURIComponent(created.id)}` : "/orches")
+                  await startNewConversation()
+                  go("/orches")
                 }}
                 className="border border-sidebar-border font-medium text-sidebar-foreground shadow-xs hover:bg-sidebar-accent"
               >
@@ -1655,7 +1692,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       </SidebarGroup>
       <SidebarGroup>
         <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
-        <SidebarGroupContent>{renderOrchesConversationItems(false)}</SidebarGroupContent>
+        <SidebarGroupContent>{renderOrchesConversationItems()}</SidebarGroupContent>
       </SidebarGroup>
     </>
   )
@@ -1926,9 +1963,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           <SidebarMenu>
             <SidebarMenuItem>
               <SidebarMenuButton
+                isActive={pathname === "/" || pathname === "/orches"}
                 onClick={async () => {
-                  const created = await startNewConversation()
-                  go(created ? `/orches/${encodeURIComponent(created.id)}` : "/orches")
+                  await startNewConversation()
+                  go("/orches")
                 }}
                 className="border border-sidebar-border font-medium text-sidebar-foreground shadow-xs hover:bg-sidebar-accent"
               >
@@ -1945,7 +1983,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       </SidebarGroup>
       <SidebarGroup>
         <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
-        <SidebarGroupContent>{renderOrchesConversationItems(true)}</SidebarGroupContent>
+        <SidebarGroupContent>{renderOrchesConversationItems()}</SidebarGroupContent>
       </SidebarGroup>
       {devicesSection(true)}
     </>
@@ -2422,6 +2460,68 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         destructive
         pending={deletingSessionPending}
         onConfirm={() => void submitDeleteSession()}
+      />
+
+      {/* Rename Orches conversation dialog */}
+      <Dialog
+        open={Boolean(renamingOrches)}
+        onOpenChange={(open) => {
+          if (!open) setRenamingOrches(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t("conv.rename")}</DialogTitle>
+          </DialogHeader>
+          <form
+            id="sidebar-orches-rename"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              if (!renamingOrches) return
+              const target = renamingOrches
+              setRenamingOrches(null)
+              await renameConversation(target.id, target.title)
+            }}
+          >
+            <Input
+              autoFocus
+              value={renamingOrches?.title ?? ""}
+              placeholder={t("conv.renamePlaceholder")}
+              aria-label={t("conv.renameTitle")}
+              onChange={(e) => setRenamingOrches((r) => (r ? { ...r, title: e.target.value } : r))}
+            />
+          </form>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenamingOrches(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" form="sidebar-orches-rename">
+              {t("common.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Orches conversation confirmation */}
+      <ConfirmDialog
+        open={Boolean(deletingOrches)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingOrches(null)
+        }}
+        title={t("assistant.deleteConfirmTitle")}
+        description={t("assistant.deleteConfirmDesc")}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        onConfirm={async () => {
+          if (!deletingOrches) return
+          const targetId = deletingOrches.id
+          setDeletingOrches(null)
+          await deleteConversation(targetId)
+          if (pathname === `/orches/${encodeURIComponent(targetId)}`) {
+            router.push("/orches")
+          }
+        }}
       />
 
       {/* Inline 4-stage SAS pairing dialog launched from encrypted device sidebar */}
