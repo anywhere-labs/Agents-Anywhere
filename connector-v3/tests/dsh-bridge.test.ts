@@ -1,0 +1,596 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { AapError, cap, type AapHandler, type AgentDescriptor } from "@anywhere-labs/aap";
+import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMeshServices } from "@anywhere-labs/aap/meshcall";
+import { LocalRouter, Mesh, Router, findRouterBinary } from "meshcall";
+
+import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
+import { connectDshBridge, readDshBridgeEndpoints } from "../src/runtime/agents/dsh-bridge.js";
+
+function generateApiKey(id: string): { token: string; id: string; keyHash: string } {
+  const secret = randomBytes(32).toString("hex");
+  const token = `mk_${id}_${secret}`;
+  const keyHash = createHash("sha256").update(token, "utf8").digest("hex");
+  return { token, id, keyHash };
+}
+
+function minimalAapHandler(agentId: string): AapHandler {
+  const descriptor: AgentDescriptor = {
+    id: agentId,
+    title: "DSH",
+    protocol_version: "0.1",
+    status: "ready",
+    auth: { status: "authenticated", methods: [] },
+    capabilities: {
+      create_session: cap(true, true),
+      get_sessions: cap(true, true),
+      watch_sessions: cap(true, true),
+      inspect_context: cap(true, true),
+    },
+  };
+  return {
+    getAgents: async () => ({ agents: [descriptor] }),
+    watchAgents: async function* (_params, ctx) {
+      yield { type: "agents_snapshot", agents: [descriptor] };
+      await new Promise<void>((resolve) => {
+        if (ctx.signal?.aborted) {
+          resolve();
+          return;
+        }
+        ctx.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    authenticate: async () => ({ status: "authenticated" }),
+    inspectContext: async (req) => ({
+      agent: { id: agentId, title: "DSH" },
+      cwd: req.cwd ?? os.homedir(),
+      capabilities: {
+        send: cap(true, true),
+        queue: cap(true, true),
+        steer: cap(true, true),
+        interrupt: cap(true, true),
+        rename: cap(true, true),
+        delete: cap(true, true),
+        fork: cap(true, true),
+        interact: cap(true, true),
+        delete_session: cap(true, true),
+        rename_session: cap(true, true),
+        fork_session: cap(true, true),
+        rewind: cap(false, false),
+        run_command: cap(true, true),
+        set_selections: cap(true, true),
+        subagents: cap(true, true),
+        slots: cap(true, true),
+        input_text: cap(true, true),
+        input_image: cap(false, false),
+        input_audio: cap(false, false),
+        input_file: cap(true, true),
+        input_file_host_path: cap(true, true),
+      },
+      selections: [],
+      commands: [],
+    }),
+    getSessions: async () => ({ sessions: [] }),
+    watchSessions: async function* () {
+      yield { type: "sessions_snapshot", sessions: [] };
+    },
+    getSession: async () => {
+      throw new AapError("not_found", "not found");
+    },
+    createSession: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    renameSession: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    deleteSession: async () => ({ ok: true as const }),
+    forkSession: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    rewindSession: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    runSessionAction: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    getSnapshot: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    getTimeline: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    watchSession: async function* () {},
+    send: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    cancelQueued: async () => ({ ok: true as const }),
+    promoteQueued: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    interrupt: async () => ({ ok: true as const }),
+    setSelections: async () => ({ selections: [] }),
+    runCommand: async () => ({}),
+    interact: async () => ({ resolved: true }),
+    getSlot: async () => {
+      throw new AapError("unsupported_capability", "unsupported");
+    },
+    watchSlot: async function* () {},
+  };
+}
+
+test("AGENT_CATALOG registers dsh with protocol aap and native dsh", () => {
+  const entry = findCatalogAgent(AGENT_CATALOG, "dsh");
+  assert.ok(entry);
+  assert.equal(entry.protocol, "aap");
+  assert.equal(entry.native, "dsh");
+  assert.deepEqual(entry.programs, ["dsh-agent-bridge"]);
+  assert.deepEqual(entry.folders, ["~/.agents-anywhere/dsh-agent-bridge/bin"]);
+
+  const resolved = resolveAgentLaunchSpec({
+    agentId: "dsh",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    program: "/tmp/dsh-agent-bridge",
+  });
+  assert.equal(resolved.ok, true);
+  if (resolved.ok) {
+    assert.equal(resolved.spec.protocol, "aap");
+    assert.equal(resolved.spec.native, "dsh");
+    assert.equal(resolved.spec.command, "/tmp/dsh-agent-bridge");
+  }
+});
+
+test("readDshBridgeEndpoints sorts valid live endpoints newest-first and filters stale/invalid ones", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-endpoints-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+  const endpointsDir = path.join(home, "endpoints");
+  await mkdir(endpointsDir, { recursive: true });
+
+  const base = {
+    v: 1,
+    protocol: "meshcall",
+    pid: process.pid,
+    router_url: "ws://127.0.0.1:41000",
+    services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+    token: "mk_client_test_0123456789",
+  };
+  await writeFile(
+    path.join(endpointsDir, "older.json"),
+    JSON.stringify({ ...base, instance_id: "older", started_at: "2026-12-06T10:00:00.000Z" }),
+  );
+  await writeFile(
+    path.join(endpointsDir, "newer.json"),
+    JSON.stringify({ ...base, instance_id: "newer", started_at: "2026-12-06T12:00:00.000Z" }),
+  );
+  await writeFile(
+    path.join(endpointsDir, "dead-pid.json"),
+    JSON.stringify({ ...base, instance_id: "dead-pid", pid: 99999999, started_at: "2026-12-06T13:00:00.000Z" }),
+  );
+  await writeFile(
+    path.join(endpointsDir, "wrong-version.json"),
+    JSON.stringify({ ...base, v: 2, instance_id: "wrong-version", started_at: "2026-12-06T13:00:00.000Z" }),
+  );
+  await writeFile(
+    path.join(endpointsDir, "missing-service.json"),
+    JSON.stringify({ ...base, instance_id: "missing-service", services: [AAP_MESHCALL_AGENTS_SERVICE], started_at: "2026-12-06T13:00:00.000Z" }),
+  );
+
+  const records = await readDshBridgeEndpoints(home);
+  assert.deepEqual(
+    records.map((r) => r.instance_id),
+    ["newer", "older"],
+  );
+});
+
+test("connectDshBridge connects to embedded LocalRouter AAP services and fires onExit when stopped", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-connect-"));
+  const instanceId = "test-dsh-instance";
+  const serverKey = generateApiKey("server");
+  const clientKey = generateApiKey("client");
+  const authPath = path.join(home, "router-auth.json");
+  const endpointsDir = path.join(home, "endpoints");
+  await mkdir(endpointsDir, { recursive: true });
+  await writeFile(
+    authPath,
+    JSON.stringify({
+      api_keys: [
+        {
+          id: serverKey.id,
+          key_hash: serverKey.keyHash,
+          roles: ["server"],
+          register: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+          instance_ids: [instanceId],
+        },
+        {
+          id: clientKey.id,
+          key_hash: clientKey.keyHash,
+          roles: ["client"],
+          call: [`${AAP_MESHCALL_AGENTS_SERVICE}/*`, `${AAP_MESHCALL_SESSIONS_SERVICE}/*`, "meshcall.router.v1.Registry/*"],
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  let router: LocalRouter | undefined;
+  let serverMesh: Mesh | undefined;
+  let runningServer: Awaited<ReturnType<Mesh["startServing"]>> | undefined;
+  let routerStopped = false;
+  t.after(async () => {
+    await runningServer?.close({ drain: false }).catch(() => undefined);
+    await serverMesh?.close().catch(() => undefined);
+    if (!routerStopped) await router?.stop().catch(() => undefined);
+    await rm(home, { recursive: true, force: true });
+  });
+
+  router = await LocalRouter.start({
+    host: "127.0.0.1",
+    port: 0,
+    authFile: authPath,
+    binaryPath: findRouterBinary(),
+  });
+  const routerUrl = router.url;
+  const [agentsSvc, sessionsSvc] = createAapMeshServices(minimalAapHandler("dsh"));
+  serverMesh = new Mesh(new Router(routerUrl), {
+    token: serverKey.token,
+    peerId: instanceId,
+  });
+  serverMesh.mount(agentsSvc, sessionsSvc, { instanceId });
+  runningServer = await serverMesh.startServing();
+
+  await writeFile(
+    path.join(endpointsDir, `${instanceId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: instanceId,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      router_url: routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: clientKey.token,
+    }),
+  );
+
+  const conn = await connectDshBridge({ home });
+  try {
+    const { agents } = await conn.client.getAgents();
+    assert.equal(agents.length, 1);
+    assert.equal(agents[0]?.id, "dsh");
+
+    const exitReasonPromise = new Promise<string>((resolve) => {
+      conn.onExit(resolve);
+    });
+
+    await runningServer.close({ drain: false });
+    runningServer = undefined;
+    await serverMesh.close();
+    serverMesh = undefined;
+    await router.stop();
+    routerStopped = true;
+
+    const reason = await exitReasonPromise;
+    assert.match(reason, /disconnected|exited/i);
+  } finally {
+    await conn.close();
+  }
+});
+
+async function startTestDshRouter(home: string, instanceId: string): Promise<{
+  routerUrl: string;
+  token: string;
+  stop: () => Promise<void>;
+}> {
+  const serverKey = generateApiKey("server");
+  const clientKey = generateApiKey("client");
+  const authPath = path.join(home, `router-auth-${instanceId}.json`);
+  await writeFile(
+    authPath,
+    JSON.stringify({
+      api_keys: [
+        {
+          id: serverKey.id,
+          key_hash: serverKey.keyHash,
+          roles: ["server"],
+          register: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+          instance_ids: [instanceId],
+        },
+        {
+          id: clientKey.id,
+          key_hash: clientKey.keyHash,
+          roles: ["client"],
+          call: [`${AAP_MESHCALL_AGENTS_SERVICE}/*`, `${AAP_MESHCALL_SESSIONS_SERVICE}/*`, "meshcall.router.v1.Registry/*"],
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const router = await LocalRouter.start({
+    host: "127.0.0.1",
+    port: 0,
+    authFile: authPath,
+    binaryPath: findRouterBinary(),
+  });
+  const [agentsSvc, sessionsSvc] = createAapMeshServices(minimalAapHandler("dsh"));
+  const serverMesh = new Mesh(new Router(router.url), {
+    token: serverKey.token,
+    peerId: instanceId,
+  });
+  serverMesh.mount(agentsSvc, sessionsSvc, { instanceId });
+  const runningServer = await serverMesh.startServing();
+  return {
+    routerUrl: router.url,
+    token: clientKey.token,
+    stop: async () => {
+      await runningServer.close({ drain: false }).catch(() => undefined);
+      await serverMesh.close().catch(() => undefined);
+      await router.stop().catch(() => undefined);
+    },
+  };
+}
+
+test("connectDshBridge auto-starts DSH via bin/dsh-agent-bridge.json --ensure-started when no endpoint is running", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-autostart-"));
+  const instanceId = "autostart-instance";
+  const server = await startTestDshRouter(home, instanceId);
+  t.after(async () => {
+    await server.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+
+  const endpointPayload = JSON.stringify({
+    v: 1,
+    protocol: "meshcall",
+    instance_id: instanceId,
+    pid: process.pid,
+    started_at: new Date().toISOString(),
+    router_url: server.routerUrl,
+    services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+    token: server.token,
+  });
+  const launcherScriptPath = path.join(home, "fake-launcher.mjs");
+  await writeFile(
+    launcherScriptPath,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "if (!args.includes('--ensure-started')) { console.error('missing --ensure-started'); process.exit(2); }",
+      "const homeIdx = args.lastIndexOf('--home');",
+      "const home = homeIdx >= 0 ? args[homeIdx + 1] : '';",
+      "if (!home) { console.error('missing --home'); process.exit(2); }",
+      "process.stderr.write('dsh-agent-bridge: booting DSH...\\n');",
+      `writeFileSync(path.join(home, 'endpoints', '${instanceId}.json'), ${JSON.stringify(endpointPayload)});`,
+      `process.stdout.write(JSON.stringify({ instanceId: '${instanceId}' }) + '\\n');`,
+    ].join("\n"),
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({
+      version: 1,
+      command: process.execPath,
+      args: [launcherScriptPath],
+      env: {},
+    }),
+  );
+
+  const stderrLines: string[] = [];
+  const conn = await connectDshBridge({
+    home,
+    onStderr: (line) => stderrLines.push(line),
+  });
+  try {
+    assert.equal(conn.instanceId, instanceId);
+    const { agents } = await conn.client.getAgents();
+    assert.equal(agents.length, 1);
+    assert.ok(stderrLines.some((line) => line.includes("booting DSH...")));
+  } finally {
+    await conn.close();
+  }
+});
+
+test("connectDshBridge does not spawn launcher when startup.json has enabled=false", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-disabled-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: false, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+  const markerPath = path.join(home, "spawned.txt");
+  const launcherScriptPath = path.join(home, "should-not-run.mjs");
+  await writeFile(
+    launcherScriptPath,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(markerPath)}, 'ran');`,
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  await assert.rejects(
+    connectDshBridge({ home }),
+    (err: unknown) => {
+      assert.ok(err instanceof AapError);
+      assert.match(err.message, /No running DSH instance found/);
+      return true;
+    },
+  );
+  await assert.rejects(readFile(markerPath), /ENOENT/);
+});
+
+test("connectDshBridge surfaces launcher stderr message when auto-start fails", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-fail-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+  const launcherScriptPath = path.join(home, "fail-launcher.mjs");
+  await writeFile(
+    launcherScriptPath,
+    "process.stderr.write('dsh-agent-bridge: 无法启动 DeepSeek Harness：mock failure\\n'); process.exit(1);",
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  await assert.rejects(
+    connectDshBridge({ home }),
+    (err: unknown) => {
+      assert.ok(err instanceof AapError);
+      assert.equal(err.code, "internal");
+      assert.match(err.message, /无法启动 DeepSeek Harness：mock failure/);
+      return true;
+    },
+  );
+});
+
+test("connectDshBridge aborts and kills in-flight launcher child when signal aborts", { timeout: 15_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-abort-"));
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await mkdir(path.join(home, "bin"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 30, profile: "" }),
+  );
+  const pidPath = path.join(home, "launcher.pid");
+  const launcherScriptPath = path.join(home, "slow-launcher.mjs");
+  await writeFile(
+    launcherScriptPath,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)); setInterval(() => {}, 1000);`,
+  );
+  await writeFile(
+    path.join(home, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [launcherScriptPath], env: {} }),
+  );
+
+  const ac = new AbortController();
+  const promise = connectDshBridge({ home, signal: ac.signal });
+
+  // Wait for launcher to write its pid file before aborting.
+  let childPid = 0;
+  for (let i = 0; i < 100; i++) {
+    try {
+      childPid = Number((await readFile(pidPath, "utf8")).trim());
+      if (childPid > 0) break;
+    } catch {
+      // Wait for spawn.
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(childPid > 0, "launcher process should have spawned");
+
+  ac.abort();
+  await assert.rejects(
+    promise,
+    (err: unknown) => {
+      assert.ok(err instanceof AapError);
+      assert.equal(err.code, "cancelled");
+      return true;
+    },
+  );
+
+  // Confirm child process terminates promptly.
+  let exited = false;
+  for (let i = 0; i < 50; i++) {
+    try {
+      process.kill(childPid, 0);
+    } catch {
+      exited = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(exited, true, "aborted launcher child should exit");
+});
+
+test("connectDshBridge prefers endpoint matching startup.json defaultApp over newer non-matching endpoint", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-defaultapp-"));
+  const preferredId = "preferred-app-instance";
+  const newerOtherId = "newer-other-instance";
+  const preferredServer = await startTestDshRouter(home, preferredId);
+  const otherServer = await startTestDshRouter(home, newerOtherId);
+  t.after(async () => {
+    await preferredServer.stop();
+    await otherServer.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await mkdir(path.join(home, "endpoints"), { recursive: true });
+  await writeFile(
+    path.join(home, "startup.json"),
+    JSON.stringify({
+      enabled: true,
+      mode: "desktop",
+      timeoutSeconds: 30,
+      profile: "",
+      defaultApp: "1fcb5d941778fcee77e5e5bd",
+    }),
+  );
+  await writeFile(
+    path.join(home, "endpoints", `${preferredId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: preferredId,
+      pid: process.pid,
+      started_at: "2026-12-06T10:00:00.000Z",
+      router_url: preferredServer.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: preferredServer.token,
+      application: { id: "1fcb5d941778fcee77e5e5bd" },
+    }),
+  );
+  await writeFile(
+    path.join(home, "endpoints", `${newerOtherId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: newerOtherId,
+      pid: process.pid,
+      started_at: "2026-12-06T12:00:00.000Z",
+      router_url: otherServer.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: otherServer.token,
+      application: { id: "aaaaaaaaaaaaaaaaaaaaaaaa" },
+    }),
+  );
+
+  const conn = await connectDshBridge({ home });
+  try {
+    assert.equal(conn.instanceId, preferredId);
+  } finally {
+    await conn.close();
+  }
+});

@@ -19,6 +19,7 @@ import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
 import { inheritedEnv } from "../../common/child-env.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
+import { connectDshBridge, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
 
 export type AgentProcessStatus = "disabled" | "starting" | "running" | "error";
 
@@ -38,6 +39,8 @@ export interface AgentHandlerFactoryInput {
   defaultCwd: string;
   /** Lines of the child's stderr (the factory never logs env values). */
   onStderr: (line: string) => void;
+  /** Aborted if the caller stops or times out startup while still connecting/launching. */
+  signal?: AbortSignal;
 }
 
 export type AgentHandlerFactory = (input: AgentHandlerFactoryInput) => Promise<AgentHandle>;
@@ -79,7 +82,7 @@ function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
 
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
-  return async ({ spec, title, defaultCwd, onStderr }) => {
+  return async ({ spec, title, defaultCwd, onStderr, signal }) => {
     if (spec.native === "agy") {
       const exitCallbacks = new Set<(reason: string) => void>();
       let exitReason: string | null = null;
@@ -150,6 +153,21 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
           else exitCallbacks.add(cb);
           return () => exitCallbacks.delete(cb);
         },
+      };
+    }
+    if (spec.native === "dsh") {
+      const env = childEnv(spec);
+      const conn = await connectDshBridge({
+        home: defaultDshBridgeHome(env),
+        env,
+        ...(signal ? { signal } : {}),
+        onStderr,
+      });
+      return {
+        handler: aapClientToHandler(conn.client),
+        protocolVersion: null,
+        close: conn.close,
+        onExit: conn.onExit,
       };
     }
     if (spec.protocol === "acp") {
@@ -261,6 +279,7 @@ export class AgentProcess {
 
   private handle: AgentHandle | null = null;
   private starting: Promise<void> | null = null;
+  private startAbort: AbortController | null = null;
   private generation = 0;
   private offExit: (() => void) | null = null;
   private readonly listeners = new Set<AgentProcessListener>();
@@ -268,8 +287,10 @@ export class AgentProcess {
   private readonly defaultCwd: string;
   private readonly logStore: LogStore | undefined;
   private readonly startupTimeoutMs: number;
+  private readonly explicitStartupTimeout: boolean;
 
   constructor(options: AgentProcessOptions) {
+    this.explicitStartupTimeout = options.startupTimeoutMs !== undefined;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 60_000;
     this.agentId = options.agentId;
     this.title = options.title;
@@ -319,21 +340,32 @@ export class AgentProcess {
       env_keys: Object.keys(spec.env).sort(),
     });
     const run = (async () => {
+      const startAbort = new AbortController();
+      this.startAbort = startAbort;
       let handle: AgentHandle;
       let timedOut = false;
       try {
+        const effectiveTimeoutMs =
+          spec.native === "dsh" && !this.explicitStartupTimeout
+            ? await resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), this.startupTimeoutMs)
+            : this.startupTimeoutMs;
+        if (generation !== this.generation) {
+          throw new AapError("cancelled", `agent ${this.agentId} was stopped while starting`);
+        }
         const started = this.factory({
           spec,
           title: this.title,
           defaultCwd: this.defaultCwd,
           onStderr: (line) => this.log("info", line, { stream: "stderr" }),
+          signal: startAbort.signal,
         });
         let timer: NodeJS.Timeout | undefined;
         const timeout = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             timedOut = true;
-            reject(new Error(`${this.title} did not finish starting in ${Math.round(this.startupTimeoutMs / 1000)}s`));
-          }, this.startupTimeoutMs);
+            startAbort.abort();
+            reject(new Error(`${this.title} did not finish starting in ${Math.round(effectiveTimeoutMs / 1000)}s`));
+          }, effectiveTimeoutMs);
           timer.unref?.();
         });
         try {
@@ -349,6 +381,8 @@ export class AgentProcess {
           this.setStatus("error");
         }
         throw err;
+      } finally {
+        if (this.startAbort === startAbort) this.startAbort = null;
       }
       if (generation !== this.generation) {
         // stopped (or restarted) while starting
@@ -382,6 +416,8 @@ export class AgentProcess {
   /** Stop the process (user disable, restart, idle sleep, shutdown). It ends `disabled`. */
   async stop(): Promise<void> {
     this.generation++;
+    this.startAbort?.abort();
+    this.startAbort = null;
     const handle = this.handle;
     this.handle = null;
     this.offExit?.();

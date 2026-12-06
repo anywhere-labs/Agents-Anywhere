@@ -1,0 +1,578 @@
+/**
+ * Direct client connection from AA v3 `connector-v3` to `@agents-anywhere/dsh-agent-bridge`'s
+ * local `meshcall-router`, discovering live DSH instances under
+ * `~/.agents-anywhere/dsh-agent-bridge/endpoints/*.json`.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { readdir, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+
+import { AapError, type AapClient } from "@anywhere-labs/aap";
+import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, connectMeshCall } from "@anywhere-labs/aap/meshcall";
+import { Mesh, Router } from "meshcall";
+
+export interface DshBridgeEndpointRecord {
+  v: 1;
+  protocol: "meshcall";
+  instance_id: string;
+  pid: number;
+  started_at: string;
+  router_url: string;
+  http_url?: string;
+  services: string[];
+  token: string;
+  aap_protocol_version?: string;
+  bridge_version?: string;
+  runtime_version?: string;
+  profile_directory?: string;
+  application?: { id?: string };
+}
+
+export interface DshBridgeConnection {
+  readonly client: AapClient;
+  readonly instanceId: string;
+  readonly pid: number;
+  close(): Promise<void>;
+  onExit(cb: (reason: string) => void): () => void;
+}
+
+export interface ConnectDshBridgeOptions {
+  home?: string;
+  timeoutMs?: number;
+  autoStart?: boolean;
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  onStderr?: (line: string) => void;
+}
+
+interface DshStartupConfig {
+  enabled: boolean;
+  timeoutSeconds: number;
+  defaultApp?: string;
+}
+
+interface DshLaunchInfo {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
+const DEFAULT_STARTUP_TIMEOUT_SECONDS = 90;
+const PID_WATCH_INTERVAL_MS = 5_000;
+const MAX_ENSURE_STDOUT_BYTES = 64 * 1024;
+
+/** Resolves `@agents-anywhere/dsh-agent-bridge` home directory. */
+export function defaultDshBridgeHome(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.DSH_AGENT_BRIDGE_HOME?.trim();
+  if (override) return override;
+  return path.join(os.homedir(), ".agents-anywhere", "dsh-agent-bridge");
+}
+
+function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+function parseEndpointRecord(raw: unknown): DshBridgeEndpointRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.v !== 1 || r.protocol !== "meshcall") return null;
+  if (typeof r.instance_id !== "string" || r.instance_id.trim() === "") return null;
+  if (typeof r.pid !== "number" || !Number.isInteger(r.pid) || r.pid <= 0) return null;
+  if (typeof r.router_url !== "string" || !/^wss?:\/\//u.test(r.router_url)) return null;
+  if (typeof r.token !== "string" || r.token.trim() === "") return null;
+  if (typeof r.started_at !== "string" || r.started_at.trim() === "") return null;
+  if (!Array.isArray(r.services) || !r.services.every((s): s is string => typeof s === "string")) return null;
+  if (!r.services.includes(AAP_MESHCALL_AGENTS_SERVICE) || !r.services.includes(AAP_MESHCALL_SESSIONS_SERVICE)) return null;
+  let application: { id?: string } | undefined;
+  if (r.application && typeof r.application === "object" && !Array.isArray(r.application)) {
+    const appObj = r.application as Record<string, unknown>;
+    if (typeof appObj.id === "string" && appObj.id.trim() !== "") {
+      application = { id: appObj.id };
+    }
+  }
+  return {
+    v: 1,
+    protocol: "meshcall",
+    instance_id: r.instance_id,
+    pid: r.pid,
+    started_at: r.started_at,
+    router_url: r.router_url,
+    ...(typeof r.http_url === "string" ? { http_url: r.http_url } : {}),
+    services: r.services,
+    token: r.token,
+    ...(typeof r.aap_protocol_version === "string" ? { aap_protocol_version: r.aap_protocol_version } : {}),
+    ...(typeof r.bridge_version === "string" ? { bridge_version: r.bridge_version } : {}),
+    ...(typeof r.runtime_version === "string" ? { runtime_version: r.runtime_version } : {}),
+    ...(typeof r.profile_directory === "string" ? { profile_directory: r.profile_directory } : {}),
+    ...(application ? { application } : {}),
+  };
+}
+
+/**
+ * Reads live `dsh-agent-bridge` endpoint discovery records under `<homeDir>/endpoints/*.json`,
+ * filtering to live OS processes and sorting newest-first by `started_at`.
+ */
+export async function readDshBridgeEndpoints(homeDir: string = defaultDshBridgeHome()): Promise<DshBridgeEndpointRecord[]> {
+  const endpointsDir = path.join(homeDir, "endpoints");
+  let entries: string[];
+  try {
+    entries = await readdir(endpointsDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  const records: DshBridgeEndpointRecord[] = [];
+  for (const name of entries) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const content = await readFile(path.join(endpointsDir, name), "utf8");
+      const parsed = parseEndpointRecord(JSON.parse(content));
+      if (parsed && processAlive(parsed.pid)) {
+        records.push(parsed);
+      }
+    } catch {
+      // Ignore malformed or concurrently removed endpoint files.
+    }
+  }
+  records.sort((a, b) => (Date.parse(b.started_at) || 0) - (Date.parse(a.started_at) || 0));
+  return records;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function readDshStartupConfig(homeDir: string): Promise<DshStartupConfig> {
+  try {
+    const raw = JSON.parse(await readFile(path.join(homeDir, "startup.json"), "utf8")) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { enabled: true, timeoutSeconds: DEFAULT_STARTUP_TIMEOUT_SECONDS };
+    }
+    const obj = raw as Record<string, unknown>;
+    const enabled = typeof obj.enabled === "boolean" ? obj.enabled : true;
+    const timeoutSeconds =
+      typeof obj.timeoutSeconds === "number"
+      && Number.isInteger(obj.timeoutSeconds)
+      && obj.timeoutSeconds >= 1
+      && obj.timeoutSeconds <= 600
+        ? obj.timeoutSeconds
+        : DEFAULT_STARTUP_TIMEOUT_SECONDS;
+    const defaultApp = typeof obj.defaultApp === "string" && obj.defaultApp.trim() !== ""
+      ? obj.defaultApp
+      : undefined;
+    return { enabled, timeoutSeconds, ...(defaultApp ? { defaultApp } : {}) };
+  } catch {
+    return { enabled: true, timeoutSeconds: DEFAULT_STARTUP_TIMEOUT_SECONDS };
+  }
+}
+
+/** Resolves the outer `AgentProcess` startup timeout to accommodate DSH cold start + plugin boot. */
+export async function resolveDshStartupTimeoutMs(homeDir: string, defaultMs: number): Promise<number> {
+  const cfg = await readDshStartupConfig(homeDir);
+  if (!cfg.enabled) return defaultMs;
+  return Math.min(615_000, Math.max(defaultMs, (cfg.timeoutSeconds + 15) * 1000));
+}
+
+async function readDshLaunchInfo(homeDir: string): Promise<DshLaunchInfo | null> {
+  try {
+    const raw = JSON.parse(await readFile(path.join(homeDir, "bin", "dsh-agent-bridge.json"), "utf8")) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    if (obj.version !== 1) return null;
+    if (typeof obj.command !== "string" || obj.command.trim() === "") return null;
+    if (!Array.isArray(obj.args) || !obj.args.every((arg): arg is string => typeof arg === "string")) return null;
+    const env: Record<string, string> = {};
+    if (obj.env !== undefined) {
+      if (!obj.env || typeof obj.env !== "object" || Array.isArray(obj.env)) return null;
+      for (const [k, v] of Object.entries(obj.env)) {
+        if (typeof v !== "string") return null;
+        env[k] = v;
+      }
+    }
+    return { command: obj.command, args: obj.args, env };
+  } catch {
+    return null;
+  }
+}
+
+function killChildWithGrace(child: ChildProcess): NodeJS.Timeout | undefined {
+  if (child.exitCode !== null || child.signalCode !== null) return undefined;
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    return undefined;
+  }
+  const forceTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore already-exited child.
+      }
+    }
+  }, 2_000);
+  forceTimer.unref?.();
+  return forceTimer;
+}
+
+async function ensureDshStarted(
+  homeDir: string,
+  launchInfo: DshLaunchInfo,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    onStderr?: (line: string) => void;
+    timeoutMs: number;
+  },
+): Promise<{ instanceId?: string }> {
+  if (options.signal?.aborted) {
+    throw new AapError("cancelled", "DSH connection cancelled");
+  }
+
+  return await new Promise<{ instanceId?: string }>((resolve, reject) => {
+    let settled = false;
+    let timeoutTimer: NodeJS.Timeout | undefined;
+    let forceKillTimer: NodeJS.Timeout | undefined;
+    let abortReason: "cancelled" | "timeout" | null = null;
+    let child: ChildProcess;
+
+    const cleanup = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (forceKillTimer) {
+        clearTimeout(forceKillTimer);
+        forceKillTimer = undefined;
+      }
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const fail = (err: AapError) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      if (settled || abortReason !== null) return;
+      abortReason = "cancelled";
+      forceKillTimer = killChildWithGrace(child);
+      fail(new AapError("cancelled", "DSH connection cancelled"));
+    };
+
+    try {
+      child = spawn(
+        launchInfo.command,
+        [...launchInfo.args, "--home", homeDir, "--ensure-started"],
+        {
+          env: { ...(options.env ?? process.env), ...launchInfo.env },
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+    } catch (err) {
+      fail(new AapError("internal", `Failed to auto-start DSH: ${errorMessage(err)}`));
+      return;
+    }
+
+    if (options.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+    }
+
+    timeoutTimer = setTimeout(() => {
+      if (settled || abortReason !== null) return;
+      abortReason = "timeout";
+      forceKillTimer = killChildWithGrace(child);
+      fail(new AapError("internal", `DSH did not finish starting within ${Math.round(options.timeoutMs / 1000)}s`));
+    }, options.timeoutMs);
+    timeoutTimer.unref?.();
+
+    let stdoutBytes = 0;
+    const stdoutChunks: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdoutBytes >= MAX_ENSURE_STDOUT_BYTES) return;
+      const slice = chunk.subarray(0, MAX_ENSURE_STDOUT_BYTES - stdoutBytes);
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
+    });
+
+    const stderrLines: string[] = [];
+    if (child.stderr) {
+      const rl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
+      rl.on("line", (line) => {
+        options.onStderr?.(line);
+        const trimmed = line.trim();
+        if (trimmed) {
+          stderrLines.push(trimmed);
+          if (stderrLines.length > 20) stderrLines.shift();
+        }
+      });
+    }
+
+    child.once("error", (err) => {
+      if (abortReason === "cancelled") {
+        fail(new AapError("cancelled", "DSH connection cancelled"));
+        return;
+      }
+      fail(new AapError("internal", `Failed to auto-start DSH: ${errorMessage(err)}`));
+    });
+
+    child.once("close", (code, signal) => {
+      if (settled) {
+        cleanup();
+        return;
+      }
+      if (abortReason === "cancelled") {
+        fail(new AapError("cancelled", "DSH connection cancelled"));
+        return;
+      }
+      if (abortReason === "timeout") {
+        fail(new AapError("internal", `DSH did not finish starting within ${Math.round(options.timeoutMs / 1000)}s`));
+        return;
+      }
+      if (code === 0) {
+        let instanceId: string | undefined;
+        try {
+          const text = Buffer.concat(stdoutChunks).toString("utf8").trim();
+          if (text) {
+            const parsed = JSON.parse(text) as { instanceId?: unknown };
+            if (typeof parsed.instanceId === "string" && parsed.instanceId.trim() !== "") {
+              instanceId = parsed.instanceId;
+            }
+          }
+        } catch {
+          // Non-JSON stdout still leaves fresh endpoint discovery on disk.
+        }
+        settled = true;
+        cleanup();
+        resolve(instanceId ? { instanceId } : {});
+        return;
+      }
+      const joinedStderr = stderrLines.join("\n");
+      if (/未知选项 --ensure-started|Unknown option --ensure-started/u.test(joinedStderr)) {
+        fail(
+          new AapError(
+            "internal",
+            "No running DSH instance found. Start DSH Desktop or update @agents-anywhere/dsh-agent-bridge to support automatic startup.",
+          ),
+        );
+        return;
+      }
+      const lastLine = stderrLines.at(-1)?.replace(/^dsh-agent-bridge:\s*/u, "") ?? "";
+      fail(
+        new AapError(
+          "internal",
+          lastLine || `Failed to auto-start DSH (${signal ? `signal ${signal}` : `exit ${code ?? "?"}`})`,
+        ),
+      );
+    });
+  });
+}
+
+function sortEndpointsForConnect(
+  records: DshBridgeEndpointRecord[],
+  preferredInstanceId?: string,
+  defaultAppId?: string,
+): DshBridgeEndpointRecord[] {
+  const rank = (record: DshBridgeEndpointRecord): number => {
+    if (preferredInstanceId && record.instance_id === preferredInstanceId) return 0;
+    if (defaultAppId && record.application?.id === defaultAppId) return 1;
+    return 2;
+  };
+  return [...records].sort((a, b) => {
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return (Date.parse(b.started_at) || 0) - (Date.parse(a.started_at) || 0);
+  });
+}
+
+async function connectToEndpoints(
+  records: DshBridgeEndpointRecord[],
+  timeoutMs: number,
+  preferredInstanceId?: string,
+  defaultAppId?: string,
+  signal?: AbortSignal,
+): Promise<{ connection: DshBridgeConnection } | { lastError: string }> {
+  const ordered = sortEndpointsForConnect(records, preferredInstanceId, defaultAppId);
+  let lastError = "unknown error";
+  for (const record of ordered) {
+    if (signal?.aborted) {
+      throw new AapError("cancelled", "DSH connection cancelled");
+    }
+    let mesh: Mesh | undefined;
+    let client: AapClient | undefined;
+    try {
+      mesh = await Mesh.connect(new Router(record.router_url), {
+        token: record.token,
+        retry: false,
+        reconnect: { enabled: false },
+      });
+      client = connectMeshCall(mesh, { instance: record.instance_id });
+      const callTimeoutSignal = AbortSignal.timeout(timeoutMs);
+      const effectiveSignal = signal
+        ? AbortSignal.any([signal, callTimeoutSignal])
+        : callTimeoutSignal;
+      await client.getAgents({ signal: effectiveSignal });
+      if (signal?.aborted) {
+        await client.close().catch(() => undefined);
+        await mesh.close().catch(() => undefined);
+        throw new AapError("cancelled", "DSH connection cancelled");
+      }
+
+      let closed = false;
+      let exitReason: string | null = null;
+      const exitCallbacks = new Set<(reason: string) => void>();
+      const watchAc = new AbortController();
+
+      let pidTimer: NodeJS.Timeout | undefined;
+      const fireExit = (reason: string): void => {
+        if (closed || exitReason !== null) return;
+        exitReason = reason;
+        if (pidTimer) {
+          clearInterval(pidTimer);
+          pidTimer = undefined;
+        }
+        watchAc.abort();
+        for (const cb of [...exitCallbacks]) {
+          try {
+            cb(reason);
+          } catch {
+            // Listener failures must not propagate into the liveness watcher.
+          }
+        }
+      };
+
+      const activeClient = client;
+      const activeMesh = mesh;
+      void (async () => {
+        try {
+          for await (const _ of activeClient.watchAgents({ signal: watchAc.signal })) {
+            // Keep the long-lived stream open purely as a connection liveness signal.
+          }
+          if (!closed && !watchAc.signal.aborted) {
+            fireExit("DSH local MeshCall Router disconnected");
+          }
+        } catch {
+          if (!closed && !watchAc.signal.aborted) {
+            fireExit("DSH local MeshCall Router disconnected");
+          }
+        }
+      })();
+
+      pidTimer = setInterval(() => {
+        if (!processAlive(record.pid)) {
+          fireExit(`DSH process (pid ${record.pid}) exited`);
+        }
+      }, PID_WATCH_INTERVAL_MS);
+      pidTimer.unref?.();
+
+      return {
+        connection: {
+          client: activeClient,
+          instanceId: record.instance_id,
+          pid: record.pid,
+          close: async () => {
+            closed = true;
+            if (pidTimer) {
+              clearInterval(pidTimer);
+              pidTimer = undefined;
+            }
+            watchAc.abort();
+            await activeClient.close().catch(() => undefined);
+            await activeMesh.close().catch(() => undefined);
+          },
+          onExit: (cb) => {
+            const reason: string | null = exitReason;
+            if (reason !== null) {
+              queueMicrotask(() => cb(reason));
+              return () => undefined;
+            }
+            exitCallbacks.add(cb);
+            return () => {
+              exitCallbacks.delete(cb);
+            };
+          },
+        },
+      };
+    } catch (err) {
+      await client?.close().catch(() => undefined);
+      await mesh?.close().catch(() => undefined);
+      if (signal?.aborted) {
+        throw new AapError("cancelled", "DSH connection cancelled");
+      }
+      lastError = errorMessage(err);
+    }
+  }
+  return { lastError };
+}
+
+/**
+ * Connects to a running DSH instance over its local `meshcall-router`, or auto-starts DSH via
+ * the plugin launcher when configured and no live instance is reachable.
+ */
+export async function connectDshBridge(options: ConnectDshBridgeOptions = {}): Promise<DshBridgeConnection> {
+  if (options.signal?.aborted) {
+    throw new AapError("cancelled", "DSH connection cancelled");
+  }
+  const homeDir = options.home ?? defaultDshBridgeHome(options.env);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const [startupConfig, candidates] = await Promise.all([
+    readDshStartupConfig(homeDir),
+    readDshBridgeEndpoints(homeDir),
+  ]);
+
+  let firstError: string | undefined;
+  if (candidates.length > 0) {
+    const attempt = await connectToEndpoints(candidates, timeoutMs, undefined, startupConfig.defaultApp, options.signal);
+    if ("connection" in attempt) return attempt.connection;
+    firstError = attempt.lastError;
+  }
+
+  if (options.autoStart !== false && startupConfig.enabled) {
+    const launchInfo = await readDshLaunchInfo(homeDir);
+    if (launchInfo) {
+      const ensured = await ensureDshStarted(homeDir, launchInfo, {
+        env: options.env,
+        signal: options.signal,
+        onStderr: options.onStderr,
+        timeoutMs: (startupConfig.timeoutSeconds + 10) * 1000,
+      });
+      const freshCandidates = await readDshBridgeEndpoints(homeDir);
+      if (freshCandidates.length > 0) {
+        const attempt = await connectToEndpoints(
+          freshCandidates,
+          timeoutMs,
+          ensured.instanceId,
+          startupConfig.defaultApp,
+          options.signal,
+        );
+        if ("connection" in attempt) return attempt.connection;
+        firstError = attempt.lastError;
+      }
+    }
+  }
+
+  if (firstError !== undefined) {
+    throw new AapError("internal", `Could not connect to DSH: ${firstError}`);
+  }
+  throw new AapError(
+    "internal",
+    "No running DSH instance found. Start DSH Desktop with @agents-anywhere/dsh-agent-bridge enabled.",
+  );
+}

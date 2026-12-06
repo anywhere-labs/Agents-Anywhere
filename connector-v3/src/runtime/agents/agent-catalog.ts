@@ -22,7 +22,7 @@ import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -134,6 +134,16 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
       powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
     ],
+  },
+  {
+    id: "dsh",
+    name: "DSH",
+    website: "https://github.com/anywhere-labs/dsh-agent-bridge",
+    protocol: "aap",
+    programs: ["dsh-agent-bridge"],
+    folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
+    native: "dsh",
+    install: [],
   },
   {
     id: "pi",
