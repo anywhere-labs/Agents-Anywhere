@@ -7,11 +7,11 @@
 import { useEffect, useRef, useState } from "react"
 import {
   AlertTriangleIcon,
-  CpuIcon,
   FolderIcon,
   LoaderCircleIcon,
   RotateCwIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   SquareTerminalIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -377,11 +377,17 @@ function AgentSettingsBody({
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(entry?.cc_switch || entry?.usage ? [{ id: "models" as const, label: t("agent.models"), Icon: CpuIcon }] : []),
+    ...(entry?.cc_switch || entry?.usage ? [{ id: "models" as const, label: t("agent.models"), Icon: SparklesIcon }] : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
   const formSection = shown === "launch" || (shown === "general" && entry?.custom === true)
+
+  const subtitleParts = [
+    entry?.version ? `v${entry.version}` : null,
+    entry?.custom ? t("agent.custom") : null,
+    customized ? t("agent.customized") : null,
+  ].filter(Boolean)
 
   const processLabel = !entry
     ? t("common.loading")
@@ -390,12 +396,11 @@ function AgentSettingsBody({
       : entry.sleeping
         ? t("device.agentSleeping")
         : entry.status === "error"
-          ? t("device.agentError", { error: entry.last_error ?? "" })
+          ? t("agent.statusError")
           : entry.running > 0
-            ? entry.sessions === 0
-              ? t("agent.runningIdle")
-              : t("agent.runningCount", { count: entry.sessions ?? entry.running })
+            ? t("device.agentRunning")
             : t("agent.notRunning")
+  const processHint = entry?.status === "error" && entry.last_error ? entry.last_error : undefined
 
   return (
     <>
@@ -408,11 +413,11 @@ function AgentSettingsBody({
             <AgentIcon agent={agent.id} name={name} className="size-6 shrink-0" />
             <span className="min-w-0">
               <span className="block truncate">{name}</span>
-              <span className="block truncate text-xs font-normal text-muted-foreground">
-                {entry ? (entry.builtin ? t("agent.builtin") : t("agent.custom")) : agent.id}
-                {entry?.protocol ? ` · ${entry.protocol.toUpperCase()}` : ""}
-                {customized ? ` · ${t("agent.customized")}` : ""}
-              </span>
+              {subtitleParts.length > 0 && (
+                <span className="block truncate text-xs font-normal text-muted-foreground">
+                  {subtitleParts.join(" · ")}
+                </span>
+              )}
             </span>
           </span>
         }
@@ -435,12 +440,9 @@ function AgentSettingsBody({
         <div className="space-y-6">
           {entry?.restart_required && entry.enabled && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-warning/10 px-4 py-3 text-sm">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" />
-                <div className="min-w-0">
-                  <p className="font-medium text-foreground">{t("agent.restartRequiredTitle")}</p>
-                  <p className="text-xs text-muted-foreground">{t("agent.restartRequiredHint")}</p>
-                </div>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AlertTriangleIcon className="size-4 shrink-0 text-warning" />
+                <p className="font-medium text-foreground">{t("agent.restartRequiredTitle")}</p>
               </div>
               <Button size="sm" variant="outline" disabled={!online || restarting} onClick={() => void restart()}>
                 {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
@@ -469,7 +471,7 @@ function AgentSettingsBody({
                         />
                       </div>
                     )}
-                    <Row label={t("agent.enabled")} hint={t("agent.enabledHint")}>
+                    <Row label={t("agent.enabled")}>
                       <Switch
                         checked={entry?.enabled ?? true}
                         disabled={!entry || !online}
@@ -483,10 +485,7 @@ function AgentSettingsBody({
               <Group title={managed ? t("agent.running") : undefined}>
                 <Card>
                   {managed && (
-                    <Row
-                      label={processLabel}
-                      hint={entry?.version ? `v${entry.version}` : t("agent.runningHint")}
-                    >
+                    <Row label={processLabel} hint={processHint}>
                       <Button
                         variant="outline"
                         size="sm"
@@ -498,13 +497,13 @@ function AgentSettingsBody({
                       </Button>
                     </Row>
                   )}
-                  <Row label={t("agent.check")} hint={checkText ?? (check.status === "ready" ? t("agent.checkOk") : t("agent.checkHint"))}>
+                  <Row label={t("agent.check")} hint={checkText ?? (check.status === "ready" ? t("agent.checkOk") : undefined)}>
                     <Button variant="outline" size="sm" disabled={!online || check.status === "starting"} onClick={() => void runCheck()}>
                       {check.status === "starting" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
                       {t("agent.start")}
                     </Button>
                   </Row>
-                  <Row label={t("agentSignIn.row")} hint={t("agentSignIn.rowHint")}>
+                  <Row label={t("agentSignIn.row")}>
                     <Button variant="outline" size="sm" disabled={!online} onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}>
                       {t("agentSignIn.action")}
                     </Button>
@@ -536,8 +535,6 @@ function AgentSettingsBody({
                         <Skeleton className="h-4 w-44 rounded-full bg-foreground/10" />
                         <Skeleton className="size-4 rounded-full bg-foreground/10" />
                       </div>
-                    ) : effectiveScratchDirs.length === 0 ? (
-                      <p className="py-3 text-sm text-muted-foreground">{t("agent.scratchDirsEmpty")}</p>
                     ) : (
                       effectiveScratchDirs.map((dir) => (
                         <div key={dir} className="flex items-center justify-between gap-3 py-2.5">
@@ -629,14 +626,27 @@ function AgentSettingsBody({
               name={name}
               entry={entry}
               online={online}
-              update={update}
+              onProviderSwitched={(providerId) => {
+                onEntry({
+                  ...entry,
+                  provider_id: providerId,
+                  ...(entry.cc_switch
+                    ? {
+                        cc_switch: {
+                          ...entry.cc_switch,
+                          ...(providerId ? { provider: { id: providerId } } : { provider: undefined }),
+                        },
+                      }
+                    : {}),
+                })
+                onStopped()
+              }}
               onSignIn={() => setSignIn({ id: agent.id, name, methods: signInMethods })}
             />
           )}
 
           {shown === "launch" && entry && (
             <Group
-              description={t("agent.launchHint")}
               action={
                 customized && (
                   <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setConfirmReset(true)}>
@@ -683,9 +693,6 @@ function AgentSettingsBody({
                         className="font-mono text-sm"
                         spellCheck={false}
                       />
-                      {!entry.custom && (
-                        <p className="text-xs text-muted-foreground">{t("agent.commandOverrideHint")}</p>
-                      )}
                     </div>
                     <div className="space-y-1.5 py-3">
                       <label className="text-sm text-foreground" htmlFor="agent-args">

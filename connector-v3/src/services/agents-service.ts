@@ -19,7 +19,7 @@ import {
 } from "../runtime/agents/agent-catalog.js";
 import { CcSwitchError, ccSwitchAppOf, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
-import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage } from "../runtime/agents/subscription-usage.js";
+import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -81,6 +81,10 @@ export const AgentInfoSchema = z
     scratch_dirs: z.array(z.string()),
     /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
     default_scratch_dirs: z.array(z.string()),
+    /** Subscription usage can be queried on this device via `subscription_usage`. */
+    usage_supported: z.boolean(),
+    /** Model providers can be managed and switched via CC Switch. */
+    cc_switch_supported: z.boolean(),
   })
   .meta({ id: "AgentInfo" });
 
@@ -179,6 +183,15 @@ export const RemoveProviderResponseSchema = z
   .object({ provider_id: z.string(), removed: z.boolean() })
   .meta({ id: "RemoveProviderResponse" });
 
+export const SwitchProviderResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    provider_id: z.string().nullable(),
+    restart_required: z.boolean(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "SwitchProviderResponse" });
+
 export const SubscriptionUsageResponseSchema = z
   .object({
     agent_id: z.string(),
@@ -251,8 +264,8 @@ export interface AgentsServiceOptions {
   ccSwitch: CcSwitchStore;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
-  /** Reads Claude / Codex subscription usage (default: the agent's own sign-in on this device). */
-  usageReader?: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
+  /** Reads Claude / Codex / Antigravity subscription usage (default: the agent's own sign-in on this device). */
+  usageReader?: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   platform?: AgentPlatform;
   now?: () => number;
 }
@@ -314,7 +327,7 @@ export class AgentsService {
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
-  private readonly usageReader: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
+  private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly installing = new Set<string>();
@@ -327,7 +340,18 @@ export class AgentsService {
     this.ccSwitch = options.ccSwitch;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
-    this.usageReader = options.usageReader ?? ((agent) => readSubscriptionUsage(agent));
+    this.usageReader =
+      options.usageReader ??
+      ((agent) => {
+        if (agent === "antigravity") {
+          const agyCommand =
+            this.stateDb.getAgentConfig("antigravity")?.command ??
+            this.hub.lastScanEntries().find((entry) => entry.agent_id === "antigravity")?.program ??
+            undefined;
+          return readSubscriptionUsage(agent, agyCommand ? { agyCommand } : {});
+        }
+        return readSubscriptionUsage(agent);
+      });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
   }
@@ -349,8 +373,18 @@ export class AgentsService {
   private infoOf(agentId: string, scan: readonly AgentScanEntry[]) {
     const runtime = this.hub.runtimeInfo(agentId);
     const entry = scan.find((e) => e.agent_id === agentId);
+    const ccApp = ccSwitchAppOf(agentId);
+    let currentProviderId = runtime.provider_id;
+    if (ccApp) {
+      try {
+        currentProviderId = this.ccSwitch.currentId(ccApp) ?? runtime.provider_id;
+      } catch {
+        // Keep runtime value if CC Switch DB is temporarily unreadable.
+      }
+    }
     return {
       ...runtime,
+      provider_id: currentProviderId,
       installed: entry?.installed ?? false,
       program: entry?.program ?? null,
       version: entry?.version ?? null,
@@ -359,6 +393,8 @@ export class AgentsService {
       install_methods: entry?.install_methods ?? [],
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
+      usage_supported: usageAgentOf(agentId) !== undefined,
+      cc_switch_supported: ccApp !== undefined,
     };
   }
 
@@ -919,7 +955,7 @@ export class AgentsService {
 
   @query({
     description:
-      "List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+      "List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
     input: { agent_id: z.string().min(1) },
     output: ListProvidersResponseSchema,
   })
@@ -927,10 +963,10 @@ export class AgentsService {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
     const app = ccSwitchAppOf(agent_id);
-    const selected = this.stateDb.getAgentConfig(agent_id)?.providerId ?? null;
-    if (!app) return { agent_id, supported: false, available: false, selected_provider_id: selected, providers: [] };
+    if (!app) return { agent_id, supported: false, available: false, selected_provider_id: null, providers: [] };
     try {
       const listed = this.ccSwitch.list(app);
+      const selected = listed.providers.find((p) => p.current)?.id ?? null;
       return {
         agent_id,
         supported: true,
@@ -945,7 +981,54 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.",
+      "Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      provider_id: z.string().min(1).nullable(),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: SwitchProviderResponseSchema,
+  })
+  async switch_provider(
+    agent_id: string,
+    provider_id: string | null,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const app = this.requireProviderApp(agent_id);
+    try {
+      const switched = this.ccSwitch.switch(app, provider_id);
+      // Clear any legacy AA-only override so managed processes also read the switched live config.
+      const custom = this.stateDb.getCustomAgent(agent_id);
+      if (custom && custom.providerId !== null) {
+        this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
+      } else {
+        const existing = this.stateDb.getAgentConfig(agent_id);
+        if (existing && existing.providerId !== null) {
+          this.stateDb.upsertAgentConfig(agent_id, { providerId: null });
+        }
+      }
+      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
+        restartIfRunning: restart_if_running === true,
+        force: true,
+      });
+      this.hub.notifyAgentChanged(agent_id);
+      return {
+        agent_id,
+        provider_id: switched.providerId,
+        ...outcome,
+      };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
     input: {
       agent_id: z.string().min(1),
       provider_id: z.string().min(1).optional(),
@@ -973,7 +1056,13 @@ export class AgentsService {
         { name, baseUrl: base_url, ...(api_key !== undefined ? { apiKey: api_key } : {}), ...(model !== undefined ? { model } : {}) },
         provider_id,
       );
-      if (provider_id) await this.providerChanged(app, provider_id);
+      if (provider_id) {
+        if (saved.current) {
+          this.cacheDb.invalidateSubscriptionUsage(agent_id);
+          await this.hub.onAgentSettingsChanged(agent_id, { force: true });
+        }
+        await this.providerChanged(app, provider_id);
+      }
       return this.providerInfo(saved);
     } catch (err) {
       throw toMeshError(err);
@@ -1014,7 +1103,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+      "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
     idempotent: true,
     input: { agent_id: z.string().min(1), refresh: z.boolean().optional() },
     output: SubscriptionUsageResponseSchema,

@@ -305,7 +305,11 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
   const clock = { now: Date.now() };
   const probeCalls = { n: 0 };
   const caller = { current: DESKTOP };
-  const ccSwitch = new CcSwitchStore(ccDir);
+  const liveRoot = path.dirname(ccDir);
+  const claudeDir = path.join(liveRoot, "claude-live");
+  const codexHome = path.join(liveRoot, "codex-live");
+  const agyConfigPath = path.join(liveRoot, "gemini-live", "config", "config.json");
+  const ccSwitch = new CcSwitchStore(ccDir, { claudeDir, codexHome, agyConfigPath, tombstoneMs: 0 });
 
   const handlerFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
     const store = stores[spec.agentId];
@@ -885,7 +889,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   // strict contract: described, typed, unique schema ids
   assert.equal(contractWarnings(AgentsService).length, 0);
   const contract = renderContract([svc]);
-  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "list_providers", "save_provider", "remove_provider", "subscription_usage"]) {
+  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "list_providers", "switch_provider", "save_provider", "remove_provider", "subscription_usage"]) {
     assert.ok(contract.includes(`"${method}"`), `contract lacks ${method}`);
   }
 
@@ -903,8 +907,16 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(claudeInfo.program, "/usr/local/bin/claude");
   assert.equal(claudeInfo.enabled, false);
   assert.equal(claudeInfo.status, "disabled");
+  assert.equal(claudeInfo.usage_supported, true);
+  assert.equal(claudeInfo.cc_switch_supported, true);
+  const agyInfo = first.agents.find((a) => a.agent_id === "antigravity")!;
+  assert.equal(agyInfo.usage_supported, true);
+  assert.equal(agyInfo.cc_switch_supported, true);
+  const piInfo = first.agents.find((a) => a.agent_id === "pi")!;
+  assert.equal(piInfo.usage_supported, false);
+  assert.equal(piInfo.cc_switch_supported, false);
   assert.ok((claudeInfo.install_methods as unknown[]).length > 0);
-  assert.equal(first.agents.find((a) => a.agent_id === "pi")!.installed, false);
+  assert.equal(piInfo.installed, false);
   const probesAfterFirst = h.probeCalls.n;
   assert.ok(probesAfterFirst > 0);
   await unary<ListResponse>(clientMesh, "list");
@@ -1058,7 +1070,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   const providers = await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" });
   assert.equal(providers.supported, true);
   assert.equal(providers.available, true);
-  assert.equal(providers.selected_provider_id, "gw-1");
+  assert.equal(providers.selected_provider_id, "official-claude");
   assert.deepEqual(providers.providers.map((p) => p.id), ["official-claude", "gw-1"]);
   const gw = providers.providers.find((p) => p.id === "gw-1")!;
   assert.equal(gw.has_key, true);
@@ -1106,11 +1118,25 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(rm.removed, true);
   // the edit of the selected provider flagged a restart of the running agent
   assert.equal(h.hub.runtimeInfo("claude").restart_required, true);
-  // removing the provider an agent selected unselects it
+  // switch_provider switches CC Switch globally (is_current + live settings) and clears legacy AA override
+  const switchedToGw = await unary<{ agent_id: string; provider_id: string | null; restart_required: boolean; restarted: boolean }>(
+    clientMesh,
+    "switch_provider",
+    { agent_id: "claude", provider_id: "gw-1" },
+  );
+  assert.equal(switchedToGw.provider_id, "gw-1");
+  assert.equal(h.stateDb.getAgentConfig("claude")!.providerId, null);
+  assert.equal((await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" })).selected_provider_id, "gw-1");
+  const switchedBack = await unary<{ provider_id: string | null }>(clientMesh, "switch_provider", {
+    agent_id: "claude",
+    provider_id: "official-claude",
+  });
+  assert.equal(switchedBack.provider_id, "official-claude");
+  // removing a non-current provider succeeds
   await unary(clientMesh, "remove_provider", { agent_id: "claude", provider_id: "gw-1" });
   assert.equal(h.stateDb.getAgentConfig("claude")!.providerId, null);
 
-  // CC Switch's own state is exactly as it was, except the rows of its providers table we touched
+  // CC Switch's own state is back to official-claude, with schema and other tables preserved
   const after = ccSnapshot(dbPath);
   assert.equal(after.journal, before.journal);
   assert.deepEqual(after.tables, before.tables);
@@ -1188,7 +1214,12 @@ test("hub: refusals say why in `reason`, and an agent that wants signing in list
 test("CcSwitchStore: missing database lists nothing, save creates a compatible 0700/0600 database, official rows are not edited", async (t) => {
   const root = makeTempDir(t, "aa-s3a-ccstore-");
   const dir = path.join(root, "nested", ".cc-switch");
-  const store = new CcSwitchStore(dir);
+  const store = new CcSwitchStore(dir, {
+    claudeDir: path.join(root, "claude"),
+    codexHome: path.join(root, "codex"),
+    agyConfigPath: path.join(root, "gemini", "config.json"),
+    tombstoneMs: 0,
+  });
   assert.deepEqual(store.list("claude"), { available: false, providers: [] });
   assert.deepEqual(store.list("codex"), { available: false, providers: [] });
   assert.equal(existsSync(dir), false, "listing never creates anything");

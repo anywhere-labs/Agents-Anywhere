@@ -172,7 +172,8 @@ function mapGeneratedAgentToEntry(
           },
         ]
       : undefined
-  const isCcSwitchApp = info.agent_id === "claude" || info.agent_id === "codex"
+  const supportsCcSwitch = info.cc_switch_supported
+  const supportsUsage = info.usage_supported
   return {
     id: info.agent_id,
     name: info.name,
@@ -204,15 +205,15 @@ function mapGeneratedAgentToEntry(
           },
         }
       : {}),
-    ...(isCcSwitchApp
+    ...(supportsCcSwitch
       ? {
           cc_switch: {
             available: true,
             ...(info.provider_id ? { provider: { id: info.provider_id } } : {}),
           },
-          usage: true,
         }
       : {}),
+    ...(supportsUsage ? { usage: true } : {}),
     status: info.status,
     sleeping: info.sleeping,
     restart_required: info.restart_required,
@@ -1616,6 +1617,22 @@ export class DeviceTunnelManager {
       new AgentsClient(mesh, device.id).remove_provider(id, providerId)
     )
     return { ok: true }
+  }
+
+  async switchProvider(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    id: string,
+    providerId: string | null,
+    restartIfRunning = true
+  ): Promise<{ provider_id: string | null; restart_required: boolean; restarted: boolean }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new AgentsClient(mesh, device.id).switch_provider(id, providerId, restartIfRunning)
+      return {
+        provider_id: res.provider_id,
+        restart_required: res.restart_required,
+        restarted: res.restarted,
+      }
+    })
   }
 
   async subscriptionUsage(

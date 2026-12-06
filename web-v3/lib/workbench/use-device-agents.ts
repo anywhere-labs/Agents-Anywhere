@@ -36,6 +36,15 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
     provider_id: info.provider_id,
     scratch_dirs: info.scratch_dirs,
     default_scratch_dirs: info.default_scratch_dirs,
+    ...(info.cc_switch_supported
+      ? {
+          cc_switch: {
+            available: true,
+            ...(info.provider_id ? { provider: { id: info.provider_id } } : {}),
+          },
+        }
+      : { cc_switch: undefined }),
+    usage: info.usage_supported || undefined,
   }
 }
 

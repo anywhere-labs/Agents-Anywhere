@@ -3598,6 +3598,12 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "usage_supported": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_supported": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -3621,7 +3627,9 @@
                     "login",
                     "install_methods",
                     "scratch_dirs",
-                    "default_scratch_dirs"
+                    "default_scratch_dirs",
+                    "usage_supported",
+                    "cc_switch_supported"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -3836,6 +3844,12 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "usage_supported": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_supported": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -3859,7 +3873,9 @@
                     "login",
                     "install_methods",
                     "scratch_dirs",
-                    "default_scratch_dirs"
+                    "default_scratch_dirs",
+                    "usage_supported",
+                    "cc_switch_supported"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -4060,6 +4076,12 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "usage_supported": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_supported": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -4083,7 +4105,9 @@
                     "login",
                     "install_methods",
                     "scratch_dirs",
-                    "default_scratch_dirs"
+                    "default_scratch_dirs",
+                    "usage_supported",
+                    "cc_switch_supported"
                   ]
                 },
                 "AgentInstallMethod": {
@@ -4782,6 +4806,12 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -4805,7 +4835,9 @@
                 "login",
                 "install_methods",
                 "scratch_dirs",
-                "default_scratch_dirs"
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5060,6 +5092,12 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5083,7 +5121,9 @@
                 "login",
                 "install_methods",
                 "scratch_dirs",
-                "default_scratch_dirs"
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5282,6 +5322,12 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5305,7 +5351,9 @@
                 "login",
                 "install_methods",
                 "scratch_dirs",
-                "default_scratch_dirs"
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5504,6 +5552,12 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "usage_supported": {
+                  "type": "boolean"
+                },
+                "cc_switch_supported": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5527,7 +5581,9 @@
                 "login",
                 "install_methods",
                 "scratch_dirs",
-                "default_scratch_dirs"
+                "default_scratch_dirs",
+                "usage_supported",
+                "cc_switch_supported"
               ],
               "$defs": {
                 "AgentInstallMethod": {
@@ -5951,10 +6007,94 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+          "description": "List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "switch_provider",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceSwitchProviderRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "restart_if_running": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "provider_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id",
+            "provider_id",
+            "restart_if_running"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "SwitchProviderResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "provider_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "restart_required": {
+                  "type": "boolean"
+                },
+                "restarted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "provider_id",
+                "restart_required",
+                "restarted"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
             "destructive": false
           },
           "deprecated": null,
@@ -6067,7 +6207,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.",
+          "description": "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -6270,7 +6410,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+          "description": "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
           "annotations": {
             "idempotent": true,
             "read_only": false,

@@ -983,15 +983,18 @@ export class MultiAgentAapHub implements AapHandler {
     this.cacheDb.setAgentCaps(rt.id, next, rt.process.fingerprint);
   }
 
-  /** Called by `aa.v3.Agents` when a setting changed: caps cache and scan are stale, launch settings may need a restart. */
-  async onAgentSettingsChanged(agentId: string, options: { restartIfRunning?: boolean } = {}): Promise<{ restart_required: boolean; restarted: boolean }> {
+  /** Called by `aa.v3.Agents` when a setting or live provider config changed: caps cache and scan are stale, launch settings may need a restart. */
+  async onAgentSettingsChanged(
+    agentId: string,
+    options: { restartIfRunning?: boolean; force?: boolean } = {},
+  ): Promise<{ restart_required: boolean; restarted: boolean }> {
     this.cacheDb.invalidateAgentCaps(agentId);
     this.cacheDb.invalidateAgentsScan();
     this.lastScan = null;
     const rt = this.runtimes.get(agentId);
     if (!rt || rt.process.status !== "running") return { restart_required: false, restarted: false };
     const resolved = await this.resolveSpec(agentId);
-    const changed = !resolved.ok || resolved.spec.fingerprint !== rt.process.fingerprint;
+    const changed = options.force === true || !resolved.ok || resolved.spec.fingerprint !== rt.process.fingerprint;
     if (!changed) return { restart_required: false, restarted: false };
     if (options.restartIfRunning) {
       await this.restartAgent(agentId);

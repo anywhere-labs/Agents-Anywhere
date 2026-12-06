@@ -27,6 +27,8 @@ export interface AgentsListResponseAgentInfo {
   install_methods: Array<AgentInstallMethod>;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
+  usage_supported: boolean;
+  cc_switch_supported: boolean;
 }
 
 export interface AgentInstallMethod {
@@ -177,6 +179,12 @@ export const AgentsListResponseSchema: JsonSchema = {
           "items": {
             "type": "string"
           }
+        },
+        "usage_supported": {
+          "type": "boolean"
+        },
+        "cc_switch_supported": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -200,7 +208,9 @@ export const AgentsListResponseSchema: JsonSchema = {
         "login",
         "install_methods",
         "scratch_dirs",
-        "default_scratch_dirs"
+        "default_scratch_dirs",
+        "usage_supported",
+        "cc_switch_supported"
       ]
     },
     "AgentInstallMethod": {
@@ -392,6 +402,12 @@ export const AgentsEventSchema: JsonSchema = {
           "items": {
             "type": "string"
           }
+        },
+        "usage_supported": {
+          "type": "boolean"
+        },
+        "cc_switch_supported": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -415,7 +431,9 @@ export const AgentsEventSchema: JsonSchema = {
         "login",
         "install_methods",
         "scratch_dirs",
-        "default_scratch_dirs"
+        "default_scratch_dirs",
+        "usage_supported",
+        "cc_switch_supported"
       ]
     },
     "AgentInstallMethod": {
@@ -795,6 +813,8 @@ export interface AgentInfo {
   install_methods: Array<AgentInstallMethod>;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
+  usage_supported: boolean;
+  cc_switch_supported: boolean;
 }
 
 export const AgentInfoSchema: JsonSchema = {
@@ -921,6 +941,12 @@ export const AgentInfoSchema: JsonSchema = {
       "items": {
         "type": "string"
       }
+    },
+    "usage_supported": {
+      "type": "boolean"
+    },
+    "cc_switch_supported": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -944,7 +970,9 @@ export const AgentInfoSchema: JsonSchema = {
     "login",
     "install_methods",
     "scratch_dirs",
-    "default_scratch_dirs"
+    "default_scratch_dirs",
+    "usage_supported",
+    "cc_switch_supported"
   ],
   "$defs": {
     "AgentInstallMethod": {
@@ -1278,6 +1306,46 @@ export const ListProvidersResponseSchema: JsonSchema = {
       ]
     }
   }
+};
+
+export interface AgentsServiceSwitchProviderRequest {
+  agent_id: string;
+  provider_id: string | null;
+  restart_if_running?: boolean;
+}
+
+export interface SwitchProviderResponse {
+  agent_id: string;
+  provider_id: string | null;
+  restart_required: boolean;
+  restarted: boolean;
+}
+
+export const SwitchProviderResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "provider_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "provider_id",
+    "restart_required",
+    "restarted"
+  ]
 };
 
 export interface AgentsServiceSaveProviderRequest {
@@ -1783,7 +1851,7 @@ export class AgentsClient {
   }
 
   /**
-   * List the CC Switch model providers of an agent's app (Claude Code, Codex) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.
+   * List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.
    */
   public list_providers(
     agent_id: string,
@@ -1800,7 +1868,28 @@ export class AgentsClient {
   }
 
   /**
-   * Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Touches only the providers table: CC Switch's current provider, settings and schema stay as they are. The key is write-only.
+   * Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.
+   */
+  public switch_provider(
+    agent_id: string,
+    provider_id: string | null,
+    restart_if_running?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<SwitchProviderResponse> {
+    return this.rpc.unary<AgentsServiceSwitchProviderRequest, SwitchProviderResponse>(
+      "aa.v3.Agents",
+      "switch_provider",
+      {
+        agent_id: agent_id,
+        provider_id: provider_id,
+        restart_if_running: restart_if_running,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: SwitchProviderResponseSchema },
+    );
+  }
+
+  /**
+   * Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
    */
   public save_provider(
     agent_id: string,
@@ -1846,7 +1935,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read how much of the Claude Code / Codex subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
+   * Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
    */
   public subscription_usage(
     agent_id: string,
