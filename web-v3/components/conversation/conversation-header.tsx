@@ -40,7 +40,10 @@ import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
+import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import type { SessionState } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -103,6 +106,7 @@ export function ConversationHeader({
   const { t } = useI18n()
   const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
+  const { orchesSheetOpen, toggleOrches } = useWorkbenchUi()
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
 
@@ -285,6 +289,24 @@ export function ConversationHeader({
         </div>
 
         <GlassPillGroup aria-label={t("conv.more")}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("shell.quickAssistant")}
+                  aria-pressed={orchesSheetOpen}
+                  onClick={toggleOrches}
+                />
+              }
+            >
+              <OrchesIcon className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent>
+              {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
+            </TooltipContent>
+          </Tooltip>
           <Tooltip>
             <TooltipTrigger
               render={

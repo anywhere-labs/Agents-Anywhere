@@ -18,6 +18,7 @@ import {
   Link2Icon,
   LoaderCircleIcon,
   LockIcon,
+  Maximize2Icon,
   PanelBottomIcon,
   PanelRightIcon,
   PencilIcon,
@@ -132,10 +133,16 @@ function storedPanelOpen(): boolean {
 export function OrchesWorkspace({
   mode = "draft",
   conversationId,
+  surface = "page",
+  onClose,
 }: {
   mode?: "draft" | "conversation"
   conversationId?: string
+  /** `"page"` renders the full workbench route; `"sheet"` embeds cleanly inside `OrchesSheet`. */
+  surface?: "page" | "sheet"
+  onClose?: () => void
 }) {
+  const isSheet = surface === "sheet"
   const { t } = useI18n()
   const router = useRouter()
   const isMobile = useIsMobile()
@@ -601,7 +608,13 @@ export function OrchesWorkspace({
       const res = await sendMessage(text, {
         conversationId: effectiveId,
         onPromoted: (promotedId) => {
-          router.replace(`/orches/${encodeURIComponent(promotedId)}`)
+          const href = `/orches/${encodeURIComponent(promotedId)}`
+          if (isSheet) {
+            onClose?.()
+            router.push(href)
+          } else {
+            router.replace(href)
+          }
         },
       })
       if ("restoredInput" in res && res.restoredInput) {
@@ -609,7 +622,7 @@ export function OrchesWorkspace({
       }
       return true
     },
-    [effectiveId, injectInput, router, sendMessage]
+    [effectiveId, injectInput, isSheet, onClose, router, sendMessage]
   )
 
   const handleStop = useCallback(() => {
@@ -800,16 +813,17 @@ export function OrchesWorkspace({
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Borderless `h-14` overlay top header with progressive gradient blur + iOS glass pill controls */}
+          {/* Borderless overlay top header with progressive gradient blur + iOS glass pill controls */}
           <header data-slot="orches-header" className="pointer-events-none absolute inset-x-0 top-0 z-20">
             <ProgressiveBlur direction="top" />
             <div
               className={cn(
-                "desktop-drag desktop-win-header-end pointer-events-auto relative flex h-14 items-center gap-2 px-3 sm:px-4",
-                !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+                "pointer-events-auto relative flex items-center gap-2 px-3 sm:px-4",
+                isSheet ? "h-12 md:h-14" : "desktop-drag desktop-win-header-end h-14",
+                !isSheet && !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
               )}
             >
-              <SidebarReopen />
+              {!isSheet && <SidebarReopen />}
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <OrchesIcon className="ml-1 size-4 shrink-0 text-foreground" />
                 {conversation ? (
@@ -924,7 +938,7 @@ export function OrchesWorkspace({
               </div>
 
               <GlassPillGroup aria-label={t("conv.more")}>
-                {conversation && (
+                {!isSheet && conversation && (
                   <Tooltip>
                     <TooltipTrigger
                       render={
@@ -945,22 +959,43 @@ export function OrchesWorkspace({
                   </Tooltip>
                 )}
 
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t("conv.togglePanel")}
-                        aria-pressed={panelOpen}
-                        onClick={() => setPanelOpen(!panelOpen)}
-                      />
-                    }
-                  >
-                    {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
-                  </TooltipTrigger>
-                  <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
-                </Tooltip>
+                {isSheet ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("shell.openOrchesFullPage")}
+                          onClick={() => {
+                            onClose?.()
+                            router.push(conversation ? `/orches/${encodeURIComponent(conversation.id)}` : "/orches")
+                          }}
+                        />
+                      }
+                    >
+                      <Maximize2Icon className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>{t("shell.openOrchesFullPage")}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("conv.togglePanel")}
+                          aria-pressed={panelOpen}
+                          onClick={() => setPanelOpen(!panelOpen)}
+                        />
+                      }
+                    >
+                      {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
+                    </TooltipTrigger>
+                    <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
+                  </Tooltip>
+                )}
 
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -1002,6 +1037,24 @@ export function OrchesWorkspace({
                     )}
                   </DropdownMenuContent>
                 </DropdownMenu>
+
+                {isSheet && onClose && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("common.close")}
+                          onClick={onClose}
+                        />
+                      }
+                    >
+                      <XIcon className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>{t("common.close")}</TooltipContent>
+                  </Tooltip>
+                )}
               </GlassPillGroup>
             </div>
           </header>
@@ -1103,12 +1156,48 @@ export function OrchesWorkspace({
                     </PopoverContent>
                   </Popover>
 
-                  <Button variant="outline" className={CHIP} onClick={() => openPanelView("files")}>
-                    <FilesIcon className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{t("assistant.workspaceChip", { count: vfsFiles.length })}</span>
-                  </Button>
+                  {isSheet ? (
+                    <Popover>
+                      <PopoverTrigger render={<Button variant="outline" className={CHIP} />}>
+                        <FilesIcon className="size-4 shrink-0 text-muted-foreground" />
+                        <span className="truncate">{t("assistant.workspaceChip", { count: vfsFiles.length })}</span>
+                        <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+                      </PopoverTrigger>
+                      <PopoverContent align="center" className="w-72 space-y-2.5 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-muted-foreground">{t("assistant.panelFiles")}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose?.()
+                              router.push("/orches")
+                            }}
+                            className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            {t("shell.openOrchesFullPage")}
+                          </button>
+                        </div>
+                        {vfsFiles.length === 0 ? (
+                          <p className="py-1.5 text-xs text-muted-foreground">{t("assistant.vfsEmpty")}</p>
+                        ) : (
+                          <ul className="max-h-48 divide-y divide-border/60 overflow-y-auto">
+                            {vfsFiles.slice(0, 20).map((f) => (
+                              <li key={f.path} className="truncate py-1.5 font-mono text-xs text-foreground">
+                                {f.path}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </PopoverContent>
+                    </Popover>
+                  ) : (
+                    <Button variant="outline" className={CHIP} onClick={() => openPanelView("files")}>
+                      <FilesIcon className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{t("assistant.workspaceChip", { count: vfsFiles.length })}</span>
+                    </Button>
+                  )}
 
-                  {connections.length > 0 && (
+                  {!isSheet && connections.length > 0 && (
                     <Button variant="outline" className={CHIP} onClick={() => openPanelView("connections")}>
                       <Link2Icon className="size-4 shrink-0 text-muted-foreground" />
                       <span className="truncate tabular-nums">
@@ -1368,8 +1457,8 @@ export function OrchesWorkspace({
           )}
         </div>
 
-        {/* Right Side Panel (docked beside thread when space allows, overlay when narrower, Sheet on phones) */}
-        {!isMobile && rowWidth > 0 && (
+        {/* Right Side Panel (full page only; docked beside thread when space allows, overlay when narrower, Sheet on phones) */}
+        {!isSheet && !isMobile && rowWidth > 0 && (
           <Dock
             open={panelOpen}
             spec={PANEL_WIDTH}
@@ -1383,7 +1472,7 @@ export function OrchesWorkspace({
         )}
       </div>
 
-      {isMobile && (
+      {!isSheet && isMobile && (
         <MobilePanelSheet open={panelOpen} onOpenChange={setPanelOpen} title={t("conv.togglePanel")}>
           {sidePanelEl}
         </MobilePanelSheet>

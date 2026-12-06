@@ -215,6 +215,7 @@ export const zhCN: Messages = {
   "admin.settings.startedAt": "启动时间",
   "shell.quickAssistant": "Orches",
   "shell.backToAssistantList": "返回 Orches 对话",
+  "shell.openOrchesFullPage": "在完整页面打开",
 
   // Sign-in (AA v3 本体仅支持简单账密登录或作为 OAuth/OIDC 客户端接入)
   "signIn.sessionExpired": "登录已过期，请重新登录。",

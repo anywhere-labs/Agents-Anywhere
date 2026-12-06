@@ -58,6 +58,7 @@ const OVERLAY_SELECTOR = [
   '[data-slot="dialog-popup"]',
   '[data-slot="alert-dialog-popup"]',
   '[data-slot="sheet-popup"]',
+  '[data-slot="drawer-popup"]',
   '[data-slot="dropdown-menu-content"]',
   '[data-slot="popover-content"]',
   '[data-slot="select-content"]',

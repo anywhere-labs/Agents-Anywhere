@@ -214,6 +214,7 @@ export const en = {
   "admin.settings.startedAt": "Started at",
   "shell.quickAssistant": "Orches",
   "shell.backToAssistantList": "Back to Orches",
+  "shell.openOrchesFullPage": "Open in full page",
 
   // Sign-in (AA v3: simple password login in local mode, or OIDC client in oidc mode)
   "signIn.sessionExpired": "Your session has expired. Please sign in again.",

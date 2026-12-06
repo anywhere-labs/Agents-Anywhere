@@ -846,7 +846,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           isActive={pathname === href}
           render={<Link href={href} scroll={false} onClick={closeOnMobile} />}
           title={`${agentLabel(s.agent)} · ${deviceName(s.device_id)}`}
-          className="pr-3! group-focus-within/menu-item:pr-8! group-hover/menu-item:pr-8! group-has-data-popup-open/menu-item:pr-8!"
+          className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8! md:group-has-data-popup-open/menu-item:pr-8!"
         >
           <span className="relative flex shrink-0 items-center">
             <AgentIcon agent={s.agent} name={agentLabel(s.agent)} className="text-muted-foreground" />
@@ -864,12 +864,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           <span className="min-w-0 flex-1 truncate">{s.title || t("wb.untitled")}</span>
           {isEncrypted(s.device_id) && <LockIcon className="size-3! shrink-0 text-muted-foreground" />}
           {hasIndicator(s) ? (
-            <span className="flex shrink-0 items-center group-focus-within/menu-item:hidden group-hover/menu-item:hidden group-has-data-popup-open/menu-item:hidden">
+            <span className="flex shrink-0 items-center md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden">
               <SessionStatus state={s.state} unread={s.unread} />
             </span>
           ) : (
             showAge && (
-              <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground group-focus-within/menu-item:hidden group-hover/menu-item:hidden group-has-data-popup-open/menu-item:hidden">
+              <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden">
                 {shortAgo(s.updated_at, locale)}
               </span>
             )
@@ -1593,7 +1593,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             onClick={() => onPick(dev)}
             className={cn(
               !drillIn &&
-                "pr-3! group-focus-within/menu-item:pr-8! group-hover/menu-item:pr-8! group-has-data-popup-open/menu-item:pr-8!",
+                "pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8! md:group-has-data-popup-open/menu-item:pr-8!",
               dev.presence === "offline" && "text-muted-foreground"
             )}
           >
@@ -1601,7 +1601,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <span className="min-w-0 flex-1 truncate">{dev.name}</span>
             {drillIn && <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground" />}
             {!drillIn && remoteEnc && (
-              <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground group-focus-within/menu-item:hidden group-hover/menu-item:hidden group-has-data-popup-open/menu-item:hidden" />
+              <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden" />
             )}
           </SidebarMenuButton>
           {!drillIn && (
@@ -1804,16 +1804,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 selectConversation(conv.id)
                 go(href)
               }}
-              className="pr-3! group-focus-within/menu-item:pr-8! group-hover/menu-item:pr-8!"
+              className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8!"
             >
               {encryptionEnabled && <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />}
               <span className="min-w-0 flex-1 truncate">{conv.title || t("wb.untitled")}</span>
               {runStatus !== "idle" ? (
-                <span className="flex shrink-0 items-center group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
+                <span className="flex shrink-0 items-center md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden">
                   <SessionStatus state={runStatus} unread={false} />
                 </span>
               ) : (
-                <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
+                <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden">
                   {shortAgo(conv.updatedAt, locale)}
                 </span>
               )}
@@ -1922,6 +1922,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   isActive={pathname === deviceHref(dev.id)}
                   render={<Link href={deviceHref(dev.id)} scroll={false} onClick={closeOnMobile} />}
                   size="lg"
+                  className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8!"
                 >
                   <DeviceStatusIcon device={dev} />
                   <span className="flex min-w-0 flex-1 flex-col">
@@ -2099,6 +2100,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   isActive={pathname === deviceHref(dev.id)}
                   render={<Link href={deviceHref(dev.id)} scroll={false} onClick={closeOnMobile} />}
                   size="lg"
+                  className="pr-8! md:pr-3! md:group-focus-within/menu-item:pr-8! md:group-hover/menu-item:pr-8!"
                 >
                   <DeviceStatusIcon device={dev} />
                   <span className="flex min-w-0 flex-1 flex-col">

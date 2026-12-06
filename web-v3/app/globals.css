@@ -552,6 +552,10 @@ html[data-desktop-platform="win32"] .desktop-win-header-end {
   padding-right: 8.5rem;
 }
 
+html[data-desktop-platform="win32"] .desktop-win-floating-end {
+  right: 8.5rem;
+}
+
 /* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
 * {
   scrollbar-width: thin;
