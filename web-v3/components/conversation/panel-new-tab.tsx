@@ -15,6 +15,7 @@ import {
   FileTextIcon,
   FilesIcon,
   GitBranchIcon,
+  GlobeIcon,
   LayoutListIcon,
   LoaderCircleIcon,
   ScrollTextIcon,
@@ -28,8 +29,15 @@ import { useI18n } from "@/components/i18n-provider"
 import type { SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { cn } from "@/lib/utils"
-import { terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
+import {
+  browserTabOrdinal,
+  isUrlLikeQuery,
+  terminalTabOrdinal,
+  type PanelTabSpec,
+  type PanelViewKind,
+} from "@/lib/workbench/panel-tabs"
 import { readRecentFiles, type RecentFile } from "@/lib/workbench/recent-files"
 import type { DiffFile } from "@/lib/workbench/unified-diff"
 
@@ -51,6 +59,7 @@ export function PanelNewTab({
   onOpen,
   onOpenPath,
   onOpenSubagent,
+  onOpenBrowserUrl,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -68,19 +77,24 @@ export function PanelNewTab({
   currentTabId: string | null
   onActivateTab: (id: string) => void
   onCloseTab: (id: string) => void
-  onOpen: (kind: "files" | "diff" | "terminal") => void
+  onOpen: (kind: "files" | "diff" | "terminal" | "browser") => void
   onOpenPath: (path: string) => void
   onOpenSubagent?: (subagentId: string, title?: string) => void
+  onOpenBrowserUrl?: (url: string) => void
   className?: string
 }) {
   const { t, locale } = useI18n()
+  const hasDesktopBrowser = Boolean(getDesktopBridge()?.browser)
   const [query, setQuery] = useState("")
   const q = query.trim()
-  const pathLike = q !== "" && (q.startsWith("/") || q.startsWith("~") || q.startsWith("./") || q.includes("/"))
+  const urlLike = hasDesktopBrowser && isUrlLikeQuery(q)
+  const pathLike =
+    !urlLike && q !== "" && (q.startsWith("/") || q.startsWith("~") || q.startsWith("./") || q.includes("/"))
   const entries = [
     { kind: "files" as const, label: t("panel.files"), Icon: FilesIcon },
     { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
     { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
+    ...(hasDesktopBrowser ? [{ kind: "browser" as const, label: t("panel.browser"), Icon: GlobeIcon }] : []),
   ]
   const tabIcon = (kind: PanelViewKind) =>
     kind === "blank"
@@ -91,12 +105,26 @@ export function PanelNewTab({
           ? FileDiffIcon
           : kind === "terminal"
             ? SquareTerminalIcon
-            : kind === "subagent"
-              ? BotIcon
-              : FileTextIcon
+            : kind === "browser"
+              ? GlobeIcon
+              : kind === "subagent"
+                ? BotIcon
+                : FileTextIcon
   const tabLabel = (tab: PanelTabSpec): string => {
     if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
+    if (tab.kind === "browser") {
+      if (tab.title) return tab.title
+      if (tab.url) {
+        try {
+          return new URL(tab.url).host || tab.url
+        } catch {
+          return tab.url
+        }
+      }
+      const ordinal = browserTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.browser")} ${ordinal}` : t("panel.browser")
+    }
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "terminal") {
       const ordinal = terminalTabOrdinal(tabs, tab.id)
@@ -104,10 +132,11 @@ export function PanelNewTab({
     }
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
-  const matching = q && !pathLike ? entries.filter((e) => e.label.toLowerCase().includes(q.toLowerCase())) : entries
+  const matching = q && !pathLike && !urlLike ? entries.filter((e) => e.label.toLowerCase().includes(q.toLowerCase())) : entries
 
   const submit = () => {
-    if (pathLike) onOpenPath(q)
+    if (urlLike && onOpenBrowserUrl) onOpenBrowserUrl(q)
+    else if (pathLike) onOpenPath(q)
     else if (matching[0]) onOpen(matching[0].kind)
   }
 
@@ -115,7 +144,7 @@ export function PanelNewTab({
   const [hits, setHits] = useState<{ entries: { name: string; path: string; is_dir: boolean }[]; truncated: boolean } | null>(null)
   const [searching, setSearching] = useState(false)
   useEffect(() => {
-    if (!q || pathLike) {
+    if (!q || pathLike || urlLike) {
       setHits(null)
       setSearching(false)
       return
@@ -143,7 +172,7 @@ export function PanelNewTab({
       alive = false
       window.clearTimeout(timer)
     }
-  }, [cwd, device, pathLike, q, tunnelManager])
+  }, [cwd, device, pathLike, q, tunnelManager, urlLike])
 
   const recent: RecentFile[] = useMemo(
     () => (device ? readRecentFiles(device.id, sessionId) : []),
@@ -202,8 +231,13 @@ export function PanelNewTab({
       </label>
 
       {q === "" ? (
-        // Shortcuts, like a browser's new-tab page: the views this panel can show, as three wide tiles.
-        <section className="grid shrink-0 grid-cols-3 gap-2 @max-[23rem]/panel:grid-cols-1 @max-[23rem]/panel:gap-1.5">
+        // Shortcuts, like a browser's new-tab page: the views this panel can show.
+        <section
+          className={cn(
+            "grid shrink-0 gap-2 @max-[23rem]/panel:grid-cols-1 @max-[23rem]/panel:gap-1.5",
+            entries.length >= 4 ? "grid-cols-2 @min-[26rem]/panel:grid-cols-4" : "grid-cols-3"
+          )}
+        >
           {entries.map(({ kind, label, Icon }) => (
             <button
               key={kind}
@@ -222,6 +256,11 @@ export function PanelNewTab({
             {t("panel.openGroup")}
           </p>
           <ul className="divide-y divide-border/60">
+            {urlLike && onOpenBrowserUrl && (
+              <li>
+                <EntryRow Icon={GlobeIcon} label={t("panel.openUrl", { url: q })} onClick={() => onOpenBrowserUrl(q)} mono />
+              </li>
+            )}
             {pathLike && (
               <li>
                 <EntryRow Icon={FilesIcon} label={t("panel.openPath", { path: q })} onClick={() => onOpenPath(q)} mono />
@@ -232,14 +271,14 @@ export function PanelNewTab({
                 <EntryRow Icon={Icon} label={label} onClick={() => onOpen(kind)} />
               </li>
             ))}
-            {matching.length === 0 && !pathLike && (
+            {matching.length === 0 && !pathLike && !urlLike && (
               <li className="px-3.5 py-2.5 text-xs text-muted-foreground">{t("panel.nothingMatches")}</li>
             )}
           </ul>
         </section>
       )}
 
-      {q !== "" && !pathLike && (
+      {q !== "" && !pathLike && !urlLike && (
         <section className="shrink-0">
           <p className="flex items-center gap-1.5 px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
             {t("panel.files")}

@@ -4,7 +4,7 @@
 
 import type { SessionLayout } from "@/lib/generated/device"
 
-export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent"
+export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser"
 
 /** What a blank tab's new-tab page offers, in the order it lists them (plus the terminal). */
 export const PANEL_VIEW_KINDS: readonly PanelViewKind[] = ["files", "diff", "terminal"]
@@ -18,19 +18,35 @@ export interface PanelTabSpec {
   path?: string
   /** The subagent slot / part id a subagent tab shows. */
   subagentId?: string
-  /** Display label for a subagent tab before its timeline hydrates. */
+  /** Display label for a subagent or browser tab before/after its content hydrates. */
   title?: string
+  /** Current URL of an embedded Desktop side-browser tab. */
+  url?: string
 }
 
-/** Kinds that are open at most once; blank tabs and terminals may be opened again and again. */
+/** Kinds that are open at most once; blank, terminal, and browser tabs may be opened again and again. */
 const SINGLETON_KINDS: ReadonlySet<PanelViewKind> = new Set(["files", "diff"])
 
 export const DEFAULT_PANEL_TABS: readonly PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
 
+const URL_SHORTHAND_RE =
+  /^(?:https?:\/\/\S+|:\d{1,5}(?:\/\S*)?|(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/\S*)?)$/i
+
+/** Detect when a new-tab search query is meant to open directly in the Desktop side browser. */
+export function isUrlLikeQuery(raw: string): boolean {
+  const q = raw.trim()
+  if (!q || /\s/.test(q)) return false
+  return URL_SHORTHAND_RE.test(q)
+}
+
 export function isPanelViewKind(value: unknown): value is PanelViewKind {
   return (
     typeof value === "string" &&
-    (value === "blank" || value === "file" || value === "subagent" || (PANEL_VIEW_KINDS as readonly string[]).includes(value))
+    (value === "blank" ||
+      value === "file" ||
+      value === "subagent" ||
+      value === "browser" ||
+      (PANEL_VIEW_KINDS as readonly string[]).includes(value))
   )
 }
 
@@ -42,13 +58,14 @@ function migrateLegacyKind(value: unknown): PanelViewKind | null {
 
 function parseTab(raw: unknown): PanelTabSpec | null {
   if (!raw || typeof raw !== "object") return null
-  const { id, kind, terminalId, path, subagentId, title } = raw as {
+  const { id, kind, terminalId, path, subagentId, title, url } = raw as {
     id?: unknown
     kind?: unknown
     terminalId?: unknown
     path?: unknown
     subagentId?: unknown
     title?: unknown
+    url?: unknown
   }
   if (typeof id !== "string" || id === "" || !isPanelViewKind(kind)) return null
   if (kind === "file") {
@@ -57,6 +74,14 @@ function parseTab(raw: unknown): PanelTabSpec | null {
   if (kind === "subagent") {
     if (typeof subagentId !== "string" || subagentId === "") return null
     return typeof title === "string" && title !== "" ? { id, kind, subagentId, title } : { id, kind, subagentId }
+  }
+  if (kind === "browser") {
+    return {
+      id,
+      kind,
+      ...(typeof url === "string" && url !== "" ? { url } : {}),
+      ...(typeof title === "string" && title !== "" ? { title } : {}),
+    }
   }
   return typeof terminalId === "string" && terminalId !== "" ? { id, kind, terminalId } : { id, kind }
 }
@@ -130,7 +155,72 @@ export function addSubagentTab(
   }
 }
 
-/** Open `kind` in a new tab: a singleton view focuses its tab if it is already open; blank and terminal add one. */
+/** Open a new Desktop side-browser tab (optionally preloaded with a URL). */
+export function addBrowserTab(
+  tabs: readonly PanelTabSpec[],
+  active: string | null,
+  url: string | undefined,
+  title: string | undefined,
+  newId: () => string
+): { tabs: PanelTabSpec[]; active: string } {
+  const cleanUrl = url?.trim() || undefined
+  const cleanTitle = title?.trim() || undefined
+  const current = tabs.find((t) => t.id === active)
+  // If we're currently on a blank tab, reuse it in place like navigating a browser new-tab page.
+  if (current && current.kind === "blank") {
+    return {
+      tabs: tabs.map((t) =>
+        t.id === current.id
+          ? {
+              id: t.id,
+              kind: "browser",
+              ...(cleanUrl ? { url: cleanUrl } : {}),
+              ...(cleanTitle ? { title: cleanTitle } : {}),
+            }
+          : t
+      ),
+      active: current.id,
+    }
+  }
+  const id = newId()
+  return {
+    tabs: [
+      ...tabs,
+      {
+        id,
+        kind: "browser",
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+      },
+    ],
+    active: id,
+  }
+}
+
+/** Update a browser tab's tracked URL and/or page title (returns original reference when unchanged). */
+export function setPanelTabBrowserMeta(
+  tabs: readonly PanelTabSpec[],
+  id: string,
+  patch: { url?: string; title?: string }
+): PanelTabSpec[] {
+  let changed = false
+  const next = tabs.map((t) => {
+    if (t.id !== id || t.kind !== "browser") return t
+    const nextUrl = patch.url !== undefined ? patch.url.trim() || undefined : t.url
+    const nextTitle = patch.title !== undefined ? patch.title.trim() || undefined : t.title
+    if (nextUrl === t.url && nextTitle === t.title) return t
+    changed = true
+    return {
+      id: t.id,
+      kind: "browser" as const,
+      ...(nextUrl ? { url: nextUrl } : {}),
+      ...(nextTitle ? { title: nextTitle } : {}),
+    }
+  })
+  return changed ? next : (tabs as PanelTabSpec[])
+}
+
+/** Open `kind` in a new tab: a singleton view focuses its tab if it is already open; blank, terminal and browser add one. */
 export function addPanelTab(
   tabs: readonly PanelTabSpec[],
   active: string | null,
@@ -141,7 +231,7 @@ export function addPanelTab(
     const existing = tabs.find((t) => t.kind === kind)
     if (existing) return { tabs: [...tabs], active: existing.id }
   }
-  const id = kind === "blank" || kind === "terminal" ? newId() : kind
+  const id = kind === "blank" || kind === "terminal" || kind === "browser" ? newId() : kind
   return { tabs: [...tabs, { id, kind }], active: id }
 }
 
@@ -205,6 +295,11 @@ export function terminalTabOrdinal(tabs: readonly PanelTabSpec[], id: string): n
   return tabs.filter((t) => t.kind === "terminal").findIndex((t) => t.id === id) + 1
 }
 
+/** The position of a browser tab among browser tabs (1-based), for 浏览器 / 浏览器 2. */
+export function browserTabOrdinal(tabs: readonly PanelTabSpec[], id: string): number {
+  return tabs.filter((t) => t.kind === "browser").findIndex((t) => t.id === id) + 1
+}
+
 /** The tabs saved with a conversation on the device as panel tabs (preserves an explicitly empty tab strip). */
 export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
   const tabs: PanelTabSpec[] = []
@@ -230,18 +325,22 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
   return tabs
 }
 
-/** A panel tab set as the layout saved with the conversation. */
+/**
+ * A panel tab set as the layout saved with the conversation on the device.
+ * Desktop-only `"browser"` tabs stay local in client preferences and are excluded from the cross-device contract.
+ */
 export function toSessionLayout(tabs: readonly PanelTabSpec[], active: string | null): SessionLayout {
+  const synced = tabs.filter((tab) => tab.kind !== "browser")
   return {
-    tabs: tabs.map((tab) =>
+    tabs: synced.map((tab) =>
       tab.kind === "file" && tab.path
-        ? { id: tab.id, kind: tab.kind, path: tab.path }
+        ? { id: tab.id, kind: "file" as const, path: tab.path }
         : tab.kind === "subagent" && tab.subagentId
-          ? { id: tab.id, kind: tab.kind, subagent_id: tab.subagentId, ...(tab.title ? { title: tab.title } : {}) }
+          ? { id: tab.id, kind: "subagent" as const, subagent_id: tab.subagentId, ...(tab.title ? { title: tab.title } : {}) }
           : tab.terminalId && tab.kind === "terminal"
-            ? { id: tab.id, kind: tab.kind, terminal_id: tab.terminalId }
-            : { id: tab.id, kind: tab.kind }
+            ? { id: tab.id, kind: "terminal" as const, terminal_id: tab.terminalId }
+            : { id: tab.id, kind: tab.kind as "blank" | "files" | "diff" | "terminal" }
     ),
-    active: active && tabs.some((t) => t.id === active) ? active : (tabs[0]?.id ?? null),
+    active: active && synced.some((t) => t.id === active) ? active : (synced[0]?.id ?? null),
   }
 }

@@ -57,6 +57,7 @@ import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
@@ -65,12 +66,14 @@ import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
+  addBrowserTab,
   addFileTab,
   addPanelTab,
   addSubagentTab,
   closePanelTab,
   fromSessionLayout,
   navigatePanelTab,
+  setPanelTabBrowserMeta,
   setPanelTabTerminalId,
   toSessionLayout,
 } from "@/lib/workbench/panel-tabs"
@@ -568,6 +571,9 @@ export default function SessionWorkspacePage() {
   /** Open or close the panel (on phones, its sheet). */
   const setPanel = useCallback(
     (open: boolean) => {
+      if (!open) {
+        void getDesktopBridge()?.browser?.hideAll()
+      }
       if (isMobile) setSheetOpen(open)
       else savePanel({ open })
     },
@@ -597,8 +603,29 @@ export default function SessionWorkspacePage() {
       if (tab?.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
         void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
       }
+      // A browser tab owns a native Desktop WebContentsView: destroy it on tab close.
+      if (tab?.kind === "browser") {
+        void getDesktopBridge()?.browser?.close(tab.id)
+      }
     },
     [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+  )
+  const openBrowserUrlInPanel = useCallback(
+    (url: string) => {
+      const next = addBrowserTab(panelTabs, panelActiveId, url, undefined, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active })
+      setPanel(true)
+    },
+    [panelActiveId, panelTabs, persistPanel, setPanel]
+  )
+  const setPanelTabBrowser = useCallback(
+    (tabId: string, patch: { url?: string; title?: string }) => {
+      const nextTabs = setPanelTabBrowserMeta(panelTabs, tabId, patch)
+      if (nextTabs === panelTabs) return
+      setPanelDraft({ key: panelSessionKey, tabs: nextTabs, active: panelActiveId })
+      savePanel({ tabs: nextTabs, active: panelActiveId })
+    },
+    [panelActiveId, panelSessionKey, panelTabs, savePanel]
   )
   const setPanelTabTerminal = useCallback(
     (tabId: string, terminalId: string | null) => {
@@ -848,6 +875,8 @@ export default function SessionWorkspacePage() {
       onOpenView={openPanelView}
       onOpenPath={openPathInPanel}
       onOpenSubagent={openSubagentInPanel}
+      onOpenBrowserUrl={openBrowserUrlInPanel}
+      onBrowserMeta={setPanelTabBrowser}
       onTerminal={setPanelTabTerminal}
       onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}

@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  addBrowserTab,
   addFileTab,
   addPanelTab,
   addSubagentTab,
+  browserTabOrdinal,
   closePanelTab,
   DEFAULT_PANEL_TABS,
   fromSessionLayout,
+  isUrlLikeQuery,
   navigatePanelTab,
   normalizePanelTabs,
+  setPanelTabBrowserMeta,
   setPanelTabTerminalId,
   terminalTabOrdinal,
   toSessionLayout,
@@ -276,5 +280,49 @@ describe("the layout saved with the conversation", () => {
       tabs: [{ id: "files", kind: "files" }],
       active: "files",
     })
+  })
+
+  it("keeps Desktop-only browser tabs locally while excluding them from cross-device SessionLayout", () => {
+    let seq = 0
+    const nextId = () => `tab:b${++seq}`
+    // Reuses active blank tab when opening a URL from the new-tab page.
+    const opened = addBrowserTab([{ id: "blank:home", kind: "blank" }], "blank:home", ":3000", undefined, nextId)
+    expect(opened).toEqual({
+      tabs: [{ id: "blank:home", kind: "browser", url: ":3000" }],
+      active: "blank:home",
+    })
+
+    // Adds a second browser tab when active tab is not blank.
+    const second = addBrowserTab(opened.tabs, opened.active, "https://example.com", "Example", nextId)
+    expect(second.tabs).toEqual([
+      { id: "blank:home", kind: "browser", url: ":3000" },
+      { id: "tab:b1", kind: "browser", url: "https://example.com", title: "Example" },
+    ])
+    expect(browserTabOrdinal(second.tabs, "blank:home")).toBe(1)
+    expect(browserTabOrdinal(second.tabs, "tab:b1")).toBe(2)
+
+    // Metadata updates preserve reference when unchanged and update cleanly when changed.
+    const same = setPanelTabBrowserMeta(second.tabs, "tab:b1", { url: "https://example.com", title: "Example" })
+    expect(same).toBe(second.tabs)
+    const updated = setPanelTabBrowserMeta(second.tabs, "blank:home", {
+      url: "http://127.0.0.1:3000/",
+      title: "Local Dev",
+    })
+    expect(updated[0]).toEqual({ id: "blank:home", kind: "browser", url: "http://127.0.0.1:3000/", title: "Local Dev" })
+
+    // Local normalize keeps browser tabs, while cross-device toSessionLayout excludes them cleanly.
+    expect(normalizePanelTabs(updated, undefined, "tab:b1")).toEqual({ tabs: updated, active: "tab:b1" })
+    const mixed: PanelTabSpec[] = [{ id: "files", kind: "files" }, ...updated]
+    expect(toSessionLayout(mixed, "tab:b1")).toEqual({
+      tabs: [{ id: "files", kind: "files" }],
+      active: "files",
+    })
+
+    // URL shorthand detection for new-tab omnibox.
+    expect(isUrlLikeQuery(":3000")).toBe(true)
+    expect(isUrlLikeQuery("localhost:5173/admin")).toBe(true)
+    expect(isUrlLikeQuery("https://v3.agents-anywhere.com")).toBe(true)
+    expect(isUrlLikeQuery("/Users/foo/bar.ts")).toBe(false)
+    expect(isUrlLikeQuery("search term")).toBe(false)
   })
 })

@@ -84,6 +84,20 @@ export const IPC = {
   deepLinkEvent: "aa:deep-link-event",
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
+
+  // Native Desktop side browser (Electron WebContentsView pool)
+  browserOpen: "aa:browser:open",
+  browserGetState: "aa:browser:get-state",
+  browserSyncLayout: "aa:browser:sync-layout",
+  browserFreeze: "aa:browser:freeze",
+  browserGoBack: "aa:browser:go-back",
+  browserGoForward: "aa:browser:go-forward",
+  browserReload: "aa:browser:reload",
+  browserStop: "aa:browser:stop",
+  browserToggleDevTools: "aa:browser:toggle-devtools",
+  browserClose: "aa:browser:close",
+  browserHideAll: "aa:browser:hide-all",
+  browserEvent: "aa:browser:event",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -145,6 +159,38 @@ export interface DesktopSettings {
   localOnlyProfiles?: string[];
 }
 
+export interface SideBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type SideBrowserViewportPreset = "responsive" | "mobile" | "tablet";
+
+export interface SideBrowserTabState {
+  tabId: string;
+  url: string;
+  title: string;
+  faviconUrl: string | null;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  devToolsOpen: boolean;
+  lastError: string | null;
+}
+
+export interface SideBrowserLayoutSync {
+  activeTabId: string | null;
+  bounds: SideBrowserBounds | null;
+  visible: boolean;
+  viewportPreset?: SideBrowserViewportPreset;
+}
+
+export type SideBrowserEvent =
+  | { type: "state"; state: SideBrowserTabState }
+  | { type: "open-tab"; sourceTabId: string; url: string };
+
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
@@ -199,6 +245,20 @@ export interface DesktopBridge {
   readonly network: {
     allowRemoteOrigin(urlOrOrigin: string): Promise<void>;
     allowWsEndpoint(url: string): Promise<void>;
+  };
+  readonly browser: {
+    open(tabId: string, url?: string): Promise<SideBrowserTabState>;
+    getState(tabId: string): Promise<SideBrowserTabState | null>;
+    syncLayout(input: SideBrowserLayoutSync): Promise<void>;
+    freeze(tabId: string): Promise<string | null>;
+    goBack(tabId: string): Promise<SideBrowserTabState | null>;
+    goForward(tabId: string): Promise<SideBrowserTabState | null>;
+    reload(tabId: string, ignoreCache?: boolean): Promise<SideBrowserTabState | null>;
+    stop(tabId: string): Promise<SideBrowserTabState | null>;
+    toggleDevTools(tabId: string): Promise<SideBrowserTabState | null>;
+    close(tabId: string): Promise<void>;
+    hideAll(): Promise<void>;
+    onEvent(listener: (event: SideBrowserEvent) => void): () => void;
   };
   openExternal(url: string): Promise<void>;
   onDeepLink(listener: (route: string) => void): () => void;

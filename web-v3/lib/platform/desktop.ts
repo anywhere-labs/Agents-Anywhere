@@ -99,6 +99,38 @@ export interface DesktopSettings {
   localOnlyProfiles?: string[]
 }
 
+export interface SideBrowserBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type SideBrowserViewportPreset = "responsive" | "mobile" | "tablet"
+
+export interface SideBrowserTabState {
+  tabId: string
+  url: string
+  title: string
+  faviconUrl: string | null
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  devToolsOpen: boolean
+  lastError: string | null
+}
+
+export interface SideBrowserLayoutSync {
+  activeTabId: string | null
+  bounds: SideBrowserBounds | null
+  visible: boolean
+  viewportPreset?: SideBrowserViewportPreset
+}
+
+export type SideBrowserEvent =
+  | { type: "state"; state: SideBrowserTabState }
+  | { type: "open-tab"; sourceTabId: string; url: string }
+
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
@@ -153,6 +185,20 @@ export interface DesktopBridge {
   readonly network?: {
     allowRemoteOrigin(urlOrOrigin: string): Promise<void>
     allowWsEndpoint(url: string): Promise<void>
+  }
+  readonly browser?: {
+    open(tabId: string, url?: string): Promise<SideBrowserTabState>
+    getState(tabId: string): Promise<SideBrowserTabState | null>
+    syncLayout(input: SideBrowserLayoutSync): Promise<void>
+    freeze(tabId: string): Promise<string | null>
+    goBack(tabId: string): Promise<SideBrowserTabState | null>
+    goForward(tabId: string): Promise<SideBrowserTabState | null>
+    reload(tabId: string, ignoreCache?: boolean): Promise<SideBrowserTabState | null>
+    stop(tabId: string): Promise<SideBrowserTabState | null>
+    toggleDevTools(tabId: string): Promise<SideBrowserTabState | null>
+    close(tabId: string): Promise<void>
+    hideAll(): Promise<void>
+    onEvent(listener: (event: SideBrowserEvent) => void): () => void
   }
   openExternal(url: string): Promise<void>
   onDeepLink(listener: (route: string) => void): () => void

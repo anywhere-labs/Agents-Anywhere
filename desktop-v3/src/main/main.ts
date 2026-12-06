@@ -48,6 +48,7 @@ import {
   type DeviceMode,
   type LocalAdminPairing,
   type LocalAdminPairingEvent,
+  type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
 import {
   APP_HOST,
@@ -72,6 +73,7 @@ import {
 import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
+import { SideBrowserManager } from "./side-browser.js";
 
 const APP_NAME = "Agents Anywhere";
 const APP_USER_MODEL_ID = "dev.agentsanywhere.desktop.v3";
@@ -112,6 +114,7 @@ const allowedWsHosts = new Set<string>();
 let supervisor: ConnectorSupervisor;
 let settings: SettingsStore;
 let secrets: SecureStore;
+let sideBrowser: SideBrowserManager;
 
 // ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
 
@@ -384,13 +387,18 @@ function createWindow(): BrowserWindow {
     // Keep Connector running in the background (tray); closing only hides the window.
     // On macOS, keep the Dock icon visible so Cmd+Tab & Dock click restore the window naturally.
     event.preventDefault();
+    sideBrowser?.hideAll();
     win.hide();
   });
   win.on("closed", () => {
+    sideBrowser?.disposeAll();
     if (mainWindow === win) {
       mainWindow = null;
       rendererReadyForDeepLinks = false;
     }
+  });
+  win.webContents.on("did-start-loading", () => {
+    sideBrowser?.hideAll();
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -829,6 +837,29 @@ function installIpc(): void {
     return pendingDeepLinks.splice(0, pendingDeepLinks.length);
   });
 
+  // Native Desktop side browser (WebContentsView pool)
+  handleIpc(IPC.browserOpen, (tabId, url) =>
+    sideBrowser.openOrNavigate(String(tabId ?? ""), typeof url === "string" ? url : undefined),
+  );
+  handleIpc(IPC.browserGetState, (tabId) => sideBrowser.getState(String(tabId ?? "")));
+  handleIpc(IPC.browserSyncLayout, (input) => {
+    sideBrowser.syncLayout((input ?? { activeTabId: null, bounds: null, visible: false }) as SideBrowserLayoutSync);
+  });
+  handleIpc(IPC.browserFreeze, (tabId) => sideBrowser.freezeForOverlay(String(tabId ?? "")));
+  handleIpc(IPC.browserGoBack, (tabId) => sideBrowser.goBack(String(tabId ?? "")));
+  handleIpc(IPC.browserGoForward, (tabId) => sideBrowser.goForward(String(tabId ?? "")));
+  handleIpc(IPC.browserReload, (tabId, ignoreCache) =>
+    sideBrowser.reload(String(tabId ?? ""), Boolean(ignoreCache)),
+  );
+  handleIpc(IPC.browserStop, (tabId) => sideBrowser.stop(String(tabId ?? "")));
+  handleIpc(IPC.browserToggleDevTools, (tabId) => sideBrowser.toggleDevTools(String(tabId ?? "")));
+  handleIpc(IPC.browserClose, (tabId) => {
+    sideBrowser.closeTab(String(tabId ?? ""));
+  });
+  handleIpc(IPC.browserHideAll, () => {
+    sideBrowser.hideAll();
+  });
+
   // Push events from ConnectorSupervisor to tray & renderer windows
   supervisor.on("state", (state: DesktopStateSnapshot) => {
     refreshTray(state);
@@ -912,6 +943,13 @@ if (!app.requestSingleInstanceLock()) {
       supervisor?.checkTunnelFreshness();
     });
 
+    sideBrowser = new SideBrowserManager({
+      getWindow: () => mainWindow,
+      openExternal: (url) => safeOpenExternal(url),
+      tr,
+      onEvent: (event) => broadcast(IPC.browserEvent, event),
+    });
+
     installProtocol();
     installIpc();
     createMenu();
@@ -926,6 +964,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("before-quit", (event) => {
     quitting = true;
+    sideBrowser?.disposeAll();
     if (boundsSaveTimer) {
       clearTimeout(boundsSaveTimer);
       boundsSaveTimer = null;

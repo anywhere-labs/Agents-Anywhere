@@ -14,6 +14,7 @@ import {
   FilesIcon,
   FileTextIcon,
   FolderXIcon,
+  GlobeIcon,
   LayoutListIcon,
   LoaderCircleIcon,
   PlusIcon,
@@ -25,6 +26,7 @@ import {
 import { diffCounts, lineDiff } from "@/components/conversation/diff"
 import type { ThreadEnv } from "@/components/conversation/env"
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
+import { SideBrowserView } from "@/components/conversation/side-browser-view"
 import { SubagentPanelView } from "@/components/conversation/subagent-view"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
@@ -36,8 +38,9 @@ import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { cn } from "@/lib/utils"
-import { terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
+import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 
@@ -52,6 +55,7 @@ const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
   terminal: SquareTerminalIcon,
   file: FileTextIcon,
   subagent: BotIcon,
+  browser: GlobeIcon,
 }
 
 export function SidePanel({
@@ -70,6 +74,8 @@ export function SidePanel({
   onOpenView,
   onOpenPath,
   onOpenSubagent,
+  onOpenBrowserUrl,
+  onBrowserMeta,
   onTerminal,
   onMissingCwd,
   onClose,
@@ -92,6 +98,10 @@ export function SidePanel({
   onOpenPath: (path: string) => void
   /** Open a subagent timeline in its own tab (or focus the tab already showing it). */
   onOpenSubagent: (subagentId: string, title?: string) => void
+  /** Open a URL in a Desktop side-browser tab. */
+  onOpenBrowserUrl?: (url: string) => void
+  /** Persist a browser tab's live URL and page title. */
+  onBrowserMeta?: (tabId: string, patch: { url?: string; title?: string }) => void
   /** A terminal tab created, attached to or lost its device terminal. */
   onTerminal: (tabId: string, terminalId: string | null) => void
   /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
@@ -105,12 +115,34 @@ export function SidePanel({
       const ordinal = terminalTabOrdinal(tabs, tab.id)
       return ordinal > 1 ? `${t("panel.terminal")} ${ordinal}` : t("panel.terminal")
     }
+    if (tab.kind === "browser") {
+      if (tab.title) return tab.title
+      if (tab.url) {
+        try {
+          return new URL(tab.url).host || tab.url
+        } catch {
+          return tab.url
+        }
+      }
+      const ordinal = browserTabOrdinal(tabs, tab.id)
+      return ordinal > 1 ? `${t("panel.browser")} ${ordinal}` : t("panel.browser")
+    }
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  useEffect(() => {
+    if (activeTab?.kind !== "browser") {
+      void getDesktopBridge()?.browser?.hideAll()
+    }
+  }, [activeTab?.kind])
+  useEffect(() => {
+    return () => {
+      void getDesktopBridge()?.browser?.hideAll()
+    }
+  }, [])
   const edits = useMemo(() => conversationEdits(messages), [messages])
   const newTabPageProps = {
     tunnelManager,
@@ -127,6 +159,7 @@ export function SidePanel({
     onOpen: onOpenView,
     onOpenPath,
     onOpenSubagent,
+    onOpenBrowserUrl,
   }
 
   return (
@@ -239,6 +272,20 @@ export function SidePanel({
                 tunnelManager={tunnelManager}
                 device={device}
                 path={tab.path ?? cwd ?? ""}
+                className="min-h-0 flex-1"
+              />
+            )
+          }
+          if (tab.kind === "browser") {
+            return (
+              <SideBrowserView
+                key={tab.id}
+                tabId={tab.id}
+                initialUrl={tab.url}
+                tunnelManager={tunnelManager}
+                device={device}
+                onMetaChange={(patch) => onBrowserMeta?.(tab.id, patch)}
+                onOpenNewTab={(url) => onOpenBrowserUrl?.(url)}
                 className="min-h-0 flex-1"
               />
             )

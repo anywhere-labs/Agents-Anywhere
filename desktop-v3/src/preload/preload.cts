@@ -25,6 +25,9 @@ import type {
   LocalAdminStatus,
   PairedClientsListResponse,
   RevokePairedClientResponse,
+  SideBrowserEvent,
+  SideBrowserLayoutSync,
+  SideBrowserTabState,
 } from "../shared/bridge.js";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -71,6 +74,19 @@ const IPC = {
   deepLinkEvent: "aa:deep-link-event",
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
+
+  browserOpen: "aa:browser:open",
+  browserGetState: "aa:browser:get-state",
+  browserSyncLayout: "aa:browser:sync-layout",
+  browserFreeze: "aa:browser:freeze",
+  browserGoBack: "aa:browser:go-back",
+  browserGoForward: "aa:browser:go-forward",
+  browserReload: "aa:browser:reload",
+  browserStop: "aa:browser:stop",
+  browserToggleDevTools: "aa:browser:toggle-devtools",
+  browserClose: "aa:browser:close",
+  browserHideAll: "aa:browser:hide-all",
+  browserEvent: "aa:browser:event",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -142,6 +158,23 @@ const bridge: DesktopBridge = {
   network: Object.freeze({
     allowRemoteOrigin: (urlOrOrigin: string) => invoke<void>(IPC.netAllowRemoteOrigin, urlOrOrigin),
     allowWsEndpoint: (url: string) => invoke<void>(IPC.netAllowWsEndpoint, url),
+  }),
+  browser: Object.freeze({
+    open: (tabId: string, url?: string) => invoke<SideBrowserTabState>(IPC.browserOpen, tabId, url),
+    getState: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserGetState, tabId),
+    syncLayout: (input: SideBrowserLayoutSync) => invoke<void>(IPC.browserSyncLayout, input),
+    freeze: (tabId: string) => invoke<string | null>(IPC.browserFreeze, tabId),
+    goBack: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserGoBack, tabId),
+    goForward: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserGoForward, tabId),
+    reload: (tabId: string, ignoreCache?: boolean) =>
+      invoke<SideBrowserTabState | null>(IPC.browserReload, tabId, ignoreCache ?? false),
+    stop: (tabId: string) => invoke<SideBrowserTabState | null>(IPC.browserStop, tabId),
+    toggleDevTools: (tabId: string) =>
+      invoke<SideBrowserTabState | null>(IPC.browserToggleDevTools, tabId),
+    close: (tabId: string) => invoke<void>(IPC.browserClose, tabId),
+    hideAll: () => invoke<void>(IPC.browserHideAll),
+    onEvent: (listener: (event: SideBrowserEvent) => void) =>
+      subscribe<SideBrowserEvent>(IPC.browserEvent, listener),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   onDeepLink: (listener: (route: string) => void) => subscribe<string>(IPC.deepLinkEvent, listener),
