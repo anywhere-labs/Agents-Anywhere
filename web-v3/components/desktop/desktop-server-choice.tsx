@@ -74,6 +74,12 @@ export function DesktopServerChoice({
         <span>{busyTarget === "cloud" ? t("signIn.connecting") : t("signIn.cloudButton")}</span>
       </Button>
 
+      {!showSelfHosted && error && busyTarget === null && (
+        <p role="alert" className="text-center text-sm text-destructive">
+          {error}
+        </p>
+      )}
+
       {showSelfHosted ? (
         <form
           id="desktop-server-login"

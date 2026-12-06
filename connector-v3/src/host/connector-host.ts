@@ -20,6 +20,7 @@ import {
   Mesh,
   MeshCallError,
   Router,
+  UnavailableError,
   type RouterCredentials,
 } from "meshcall";
 import type { RunningServer } from "meshcall";
@@ -819,7 +820,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   async loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart> {
-    const serverUrl = canonicalizeServerUrl(
+    let serverUrl = canonicalizeServerUrl(
       input.serverUrl ?? this.#activeProfile()?.serverUrl ?? this.options.defaultServerUrl ?? process.env.AA_SERVER_URL ?? "",
     );
     if (serverUrl === "") {
@@ -827,10 +828,38 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         details: { reason: "server_url_required" },
       });
     }
-    const started = await this.#cloud.startDeviceLogin(serverUrl, {
-      accessLevel: input.accessLevel,
-      clientName: this.options.deviceName ?? os.hostname(),
-    });
+    const clientName = this.options.deviceName ?? os.hostname();
+    let started;
+    try {
+      started = await this.#cloud.startDeviceLogin(serverUrl, {
+        accessLevel: input.accessLevel,
+        clientName,
+      });
+    } catch (err) {
+      // Single-domain deployments expose the control API at `/api/control`; transparently retry
+      // once when a bare root origin answers 404.
+      let rootOnly = false;
+      try {
+        const parsed = new URL(serverUrl);
+        rootOnly = parsed.pathname === "/" || parsed.pathname === "";
+      } catch {
+        rootOnly = false;
+      }
+      if (err instanceof CloudHttpError && err.status === 404 && rootOnly) {
+        const prefixed = `${serverUrl}/api/control`;
+        try {
+          started = await this.#cloud.startDeviceLogin(prefixed, {
+            accessLevel: input.accessLevel,
+            clientName,
+          });
+          serverUrl = prefixed;
+        } catch (retryErr) {
+          throw classifyLoginError(retryErr);
+        }
+      } else {
+        throw classifyLoginError(err);
+      }
+    }
     const persisted: PersistedPendingLogin = {
       serverUrl,
       deviceCode: started.deviceCode,
@@ -1432,6 +1461,23 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       release_url: null,
     };
   }
+}
+
+function classifyLoginError(err: unknown): MeshCallError {
+  if (err instanceof MeshCallError) return err;
+  if (err instanceof CloudHttpError) {
+    if (err.status >= 400 && err.status < 500) {
+      return new InvalidArgumentError(err.message, {
+        details: { status: err.status, reason: err.code ?? "cloud_http_error" },
+      });
+    }
+    return new UnavailableError(err.message, {
+      details: { status: err.status, reason: err.code ?? "cloud_unavailable" },
+    });
+  }
+  return new UnavailableError(err instanceof Error ? err.message : String(err), {
+    details: { reason: "server_unreachable" },
+  });
 }
 
 export { CloudHttpError, readLocalAdminDiscovery };

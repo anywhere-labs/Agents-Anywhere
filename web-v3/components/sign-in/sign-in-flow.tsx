@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import {
   ArrowLeftIcon,
-  ArrowRightIcon,
   CopyIcon,
   ExternalLinkIcon,
   ServerIcon,
@@ -15,6 +14,7 @@ import { PasswordInput } from "@/components/auth/password-input"
 import { DesktopServerChoice } from "@/components/desktop/desktop-server-choice"
 import { Field, Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import { AnywhereIcon } from "@/components/sign-in/anywhere-icon"
 import { Spinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -370,6 +370,12 @@ export function useSignInController({
 
   const showDesktopServerChoice = desktop && !desktopServerUrl && !desktopLoginPrompt
 
+  const showBrandHeading =
+    !desktop &&
+    !isAddingAccount &&
+    !(config?.auth_mode === "local" && config.needs_bootstrap) &&
+    mode !== "register"
+
   const title = showDesktopServerChoice
     ? isAddingAccount
       ? t("shell.addAccount")
@@ -392,6 +398,7 @@ export function useSignInController({
     bridge,
     title,
     description,
+    showBrandHeading,
     showDesktopServerChoice,
     sessionExpired,
     desktopLoginPrompt,
@@ -558,9 +565,8 @@ export function SignInFlowBody({ controller }: { controller: SignInController })
               </div>
             </div>
           ) : config?.auth_mode === "oidc" && config.oidc ? (
-            /* OIDC Client Sign-in (anywhere-auth or third-party OIDC) */
-            <div className="space-y-4">
-              <p className="text-center text-sm text-muted-foreground">{t("signIn.oidcHint")}</p>
+            /* External account sign-in (Tokens Anywhere visual pattern — no protocol jargon) */
+            <div className="space-y-5">
               <Button
                 type="button"
                 size="lg"
@@ -571,15 +577,13 @@ export function SignInFlowBody({ controller }: { controller: SignInController })
                 {submitting ? (
                   <Spinner className="size-4 text-primary-foreground" />
                 ) : (
-                  <>
-                    <span>
-                      {t("signIn.oidcButton", {
-                        provider: config.oauth_provider_label ?? "OIDC",
-                      })}
-                    </span>
-                    <ArrowRightIcon className="size-4" />
-                  </>
+                  <AnywhereIcon className="size-4" />
                 )}
+                <span>
+                  {t("signIn.oidcButton", {
+                    provider: config.oauth_provider_label?.trim() || APP_CONFIG.brandName,
+                  })}
+                </span>
               </Button>
               <LegalNotice termsUrl={config.terms_url} privacyUrl={config.privacy_url} />
             </div>

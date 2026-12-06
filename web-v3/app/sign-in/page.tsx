@@ -7,6 +7,7 @@ import { ArrowLeftIcon, MoonIcon, SunIcon } from "lucide-react"
 import { useTheme } from "next-themes"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
+import { BrandWordmark } from "@/components/brand-wordmark"
 import { useI18n } from "@/components/i18n-provider"
 import { LanguageButton } from "@/components/language-menu"
 import { SignInFlowBody, useSignInController } from "@/components/sign-in/sign-in-flow"
@@ -92,8 +93,20 @@ function SignInInner() {
         </div>
       }
     >
-      <div className="w-full max-w-sm space-y-6">
-        <StepHeading title={controller.title} description={controller.description} />
+      <div className="w-full max-w-sm space-y-4">
+        <StepHeading
+          title={
+            controller.showBrandHeading ? (
+              <span className="inline-flex flex-wrap items-baseline justify-center gap-x-2 gap-y-1">
+                <span>{t("signIn.titleBrand")}</span>
+                <BrandWordmark size="default" className="text-2xl" />
+              </span>
+            ) : (
+              controller.title
+            )
+          }
+          description={controller.description}
+        />
         <SignInFlowBody controller={controller} />
       </div>
       <AnnouncementGate serverUrl={controller.serverUrl || null} />
