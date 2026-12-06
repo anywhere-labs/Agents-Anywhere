@@ -107,7 +107,7 @@ test("buildDefaultContextMenuSpec builds complete native editable menu with Undo
         canSelectAll: true,
       },
     },
-    { tr: trEn, includeInspect: false },
+    { tr: trEn },
   );
 
   assert.deepEqual(
@@ -141,7 +141,7 @@ test("buildDefaultContextMenuSpec handles external links, images, selection, and
       srcURL: "",
       editFlags: {},
     },
-    { tr: trEn, includeInspect: false },
+    { tr: trEn },
   );
   assert.deepEqual(internalLink, []);
 
@@ -156,7 +156,7 @@ test("buildDefaultContextMenuSpec handles external links, images, selection, and
       srcURL: "https://cdn.example.com/a.png",
       editFlags: {},
     },
-    { tr: trEn, includeInspect: true },
+    { tr: trEn },
   );
   assert.deepEqual(
     externalWithSelection.map((s) => s.type),
@@ -169,8 +169,6 @@ test("buildDefaultContextMenuSpec handles external links, images, selection, and
       "openExternal",
       "separator",
       "role",
-      "separator",
-      "inspectElement",
     ],
   );
 });

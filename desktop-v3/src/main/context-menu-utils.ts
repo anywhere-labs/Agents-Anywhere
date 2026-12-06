@@ -141,21 +141,19 @@ export type DefaultMenuActionSpec =
   | { type: "replaceMisspelling"; label: string; suggestion: string }
   | { type: "openExternal"; label: string; url: string }
   | { type: "copyText"; label: string; text: string }
-  | { type: "copyImageAt"; label: string; x: number; y: number }
-  | { type: "inspectElement"; label: string; x: number; y: number };
+  | { type: "copyImageAt"; label: string; x: number; y: number };
 
 /**
  * Plan the default native OS context menu for Electron's main renderer window (inputs, text
- * selections, external links, images, and optional dev-mode Inspect Element).
+ * selections, external links, and images).
  */
 export function buildDefaultContextMenuSpec(
   params: DefaultContextParams,
   opts: {
     tr: (zh: string, en: string) => string;
-    includeInspect: boolean;
   },
 ): DefaultMenuActionSpec[] {
-  const { tr, includeInspect } = opts;
+  const { tr } = opts;
   const raw: DefaultMenuActionSpec[] = [];
 
   if (params.isEditable) {
@@ -236,18 +234,6 @@ export function buildDefaultContextMenuSpec(
         enabled: true,
       });
     }
-  }
-
-  if (includeInspect) {
-    raw.push(
-      { type: "separator" },
-      {
-        type: "inspectElement",
-        label: tr("检查元素", "Inspect Element"),
-        x: params.x,
-        y: params.y,
-      },
-    );
   }
 
   // Strip leading, trailing, and consecutive separators.

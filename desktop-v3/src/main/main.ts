@@ -414,11 +414,10 @@ function createWindow(): BrowserWindow {
   });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
 
-  // Native right-click context menu for editable inputs, links, images, text selection & optional DevTools inspect.
+  // Native right-click context menu for editable inputs, external links, images & text selection.
   win.webContents.on("context-menu", (_event, params) => {
     popupDefaultWebContextMenu(win, win.webContents, params, {
       tr,
-      includeInspect: !app.isPackaged || process.env.AA_DEBUG === "1",
       openExternal: (url) => safeOpenExternal(url),
     });
   });

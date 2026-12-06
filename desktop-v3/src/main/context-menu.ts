@@ -4,7 +4,7 @@
  *      right-click menu across the workbench (sessions, projects, devices, tabs, files, Drive,
  *      terminals, previews, links, code blocks) renders as a genuine OS-native `NSMenu` / Win32 menu.
  *   2. `popupDefaultWebContextMenu` — main window `webContents.on("context-menu")` fallback for
- *      text inputs, selections, external links, images, and optional dev-mode Inspect Element.
+ *      text inputs, selections, external links, and images.
  */
 
 import {
@@ -144,13 +144,6 @@ function defaultSpecToTemplate(
             if (!wc.isDestroyed()) wc.copyImageAt(spec.x, spec.y);
           },
         };
-      case "inspectElement":
-        return {
-          label: spec.label,
-          click: () => {
-            if (!wc.isDestroyed()) wc.inspectElement(spec.x, spec.y);
-          },
-        };
     }
   });
 }
@@ -161,7 +154,6 @@ export function popupDefaultWebContextMenu(
   params: ContextMenuParams,
   opts: {
     tr: (zh: string, en: string) => string;
-    includeInspect: boolean;
     openExternal: (url: string) => Promise<void>;
   },
 ): void {
@@ -178,7 +170,7 @@ export function popupDefaultWebContextMenu(
       dictionarySuggestions: params.dictionarySuggestions,
       editFlags: params.editFlags,
     },
-    { tr: opts.tr, includeInspect: opts.includeInspect },
+    { tr: opts.tr },
   );
   if (specs.length === 0) return;
   Menu.buildFromTemplate(defaultSpecToTemplate(specs, wc, opts.openExternal)).popup({ window: win });
