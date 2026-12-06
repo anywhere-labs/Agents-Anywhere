@@ -5,6 +5,7 @@ import { ArrowDownIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
+import { GLASS_PILL_SURFACE } from "@/components/ui/glass-pill"
 import { cn } from "@/lib/utils"
 
 function prefersReducedMotion(): boolean {
@@ -275,7 +276,8 @@ function MessageScrollerButton({
       variant={variant}
       size={size}
       className={cn(
-        "absolute left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-popover text-foreground shadow-sm transition-all duration-200 hover:bg-muted motion-reduce:transition-none",
+        "absolute left-1/2 z-20 -translate-x-1/2 rounded-full transition-all duration-200 hover:bg-popover/92 dark:hover:bg-popover/85 motion-reduce:transition-none",
+        GLASS_PILL_SURFACE,
         direction === "end" ? "bottom-4" : "top-4 [&_svg]:rotate-180",
         active
           ? "pointer-events-auto translate-y-0 scale-100 opacity-100"

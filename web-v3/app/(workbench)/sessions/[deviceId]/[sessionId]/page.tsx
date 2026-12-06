@@ -43,6 +43,7 @@ import {
   MessageScrollerItem,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { useSidebar } from "@/components/ui/sidebar"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
@@ -976,27 +977,31 @@ export default function SessionWorkspacePage() {
             }}
           />
 
-          {offline && !noMessages && (
-            <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
-              <p className="rounded-xl bg-card px-4 py-2 text-xs text-muted-foreground">{t("conv.offlineReadOnly")}</p>
-            </div>
-          )}
+          {((offline && !noMessages) ||
+            (!offline && missingCwdNotice?.sessionId === sessionId) ||
+            (control?.load?.state === "failed" && !noMessages)) && (
+            <div className="pointer-events-none absolute inset-x-0 top-14 z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
+              {offline && !noMessages && (
+                <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
+                  {t("conv.offlineReadOnly")}
+                </p>
+              )}
 
-          {!offline && missingCwdNotice?.sessionId === sessionId && (
-            <div role="status" className="mx-auto w-full max-w-3xl shrink-0 px-4 sm:px-6">
-              <p className="rounded-xl bg-card px-4 py-2 text-xs leading-relaxed wrap-break-word text-muted-foreground">
-                {isWorktreePath(missingCwdNotice.cwd)
-                  ? t("conv.worktreeMissing", { cwd: tildePath(missingCwdNotice.cwd) })
-                  : t("conv.cwdMissing", { cwd: tildePath(missingCwdNotice.cwd) })}
-              </p>
-            </div>
-          )}
+              {!offline && missingCwdNotice?.sessionId === sessionId && (
+                <div role="status">
+                  <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs leading-relaxed wrap-break-word text-muted-foreground shadow-xs backdrop-blur-md">
+                    {isWorktreePath(missingCwdNotice.cwd)
+                      ? t("conv.worktreeMissing", { cwd: tildePath(missingCwdNotice.cwd) })
+                      : t("conv.cwdMissing", { cwd: tildePath(missingCwdNotice.cwd) })}
+                  </p>
+                </div>
+              )}
 
-          {control?.load?.state === "failed" && !noMessages && (
-            <div className="mx-auto w-full max-w-3xl shrink-0 px-4">
-              <p className="rounded-xl bg-card px-4 py-2 text-xs text-muted-foreground">
-                {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
-              </p>
+              {control?.load?.state === "failed" && !noMessages && (
+                <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
+                  {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
+                </p>
+              )}
             </div>
           )}
 
@@ -1031,7 +1036,7 @@ export default function SessionWorkspacePage() {
           ) : (
             <>
               {centered ? (
-                <div key="greeting" className="flex min-h-0 flex-1 flex-col items-center justify-end px-6 pb-8 text-center">
+                <div key="greeting" className="flex min-h-0 flex-1 flex-col items-center justify-end px-6 pt-16 pb-8 text-center">
                   <p className="font-heading text-2xl font-semibold tracking-tight text-foreground">{t("conv.emptyTitle")}</p>
                   <p className="mt-2 max-w-md text-sm text-muted-foreground">
                     {t("conv.emptyHint", {
@@ -1045,7 +1050,7 @@ export default function SessionWorkspacePage() {
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
                   <MessageScroller className="min-h-0 flex-1">
-                    <MessageScrollerViewport ref={viewportRef} className="px-4 pt-4 sm:px-6">
+                    <MessageScrollerViewport ref={viewportRef} className="scroll-pt-18 px-4 pt-18 sm:px-6">
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
                         {timeline.loadingOlder && (
                           <div className="flex justify-center py-2">
@@ -1083,10 +1088,11 @@ export default function SessionWorkspacePage() {
                 className={cn(
                   "px-3 pb-3 sm:px-6 sm:pb-4",
                   // Over the thread, which scrolls under it; the see-through room around the box lets clicks through.
-                  centered ? "shrink-0" : "pointer-events-none absolute inset-x-0 bottom-0 z-10 *:pointer-events-auto"
+                  centered ? "shrink-0" : "pointer-events-none absolute inset-x-0 bottom-0 z-10"
                 )}
               >
-                <div className="mx-auto w-full max-w-3xl">
+                {!centered && <ProgressiveBlur direction="bottom" />}
+                <div className={cn("relative mx-auto w-full max-w-3xl", !centered && "pointer-events-auto")}>
                   {connectError && (
                     <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
                       <span className="min-w-0 flex-1 truncate text-muted-foreground">

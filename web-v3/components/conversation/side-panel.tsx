@@ -33,6 +33,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
 import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -352,12 +353,14 @@ export function SidePanel({
             )
           })}
         </div>
-        <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
-          <PlusIcon className="size-4" />
-        </Button>
-        <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
-          <XIcon className="size-4" />
-        </Button>
+        <GlassPillGroup aria-label={t("conv.togglePanel")} className="ml-1">
+          <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
+            <PlusIcon className="size-4" />
+          </Button>
+          <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
+            <XIcon className="size-4" />
+          </Button>
+        </GlassPillGroup>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
         {tabs.map((tab) => {

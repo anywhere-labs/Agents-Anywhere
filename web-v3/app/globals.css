@@ -537,7 +537,7 @@ html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {
 
 html[data-desktop-platform="darwin"] .desktop-mac-floating-reopen {
   left: 5.75rem;
-  top: 0.75rem;
+  top: 0.5625rem;
 }
 
 html[data-desktop-platform="darwin"] .desktop-mac-standalone-header {
@@ -567,6 +567,18 @@ html[data-desktop-platform="win32"] .desktop-win-header-end {
   display: none;
 }
 
+/* Scroll-driven vertical edge fade for scrollable sidebar panes (Modern Web Guidance) */
+@property --sidebar-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --sidebar-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @supports (animation-timeline: scroll()) {
   @keyframes scroll-fade-x {
     0% {
@@ -581,8 +593,31 @@ html[data-desktop-platform="win32"] .desktop-win-header-end {
     }
   }
 
+  @keyframes sidebar-reveal-fade-top {
+    to {
+      --sidebar-fade-top: 20px;
+    }
+  }
+
+  @keyframes sidebar-hide-fade-bottom {
+    from {
+      --sidebar-fade-bottom: 20px;
+    }
+  }
+
   [data-slot="tabs-list"][data-scrollable="true"] {
     animation: scroll-fade-x linear both;
     animation-timeline: scroll(self inline);
+  }
+
+  .sidebar-scroll-fade {
+    scroll-padding-block: 20px;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to bottom, black, transparent) 0 0 / 100% var(--sidebar-fade-top) no-repeat no-clip,
+      linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--sidebar-fade-bottom) no-repeat no-clip;
+    animation: sidebar-reveal-fade-top linear both, sidebar-hide-fade-bottom linear both;
+    animation-timeline: scroll(self block);
+    animation-range: 0 20px, calc(100% - 20px) 100%;
   }
 }

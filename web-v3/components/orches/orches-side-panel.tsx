@@ -35,6 +35,7 @@ import { formatBytes } from "@/components/conversation/text"
 import { useI18n } from "@/components/i18n-provider"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { Button } from "@/components/ui/button"
+import { GlassPillGroup } from "@/components/ui/glass-pill"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -319,24 +320,24 @@ export function OrchesSidePanel({
             )
           })}
         </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="desktop-no-drag shrink-0"
-          aria-label={t("panel.newTab")}
-          onClick={onNewTab}
-        >
-          <PlusIcon className="size-4" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="desktop-no-drag shrink-0"
-          aria-label={t("common.close")}
-          onClick={onClose}
-        >
-          <XIcon className="size-4" />
-        </Button>
+        <GlassPillGroup aria-label={t("conv.togglePanel")} className="ml-1">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("panel.newTab")}
+            onClick={onNewTab}
+          >
+            <PlusIcon className="size-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("common.close")}
+            onClick={onClose}
+          >
+            <XIcon className="size-4" />
+          </Button>
+        </GlassPillGroup>
       </div>
 
       {/* Tab content or true empty-tabs state */}
