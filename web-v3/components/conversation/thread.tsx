@@ -523,16 +523,17 @@ function Compaction({ part }: { part: CompactPart }) {
   const [open, setOpen] = useState(false)
   const running = part.status === 'running'
   const saved = part.tokens_before && part.tokens_after ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}` : ''
-  if (running || part.status === 'failed' || !part.summary) {
+  const title = part.label || (running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved }))
+  if (running || !part.summary) {
     return (
       <Marker variant="separator">
         <MarkerContent className={cn(running && 'shimmer')}>
-          {running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved })}
+          {title}
         </MarkerContent>
       </Marker>
     )
   }
-  // The summary Claude wrote for the compacted part, folded away until asked for: one line, not a wall of text.
+  // The summary written for the compacted part, folded away until asked for: one line, not a wall of text.
   return (
     <div className="rounded-card border border-border">
       <button
@@ -542,7 +543,7 @@ function Compaction({ part }: { part: CompactPart }) {
         className="flex min-h-9 w-full items-center gap-2 rounded-card px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-hover"
       >
         <ChevronRightIcon className={cn('size-4 shrink-0 transition-transform', open && 'rotate-90')} />
-        <span className="min-w-0 flex-1 truncate">{t('conv.compacted', { saved })}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
         <span className="shrink-0 text-xs">{t(open ? 'conv.compactionHide' : 'conv.compactionShow')}</span>
       </button>
       {open && (

@@ -447,11 +447,22 @@ export function mapAapItemToMessage(
     }
   } else if (item.type === "notice") {
     if (item.kind === "compaction") {
+      const extStatus = item.ext?.["aap/status"]
+      const status =
+        extStatus === "running" || extStatus === "completed" || extStatus === "failed" || extStatus === "cancelled"
+          ? extStatus
+          : done
+            ? "completed"
+            : "running"
+      const rawTrigger = item.ext?.["dsh/compaction_trigger"]
+      const trigger = rawTrigger === "manual" || rawTrigger === "auto" ? rawTrigger : undefined
       part = {
         type: "compaction",
         id: item.id,
-        status: done ? "completed" : "running",
-        summary: item.detail ?? item.title,
+        status,
+        ...(trigger ? { trigger } : {}),
+        ...(item.title ? { label: item.title } : {}),
+        ...(item.detail ? { summary: item.detail } : {}),
         at: turn.started_at,
         ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),
       }
@@ -473,7 +484,12 @@ export function mapAapItemToMessage(
   const msg: AssistantMessage = {
     id: item.id,
     seq,
-    done: item.type === "tool" ? item.status === "completed" || item.status === "failed" : done,
+    done:
+      item.type === "tool"
+        ? item.status === "completed" || item.status === "failed"
+        : part.type === "compaction"
+          ? part.status !== "running"
+          : done,
     role: "assistant",
     turn_id: turn.id,
     created_at: turn.started_at,

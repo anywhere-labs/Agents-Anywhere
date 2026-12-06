@@ -1173,6 +1173,9 @@
             "auto"
           ]
         },
+        "label": {
+          "type": "string"
+        },
         "summary": {
           "type": "string"
         },
