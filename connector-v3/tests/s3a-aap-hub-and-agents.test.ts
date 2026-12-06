@@ -591,14 +591,16 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   const withDraft = await aap.inspectContext({ agent: "claude", draft_selections: { model: "m2" } });
   assert.equal(withDraft.selections.find((s) => s.id === "model")?.value, "m2");
 
-  // a new session starts from the last config; options that disappeared are skipped without an error
-  h.stateDb.setLastSessionConfig("claude", { model: "m2", gone: "x" });
+  // a new session starts from the last config (model/effort), while stale remembered `mode` is never replayed
+  // over the agent's own authoritative permission default; options that disappeared are skipped without an error
+  h.stateDb.setLastSessionConfig("claude", { model: "m2", mode: "stale_mode", gone: "x" });
   const configCallsBefore = h.instances.claude![0]!.callsOf("session/set_config_option").length;
   const second2 = await aap.createSession({ agent: "claude", cwd: "/work/alpha" });
   const configCalls = h.instances.claude![0]!.callsOf("session/set_config_option");
   assert.equal(configCalls.length, configCallsBefore + 1);
   assert.equal(configCalls.at(-1)!.value, "m2");
   assert.equal(second2.session.selections.find((s) => s.id === "model")?.value, "m2");
+  assert.equal("mode" in (h.stateDb.getLastSessionConfig("claude") ?? {}), false);
 
   // v1 agent: create → send → blocking prompt adapted to a non-blocking send; delete removes every trace
   const v1Created = await aap.createSession({ agent: "codex", cwd: "/work/beta" });
@@ -1466,20 +1468,29 @@ test("hub & AgentsService: scratch_dirs defaults/override/validation, no-project
     "scratch session cwd must not auto-register as a persistent project",
   );
 
-  // 2b. OS temp directories and agent worktrees are throwaway checkouts too: temporary conversations, not projects.
-  const throwaway = [
-    path.join(os.tmpdir(), "codex-e2e-abc"),
-    path.join(os.homedir(), "code", "repo", ".claude", "worktrees", "angry-ardinghelli-17cfbc"),
-  ];
+  // 2b. OS temp directories resolve to null (temporary conversations); agent worktrees resolve to their parent repo
+  //     and never auto-register the worktree leaf as its own project.
+  const repoCwd = path.join(os.homedir(), "code", "repo");
+  const worktreeCwd = path.join(repoCwd, ".claude", "worktrees", "angry-ardinghelli-17cfbc");
+  const tmpCwd = path.join(os.tmpdir(), "codex-e2e-abc");
+  assert.equal(h.hub.resolveProjectCwd("claude", tmpCwd), null);
+  assert.equal(h.hub.resolveProjectCwd("claude", worktreeCwd), repoCwd);
+  assert.equal(h.hub.resolveProjectCwd("claude", repoCwd), repoCwd);
+  const throwaway = [tmpCwd, worktreeCwd];
   for (const cwd of throwaway) {
-    assert.equal(h.hub.isScratchCwd("claude", cwd), true, `${cwd} must count as a temporary conversation folder`);
+    assert.equal(h.hub.isScratchCwd("claude", cwd), true, `${cwd} must count as a non-project cwd`);
     await aap.createSession({ agent: "codex", cwd, title: "Throwaway" });
     assert.equal(h.stateDb.listProjects().some((p) => p.cwd === cwd), false, "throwaway cwd must not auto-register a project");
     const row = h.stateDb.ensureProjectForCwd(cwd);
     h.hub.pruneAutoScratchProjects();
     assert.equal(h.stateDb.getProject(row.id), null, "throwaway auto projects are pruned");
   }
-  assert.equal(h.hub.isScratchCwd("claude", path.join(os.homedir(), "code", "repo")), false);
+  assert.equal(
+    h.stateDb.listProjects().some((p) => p.cwd === repoCwd),
+    true,
+    "worktree session resolves and registers its parent repository project",
+  );
+  assert.equal(h.hub.isScratchCwd("claude", repoCwd), false);
 
   // 3. Updating scratch_dirs persists, prunes auto-discovered scratch projects, and never marks restart_required
   const customDir = path.join(path.dirname(h.stateDb.dbPath), "custom-scratch");

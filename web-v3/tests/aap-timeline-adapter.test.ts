@@ -309,4 +309,56 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       })
     }
   })
+
+  it("renders user slash command invocations (with or without args) in both timeline bubbles and queued rows without duplicating text", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const snap = makeSnapshot()
+    snap.turns[0]!.items = [
+      {
+        id: "item_cmd_args",
+        seq: 0,
+        type: "user",
+        parts: [],
+        command: { id: "effort", name: "effort", args: "medium" },
+      },
+      {
+        id: "item_cmd_no_args",
+        seq: 1,
+        type: "user",
+        parts: [{ type: "text", text: "" }],
+        command: { id: "compact", name: "/compact" },
+      },
+      {
+        id: "item_cmd_already_prefixed",
+        seq: 2,
+        type: "user",
+        parts: [{ type: "text", text: "/effort medium" }],
+        command: { id: "effort", name: "effort", args: "medium" },
+      },
+    ]
+    snap.queued = [
+      {
+        id: "q_cmd",
+        client_msg_id: "c_cmd",
+        parts: [],
+        command: { id: "effort", name: "effort", args: "high" },
+        created_at: "2026-12-01T00:02:00Z",
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    const msgs = store.snapshot().messages
+    expect(msgs[0]?.role === "user" ? msgs[0].parts : []).toEqual([{ type: "text", text: "/effort medium" }])
+    expect(msgs[1]?.role === "user" ? msgs[1].parts : []).toEqual([{ type: "text", text: "/compact" }])
+    expect(msgs[2]?.role === "user" ? msgs[2].parts : []).toEqual([{ type: "text", text: "/effort medium" }])
+    expect(store.snapshot().control?.queued).toEqual([
+      { client_msg_id: "c_cmd", author: "You", content: "/effort high" },
+    ])
+  })
 })

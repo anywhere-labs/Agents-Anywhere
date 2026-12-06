@@ -10,6 +10,7 @@ import type {
   AapTurn,
   AapWatchEvent,
   ClientSessionView,
+  CommandInvocation,
   ContentPart,
   InspectContextResponse,
   Selection,
@@ -265,10 +266,18 @@ function contentPartsToText(parts: readonly ContentPart[]): string {
   return chunks.join("\n\n")
 }
 
-function contentPartsToUserParts(parts: readonly ContentPart[]): UserPart[] {
+function formatCommandInvocation(command: CommandInvocation): string {
+  const name = command.name.replace(/^\/+/, "")
+  const args = command.args?.trim()
+  return args ? `/${name} ${args}` : `/${name}`
+}
+
+function contentPartsToUserParts(parts: readonly ContentPart[], command?: CommandInvocation): UserPart[] {
   const out: UserPart[] = []
+  const cmdLine = command ? formatCommandInvocation(command) : null
   for (const part of parts) {
     if (part.type === "text") {
+      if (cmdLine && !part.text.trim()) continue
       out.push({ type: "text", text: part.text })
     } else if (part.type === "snippet") {
       const lang = part.language ?? ""
@@ -294,6 +303,15 @@ function contentPartsToUserParts(parts: readonly ContentPart[]): UserPart[] {
         size: 0,
       }
       out.push(file)
+    }
+  }
+  if (cmdLine) {
+    const firstText = out.find((p): p is { type: "text"; text: string } => p.type === "text")
+    const alreadyPrefixed =
+      firstText != null &&
+      (firstText.text.trim() === cmdLine || firstText.text.trimStart().startsWith(`${cmdLine}\n`))
+    if (!alreadyPrefixed) {
+      out.unshift({ type: "text", text: cmdLine })
     }
   }
   return out
@@ -340,7 +358,7 @@ export function mapAapItemToMessage(
         ? { rewindable: true }
         : {}),
       ...(turn.checkpoint?.files_restorable ? { files_restorable: true } : {}),
-      parts: contentPartsToUserParts(item.parts),
+      parts: contentPartsToUserParts(item.parts, item.command),
     }
     return msg
   }
@@ -567,7 +585,7 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
   const queued: QueuedMessage[] = snapshot.queued.map((q) => {
     const clientMsgId = q.client_msg_id ?? q.id
     queueIdByClientMsgId.set(clientMsgId, q.id)
-    const userParts = contentPartsToUserParts(q.parts)
+    const userParts = contentPartsToUserParts(q.parts, q.command)
     const text = userParts
       .filter((p): p is { type: "text"; text: string } => p.type === "text")
       .map((p) => p.text)

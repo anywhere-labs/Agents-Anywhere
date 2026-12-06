@@ -940,7 +940,6 @@ export default function SessionWorkspacePage() {
               tunnelManager.sendMessage(tunnelDevice, {
                 id: sessionId,
                 client_msg_id: `msg_${crypto.randomUUID()}`,
-                content: arg || `/${cmdName}`,
                 command: { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) },
                 delivery: running ? "queue" : "auto",
               })

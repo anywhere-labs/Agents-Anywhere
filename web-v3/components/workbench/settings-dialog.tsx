@@ -8,6 +8,7 @@ import {
   CloudIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  LaptopIcon,
   ListPlusIcon,
   LockIcon,
   MonitorIcon,
@@ -38,14 +39,16 @@ import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-p
 import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
 
-export type SettingsSection = "general" | "orches" | "account" | "drive" | "apps" | "encryption"
+export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption"
 
 const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon }[] = [
   { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon },
+  { id: "local", label: "settings.nav.local", Icon: LaptopIcon },
   { id: "orches", label: "settings.nav.orches", Icon: OrchesIcon as typeof UserIcon },
   { id: "account", label: "settings.nav.account", Icon: UserIcon },
   { id: "drive", label: "settings.nav.drive", Icon: CloudIcon },
@@ -119,18 +122,24 @@ export function SettingsDialog({
   const { activeAccount } = useWorkbench()
   const cachedDriveQuota = useDriveQuota()
   const driveEnabled = Boolean(activeAccount && cachedDriveQuota?.enabled)
-  // Cloud-backed sections only appear when signed in, and Cloud Drive only appears when enabled on the server.
+  const desktop = isDesktopApp()
+  // Cloud-backed sections only appear when signed in, Cloud Drive only when enabled on the server,
+  // and Local ("本机") only inside the Desktop app where this computer hosts a local Connector.
   // Orches always remains listed here so users can enable, disable, or configure it at any time.
   const sections = useMemo(
     () =>
-      SECTIONS.filter(({ id }) => (id === "drive" ? driveEnabled : activeAccount || !CLOUD_SECTIONS.has(id))).map(
-        ({ id, label, Icon }) => ({
-          id,
-          label: t(label),
-          Icon,
-        })
-      ),
-    [activeAccount, driveEnabled, t]
+      SECTIONS.filter(({ id }) =>
+        id === "local"
+          ? desktop
+          : id === "drive"
+            ? driveEnabled
+            : activeAccount || !CLOUD_SECTIONS.has(id)
+      ).map(({ id, label, Icon }) => ({
+        id,
+        label: t(label),
+        Icon,
+      })),
+    [activeAccount, desktop, driveEnabled, t]
   )
   // A link to a page of the account, opened with no account, lands on the first page that exists.
   const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
@@ -348,6 +357,8 @@ function SettingsBody({
           </Card>
         </Group>
       )}
+
+      {section === "local" && <DesktopThisComputer variant="settings" />}
 
       {section === "orches" && <OrchesSettings onClose={onClose} driveEnabled={driveEnabled} />}
 

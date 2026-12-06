@@ -852,7 +852,9 @@ export class DeviceTunnelManager {
             ...(att.size != null ? { size_bytes: att.size } : {}),
           })
         }
-        if (parts.length === 0) parts.push({ type: "text", text: "" })
+        if (parts.length === 0 && !payload.initial_send.command) {
+          parts.push({ type: "text", text: "" })
+        }
         initialSend = {
           client_msg_id: payload.initial_send.client_msg_id,
           parts,
@@ -986,7 +988,7 @@ export class DeviceTunnelManager {
         ...(att.size != null ? { size_bytes: att.size } : {}),
       })
     }
-    if (parts.length === 0) {
+    if (parts.length === 0 && !payload.command) {
       parts.push({ type: "text", text: "" })
     }
 

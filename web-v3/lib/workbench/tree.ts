@@ -147,6 +147,8 @@ export function isThrowawayPath(cwd: string): boolean {
   )
 }
 
+const WORKTREE_PATH_RE = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i
+
 /**
  * The directory a conversation is grouped under: a worktree (`<repo>/.claude/worktrees/<name>`, or another agent's
  * dot dir) is a checkout of its repository, so its sessions belong to `<repo>` — not to a project of their own, and
@@ -154,15 +156,19 @@ export function isThrowawayPath(cwd: string): boolean {
  */
 export function projectCwdOf(cwd: string): string {
   const trimmed = cwd.trim()
+  if (!trimmed) return ""
   const slash = normalizeSlashPath(trimmed)
-  const match = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i.exec(slash)
-  return match?.[1] ? match[1] : trimmed
+  const match = WORKTREE_PATH_RE.exec(slash)
+  if (match?.[1]) return match[1]
+  if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed
+  return trimmed.replace(/[\\/]+$/, "")
 }
 
 /** True when `cwd` sits inside an agent git worktree such as `<repo>/.claude/worktrees/<name>`. */
 export function isWorktreePath(cwd: string): boolean {
   const trimmed = cwd.trim()
-  return Boolean(trimmed) && projectCwdOf(trimmed) !== trimmed
+  if (!trimmed) return false
+  return Boolean(WORKTREE_PATH_RE.exec(normalizeSlashPath(trimmed))?.[1])
 }
 
 function isScratchPathForDevice(
@@ -198,35 +204,158 @@ function isScratchPathForDevice(
 }
 
 /**
+ * Given any raw working directory (`cwd`), applies the unified project-path rules to produce either:
+ * - the single canonical project path it belongs to (e.g. rewriting agent worktrees `<repo>/.claude/worktrees/<name>`
+ *   to `<repo>` and stripping trailing slashes), or
+ * - `null` when it does not belong to any project (empty, OS temp / throwaway path, AA scratch workspace, or agent
+ *   scratch directory — unless explicitly added or pinned in `explicitManualCwds`).
+ *
+ * Every view that classifies, groups, or counts projects (sidebar, device overview, device conversations,
+ * new-conversation picker, command palette) derives project membership exclusively from this resolved path.
+ */
+export function resolveProjectCwd(
+  rawCwd: string | undefined | null,
+  options: {
+    deviceId: string
+    agent?: string
+    tempContext?: TemporarySessionContext
+    explicitManualCwds?: ReadonlySet<string>
+  }
+): string | null {
+  const trimmed = rawCwd?.trim() ?? ""
+  if (!trimmed) return null
+  const project = projectCwdOf(trimmed)
+  if (!project) return null
+  if (options.explicitManualCwds?.has(trimmed) || options.explicitManualCwds?.has(project)) {
+    return project
+  }
+  if (isThrowawayPath(trimmed) || isThrowawayPath(project)) return null
+  if (
+    isScratchPathForDevice(options.deviceId, trimmed, options.agent, options.tempContext) ||
+    isScratchPathForDevice(options.deviceId, project, options.agent, options.tempContext)
+  ) {
+    return null
+  }
+  return project
+}
+
+/**
  * Whether a conversation is a temporary (scratch) conversation that belongs under Recent instead of Projects:
- * - empty `cwd`
- * - `cwd` inside the device's AA scratch workspaces root or the agent's configured temporary subdirectories
- * - UNLESS the user explicitly added or pinned that exact `cwd` as a persistent project (`explicitManualCwds`).
+ * simply `resolveProjectCwd(...) === null`.
  */
 export function isTemporarySession(
   session: Pick<SessionSummary, "device_id" | "agent" | "cwd">,
   tempContext?: TemporarySessionContext,
   explicitManualCwds?: ReadonlySet<string>
 ): boolean {
-  const cwd = session.cwd?.trim() ?? ""
-  if (!cwd) return true
-  const project = projectCwdOf(cwd)
-  if (explicitManualCwds?.has(cwd) || explicitManualCwds?.has(project)) return false
-  if (isThrowawayPath(cwd) || isThrowawayPath(project)) return true
   return (
-    isScratchPathForDevice(session.device_id, cwd, session.agent, tempContext) ||
-    isScratchPathForDevice(session.device_id, project, session.agent, tempContext)
+    resolveProjectCwd(session.cwd, {
+      deviceId: session.device_id,
+      agent: session.agent,
+      tempContext,
+      explicitManualCwds,
+    }) === null
   )
 }
 
-function explicitProjectCwdSet(records: readonly ProjectRecordView[] | undefined): Set<string> {
+export function explicitProjectCwdSet(records: readonly ProjectRecordView[] | undefined): Set<string> {
   const out = new Set<string>()
   if (!records) return out
   for (const rec of records) {
     if (rec.archived || !rec.cwd) continue
-    if (rec.pinned || rec.manual !== false) out.add(rec.cwd)
+    if (rec.pinned || rec.manual !== false) {
+      const trimmed = rec.cwd.trim()
+      if (trimmed) {
+        out.add(trimmed)
+        const canonical = projectCwdOf(trimmed)
+        if (canonical) out.add(canonical)
+      }
+    }
   }
   return out
+}
+
+interface CanonicalProjectRecord {
+  id: string
+  cwd: string
+  name: string
+  pinned: boolean
+  manuallyCreated: boolean
+  sort_key: string
+  updated_at: string
+  fallbackUpdatedAt: string
+  exactMatch: boolean
+}
+
+function collectCanonicalProjectRecords(
+  deviceId: string,
+  records: readonly ProjectRecordView[],
+  tempContext?: TemporarySessionContext
+): {
+  byCwd: Map<string, CanonicalProjectRecord>
+  archivedCwds: Set<string>
+  explicitManualCwds: Set<string>
+} {
+  const explicitManualCwds = explicitProjectCwdSet(records)
+  const archivedCwds = new Set<string>()
+  const byCwd = new Map<string, CanonicalProjectRecord>()
+
+  for (const rec of records) {
+    if (!rec.cwd) continue
+    const worktree = isWorktreePath(rec.cwd)
+    const cwd = resolveProjectCwd(rec.cwd, { deviceId, tempContext, explicitManualCwds })
+    if (rec.archived) {
+      if (!worktree && cwd) archivedCwds.add(cwd)
+      continue
+    }
+    if (!cwd) continue
+    if (!rec.pinned && rec.manual === false && worktree) continue
+
+    const exactMatch = normalizeSlashPath(rec.cwd) === normalizeSlashPath(cwd)
+    const candidate: CanonicalProjectRecord = {
+      id: rec.id,
+      cwd,
+      name: exactMatch ? rec.name || projectName(cwd) : projectName(cwd),
+      pinned: rec.pinned,
+      manuallyCreated: rec.manual !== false,
+      sort_key: rec.sort_key,
+      updated_at: rec.manual === false ? "" : rec.updated_at,
+      fallbackUpdatedAt: rec.updated_at,
+      exactMatch,
+    }
+
+    const prev = byCwd.get(cwd)
+    if (!prev) {
+      byCwd.set(cwd, candidate)
+      continue
+    }
+    const candidateWins =
+      (candidate.exactMatch && !prev.exactMatch) ||
+      (candidate.exactMatch === prev.exactMatch && candidate.pinned && !prev.pinned) ||
+      (candidate.exactMatch === prev.exactMatch &&
+        candidate.pinned === prev.pinned &&
+        candidate.manuallyCreated &&
+        !prev.manuallyCreated) ||
+      (candidate.exactMatch === prev.exactMatch &&
+        candidate.pinned === prev.pinned &&
+        candidate.manuallyCreated === prev.manuallyCreated &&
+        candidate.fallbackUpdatedAt > prev.fallbackUpdatedAt)
+    if (candidateWins) {
+      byCwd.set(cwd, {
+        ...candidate,
+        pinned: candidate.pinned || prev.pinned,
+        manuallyCreated: candidate.manuallyCreated || prev.manuallyCreated,
+      })
+    } else {
+      byCwd.set(cwd, {
+        ...prev,
+        pinned: prev.pinned || candidate.pinned,
+        manuallyCreated: prev.manuallyCreated || candidate.manuallyCreated,
+      })
+    }
+  }
+
+  return { byCwd, archivedCwds, explicitManualCwds }
 }
 
 const newer = (a: string, b: string) => (a > b ? a : b)
@@ -308,37 +437,39 @@ export function buildProjectGroups(
   localPins?: ReadonlySet<string>,
   tempContext?: TemporarySessionContext
 ): DeviceProjectGroup[] {
-  const byCwd = new Map<string, DeviceProjectGroup>()
-  const archivedCwds = new Set<string>()
-  const explicitManualCwds = explicitProjectCwdSet(records)
-  for (const rec of records) {
-    if (rec.archived) {
-      archivedCwds.add(rec.cwd)
-      continue
-    }
-    if (!rec.pinned && rec.manual === false && isScratchPathForDevice(deviceId, rec.cwd, undefined, tempContext)) {
-      continue
-    }
-    byCwd.set(rec.cwd, {
+  const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+    deviceId,
+    records,
+    tempContext
+  )
+  const byCwd = new Map<string, DeviceProjectGroup & { manuallyCreated: boolean; fallbackUpdatedAt: string }>()
+  for (const [cwd, rec] of recordMap) {
+    byCwd.set(cwd, {
       id: rec.id,
-      key: `${deviceId}:${rec.cwd}`,
-      cwd: rec.cwd,
-      name: rec.name || projectName(rec.cwd),
+      key: `${deviceId}:${cwd}`,
+      cwd,
+      name: rec.name,
       pinned: rec.pinned,
       sort_key: rec.sort_key,
       archived: false,
       sessions: [],
-      updated_at: rec.manual === false ? "" : rec.updated_at,
+      updated_at: rec.updated_at,
+      manuallyCreated: rec.manuallyCreated,
+      fallbackUpdatedAt: rec.fallbackUpdatedAt,
     })
   }
-  const fallbackUpdatedByCwd = new Map(records.map((rec) => [rec.cwd, rec.updated_at] as const))
+
   for (const s of sessions) {
-    if (isTemporarySession(s, tempContext, explicitManualCwds)) continue
-    const cwd = s.cwd || "~"
+    const cwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id || deviceId,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds,
+    })
+    if (!cwd) continue
     let group = byCwd.get(cwd)
     if (!group) {
-      // If a session lives in an archived project, only skip if no live sessions? Keep visible if user has sessions in it.
-      if (archivedCwds.has(cwd) && s.state !== "running" && s.state !== "waiting") continue
+      if (archivedCwds.has(cwd) && !sessionIsActiveWork(s)) continue
       group = {
         key: `${deviceId}:${cwd}`,
         cwd,
@@ -348,6 +479,8 @@ export function buildProjectGroups(
         archived: false,
         sessions: [],
         updated_at: s.updated_at,
+        manuallyCreated: false,
+        fallbackUpdatedAt: "",
       }
       byCwd.set(cwd, group)
     }
@@ -355,10 +488,20 @@ export function buildProjectGroups(
     group.updated_at = newer(group.updated_at, s.updated_at)
   }
 
-  const list = [...byCwd.values()]
-  for (const g of list) {
-    g.sessions = sortDeviceSessions(g.sessions, sortMode, localPins)
-    if (!g.updated_at) g.updated_at = fallbackUpdatedByCwd.get(g.cwd) ?? ""
+  const list: DeviceProjectGroup[] = []
+  for (const g of byCwd.values()) {
+    if (!g.manuallyCreated && !g.pinned && g.sessions.length === 0) continue
+    list.push({
+      ...(g.id ? { id: g.id } : {}),
+      key: g.key,
+      cwd: g.cwd,
+      name: g.name,
+      pinned: g.pinned,
+      sort_key: g.sort_key,
+      archived: g.archived,
+      sessions: sortDeviceSessions(g.sessions, sortMode, localPins),
+      updated_at: g.updated_at || g.fallbackUpdatedAt,
+    })
   }
   return list.toSorted((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
@@ -387,8 +530,11 @@ export function deviceProjects(
 ): { cwd: string; name: string; pinned?: boolean }[] {
   const deviceId = options?.deviceId ?? sessions[0]?.device_id ?? ""
   const sortMode = options?.sortMode ?? "recent"
-  const explicitManualCwds = explicitProjectCwdSet(records)
-  const archivedCwds = new Set<string>()
+  const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+    deviceId,
+    records,
+    tempContext
+  )
 
   type Entry = {
     cwd: string
@@ -402,35 +548,27 @@ export function deviceProjects(
   }
 
   const byCwd = new Map<string, Entry>()
-
-  for (const rec of records) {
-    if (!rec.cwd) continue
-    const cwd = projectCwdOf(rec.cwd)
-    if (rec.archived) {
-      archivedCwds.add(cwd)
-      continue
-    }
-    if (!rec.pinned && rec.manual === false && isScratchPathForDevice(deviceId, cwd, undefined, tempContext)) {
-      continue
-    }
-    if (byCwd.has(cwd)) continue
+  for (const [cwd, rec] of recordMap) {
     byCwd.set(cwd, {
       cwd,
-      name: rec.name || projectName(cwd),
+      name: rec.name,
       pinned: rec.pinned,
-      manuallyCreated: rec.manual !== false,
+      manuallyCreated: rec.manuallyCreated,
       sort_key: rec.sort_key,
-      updated_at: rec.manual === false ? "" : rec.updated_at,
+      updated_at: rec.updated_at,
       hasSession: false,
       hasRunning: false,
     })
   }
 
   for (const s of sessions) {
-    if (isTemporarySession(s, tempContext, explicitManualCwds)) continue
-    const rawCwd = s.cwd?.trim()
-    if (!rawCwd) continue
-    const cwd = projectCwdOf(rawCwd)
+    const cwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id || deviceId,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds,
+    })
+    if (!cwd) continue
     const active = sessionIsActiveWork(s)
     let entry = byCwd.get(cwd)
     if (!entry) {
@@ -479,7 +617,7 @@ export function deviceProjects(
     pinned: entry.pinned || undefined,
   }))
   for (const raw of extra) {
-    const cwd = raw ? projectCwdOf(raw) : ""
+    const cwd = resolveProjectCwd(raw, { deviceId, tempContext, explicitManualCwds })
     if (cwd && !seen.has(cwd)) {
       seen.add(cwd)
       out.push({ cwd, name: projectName(cwd) })
@@ -628,29 +766,30 @@ function buildFilteredProjectGroups(args: {
   for (const dev of devices) {
     if (excludedDeviceIds.has(dev.id)) continue
     const records = deviceProjectsMap[dev.id] ?? []
-    explicitManualByDevice.set(dev.id, explicitProjectCwdSet(records))
-    for (const rec of records) {
-      const key = `${dev.id}:${projectCwdOf(rec.cwd)}`
-      if (rec.archived) {
-        archivedKeys.add(key)
-        continue
-      }
-      if (!rec.pinned && rec.manual === false && isScratchPathForDevice(dev.id, rec.cwd, undefined, tempContext)) {
-        continue
-      }
+    const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+      dev.id,
+      records,
+      tempContext
+    )
+    explicitManualByDevice.set(dev.id, explicitManualCwds)
+    for (const cwd of archivedCwds) {
+      archivedKeys.add(`${dev.id}:${cwd}`)
+    }
+    for (const [cwd, rec] of recordMap) {
+      const key = `${dev.id}:${cwd}`
       byKey.set(key, {
         deviceId: dev.id,
         deviceName: dev.name,
         deviceOnline: dev.presence === "online",
         id: rec.id,
         key,
-        cwd: rec.cwd,
-        name: rec.name || projectName(rec.cwd),
+        cwd,
+        name: rec.name,
         pinned: rec.pinned,
-        manuallyCreated: rec.manual !== false,
+        manuallyCreated: rec.manuallyCreated,
         sort_key: rec.sort_key,
         allDeviceProjectSessions: [],
-        updated_at: rec.manual === false ? "" : rec.updated_at,
+        updated_at: rec.updated_at,
       })
     }
   }
@@ -659,10 +798,13 @@ function buildFilteredProjectGroups(args: {
     if (excludedDeviceIds.has(s.device_id)) continue
     const dev = deviceById.get(s.device_id)
     if (!dev) continue
-    if (isTemporarySession(s, tempContext, explicitManualByDevice.get(s.device_id))) continue
-    const cwd = s.cwd?.trim()
-    if (!cwd) continue
-    const project = projectCwdOf(cwd)
+    const project = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds: explicitManualByDevice.get(s.device_id),
+    })
+    if (!project) continue
     const key = `${s.device_id}:${project}`
     let group = byKey.get(key)
     if (!group) {

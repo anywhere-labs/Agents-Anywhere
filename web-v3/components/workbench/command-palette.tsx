@@ -28,6 +28,7 @@ import { settingsSectionFrom } from "@/components/workbench/settings-dialog"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
@@ -35,9 +36,11 @@ import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   deviceHref,
-  isTemporarySession,
+  deviceProjects,
+  explicitProjectCwdSet,
   matchesQuery,
   projectName,
+  resolveProjectCwd,
   sessionHref,
   sessionKey,
   tildePath,
@@ -176,21 +179,19 @@ export function CommandPalette({
     }
     const explicitManualByDevice = new Map<string, Set<string>>()
     for (const d of devices) {
-      explicitManualByDevice.set(
-        d.id,
-        new Set(
-          (deviceProjectsMap[d.id] ?? [])
-            .filter((rec) => !rec.archived && (rec.pinned || rec.manual !== false) && rec.cwd)
-            .map((rec) => rec.cwd)
-        )
-      )
+      explicitManualByDevice.set(d.id, explicitProjectCwdSet(deviceProjectsMap[d.id]))
     }
 
     for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
-      const isTemp = isTemporarySession(s, tempContext, explicitManualByDevice.get(s.device_id))
-      const meta = isTemp
+      const projectCwd = resolveProjectCwd(s.cwd, {
+        deviceId: s.device_id,
+        agent: s.agent,
+        tempContext,
+        explicitManualCwds: explicitManualByDevice.get(s.device_id),
+      })
+      const meta = !projectCwd
         ? `${agentLabel(s.agent)} · ${deviceName(s.device_id)}`
-        : `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(s.cwd)}`
+        : `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(projectCwd)}`
       out.push({
         key: `conv:${sessionKey(s)}`,
         group: gConv,
@@ -198,7 +199,7 @@ export function CommandPalette({
         label: s.title || t("wb.untitled"),
         meta,
         hint: shortAgo(s.updated_at, locale),
-        haystack: `${s.title} ${meta} ${s.cwd}`,
+        haystack: `${s.title} ${meta} ${projectCwd ?? s.cwd}`,
         run: () => router.push(sessionHref(s.device_id, s.id)),
       })
     }
@@ -247,38 +248,23 @@ export function CommandPalette({
           run: () => router.push(`/new?device=${encodeURIComponent(d.id)}&agent=${encodeURIComponent(a)}`),
         })
       }
-      const explicitManual = explicitManualByDevice.get(d.id)
-      const projectRecs = (deviceProjectsMap[d.id] ?? []).filter(
-        (p) =>
-          !p.archived &&
-          (p.pinned ||
-            p.manual !== false ||
-            !isTemporarySession({ device_id: d.id, agent: "", cwd: p.cwd }, tempContext))
+      const devProjects = deviceProjects(
+        sessions.filter((s) => s.device_id === d.id),
+        [],
+        deviceProjectsMap[d.id] ?? [],
+        tempContext,
+        { deviceId: d.id }
       )
-      const projectMap = new Map<string, string>()
-      for (const rec of projectRecs) {
-        if (rec.cwd) projectMap.set(rec.cwd, rec.name || projectName(rec.cwd))
-      }
-      for (const s of sessions) {
-        if (
-          s.device_id === d.id &&
-          s.cwd &&
-          !projectMap.has(s.cwd) &&
-          !isTemporarySession(s, tempContext, explicitManual)
-        ) {
-          projectMap.set(s.cwd, projectName(s.cwd))
-        }
-      }
-      for (const [cwd, label] of projectMap.entries()) {
+      for (const proj of devProjects) {
         out.push({
-          key: `proj:${d.id}:${cwd}`,
+          key: `proj:${d.id}:${proj.cwd}`,
           group: gProjects,
           icon: <FolderIcon />,
-          label,
-          meta: `${d.name} · ${tildePath(cwd)}`,
-          haystack: `${label} ${cwd} ${d.name} project`,
+          label: proj.name,
+          meta: `${d.name} · ${tildePath(proj.cwd)}`,
+          haystack: `${proj.name} ${proj.cwd} ${d.name} project`,
           run: () =>
-            router.push(`${deviceHref(d.id, "conversations")}&cwd=${encodeURIComponent(cwd)}`),
+            router.push(`${deviceHref(d.id, "conversations")}&cwd=${encodeURIComponent(proj.cwd)}`),
         })
       }
     }
@@ -287,6 +273,11 @@ export function CommandPalette({
     // and Cloud Drive is only listed when enabled on the server.
     const settings: [string, ReactNode, string, string][] = [
       ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance"],
+      ...(isDesktopApp()
+        ? ([
+            ["local", <LaptopIcon key="i" />, t("settings.nav.local"), "local computer connector pid data dir offline cloud"],
+          ] as [string, ReactNode, string, string][])
+        : []),
       ["orches", <OrchesIcon key="i" />, t("settings.nav.orches"), "orches assistant mode enable byok tokens mcp e2ee model"],
       ...(activeAccount
         ? ([

@@ -38,6 +38,7 @@ import {
   matchesQuery,
   projectCwdOf,
   projectName,
+  resolveProjectCwd,
   tildePath,
 } from "@/lib/workbench/tree"
 import { parseUnifiedDiff } from "@/lib/workbench/unified-diff"
@@ -896,6 +897,90 @@ describe("local-first sidebar pruning, manual sort, and offline prefs", () => {
     const pickerRecent = deviceProjects(allSessions, [], records, tempContext)
     expect(pickerRecent.map((p) => p.cwd).toSorted()).toEqual(
       [sRepo.cwd, sExplicitKept.cwd, sCustomCleared.cwd].toSorted()
+    )
+
+    // Unified canonical project resolution: worktrees collapse into their parent repository, trailing slashes
+    // merge, and stale auto records for throwaway / worktree / empty folders never leak into Device Overview,
+    // Device Conversations, Sidebar, or the folder picker.
+    expect(resolveProjectCwd("/Users/alice/code/app/.claude/worktrees/fix-1", { deviceId: "d1", tempContext })).toBe(
+      "/Users/alice/code/app"
+    )
+    expect(resolveProjectCwd("/Users/alice/code/app/", { deviceId: "d1", tempContext })).toBe("/Users/alice/code/app")
+    expect(resolveProjectCwd("/private/tmp/aa-live-web-connector", { deviceId: "d1", tempContext })).toBeNull()
+    expect(
+      resolveProjectCwd("/private/var/folders/xy/T/aa-claude-e2e/.claude/worktrees/w1", { deviceId: "d1", tempContext })
+    ).toBeNull()
+
+    const noisyRecords = [
+      ...records,
+      {
+        id: "p-worktree-stale",
+        cwd: "/Users/alice/code/app/.claude/worktrees/fix-1",
+        name: "fix-1",
+        pinned: false,
+        sort_key: "z1",
+        archived: false,
+        manual: false,
+        created_at: "2026-12-04T09:00:00Z",
+        updated_at: "2026-12-04T09:00:00Z",
+      },
+      {
+        id: "p-tmp-stale",
+        cwd: "/private/tmp/aa-live-web-connector",
+        name: "aa-live-web-connector",
+        pinned: false,
+        sort_key: "z2",
+        archived: false,
+        manual: false,
+        created_at: "2026-12-04T09:00:00Z",
+        updated_at: "2026-12-04T09:00:00Z",
+      },
+      {
+        id: "p-empty-auto",
+        cwd: "/Users/alice/code/deleted-auto",
+        name: "deleted-auto",
+        pinned: false,
+        sort_key: "z3",
+        archived: false,
+        manual: false,
+        created_at: "2026-12-04T09:00:00Z",
+        updated_at: "2026-12-04T09:00:00Z",
+      },
+    ]
+    const sRepoMain = session("s-app-main", "claude", "/Users/alice/code/app/", "2026-12-04T15:00:00Z", "d1")
+    const sRepoWt = session(
+      "s-app-wt",
+      "claude",
+      "/Users/alice/code/app/.claude/worktrees/fix-1",
+      "2026-12-04T16:00:00Z",
+      "d1"
+    )
+    const combinedSessions = [sRepoMain, sRepoWt, sTemp, sPrivateTmp]
+
+    const canonicalDevGroups = buildProjectGroups("d1", combinedSessions, noisyRecords, "recent", undefined, tempContext)
+    const appGroup = canonicalDevGroups.find((g) => g.cwd === "/Users/alice/code/app")
+    expect(appGroup).toBeDefined()
+    expect(appGroup?.name).toBe("app")
+    expect(appGroup?.sessions.map((s) => s.id)).toEqual(["s-app-wt", "s-app-main"])
+    expect(canonicalDevGroups.some((g) => g.cwd.includes("worktrees") || g.cwd.includes("/tmp") || g.cwd.includes("deleted-auto"))).toBe(
+      false
+    )
+
+    const canonicalSidebar = buildSidebarSections({
+      devices: [d],
+      sessions: combinedSessions,
+      deviceProjectsMap: { d1: noisyRecords },
+      tempContext,
+    })
+    const sidebarApp = canonicalSidebar.regularProjects.find((g) => g.cwd === "/Users/alice/code/app")
+    expect(sidebarApp?.sessions.map((s) => s.id)).toEqual(["s-app-wt", "s-app-main"])
+    expect(canonicalSidebar.regularProjects.some((g) => g.cwd.includes("worktrees") || g.cwd.includes("/tmp"))).toBe(false)
+    expect(canonicalSidebar.recentSessions.map((s) => s.id).toSorted()).toEqual(["s-private-tmp", "s-temp"])
+
+    const canonicalPicker = deviceProjects(combinedSessions, [], noisyRecords, tempContext)
+    expect(canonicalPicker.some((p) => p.cwd === "/Users/alice/code/app")).toBe(true)
+    expect(canonicalPicker.some((p) => p.cwd.includes("worktrees") || p.cwd.includes("/tmp") || p.cwd.includes("deleted-auto"))).toBe(
+      false
     )
   })
 

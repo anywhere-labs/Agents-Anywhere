@@ -175,7 +175,26 @@ function coldCapabilities(reason: string): SessionCapabilities {
   };
 }
 
-export function selectionValues(selections: readonly Selection[]): Record<string, SelectionValue> {
+export function isPermissionSelection(sel: Pick<Selection, "id" | "role">): boolean {
+  return sel.role === "mode" || sel.role === "permission" || sel.id === "mode";
+}
+
+function filterRememberedSelections(
+  selections: readonly Selection[],
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const permIds = new Set<string>(["mode"]);
+  for (const sel of selections) {
+    if (isPermissionSelection(sel)) permIds.add(sel.id);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(values)) {
+    if (!permIds.has(key)) out[key] = val;
+  }
+  return out;
+}
+
+function selectionValues(selections: readonly Selection[]): Record<string, SelectionValue> {
   const values: Record<string, SelectionValue> = {};
   for (const s of selections) {
     if (s.kind === "multi") {
@@ -491,22 +510,56 @@ export class MultiAgentAapHub implements AapHandler {
     return this.defaultScratchDirs(agentId);
   }
 
-  /** True if `cwd` belongs to AA's scratch workspaces, the agent's temporary folders, or a throwaway checkout. */
+  /**
+   * Resolves a raw `cwd` into the single canonical project path it belongs to, or `null` when it is temporary/scratch.
+   * Agent worktrees (`<repo>/.claude/worktrees/<name>`) resolve to their parent `<repo>`, while OS temp directories,
+   * AA scratch workspaces, and agent scratch folders resolve to `null`.
+   */
+  resolveProjectCwd(agentId: string, cwd: string): string | null {
+    const trimmed = cwd.trim();
+    if (!trimmed) return null;
+    const project = this.projectCwdOf(trimmed);
+    if (!project) return null;
+    const scratchRoot = this.scratchRootDir();
+    if (isPathWithinDir(trimmed, scratchRoot) || isPathWithinDir(project, scratchRoot)) return null;
+    if (this.isTempCwd(trimmed) || this.isTempCwd(project)) return null;
+    const dirs = this.effectiveScratchDirs(agentId);
+    if (dirs.some((dir) => isPathWithinDir(trimmed, dir) || isPathWithinDir(project, dir))) return null;
+    return project;
+  }
+
+  /** True if `cwd` itself should never be registered as a project (scratch workspace, temp dir, or worktree leaf). */
   isScratchCwd(agentId: string, cwd: string): boolean {
     const trimmed = cwd.trim();
     if (!trimmed) return true;
-    if (isPathWithinDir(trimmed, this.scratchRootDir())) return true;
-    if (this.isThrowawayCwd(trimmed)) return true;
-    return this.effectiveScratchDirs(agentId).some((dir) => isPathWithinDir(trimmed, dir));
+    if (this.isWorktreeCwd(trimmed)) return true;
+    return this.resolveProjectCwd(agentId, trimmed) === null;
+  }
+
+  private projectCwdOf(cwd: string): string {
+    const trimmed = cwd.trim();
+    if (!trimmed) return "";
+    const slash = trimmed.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+    const match = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i.exec(slash);
+    if (match?.[1]) return match[1];
+    if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed;
+    return trimmed.replace(/[\\/]+$/, "");
+  }
+
+  private isTempCwd(cwd: string): boolean {
+    return isPathWithinDir(cwd, os.tmpdir());
+  }
+
+  private isWorktreeCwd(cwd: string): boolean {
+    return /(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(cwd.replace(/\\/g, "/"));
   }
 
   /**
    * Directories that only ever hold throwaway checkouts — the OS temp directory and agent worktrees such as
-   * `<repo>/.claude/worktrees/<name>` — so sessions there are temporary conversations, never projects.
+   * `<repo>/.claude/worktrees/<name>` — so auto-discovered project rows pointing directly at them are pruned.
    */
   private isThrowawayCwd(cwd: string): boolean {
-    if (isPathWithinDir(cwd, os.tmpdir())) return true;
-    return /(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(cwd.replace(/\\/g, "/"));
+    return this.isTempCwd(cwd) || this.isWorktreeCwd(cwd);
   }
 
   /** Prune auto-discovered (`manual = 0`, `pinned = 0`) project rows whose cwd sits inside any scratch directory. */
@@ -919,8 +972,9 @@ export class MultiAgentAapHub implements AapHandler {
         selections: selectionValues(s.selections),
         ...(forkedFrom ? { forkedFrom } : {}),
       });
-      if (!this.isScratchCwd(agentId, cwd)) {
-        this.stateDb.ensureProjectForCwd(cwd, undefined, { updatedAt: s.updated_at });
+      const projectCwd = this.resolveProjectCwd(agentId, cwd);
+      if (projectCwd) {
+        this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: s.updated_at });
       }
     }
     if (!batch) {
@@ -1251,8 +1305,9 @@ export class MultiAgentAapHub implements AapHandler {
       title: row.title,
       updatedAt: row.updatedAt,
     });
-    if (!this.isScratchCwd(row.agentId, row.cwd)) {
-      this.stateDb.ensureProjectForCwd(row.cwd, undefined, { updatedAt: row.updatedAt });
+    const projectCwd = this.resolveProjectCwd(row.agentId, row.cwd);
+    if (projectCwd) {
+      this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: row.updatedAt });
     }
   }
 
@@ -1585,33 +1640,26 @@ export class MultiAgentAapHub implements AapHandler {
         : null;
     const explicitCwd = this.resolveExplicitCwd(params.cwd);
     const inspectCwd = explicitCwd ?? this.ensureScratchRootDir();
-    let base: InspectContextResponse;
-    if (rt.process.status === "running") {
-      base = await this.needingAuth(rt, () =>
-        this.handlerOf(rt).inspectContext({ ...params, agent: agentId, cwd: inspectCwd }, ctx),
-      );
-    } else if (cachedData) {
-      // fast path: serve the cache; the agent is being started in the background (this call is activity)
-      void this.startAgent(rt).catch(noop);
-      base = {
-        agent: { id: agentId, title: this.agentName(agentId) },
-        cwd: inspectCwd,
-        capabilities: cachedData.session_capabilities ?? coldCapabilities("agent_not_running"),
-        selections: [],
-        commands: [],
-      };
-    } else {
-      const started = await this.ensureRunning(agentId);
-      base = await this.needingAuth(started, () =>
-        this.handlerOf(started).inspectContext({ ...params, agent: agentId, cwd: inspectCwd }, ctx),
-      );
+    const running = await this.ensureRunning(agentId);
+    const base = await this.needingAuth(running, () =>
+      this.handlerOf(running).inspectContext({ ...params, agent: agentId, cwd: inspectCwd }, ctx),
+    );
+    if (base.selections.length > 0 || base.commands.length > 0) {
+      this.persistCaps(running, {
+        session_capabilities: base.capabilities,
+        ...(base.selections.length > 0 ? { selections: base.selections } : {}),
+        ...(base.commands.length > 0 ? { commands: base.commands } : {}),
+      });
     }
     const selections = base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []);
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
     const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
     const draft = params.draft_selections ?? {};
     const applied = selections.map((sel) => {
-      const wanted = (draft[sel.id] ?? (last[sel.id] as SelectionValue | undefined)) as SelectionValue | undefined;
+      // Permission modes always follow the agent's own authoritative settings (e.g. settings.json / config.toml)
+      // unless explicitly overridden in `draft_selections`, never a stale remembered value from a previous session.
+      const remembered = isPermissionSelection(sel) ? undefined : (last[sel.id] as SelectionValue | undefined);
+      const wanted = (draft[sel.id] ?? remembered) as SelectionValue | undefined;
       return wanted !== undefined && valueFitsSelection(sel, wanted) ? withSelectionValue(sel, wanted) : sel;
     });
     return { ...base, agent: { ...base.agent, id: agentId }, selections: applied, commands };
@@ -1694,12 +1742,13 @@ export class MultiAgentAapHub implements AapHandler {
     rt.childSessions.set(childId, created.session);
     this.persistChildSession(agentId, created.session);
 
-    // Last config of this agent on this device, best effort: options that no longer exist are skipped.
+    // Last config of this agent on this device (model, effort, etc.), best effort:
+    // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
     let session = created.session;
     for (const [id, value] of Object.entries(lastConfig)) {
       if (id in explicit) continue;
       const sel = session.selections.find((s) => s.id === id);
-      if (!sel || !valueFitsSelection(sel, value as SelectionValue)) continue;
+      if (!sel || isPermissionSelection(sel) || !valueFitsSelection(sel, value as SelectionValue)) continue;
       try {
         await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
       } catch {
@@ -1714,7 +1763,10 @@ export class MultiAgentAapHub implements AapHandler {
     }
     this.persistChildSession(agentId, session);
     this.stateDb.updateSessionMeta(composite, { selections: selectionValues(session.selections) });
-    this.stateDb.setLastSessionConfig(agentId, { ...lastConfig, ...selectionValues(session.selections) });
+    this.stateDb.setLastSessionConfig(
+      agentId,
+      filterRememberedSelections(session.selections, { ...lastConfig, ...selectionValues(session.selections) }),
+    );
     this.persistCaps(rt, {
       session_capabilities: session.capabilities,
       selections: session.selections,
@@ -2010,7 +2062,10 @@ export class MultiAgentAapHub implements AapHandler {
       const composite = params.session_id;
       this.stateDb.updateSessionMeta(composite, { selections: selectionValues(res.selections) });
       const last = this.stateDb.getLastSessionConfig(rt.id) ?? {};
-      this.stateDb.setLastSessionConfig(rt.id, { ...last, ...params.values });
+      this.stateDb.setLastSessionConfig(
+        rt.id,
+        filterRememberedSelections(res.selections, { ...last, ...params.values }),
+      );
       this.persistCaps(rt, { selections: res.selections });
       return res;
     });

@@ -76,8 +76,10 @@ import { formatSize, shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   buildProjectGroups,
+  explicitProjectCwdSet,
   isTemporarySession,
   matchesQuery,
+  projectCwdOf,
   projectName,
   sessionHref,
   sessionKey,
@@ -537,11 +539,7 @@ function DeviceWorkbenchPageInner() {
   )
 
   const temporarySessions = useMemo(() => {
-    const explicitManualCwds = new Set(
-      projectRecords
-        .filter((rec) => !rec.archived && (rec.pinned || rec.manual !== false) && rec.cwd)
-        .map((rec) => rec.cwd)
-    )
+    const explicitManualCwds = explicitProjectCwdSet(projectRecords)
     return deviceSessions.filter((s) => isTemporarySession(s, tempContext, explicitManualCwds))
   }, [deviceSessions, projectRecords, tempContext])
 
@@ -575,10 +573,12 @@ function DeviceWorkbenchPageInner() {
     }))
   }, [deviceAgents.entries, deviceAgents.managed, deviceSessions, status?.runtimes])
 
+  const normalizedCwdFilter = useMemo(() => (cwdFilter ? projectCwdOf(cwdFilter) : null), [cwdFilter])
+
   const filteredGroups = useMemo(() => {
     const out: DeviceProjectGroup[] = []
     for (const g of projectGroups) {
-      if (cwdFilter && g.cwd !== cwdFilter) continue
+      if (normalizedCwdFilter && g.cwd !== normalizedCwdFilter) continue
       const matchingSessions = filter.trim()
         ? g.sessions.filter((s) => matchesQuery(filter, s.title, s.agent, agentLabel(s.agent), s.cwd, g.name))
         : g.sessions
@@ -588,7 +588,7 @@ function DeviceWorkbenchPageInner() {
       }
     }
     return out
-  }, [cwdFilter, filter, projectGroups])
+  }, [filter, normalizedCwdFilter, projectGroups])
 
   const details = useMemo<DetailItem[]>(() => {
     if (!device) return []
@@ -871,7 +871,7 @@ function DeviceWorkbenchPageInner() {
 
               {/* Overview */}
               <TabsContent value="overview" className="mt-6 space-y-8">
-                {isLocal && <DesktopThisComputer variant="full" />}
+                {isLocal && <DesktopThisComputer variant="banner" hideOpenWorkbench />}
                 <DeviceAgents
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
