@@ -11,6 +11,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { SearchIcon } from "lucide-react"
 
+import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
 import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provider"
 import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
@@ -422,6 +423,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         </Dialog>
 
         <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
+        <AnnouncementGate serverUrl={activeAccount?.serverUrl ?? null} />
       </SidebarProvider>
       </DesktopUpdateProvider>
     </WorkbenchUiContext.Provider>

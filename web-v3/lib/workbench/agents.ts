@@ -51,7 +51,13 @@ export interface ListedAgent {
  */
 export function splitAgents(agents: readonly ListedAgent[]): { usable: ListedAgent[]; more: ListedAgent[] } {
   const sorted = [...agents].sort(byName)
-  const isThere = (a: ListedAgent) => a.installed || a.entry?.missing !== undefined || a.entry?.install === undefined
+  const isThere = (a: ListedAgent) => {
+    if (a.installed || a.entry?.missing !== undefined) return true
+    if (a.entry == null) return true
+    if (a.entry.custom === true || a.entry.builtin === false) return true
+    if (a.entry.builtin === true) return false
+    return a.entry.install === undefined
+  }
   return { usable: sorted.filter(isThere), more: sorted.filter((a) => !isThere(a)) }
 }
 

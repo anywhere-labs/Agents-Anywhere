@@ -420,6 +420,8 @@ export interface WorkbenchSessionMeta {
   pinned: boolean;
   sort_key: string;
   unread: boolean;
+  archived: boolean;
+  hidden: boolean;
   created_at: string;
   updated_at: string;
   selections: Record<string, unknown>;
@@ -452,6 +454,12 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
       "type": "string"
     },
     "unread": {
+      "type": "boolean"
+    },
+    "archived": {
+      "type": "boolean"
+    },
+    "hidden": {
       "type": "boolean"
     },
     "created_at": {
@@ -490,6 +498,8 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
     "pinned",
     "sort_key",
     "unread",
+    "archived",
+    "hidden",
     "created_at",
     "updated_at",
     "selections",
@@ -582,6 +592,18 @@ export interface DeviceServiceMarkSessionReadRequest {
 export interface DeviceServiceSetSessionLayoutRequest {
   session_id: string;
   layout: SessionLayout;
+}
+
+export interface DeviceServiceRenameSessionRequest {
+  session_id: string;
+  title: string;
+  also_agent?: boolean;
+}
+
+export interface DeviceServiceSetSessionArchivedRequest {
+  session_id: string;
+  archived: boolean;
+  also_agent?: boolean;
 }
 
 export interface DeviceServiceFsListRequest {
@@ -1428,6 +1450,48 @@ export class DeviceClient {
       {
         session_id: session_id,
         layout: layout,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Rename a workbench session. The new title is stored in AA; `also_agent` (the default) additionally asks the agent to rename the conversation, falling back to AA-only when it cannot.
+   */
+  public rename_session(
+    session_id: string,
+    title: string,
+    also_agent?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceRenameSessionRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "rename_session",
+      {
+        session_id: session_id,
+        title: title,
+        also_agent: also_agent,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Move a workbench session into or out of the archived group. AA's archive is metadata only; `also_agent` additionally runs the agent's own archive action when the live session offers one.
+   */
+  public set_session_archived(
+    session_id: string,
+    archived: boolean,
+    also_agent?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceSetSessionArchivedRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "set_session_archived",
+      {
+        session_id: session_id,
+        archived: archived,
+        also_agent: also_agent,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
     );

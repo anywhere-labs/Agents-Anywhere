@@ -181,6 +181,20 @@ export function Composer({
     setDraft({ key: draftKey, text: text ? `${text}\n${inject.text}` : inject.text })
   }
 
+  // Focus the textarea and move the caret to the end whenever text is restored/injected (e.g. rewind or unqueue).
+  const injectNonce = inject?.nonce ?? null
+  useEffect(() => {
+    if (injectNonce === null) return
+    const frame = requestAnimationFrame(() => {
+      const textarea = form.current?.querySelector("textarea")
+      if (!textarea) return
+      textarea.focus()
+      const end = textarea.value.length
+      textarea.setSelectionRange(end, end)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [injectNonce])
+
   // Saved 300 ms after typing stops; a cleared input (sent) is forgotten at once, and a save still waiting when the
   // reader switches conversations or leaves the page is written then, not dropped.
   const unsaved = useRef<{ key: string; text: string } | null>(null)

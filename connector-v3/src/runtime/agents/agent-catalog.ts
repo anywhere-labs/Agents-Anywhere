@@ -12,6 +12,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
 
+import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+
 import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
@@ -95,6 +97,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     website: "https://code.claude.com/docs/en/setup",
     protocol: "acp",
     programs: ["claude"],
+    folders: ["~/.local/bin"],
     adapter: "@agentclientprotocol/claude-agent-acp",
     programEnv: "CLAUDE_CODE_EXECUTABLE",
     native: "claude",
@@ -361,14 +364,26 @@ export function findProgram(
 
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(program, ["--version"], { timeout: 3000, env: inheritedEnv(env), windowsHide: true }, (error, stdout) => {
-      if (error) {
-        resolve(null);
-        return;
-      }
-      const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
-      resolve(line ? line.trim().slice(0, 120) : null);
-    });
+    const childEnv = inheritedEnv(env);
+    const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv });
+    execFile(
+      resolved.command,
+      resolved.args,
+      {
+        timeout: 3000,
+        env: childEnv,
+        windowsHide: true,
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      },
+      (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
+        resolve(line ? line.trim().slice(0, 120) : null);
+      },
+    );
   });
 }
 
@@ -468,6 +483,8 @@ export interface ResolveAgentLaunchOptions {
   custom: CustomAgentRecord | null;
   /** Where the agent's own program was found (from the scan). */
   program?: string | null;
+  /** Whether the scan found the agent's own program on this device. */
+  installed?: boolean;
   ccSwitch?: CcSwitchStore | undefined;
 }
 
@@ -495,6 +512,9 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     name = catalogAgent.name;
     protocol = catalogAgent.protocol;
     native = catalogAgent.native ?? null;
+    if (options.installed === false && !config?.command) {
+      return { ok: false, error: `${name} is not installed on this device` };
+    }
     const own = options.program ?? catalogAgent.programs[0]!;
     const baseArgs = [...(catalogAgent.args ?? [])];
     if (catalogAgent.adapter !== undefined) {

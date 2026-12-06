@@ -193,7 +193,7 @@ function mapGeneratedAgentToEntry(
     installed: info.installed,
     ...(info.program ? { program: info.program } : {}),
     ...(info.website ? { website: info.website } : {}),
-    ...(info.install_methods.length > 0
+    ...(info.kind === "builtin" || info.install_methods.length > 0
       ? {
           install: {
             methods: info.install_methods.map((m) => ({

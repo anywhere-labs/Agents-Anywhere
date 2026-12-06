@@ -2,6 +2,8 @@ import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { isWindowsPosixShim } from "@anywhere-labs/aap/adapters";
+
 function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
   let missing = false;
   const named = folder.replace(/%([^%]+)%/gu, (_m, name: string) => {
@@ -16,11 +18,29 @@ function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefine
 function isProgram(file: string, isWindows: boolean): boolean {
   try {
     if (!statSync(file).isFile()) return false;
-    if (!isWindows) accessSync(file, constants.X_OK);
+    if (isWindows) {
+      // Never treat an extensionless POSIX `#!/bin/sh` shim (e.g. npm's `C:\nvm4w\nodejs\claude`) as runnable on Windows.
+      if (path.extname(file) === "" && isWindowsPosixShim(file)) return false;
+      return true;
+    }
+    accessSync(file, constants.X_OK);
     return true;
   } catch {
     return false;
   }
+}
+
+function parseWindowsPathExts(env: NodeJS.ProcessEnv): string[] {
+  const raw =
+    Object.entries(env).find(([k]) => k.toUpperCase() === "PATHEXT")?.[1] ?? ".COM;.EXE;.BAT;.CMD";
+  const out: string[] = [];
+  for (const part of raw.split(";")) {
+    const trimmed = part.trim().toLowerCase();
+    if (!trimmed) continue;
+    const ext = trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
+    if (!out.includes(ext)) out.push(ext);
+  }
+  return out.length > 0 ? out : [".com", ".exe", ".bat", ".cmd"];
 }
 
 export interface FindExecutableOptions {
@@ -33,8 +53,9 @@ export interface FindExecutableOptions {
 
 /**
  * Single cross-platform executable lookup shared by agent catalog scanning and terminal spawning.
- * Handles case-insensitive Windows `PATHEXT` matching (fixing `.EXE` vs `.exe` misses),
- * direct relative/absolute/`~` paths, and extra installer folders.
+ * Handles case-insensitive Windows `PATHEXT` matching (preferring `.com`/`.exe`/`.bat`/`.cmd` over
+ * extensionless files and ignoring npm's POSIX `#!/bin/sh` shims), direct relative/absolute/`~` paths,
+ * and extra installer folders.
  */
 export function findExecutable(
   names: readonly string[],
@@ -48,20 +69,22 @@ export function findExecutable(
       : isWindows
         ? (Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "")
         : (env.PATH ?? "");
-  const pathExtRaw = isWindows
-    ? (Object.entries(env).find(([k]) => k.toUpperCase() === "PATHEXT")?.[1] ?? ".COM;.EXE;.BAT;.CMD")
-    : "";
-  const exts = isWindows
-    ? ["", ...pathExtRaw.split(";").filter(Boolean).map((e) => e.toLowerCase())]
-    : [""];
+  const pathExts = isWindows ? parseWindowsPathExts(env) : [];
+  const pathSep = isWindows ? ";" : path.delimiter;
 
   const dirs = [
-    ...pathVar.split(path.delimiter).filter(Boolean),
+    ...pathVar.split(pathSep).filter(Boolean),
     ...(options.folders ?? []).map((f) => expandFolder(f, env)).filter((f): f is string => f !== undefined),
   ];
 
   for (const name of names) {
     if (!name) continue;
+    const lowerName = name.toLowerCase();
+    const hasKnownWinExt = isWindows && pathExts.some((ext) => lowerName.endsWith(ext));
+    // On Windows, prioritize PATHEXT extensions (`.com`, `.exe`, `.bat`, `.cmd`, ...) BEFORE an
+    // extensionless fallback so npm's `claude.cmd` always wins over the POSIX `#!/bin/sh` `claude`.
+    const exts = isWindows ? (hasKnownWinExt ? [""] : [...pathExts, ""]) : [""];
+
     if (name.includes("/") || (isWindows && name.includes("\\"))) {
       const direct = name.replace(/^~(?=$|[\\/])/u, () => os.homedir());
       const resolved = path.resolve(direct);
@@ -72,7 +95,6 @@ export function findExecutable(
       continue;
     }
 
-    const lowerName = name.toLowerCase();
     for (const dir of dirs) {
       let entries: string[];
       try {

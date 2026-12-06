@@ -405,8 +405,20 @@ class PreviewService:
     # Admin Console: Active Previews & Per-User Policies
     # ------------------------------------------------------------------
 
-    async def admin_list_previews(self) -> AdminPreviewListResponse:
-        rows = await self._repo.list_all_active_previews_with_users()
+    async def admin_list_previews(
+        self,
+        *,
+        user_id: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> AdminPreviewListResponse:
+        rows = await self._repo.list_all_active_previews_with_users(
+            user_id=user_id,
+            query=query,
+            limit=limit,
+            offset=offset,
+        )
         return AdminPreviewListResponse(
             previews=[
                 AdminPreviewRecord(
@@ -440,8 +452,20 @@ class PreviewService:
             )
         return closed
 
-    async def admin_list_policies(self) -> AdminPreviewPolicyListResponse:
-        rows = await self._repo.list_preview_policies_with_users()
+    async def admin_list_policies(
+        self,
+        *,
+        user_id: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> AdminPreviewPolicyListResponse:
+        rows = await self._repo.list_preview_policies_with_users(
+            user_id=user_id,
+            query=query,
+            limit=limit,
+            offset=offset,
+        )
         return AdminPreviewPolicyListResponse(
             policies=[
                 self._to_admin_policy(pol, email=email, display_name=display_name)

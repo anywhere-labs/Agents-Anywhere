@@ -50,7 +50,7 @@ export const IPC = {
   // Connector host lifecycle (managed / attached / conflict) & local tunnel push
   connectorGetState: "aa:connector:get-state",
   connectorStart: "aa:connector:start",
-  connectorStop: "aa:connector:stop",
+  connectorRestart: "aa:connector:restart",
   connectorResolveConflict: "aa:connector:resolve-conflict",
   connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
   connectorStateEvent: "aa:connector:state-event",
@@ -304,7 +304,7 @@ export interface DesktopBridge {
   readonly connector: {
     getState(): Promise<DesktopStateSnapshot>;
     start(): Promise<DesktopStateSnapshot>;
-    stop(): Promise<DesktopStateSnapshot>;
+    restart(): Promise<DesktopStateSnapshot>;
     resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>;
     refreshLocalConnection(): Promise<DesktopLocalConnection>;
     onState(listener: (state: DesktopStateSnapshot) => void): () => void;

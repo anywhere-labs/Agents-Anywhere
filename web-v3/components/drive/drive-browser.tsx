@@ -28,17 +28,18 @@ import { EmptyState, PageContainer, PageHeader } from "@/components/console/page
 import { DriveBreadcrumbs } from "@/components/drive/drive-breadcrumbs"
 import { DriveEntryList, driveRowLabel, type DriveRowHandlers } from "@/components/drive/drive-entry-list"
 import { DriveFilePage } from "@/components/drive/drive-file-page"
-import { driveErrorMessage, driveFolderLabel, driveUploadRejection } from "@/components/drive/drive-labels"
+import { driveErrorMessage, driveFolderLabel } from "@/components/drive/drive-labels"
 import { DriveMoveDialog } from "@/components/drive/drive-move-dialog"
 import { DriveNameDialog } from "@/components/drive/drive-name-dialog"
 import { DrivePreview } from "@/components/drive/drive-preview"
-import { DriveUploadList, useDriveUploads } from "@/components/drive/drive-uploads"
+import { DriveTransfersPanel } from "@/components/drive/drive-uploads"
 import { DriveUsage } from "@/components/drive/drive-usage"
 import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   ControlApiError,
   createDriveFolder,
@@ -54,10 +55,10 @@ import {
   canWriteInto,
   driveRows,
   fileRow,
-  planDriveUpload,
   type DriveRow,
 } from "@/lib/drive/entries"
 import { DRIVE_ROOT, driveBasename, driveJoin, driveParent, isOrchesPath } from "@/lib/drive/paths"
+import { useDriveTransfers } from "@/lib/drive/transfers-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DriveEntriesResponse, DriveQuotaView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -88,20 +89,27 @@ function useDialogSubject<T>() {
 
 const isFileDrag = (event: DragEvent) => Array.from(event.dataTransfer.types).includes("Files")
 
+export type DriveTab = "files" | "transfers"
+
 export function DriveBrowser({
   path,
   file = null,
+  tab = "files",
+  onTabChange,
   onNavigate,
   onOpenFile,
 }: {
   path: string
   /** The file of the folder whose page is open (by id), e.g. one a reply linked to. */
   file?: string | null
+  tab?: DriveTab
+  onTabChange?: (next: DriveTab) => void
   onNavigate: (path: string) => void
   onOpenFile: (folder: string, fileId: string) => void
 }) {
   const { t, locale } = useI18n()
   const { activeAccount, getFreshAccessToken } = useWorkbench()
+  const transfers = useDriveTransfers()
   const serverUrl = activeAccount?.serverUrl ?? null
 
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -208,26 +216,16 @@ export function DriveBrowser({
     }
   }, [file, fileListed, getFreshAccessToken, listing, serverUrl])
 
-  const uploads = useDriveUploads({
-    serverUrl,
-    getToken: getFreshAccessToken,
-    onUploaded: () => void load(),
-    describeError: (err) => driveErrorMessage(err, t),
-  })
+  // Refresh the folder listing whenever any background Drive upload completes.
+  const prevCompletedRef = useRef(transfers.completedRevision)
+  useEffect(() => {
+    if (prevCompletedRef.current === transfers.completedRevision) return
+    prevCompletedRef.current = transfers.completedRevision
+    void load()
+  }, [load, transfers.completedRevision])
 
   const startUploads = (files: readonly File[]) => {
-    let reserved = uploads.pendingBytes
-    const accepted: File[] = []
-    for (const file of files) {
-      const plan = planDriveUpload(file.size, quota, reserved)
-      if (!plan.ok) {
-        toast.error(driveUploadRejection(plan, file.name, t))
-        continue
-      }
-      reserved += file.size
-      accepted.push(file)
-    }
-    uploads.enqueue(accepted, path)
+    transfers.enqueueBrowserFiles(files, path, { quotaOverride: quota, notify: true })
   }
 
   const copyRef = async (ref: string) => {
@@ -331,7 +329,13 @@ export function DriveBrowser({
         ? t("drive.deleteOrchesNote")
         : null
 
-  const dropProps = writable && !filePage
+  const activeTab: DriveTab = filePage ? "files" : tab
+  const handleTabChange = (next: string) => {
+    const resolved: DriveTab = next === "transfers" ? "transfers" : "files"
+    onTabChange?.(resolved)
+  }
+
+  const dropProps = writable && !filePage && activeTab === "files"
     ? {
         onDragEnter: (event: DragEvent) => {
           if (!isFileDrag(event)) return
@@ -474,7 +478,7 @@ export function DriveBrowser({
               >
                 <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
               </Button>
-              {writable && !filePage && (
+              {writable && !filePage && activeTab === "files" && (
                 <>
                   <Button variant="outline" size="sm" onClick={() => nameDialog.show({ mode: "create" })}>
                     <FolderPlusIcon className="size-4" />
@@ -500,38 +504,58 @@ export function DriveBrowser({
         }}
       />
 
-      <DriveUploadList items={uploads.items} onCancel={uploads.cancel} onDismiss={uploads.dismissFinished} />
+      {enabled === false ? (
+        body
+      ) : (
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="flex-1">
+          <TabsList variant="pill" scrollable aria-label={t("drive.title")}>
+            <TabsTrigger value="files">{t("drive.tabFiles")}</TabsTrigger>
+            <TabsTrigger value="transfers">
+              <span>{t("drive.tabTransfers")}</span>
+              {transfers.activeCount > 0 && (
+                <span className="ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-xs tabular-nums text-foreground">
+                  {transfers.activeCount}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
 
-      <section aria-label={folderLabel} className="relative flex flex-col gap-1">
-        {enabled !== false && (
-          <div className="-ml-2 flex min-h-11 min-w-0 items-center gap-1 border-b border-border pb-2">
-            <DriveBreadcrumbs
-              path={path}
-              leaf={filePage ? (openFile ? driveRowLabel(openFile, t) : "") : undefined}
-              onNavigate={onNavigate}
-              className="min-w-0 flex-1"
-            />
-            {listing && !filePage && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t("drive.copyFolderRef")}
-                title={listing.ref}
-                onClick={() => void copyRef(listing.ref)}
-              >
-                <LinkIcon className="size-4" />
-              </Button>
-            )}
-          </div>
-        )}
-        {enabled && !filePage && isOrchesPath(path) && <Notice icon={<FolderSyncIcon />}>{t("drive.orchesNotice")}</Notice>}
-        {body}
-        {dragDepth > 0 && (
-          <div className="pointer-events-none absolute -inset-3 z-10 flex items-center justify-center rounded-card border-2 border-dashed border-border-strong bg-background/85 px-6 text-center text-sm font-medium text-foreground">
-            {t("drive.dropHere", { folder: folderLabel })}
-          </div>
-        )}
-      </section>
+          <TabsContent value="files" className="mt-4">
+            <section aria-label={folderLabel} className="relative flex flex-col gap-1">
+              <div className="-ml-2 flex min-h-11 min-w-0 items-center gap-1 border-b border-border pb-2">
+                <DriveBreadcrumbs
+                  path={path}
+                  leaf={filePage ? (openFile ? driveRowLabel(openFile, t) : "") : undefined}
+                  onNavigate={onNavigate}
+                  className="min-w-0 flex-1"
+                />
+                {listing && !filePage && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("drive.copyFolderRef")}
+                    title={listing.ref}
+                    onClick={() => void copyRef(listing.ref)}
+                  >
+                    <LinkIcon className="size-4" />
+                  </Button>
+                )}
+              </div>
+              {enabled && !filePage && isOrchesPath(path) && <Notice icon={<FolderSyncIcon />}>{t("drive.orchesNotice")}</Notice>}
+              {body}
+              {dragDepth > 0 && (
+                <div className="pointer-events-none absolute -inset-3 z-10 flex items-center justify-center rounded-card border-2 border-dashed border-border-strong bg-background/85 px-6 text-center text-sm font-medium text-foreground">
+                  {t("drive.dropHere", { folder: folderLabel })}
+                </div>
+              )}
+            </section>
+          </TabsContent>
+
+          <TabsContent value="transfers" className="mt-4">
+            <DriveTransfersPanel onOpenFile={onOpenFile} />
+          </TabsContent>
+        </Tabs>
+      )}
 
       <Dialog
         open={openFile !== null && previewing === openFile.id}

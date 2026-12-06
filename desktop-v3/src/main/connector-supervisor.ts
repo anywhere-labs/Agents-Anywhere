@@ -845,7 +845,42 @@ export class ConnectorSupervisor extends EventEmitter {
   }
 
   /**
-   * Stops the supervisor cleanly:
+   * Restarts the local Connector cleanly (never leaves the desktop without a Connector):
+   * - In `managed` mode: stops the managed child and immediately spawns a fresh one.
+   * - In `attached` mode: disconnects from the external Connector and re-probes/re-attaches
+   *   (or spawns a managed Connector if the external one exited).
+   */
+  async restart(): Promise<DesktopStateSnapshot> {
+    return this.#exclusive(async () => {
+      this.#stopping = true;
+      this.#generation += 1;
+      this.#clearTimers();
+      const prevMode = this.#ownership;
+      const child = this.#child;
+      this.#child = null;
+
+      await this.#teardownStreamsAndMesh();
+      if (prevMode === "managed" && child) {
+        await this.#terminateChild(child);
+      }
+
+      this.#stopping = false;
+      this.#restartAttempts = 0;
+      this.#conflict = null;
+      this.#status = null;
+      this.#localConnection = null;
+      this.#pendingPairings = [];
+      this.#lastError = null;
+      this.#lastObservedDeviceId = undefined;
+      this.#emitLocalConnection();
+
+      await this.#startInternal();
+      return this.getState();
+    });
+  }
+
+  /**
+   * Internal teardown used on app quit and tests (not exposed as a user-facing stop action):
    * - In `attached` mode: ONLY disconnects our Mesh; the external Connector stays alive.
    * - In `managed` mode: closes child stdin (`--shutdown-on-stdin-close`) and waits for clean exit.
    */

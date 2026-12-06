@@ -237,6 +237,15 @@ const quotaListeners = new Set<() => void>()
 let quotaInflight: { key: string; seq: number } | null = null
 let quotaSeq = 0
 
+/** Mark the cached Drive quota stale so the next render/mount refetches fresh usage. */
+export function invalidateDriveQuota(): void {
+  if (quotaState) {
+    quotaState = { ...quotaState, at: 0 }
+  }
+  quotaInflight = null
+  for (const l of quotaListeners) l()
+}
+
 /** The account's drive quota, fetched at most once a minute; null while unknown or when the drive is unreachable. */
 export function useDriveQuota(): DriveQuotaView | null {
   const { activeAccount, getFreshAccessToken } = useWorkbench()

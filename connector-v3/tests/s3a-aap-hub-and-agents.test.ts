@@ -86,6 +86,8 @@ class AgentStore {
   authRequired = false;
   /** Widen the window in which the hub has an enabled agent that is not running yet. */
   startDelayMs = 0;
+  supportsDelete = true;
+  supportsClose = true;
   nextId = 1;
   constructor(
     readonly version: 1 | 2,
@@ -187,14 +189,28 @@ class MockAcpAgent {
           return {
             protocolVersion: 2,
             info: { name: `${store.prefix}-agent`, title: `${store.prefix} agent`, version: "2.0.0" },
-            capabilities: { session: { delete: {}, setTitle: {}, fork: {} } },
+            capabilities: {
+              session: {
+                ...(store.supportsDelete ? { delete: {} } : {}),
+                ...(store.supportsClose ? { close: {} } : {}),
+                setTitle: {},
+                fork: {},
+              },
+            },
             authMethods: [{ id: "mock-login", name: "Mock Login", type: "agent" }],
           };
         }
         return {
           protocolVersion: 1,
           agentInfo: { name: `${store.prefix}-agent`, title: `${store.prefix} agent`, version: "1.0.0" },
-          agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {} } },
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: {
+              list: {},
+              ...(store.supportsDelete ? { delete: {} } : {}),
+              ...(store.supportsClose ? { close: {} } : {}),
+            },
+          },
           authMethods: [],
         };
       case "authenticate":
@@ -234,6 +250,8 @@ class MockAcpAgent {
         if (s) s.title = String(params.title);
         return {};
       }
+      case "session/close":
+        return {};
       case "session/delete":
         store.sessions.delete(String(params.sessionId));
         return {};
@@ -311,7 +329,7 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
   const agyConfigPath = path.join(liveRoot, "gemini-live", "config", "config.json");
   const ccSwitch = new CcSwitchStore(ccDir, { claudeDir, codexHome, agyConfigPath, tombstoneMs: 0 });
 
-  const handlerFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
+  const handlerFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog }) => {
     const store = stores[spec.agentId];
     if (!store) throw new Error(`no mock agent for ${spec.agentId}`);
     if (store.failStart) throw new Error("mock agent refuses to start");
@@ -328,6 +346,8 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
       defaultCwd,
       preferredVersion: "auto",
       strictHardGate: true,
+      probeSettleMs: 0,
+      ...(initialCatalog ? { initialCatalog } : {}),
     });
     return {
       handler: adapter,
@@ -575,7 +595,7 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   const v1Renamed = await aap.renameSession("codex:ext:42", "Renamed v1 in AA");
   assert.equal(v1Renamed.session.title, "Renamed v1 in AA");
   assert.equal(v1Renamed.session.capabilities.rename.available, true);
-  assert.equal(v1Renamed.session.capabilities.delete.available, true);
+  assert.equal(v1Renamed.session.capabilities.delete.supported, false);
   assert.equal(h.stateDb.getSessionMeta("codex:ext:42")!.title, "Renamed v1 in AA");
 
   // fork keeps composite ids and maps forked_from
@@ -612,10 +632,11 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   const v1Send = await aap.send({ session_id: v1Created.session.id, client_msg_id: "v1m1", parts: [{ type: "text", text: "hi v1" }] });
   assert.equal(v1Send.outcome, "started");
   await waitFor(async () => itemTexts(await aap.getSnapshot({ session_id: v1Created.session.id })).includes(AGENT_REPLY), "v1 reply");
-  assert.deepEqual(await aap.deleteSession(v1Created.session.id), { ok: true });
-  assert.equal(h.stateDb.getSessionMeta(v1Created.session.id), null);
-  assert.ok(!h.cacheDb.listCachedSessions("codex").some((s) => `codex:${s.nativeSessionId}` === v1Created.session.id));
-  await expectCode(aap.getSession(v1Created.session.id), "not_found");
+  // delete is not offered by AA: the call is refused and the conversation stays where it is
+  await expectCode(aap.deleteSession(v1Created.session.id), "unsupported_capability");
+  assert.ok(h.stateDb.getSessionMeta(v1Created.session.id));
+  assert.ok(h.cacheDb.listCachedSessions("codex").some((s) => `codex:${s.nativeSessionId}` === v1Created.session.id));
+  assert.equal((await aap.getSession(v1Created.session.id)).session.id, v1Created.session.id);
 
   // never a message body on disk (state.db, cache.db and their WAL files)
   for (const dbPath of [h.stateDb.dbPath, h.cacheDb.dbPath]) {
@@ -1367,8 +1388,8 @@ test("hub: a native AAP child (stdio NDJSON) is driven through the same composit
   await watch.next();
   assert.equal(h.stateDb.getSessionMeta(id)!.unread, false);
   await watch.return?.();
-  assert.equal((await aap.deleteSession(id)).ok, true);
-  assert.equal(h.stateDb.getSessionMeta(id), null);
+  await expectCode(aap.deleteSession(id), "unsupported_capability");
+  assert.ok(h.stateDb.getSessionMeta(id));
 });
 
 test("hub & AgentsService: re-enable re-emits stored sessions, local rename/delete fallbacks persist across refresh, and cancel_sign_in aborts in-flight sign_in", { timeout: 30_000 }, async (t) => {
@@ -1425,15 +1446,29 @@ test("hub & AgentsService: re-enable re-emits stored sessions, local rename/dele
   assert.equal((await aap.getSession(targetId)).session.title, "Sticky User Title");
   rtHandler.renameSession = origRename;
 
-  // 3. Local delete fallback when handler throws unsupported_capability stays deleted across refreshSessions.
-  rtHandler.deleteSession = async () => {
-    throw new AapError("unsupported_capability", "no native delete");
-  };
-  assert.equal((await aap.deleteSession(targetId)).ok, true);
-  assert.equal(h.stateDb.getSessionMeta(targetId), null);
+  // 3. Deleting a conversation is not supported: the call is refused and nothing is removed. Hiding is only a
+  //    metadata flag (`aa/hidden`) that survives a refresh; the conversation stays in the list for clients to drop.
+  await assert.rejects(() => aap.deleteSession(targetId));
+  assert.ok(h.stateDb.getSessionMeta(targetId), "a refused delete keeps the metadata row");
+  h.stateDb.updateSessionMeta(targetId, { hidden: true });
+  h.hub.notifySessionMetaChanged(targetId);
   await h.hub.refreshSessions({ agentId: "codex", force: true });
-  assert.ok(!(await aap.getSessions({ agent: "codex" })).sessions.some((s) => s.id === targetId));
+  assert.equal((await aap.getSession(targetId)).session.ext?.["aa/hidden"], true);
+  h.stateDb.updateSessionMeta(targetId, { hidden: false });
+  h.hub.notifySessionMetaChanged(targetId);
+  assert.equal((await aap.getSession(targetId)).session.ext?.["aa/hidden"], false);
   rtHandler.deleteSession = origDelete;
+
+  // 3b. Archiving is an overlay: the conversation stays listed with `aa/archived` set, and survives a refresh.
+  const archived = await h.hub.archiveSession({ session_id: targetId, archived: true });
+  assert.equal(archived.session.ext?.["aa/archived"], true);
+  await h.hub.refreshSessions({ agentId: "codex", force: true });
+  assert.equal((await aap.getSession(targetId)).session.ext?.["aa/archived"], true);
+  assert.equal(
+    (await aap.getSessions({ agent: "codex" })).sessions.find((s) => s.id === targetId)?.ext?.["aa/archived"],
+    true,
+  );
+  assert.equal((await h.hub.archiveSession({ session_id: targetId, archived: false })).session.ext?.["aa/archived"], false);
 
   // 4. cancel_sign_in aborts an in-flight sign_in even if child authenticate hangs.
   let releaseAuth: (() => void) | null = null;
@@ -1590,4 +1625,76 @@ test("hub: concurrent cold-open calls await the same alignSession instead of rac
   assert.equal(snap.session.id, "claude:race_1");
   assert.equal(meta.session.id, "claude:race_1");
   assert.equal(snap.session.cwd, "/work/race");
+});
+
+test("hub: ACP pre-session probing (deletable probe + cache-first after wake, promotable draft adoption, passive hydration)", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const deletable = new AgentStore(1, "kimi", []);
+  deletable.supportsDelete = true;
+  const nonDeletable = new AgentStore(1, "opencode", []);
+  nonDeletable.supportsDelete = false;
+  nonDeletable.supportsClose = true;
+  const passive = new AgentStore(1, "cursor", [{ id: "cur_hist_1", cwd: "/work/cur", title: "Existing Cursor" }]);
+  passive.supportsDelete = false;
+  passive.supportsClose = false;
+
+  const h = makeHarness(t, {
+    stores: { claude: deletable, codex: nonDeletable },
+  });
+  const { hub } = h;
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+
+  // 1. Deletable ACP agent: cold inspectContext probes once, deletes probe, caches in agent_caps,
+  //    and after idle sleep + wake seeds initialCatalog so inspectContext makes ZERO session/new calls.
+  await hub.enableAgent("claude");
+  const coldDel = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
+  assert.equal(coldDel.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.claude![0]!.callsOf("session/new").length, 1);
+  assert.equal(h.instances.claude![0]!.callsOf("session/delete").length, 1);
+  assert.equal(deletable.sessions.size, 0);
+  assert.ok(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections.length);
+
+  // Trigger idle sleep then wake on inspectContext -> new process starts seeded from agent_caps with 0 probes!
+  h.stateDb.updateSettings({ idleSleepSeconds: 60 });
+  h.clock.now += 120_000;
+  assert.equal(hub.idleTick(), true);
+  const warmAfterWake = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
+  assert.equal(warmAfterWake.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.claude!.length, 2);
+  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 0);
+
+  // 2. Non-deletable ACP agent: cold inspectContext keeps a hidden promotable draft; createSession adopts it!
+  await hub.enableAgent("codex");
+  const coldDraft = await aap.inspectContext({ agent: "codex", cwd: "/work/proj" });
+  assert.equal(coldDraft.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.codex![0]!.callsOf("session/new").length, 1);
+  assert.equal((await aap.getSessions({ agent: "codex" })).sessions.length, 0);
+
+  const promoted = await aap.createSession({ agent: "codex", cwd: "/work/proj", selections: { model: "m2" } });
+  assert.equal(h.instances.codex![0]!.callsOf("session/new").length, 1, "createSession must adopt draft instead of creating a second session");
+  assert.equal(promoted.session.id, "codex:opencode_new_1");
+  assert.equal(promoted.session.selections.find((s) => s.id === "model")?.value, "m2");
+
+  // 3. Passive learning from hydrating an existing session populates agent_caps without any session/new probe
+  h.stores.passive = passive;
+  h.stateDb.upsertCustomAgent({
+    agentId: "passive",
+    name: "Passive ACP",
+    protocol: "acp",
+    command: "/usr/local/bin/passive",
+    args: ["acp"],
+    gateway: null,
+    env: {},
+    providerId: null,
+    enabled: true,
+  });
+  await hub.enableAgent("passive");
+  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
+  const snap = await aap.getSnapshot({ session_id: "passive:cur_hist_1" });
+  assert.equal(snap.session.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length, 1);
+  const afterPassive = await aap.inspectContext({ agent: "passive", cwd: "/work/cur" });
+  assert.equal(afterPassive.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 0);
 });

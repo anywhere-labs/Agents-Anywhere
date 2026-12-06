@@ -22,8 +22,8 @@ import {
   LogOutIcon,
   PlayIcon,
   RefreshCwIcon,
+  RotateCwIcon,
   ShieldCheckIcon,
-  SquareIcon,
   Trash2Icon,
   UnlinkIcon,
 } from "lucide-react"
@@ -32,6 +32,7 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DesktopUpdateSettingsGroup } from "@/components/desktop/desktop-update-provider"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
+import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -59,9 +60,10 @@ export function DesktopThisComputer({
   const [pairedClients, setPairedClients] = useState<PairedClientsListResponse["clients"]>([])
   const [showClients, setShowClients] = useState(false)
 
-  // Destructive confirmation dialogs (Anywhere UI SKILL.md §4)
+  // Destructive / mode-switch confirmation dialogs (Anywhere UI SKILL.md §4)
   const [confirmUnbind, setConfirmUnbind] = useState(false)
   const [confirmSwitchNormal, setConfirmSwitchNormal] = useState(false)
+  const [confirmSwitchEncrypted, setConfirmSwitchEncrypted] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientsListResponse["clients"][number] | null>(null)
 
   const bridge = getDesktopBridge()
@@ -237,6 +239,20 @@ export function DesktopThisComputer({
 
   const confirmDialogs = (
     <>
+      <ConfirmDialog
+        open={confirmSwitchEncrypted}
+        onOpenChange={setConfirmSwitchEncrypted}
+        title={t("desktop.switchEncryptedConfirmTitle")}
+        description={t("desktop.switchEncryptedConfirmDesc")}
+        confirmLabel={t("desktop.switchToEncrypted")}
+        cancelLabel={t("common.cancel")}
+        pending={busy === "mode"}
+        onConfirm={async () => {
+          await runAction("mode", () => bridge.auth.switchMode("encrypted"), t("common.saved"))
+          setConfirmSwitchEncrypted(false)
+        }}
+      />
+
       <ConfirmDialog
         open={confirmSwitchNormal}
         onOpenChange={setConfirmSwitchNormal}
@@ -424,16 +440,39 @@ export function DesktopThisComputer({
                     <PlayIcon className="size-3.5" />
                     {t("desktop.startConnector")}
                   </Button>
-                ) : ownership === "managed" ? (
+                ) : ownership === "managed" || ownership === "attached" ? (
                   <Button
-                    variant="ghost"
-                    size="icon-sm"
+                    variant="outline"
+                    size="sm"
                     disabled={busy !== null}
-                    aria-label={t("desktop.stopConnector")}
-                    title={t("desktop.stopConnector")}
-                    onClick={() => void runAction("stop", () => bridge.connector.stop())}
+                    aria-label={
+                      ownership === "attached"
+                        ? t("desktop.reconnectConnector")
+                        : t("desktop.restartConnector")
+                    }
+                    title={
+                      ownership === "attached"
+                        ? t("desktop.reconnectConnector")
+                        : t("desktop.restartConnector")
+                    }
+                    onClick={() =>
+                      void runAction(
+                        "restart",
+                        () => bridge.connector.restart(),
+                        ownership === "attached"
+                          ? t("desktop.reconnectedConnector")
+                          : t("desktop.restartedConnector")
+                      )
+                    }
                   >
-                    <SquareIcon className="size-3.5" />
+                    {busy === "restart" ? (
+                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    ) : (
+                      <RotateCwIcon className="size-3.5" />
+                    )}
+                    {ownership === "attached"
+                      ? t("desktop.reconnectConnector")
+                      : t("desktop.restartConnector")}
                   </Button>
                 ) : null}
                 <Button
@@ -530,7 +569,7 @@ export function DesktopThisComputer({
                       if (mode === "encrypted") {
                         setConfirmSwitchNormal(true)
                       } else {
-                        void runAction("mode", () => bridge.auth.switchMode("encrypted"), t("common.saved"))
+                        setConfirmSwitchEncrypted(true)
                       }
                     }}
                   >
@@ -547,6 +586,14 @@ export function DesktopThisComputer({
                     )}
                   </Button>
                 </Row>
+
+                {mode === "encrypted" &&
+                  desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status)) && (
+                    <div className="py-1">
+                      <p className="pt-2 text-xs font-medium text-muted-foreground">{t("desktop.sasPendingTitle")}</p>
+                      <PendingPairingsList onResolved={() => void loadClients()} />
+                    </div>
+                  )}
 
                 {mode === "encrypted" && (
                   <Row label={t("devices.pairedClients")}>

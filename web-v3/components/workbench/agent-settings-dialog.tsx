@@ -1,10 +1,10 @@
 "use client"
 
 // An agent's settings on one device (`aa.v3.Agents`):
-// - General: enable/disable, live process status + Restart + restart_required banner, start check, sign-in, remove (custom)
+// - General: enable/disable, live process status + Restart + restart_required banner, sign-in, scratch dirs, remove (custom)
 // - Models: CC Switch providers + subscription usage (for supported built-in agents)
 // - Launch: hydrated from `aa.v3.Agents/get_settings`, separating read-only detected executable from optional command override, args, and write-only env vars
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
   FolderIcon,
@@ -30,7 +30,7 @@ import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
-import { inspectRpcError, isDeadlineExceeded } from "@/lib/errors/rpc-error"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -38,16 +38,9 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, AgentUpdate, DeviceRecord } from "@/lib/types/v3"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
-import { signInNeeded, signInText, type SignInNeeded } from "@/lib/workbench/sign-in"
 import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-
-type Check =
-  | { status: "idle" }
-  | { status: "starting" }
-  | { status: "ready" }
-  | { status: "failed"; reason: string; message: string; signIn: SignInNeeded | null }
 
 function buildLaunchForm(entry: AgentEntry | null, loaded?: GeneratedAgentSettings | null) {
   const commandOverride =
@@ -72,7 +65,6 @@ export function AgentSettingsDialog({
   agent,
   entry,
   managed,
-  checkNow = false,
   onEntry,
   onStopped,
   onRemoved,
@@ -84,7 +76,6 @@ export function AgentSettingsDialog({
   agent: { id: string; name: string }
   entry: AgentEntry | null
   managed: boolean
-  checkNow?: boolean
   onEntry: (entry: AgentEntry) => void
   onStopped: () => void
   onRemoved: () => void
@@ -105,7 +96,6 @@ export function AgentSettingsDialog({
       agent={agent}
       entry={entry}
       managed={managed}
-      checkNow={checkNow && open}
       onEntry={onEntry}
       onStopped={onStopped}
       onRemoved={onRemoved}
@@ -123,7 +113,6 @@ function AgentSettingsBody({
   agent,
   entry,
   managed,
-  checkNow,
   onEntry,
   onStopped,
   onRemoved,
@@ -135,7 +124,6 @@ function AgentSettingsBody({
   agent: { id: string; name: string }
   entry: AgentEntry | null
   managed: boolean
-  checkNow: boolean
   onEntry: (entry: AgentEntry) => void
   onStopped: () => void
   onRemoved: () => void
@@ -159,7 +147,6 @@ function AgentSettingsBody({
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
-  const [check, setCheck] = useState<Check>({ status: "idle" })
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const [section, setSection] = useState<AgentSection | null>(null)
 
@@ -332,48 +319,7 @@ function AgentSettingsBody({
     }
   }
 
-  const runCheck = async () => {
-    if (!tunnelManager || !device) return
-    setCheck({ status: "starting" })
-    for (;;) {
-      try {
-        await tunnelManager.prepareSession(device, { agent: agent.id })
-        setCheck({ status: "ready" })
-        onStopped()
-        return
-      } catch (err) {
-        if (isDeadlineExceeded(err)) continue
-        const info = inspectRpcError(err)
-        setCheck({
-          status: "failed",
-          reason: info.reason ?? info.aapCode ?? info.code ?? "error",
-          message: info.message,
-          signIn: signInNeeded(err),
-        })
-        return
-      }
-    }
-  }
-
-  const checked = useRef(false)
-  useEffect(() => {
-    if (!checkNow || checked.current) return
-    checked.current = true
-    queueMicrotask(() => void runCheck())
-  })
-
-  const signInMethods = (check.status === "failed" ? check.signIn?.methods : undefined) ?? entry?.sign_in ?? []
-  let checkText: string | null = null
-  if (check.status === "failed") {
-    checkText =
-      check.reason === "agent_auth_required"
-        ? signInText(t, name, check.signIn)
-        : check.reason === "agent_disabled"
-          ? t("agent.disabledHint")
-          : check.reason === "agent_not_installed"
-            ? t("newConv.agentNotInstalled", { agent: name })
-            : t("newConv.agentStartFailed", { agent: name, error: check.message })
-  }
+  const signInMethods = entry?.sign_in ?? []
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
@@ -497,12 +443,6 @@ function AgentSettingsBody({
                       </Button>
                     </Row>
                   )}
-                  <Row label={t("agent.check")} hint={checkText ?? (check.status === "ready" ? t("agent.checkOk") : undefined)}>
-                    <Button variant="outline" size="sm" disabled={!online || check.status === "starting"} onClick={() => void runCheck()}>
-                      {check.status === "starting" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-                      {t("agent.start")}
-                    </Button>
-                  </Row>
                   <Row label={t("agentSignIn.row")}>
                     <Button variant="outline" size="sm" disabled={!online} onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}>
                       {t("agentSignIn.action")}
@@ -727,7 +667,16 @@ function AgentSettingsBody({
         onClose={() => setSignIn(null)}
         tunnelManager={tunnelManager}
         device={device}
-        onSignedIn={() => void runCheck()}
+        onSignedIn={() => {
+          if (!tunnelManager || !device) return
+          void tunnelManager
+            .listAgents(device)
+            .then((res) => {
+              const updated = res.agents.find((item) => item.id === agent.id)
+              if (updated) onEntry(updated)
+            })
+            .catch(() => undefined)
+        }}
       />
       <ConfirmDialog
         open={confirmRemove}

@@ -168,7 +168,7 @@ function coldCapabilities(reason: string): SessionCapabilities {
     queue: c(),
     interrupt: c(),
     rename: cap(true, true),
-    delete: cap(true, true),
+    delete: cap(false, false, "not_supported"),
     fork: c(),
     rewind: c(),
     set_selections: c(),
@@ -237,6 +237,13 @@ export const AA_EXT = {
   sortKey: "aa/sort_key",
   unread: "aa/unread",
   layout: "aa/layout",
+  /** Moved out of the main list by the user; the conversation stays fully usable. */
+  archived: "aa/archived",
+  /**
+   * Set by AA itself, never by a user action: a hidden conversation stays in every list it is sent to and each client
+   * drops it. No event marks the change.
+   */
+  hidden: "aa/hidden",
   authorDeviceId: "aa/author_device_id",
   authorLabel: "aa/author_label",
   resolvedBy: "aa/resolved_by",
@@ -361,6 +368,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly overlays = new Map<string, SidecarOverlay>();
   private readonly interactionIndex = new Map<string, Map<string, { item_id?: string }>>();
   private readonly lastViewJson = new Map<string, string>();
+  private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
 
   private sleeping = false;
@@ -393,22 +401,40 @@ export class MultiAgentAapHub implements AapHandler {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Start every enabled agent (in the background) and the timers. */
+  /** Start every enabled (and installed, or custom-configured) agent in the background and the timers. */
   start(): void {
     if (this.started || this.disposed) return;
     this.started = true;
     this.lastActivityAt = this.now();
     this.pruneAutoScratchProjects();
-    for (const id of this.enabledAgentIds()) {
-      const rt = this.runtimeFor(id);
-      void this.startAgent(rt).catch(noop);
-    }
+    void this.startEnabledOnBoot().catch(noop);
     if (this.tickIntervalMs > 0) {
       this.timer = setInterval(() => {
         this.idleTick();
         this.refreshTick();
       }, this.tickIntervalMs);
       this.timer.unref?.();
+    }
+  }
+
+  private async startEnabledOnBoot(): Promise<void> {
+    const enabledIds = this.enabledAgentIds();
+    if (enabledIds.length === 0) return;
+    const scan = await this.scan(false).catch(() => this.lastScan ?? []);
+    if (this.disposed) return;
+    const byId = new Map(scan.map((entry) => [entry.agent_id, entry]));
+    for (const id of enabledIds) {
+      const scanEntry = byId.get(id);
+      const custom = this.stateDb.getCustomAgent(id);
+      const config = this.stateDb.getAgentConfig(id);
+      // Do not spawn uninstalled built-in agents (e.g. legacy stale `amp.enabled = 1` on Windows
+      // would otherwise run `npx -y amp-acp` and fail with "ACP connection is closed" on every boot).
+      if (!custom && !config?.command && scanEntry && !scanEntry.installed) {
+        this.log("info", "skipping startup of uninstalled builtin agent", { agent_id: id });
+        continue;
+      }
+      const rt = this.runtimeFor(id);
+      void this.startAgent(rt).catch(noop);
     }
   }
 
@@ -626,12 +652,14 @@ export class MultiAgentAapHub implements AapHandler {
   async resolveSpec(agentId: string): Promise<AgentLaunchResolution> {
     const scan = await this.scan(false).catch(() => this.lastScan ?? []);
     const config: AgentConfigRecord | null = this.stateDb.getAgentConfig(agentId);
+    const scanEntry = scan.find((e) => e.agent_id === agentId);
     return resolveAgentLaunchSpec({
       agentId,
       catalog: this.catalog,
       config,
       custom: this.stateDb.getCustomAgent(agentId),
-      program: scan.find((e) => e.agent_id === agentId)?.program ?? null,
+      program: scanEntry?.program ?? null,
+      ...(scanEntry ? { installed: scanEntry.installed } : {}),
       ccSwitch: this.ccSwitch,
     });
   }
@@ -644,13 +672,20 @@ export class MultiAgentAapHub implements AapHandler {
       if (!resolved.ok) {
         rt.process.fail(resolved.error);
         // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
-        if (/has no command to start/.test(resolved.error)) {
+        if (/has no command to start|is not installed on this device/.test(resolved.error)) {
           throw new AapError("not_found", resolved.error, { retryable: false, details: { reason: "agent_not_installed" } });
         }
         throw new AapError("internal", resolved.error, { retryable: false });
       }
       rt.process.title = this.agentName(rt.id);
-      await rt.process.start(resolved.spec);
+      const cachedCaps = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id);
+      const initialCatalog =
+        cachedCaps &&
+        (cachedCaps.sourceFingerprint === null || cachedCaps.sourceFingerprint === resolved.spec.fingerprint) &&
+        cachedCaps.data.selections.length > 0
+          ? { selections: cachedCaps.data.selections, commands: cachedCaps.data.commands }
+          : undefined;
+      await rt.process.start(resolved.spec, initialCatalog ? { initialCatalog } : undefined);
     })().finally(() => {
       if (rt.startPromise === promise) rt.startPromise = null;
     });
@@ -981,6 +1016,44 @@ export class MultiAgentAapHub implements AapHandler {
       ...patch,
     };
     this.cacheDb.setAgentCaps(rt.id, next, rt.process.fingerprint);
+    this.lastCapsJson.set(rt.id, JSON.stringify({ selections: next.selections, commands: next.commands }));
+  }
+
+  /**
+   * Learn selections and commands passively from hydrated sessions or live updates without overwriting
+   * an already-cached default permission mode with a historical/overridden session value.
+   */
+  private rememberObservedCaps(
+    rt: AgentRuntime,
+    observed: {
+      capabilities?: SessionCapabilities;
+      selections: readonly Selection[];
+      commands: readonly InspectContextResponse["commands"][number][];
+    },
+  ): void {
+    if (observed.selections.length === 0 && observed.commands.length === 0) return;
+    const previous = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id)?.data;
+    const nextSelections =
+      observed.selections.length > 0
+        ? observed.selections.map((sel) => {
+            if (isPermissionSelection(sel)) {
+              const prevSel = previous?.selections.find((p) => p.id === sel.id);
+              const prevVal = prevSel?.kind === "multi" ? prevSel.values : prevSel?.value;
+              if (prevVal !== undefined && valueFitsSelection(sel, prevVal)) {
+                return withSelectionValue(sel, prevVal);
+              }
+            }
+            return sel;
+          })
+        : (previous?.selections ?? []);
+    const nextCommands = observed.commands.length > 0 ? [...observed.commands] : (previous?.commands ?? []);
+    const digest = JSON.stringify({ selections: nextSelections, commands: nextCommands });
+    if (this.lastCapsJson.get(rt.id) === digest) return;
+    this.persistCaps(rt, {
+      ...(observed.capabilities ? { session_capabilities: observed.capabilities } : {}),
+      selections: nextSelections,
+      commands: nextCommands,
+    });
   }
 
   /** Called by `aa.v3.Agents` when a setting or live provider config changed: caps cache and scan are stale, launch settings may need a restart. */
@@ -989,6 +1062,7 @@ export class MultiAgentAapHub implements AapHandler {
     options: { restartIfRunning?: boolean; force?: boolean } = {},
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
     this.cacheDb.invalidateAgentCaps(agentId);
+    this.lastCapsJson.delete(agentId);
     this.cacheDb.invalidateAgentsScan();
     this.lastScan = null;
     const rt = this.runtimes.get(agentId);
@@ -1103,6 +1177,7 @@ export class MultiAgentAapHub implements AapHandler {
     }
     this.cacheDb.deleteAgentCachedSessions(agentId);
     this.cacheDb.invalidateAgentCaps(agentId);
+    this.lastCapsJson.delete(agentId);
     this.cacheDb.invalidateSubscriptionUsage(agentId);
   }
 
@@ -1114,6 +1189,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.sleeping = false;
     await rt.process.stop();
     this.cacheDb.invalidateAgentCaps(agentId);
+    this.lastCapsJson.delete(agentId);
     await this.startAgent(rt).catch(noop);
     return this.runtimeInfo(agentId);
   }
@@ -1193,7 +1269,7 @@ export class MultiAgentAapHub implements AapHandler {
       capabilities: {
         ...s.capabilities,
         rename: cap(true, true),
-        delete: cap(true, true),
+        delete: cap(false, false, "not_supported"),
       },
       ...(forkedFrom ? { forked_from: forkedFrom } : {}),
       ext: {
@@ -1202,6 +1278,8 @@ export class MultiAgentAapHub implements AapHandler {
         [AA_EXT.sortKey]: meta?.sort_key ?? "",
         [AA_EXT.unread]: meta?.unread ?? false,
         [AA_EXT.layout]: meta?.layout ?? null,
+        [AA_EXT.archived]: meta?.archived ?? false,
+        [AA_EXT.hidden]: meta?.hidden ?? false,
       },
     };
   }
@@ -1228,6 +1306,8 @@ export class MultiAgentAapHub implements AapHandler {
         [AA_EXT.sortKey]: meta.sort_key,
         [AA_EXT.unread]: meta.unread,
         [AA_EXT.layout]: meta.layout,
+        [AA_EXT.archived]: meta.archived,
+        [AA_EXT.hidden]: meta.hidden,
       },
     };
   }
@@ -1604,6 +1684,7 @@ export class MultiAgentAapHub implements AapHandler {
     const result = await this.handlerOf(rt).authenticate({ ...params, agent: agentId }, ctx);
     this.cacheDb.invalidateSubscriptionUsage(agentId);
     this.cacheDb.invalidateAgentCaps(agentId);
+    this.lastCapsJson.delete(agentId);
     try {
       const { agents } = await this.handlerOf(rt).getAgents({}, {});
       const own = agents.find((a) => a.id === rt.id) ?? agents[0];
@@ -1648,11 +1729,22 @@ export class MultiAgentAapHub implements AapHandler {
       ),
     );
     if (base.selections.length > 0 || base.commands.length > 0) {
-      this.persistCaps(running, {
-        session_capabilities: base.capabilities,
-        ...(base.selections.length > 0 ? { selections: base.selections } : {}),
-        ...(base.commands.length > 0 ? { commands: base.commands } : {}),
-      });
+      const hasPermissionDraft = Object.keys(draft).some((id) =>
+        isPermissionSelection({ id, role: base.selections.find((s) => s.id === id)?.role ?? "" }),
+      );
+      if (hasPermissionDraft) {
+        this.rememberObservedCaps(running, {
+          capabilities: base.capabilities,
+          selections: base.selections,
+          commands: base.commands,
+        });
+      } else {
+        this.persistCaps(running, {
+          session_capabilities: base.capabilities,
+          ...(base.selections.length > 0 ? { selections: base.selections } : {}),
+          ...(base.commands.length > 0 ? { commands: base.commands } : {}),
+        });
+      }
     }
     const selections = base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []);
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
@@ -1800,10 +1892,15 @@ export class MultiAgentAapHub implements AapHandler {
     return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
   }
 
-  async renameSession(params: { session_id: ID; title: string }, ctx: CallOptions): Promise<{ session: Session }> {
+  async renameSession(
+    params: { session_id: ID; title: string; also_agent?: boolean },
+    ctx: CallOptions,
+  ): Promise<{ session: Session }> {
     const trimmed = params.title.trim();
     if (!trimmed) throw new AapError("invalid_argument", "Session title cannot be empty");
     const { agentId, childId } = this.parseSessionId(params.session_id);
+    // `also_agent: false` renames in AA only: the device keeps its own title and AA stores a custom one.
+    const alsoAgent = params.also_agent !== false;
     const applyLocalTitle = (fallbackCwd = os.homedir()): { session: Session } => {
       let meta = this.stateDb.getSessionMeta(params.session_id);
       if (!meta) {
@@ -1830,6 +1927,7 @@ export class MultiAgentAapHub implements AapHandler {
       }
       return applyLocalTitle();
     }
+    if (!alsoAgent) return applyLocalTitle();
     try {
       return await this.scoped(params.session_id, async (handler, cid, rt) => {
         try {
@@ -1855,47 +1953,57 @@ export class MultiAgentAapHub implements AapHandler {
     }
   }
 
-  async deleteSession(params: { session_id: ID }, ctx: CallOptions): Promise<{ ok: true }> {
-    const { agentId, childId } = this.parseSessionId(params.session_id);
-    if (!this.isEnabled(agentId)) {
-      const rt = this.runtimes.get(agentId);
-      rt?.childSessions.delete(childId);
-      this.stateDb.dismissSession(params.session_id);
-      this.removeSessionLocal(agentId, childId);
-      return { ok: true };
+  /**
+   * Deleting a conversation is not something AA offers: a conversation belongs to the agent that owns it, and AA's own
+   * list is a view over it. Clients hide instead by setting `hidden` on the metadata, which never touches the agent.
+   */
+  async deleteSession(_params: { session_id: ID }, _ctx: CallOptions): Promise<{ ok: true }> {
+    throw new AapError("unsupported_capability", "Deleting a conversation is not supported; hide it instead.");
+  }
+
+  /**
+   * Move a conversation into (or out of) the archived group. By default this only changes AA's metadata; with
+   * `also_agent` the agent's own archive action runs too (when the agent advertises one).
+   */
+  async archiveSession(params: {
+    session_id: ID;
+    archived: boolean;
+    also_agent?: boolean;
+  }): Promise<{ session: Session }> {
+    this.touch();
+    const meta = this.stateDb.getSessionMeta(params.session_id);
+    if (!meta) throw new AapError("not_found", `Session not found: ${params.session_id}`);
+    if (params.also_agent) {
+      await (params.archived ? this.runArchiveActionOnAgent(meta) : this.runUnarchiveActionOnAgent(meta)).catch(noop);
     }
-    try {
-      return await this.scoped(params.session_id, async (handler, cid, rt) => {
-        let localOnly = false;
-        try {
-          await handler.deleteSession({ session_id: cid }, ctx);
-        } catch (err) {
-          if (err instanceof AapError && (err.code === "unsupported_capability" || err.code === "not_found")) {
-            localOnly = true;
-          } else {
-            throw err;
-          }
-        }
-        if (localOnly) {
-          this.stateDb.dismissSession(params.session_id);
-        }
-        rt.childSessions.delete(cid);
-        this.removeSessionLocal(rt.id, cid);
-        return { ok: true };
-      });
-    } catch (err) {
-      if (
-        this.stateDb.getSessionMeta(params.session_id) &&
-        err instanceof AapError &&
-        (err.code === "unsupported_capability" || err.code === "not_found")
-      ) {
-        this.stateDb.dismissSession(params.session_id);
-        this.runtimes.get(agentId)?.childSessions.delete(childId);
-        this.removeSessionLocal(agentId, childId);
-        return { ok: true };
-      }
-      throw err;
-    }
+    const updated = this.stateDb.updateSessionMeta(params.session_id, { archived: params.archived });
+    if (!updated) throw new AapError("not_found", `Session not found: ${params.session_id}`);
+    this.notifySessionMetaChanged(params.session_id);
+    return { session: this.viewOfMeta(updated) };
+  }
+
+  /**
+   * Run the agent's own `archive` session action when the live session advertises one. Returns whether it ran; an
+   * agent that does not offer it (or is not running) is left alone and only AA's metadata changes.
+   */
+  private async runArchiveActionOnAgent(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): Promise<boolean> {
+    const rt = this.runtimes.get(meta.agent_id);
+    const live = rt?.childSessions.get(meta.native_session_id);
+    if (!rt || !live) return false;
+    const action = live.actions?.find((a) => a.id === "archive");
+    if (!action || action.disabled) return false;
+    await this.handlerOf(rt).runSessionAction({ session_id: meta.native_session_id, action_id: "archive" }, {});
+    return true;
+  }
+
+  /** Undo the agent's own archive when restoring a conversation; agents without it are left alone. */
+  private async runUnarchiveActionOnAgent(
+    meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>,
+  ): Promise<boolean> {
+    const rt = this.runtimes.get(meta.agent_id);
+    if (!rt) return false;
+    await this.handlerOf(rt).runSessionAction({ session_id: meta.native_session_id, action_id: "unarchive" }, {});
+    return true;
   }
 
   async forkSession(
@@ -1948,6 +2056,7 @@ export class MultiAgentAapHub implements AapHandler {
   async getSnapshot(params: { session_id: ID; max_turns?: number }, ctx: CallOptions): Promise<Snapshot> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       const snap = await handler.getSnapshot({ ...params, session_id: childId }, ctx);
+      this.rememberObservedCaps(rt, snap.session);
       return this.mapSnapshot(rt.id, params.session_id, snap);
     });
   }
@@ -1995,6 +2104,8 @@ export class MultiAgentAapHub implements AapHandler {
     void (async () => {
       try {
         for await (const ev of handler.watchSession({ session_id: childId, ...(params.max_turns !== undefined ? { max_turns: params.max_turns } : {}) }, { signal: inner.signal })) {
+          if (ev.type === "snapshot") this.rememberObservedCaps(rt, ev.snapshot.session);
+          else if (ev.type === "session_upsert") this.rememberObservedCaps(rt, ev.session);
           queue.push(this.mapWatchEvent(agentId, composite, ev));
           if (!ready) {
             ready = true;
@@ -2080,7 +2191,7 @@ export class MultiAgentAapHub implements AapHandler {
         rt.id,
         filterRememberedSelections(res.selections, { ...last, ...canonicalValues }),
       );
-      this.persistCaps(rt, { selections: res.selections });
+      this.rememberObservedCaps(rt, { selections: res.selections, commands: [] });
       return res;
     });
   }

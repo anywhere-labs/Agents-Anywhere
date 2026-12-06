@@ -3,7 +3,7 @@ from __future__ import annotations
 import hmac
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from aa_control.api.deps import (
@@ -173,8 +173,12 @@ async def internal_frps_handler(
 async def list_admin_previews(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     previews: Annotated[PreviewService, Depends(get_preview_service)],
+    user_id: Annotated[str | None, Query(max_length=128)] = None,
+    q: Annotated[str | None, Query(max_length=128)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminPreviewListResponse:
-    return await previews.admin_list_previews()
+    return await previews.admin_list_previews(user_id=user_id, query=q, limit=limit, offset=offset)
 
 
 @router.delete("/admin/previews/{preview_id}", response_model=OkResponse)
@@ -191,8 +195,12 @@ async def revoke_admin_preview(
 async def list_admin_preview_policies(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     previews: Annotated[PreviewService, Depends(get_preview_service)],
+    user_id: Annotated[str | None, Query(max_length=128)] = None,
+    q: Annotated[str | None, Query(max_length=128)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminPreviewPolicyListResponse:
-    return await previews.admin_list_policies()
+    return await previews.admin_list_policies(user_id=user_id, query=q, limit=limit, offset=offset)
 
 
 @router.put("/admin/previews/policies/{user_id}", response_model=AdminPreviewPolicyRecord)

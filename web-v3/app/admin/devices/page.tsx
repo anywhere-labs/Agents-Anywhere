@@ -1,9 +1,11 @@
 "use client"
 
+import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
 import { LaptopIcon, LockIcon, RefreshCwIcon, Trash2Icon, UnlockIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { AdminUserPicker } from "@/components/admin/admin-user-picker"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DataTable, type DataColumn } from "@/components/console/data-table"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
@@ -13,7 +15,13 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { deleteAdminDevice, listAdminDevices, type AdminDeviceSummary } from "@/lib/api/control-http"
+import { ADMIN_USERS } from "@/lib/admin/paths"
+import {
+  deleteAdminDevice,
+  listAdminDevices,
+  type AdminDeviceSummary,
+  type AdminUserSearchHit,
+} from "@/lib/api/control-http"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
@@ -37,12 +45,20 @@ export default function AdminDevicesPage() {
   const [onlineTotal, setOnlineTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [query, setQuery] = useState("")
+  const [userIdFilter, setUserIdFilter] = useState("")
+  const [selectedUser, setSelectedUser] = useState<AdminUserSearchHit | null>(null)
   const [presenceFilter, setPresenceFilter] = useState("all")
   const [modeFilter, setModeFilter] = useState("all")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [unbindTarget, setUnbindTarget] = useState<AdminDeviceSummary | null>(null)
   const [unbinding, setUnbinding] = useState(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const uid = params.get("user_id")
+    if (uid) setUserIdFilter(uid)
+  }, [])
 
   const load = useCallback(async () => {
     if (!activeAccount) return
@@ -52,6 +68,7 @@ export default function AdminDevicesPage() {
       const token = await getFreshAccessToken()
       const res = await listAdminDevices(activeAccount.serverUrl, token, {
         ...(query ? { q: query } : {}),
+        ...(userIdFilter ? { user_id: userIdFilter } : {}),
         ...(presenceFilter !== "all" ? { presence: presenceFilter } : {}),
         ...(modeFilter !== "all" ? { mode: modeFilter } : {}),
         limit: PAGE_SIZE,
@@ -65,7 +82,7 @@ export default function AdminDevicesPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, modeFilter, page, presenceFilter, query])
+  }, [activeAccount, getFreshAccessToken, modeFilter, page, presenceFilter, query, userIdFilter])
 
   useEffect(() => {
     let alive = true
@@ -121,14 +138,20 @@ export default function AdminDevicesPage() {
       id: "owner",
       header: t("admin.devices.colOwner"),
       cell: (d) => (
-        <div className="min-w-0 max-w-[155px]">
-          <div className="truncate text-xs text-foreground" title={d.user_email ?? d.user_display_name ?? d.user_id}>
+        <Link
+          href={`${ADMIN_USERS}?inspect=${encodeURIComponent(d.user_id)}`}
+          className="group block min-w-0 max-w-[165px]"
+        >
+          <div
+            className="truncate text-xs text-foreground transition-colors group-hover:text-primary"
+            title={d.user_email ?? d.user_display_name ?? d.user_id}
+          >
             {d.user_email ?? d.user_display_name ?? d.user_id}
           </div>
           <div className="truncate font-mono text-[11px] text-muted-foreground" title={d.user_id}>
             {d.user_id}
           </div>
-        </div>
+        </Link>
       ),
     },
     {
@@ -198,6 +221,17 @@ export default function AdminDevicesPage() {
           placeholder={t("admin.devices.search")}
           onSearch={(q) => {
             setQuery(q)
+            setPage(1)
+          }}
+        />
+        <AdminUserPicker
+          value={userIdFilter}
+          selectedUser={selectedUser}
+          placeholder={t("admin.devices.filterByUser")}
+          className="w-full sm:w-64"
+          onChange={(hit) => {
+            setSelectedUser(hit)
+            setUserIdFilter(hit?.id ?? "")
             setPage(1)
           }}
         />

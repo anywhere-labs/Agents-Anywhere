@@ -19,6 +19,9 @@ from aa_control.core.models import (
 )
 
 PRESENCE_PREFIX = "aa:v3:presence:"
+PRESENCE_ONLINE_ZSET = "aa:v3:presence:index:online"
+PRESENCE_ONLINE_NORMAL_ZSET = "aa:v3:presence:index:normal"
+PRESENCE_ONLINE_ENCRYPTED_ZSET = "aa:v3:presence:index:encrypted"
 NORMAL_DIGEST_PREFIX = "aa:v3:digest:"
 WATCH_CHANNEL_PREFIX = "aa:v3:user:"
 RATE_LIMIT_PREFIX = "aa:v3:rl:"
@@ -30,6 +33,9 @@ PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
 USER_ENTITLEMENTS_PREFIX = "aa:v3:entitlements:"
+ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
+ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
+ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
 
 _RELEASE_LOCK_LUA = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -194,14 +200,56 @@ class RedisControlStore:
             ),
             "e2e_public_key_hint": snapshot.e2e_public_key_hint if snapshot.mode_hint == "encrypted" else None,
         }
-        await self._redis.set(
+        expires_at = time.time() + self._presence_ttl
+        is_encrypted = snapshot.mode_hint == "encrypted"
+        pipe = self._redis.pipeline()
+        pipe.set(
             f"{PRESENCE_PREFIX}{snapshot.device_id}",
             json.dumps(payload),
             ex=self._presence_ttl,
         )
+        pipe.zadd(PRESENCE_ONLINE_ZSET, {snapshot.device_id: expires_at})
+        if is_encrypted:
+            pipe.zadd(PRESENCE_ONLINE_ENCRYPTED_ZSET, {snapshot.device_id: expires_at})
+            pipe.zrem(PRESENCE_ONLINE_NORMAL_ZSET, snapshot.device_id)
+        else:
+            pipe.zadd(PRESENCE_ONLINE_NORMAL_ZSET, {snapshot.device_id: expires_at})
+            pipe.zrem(PRESENCE_ONLINE_ENCRYPTED_ZSET, snapshot.device_id)
+        await pipe.execute()
 
     async def clear_presence(self, device_id: str) -> None:
-        await self._redis.delete(f"{PRESENCE_PREFIX}{device_id}")
+        pipe = self._redis.pipeline()
+        pipe.delete(f"{PRESENCE_PREFIX}{device_id}")
+        pipe.zrem(PRESENCE_ONLINE_ZSET, device_id)
+        pipe.zrem(PRESENCE_ONLINE_NORMAL_ZSET, device_id)
+        pipe.zrem(PRESENCE_ONLINE_ENCRYPTED_ZSET, device_id)
+        await pipe.execute()
+
+    async def prune_and_count_online_devices(self, *, now_unix: float | None = None) -> tuple[int, int, int]:
+        """O(log N + expired) online fleet count via ZSET indexes; returns (total, normal, encrypted)."""
+        now = now_unix if now_unix is not None else time.time()
+        pipe = self._redis.pipeline()
+        pipe.zremrangebyscore(PRESENCE_ONLINE_ZSET, "-inf", now)
+        pipe.zremrangebyscore(PRESENCE_ONLINE_NORMAL_ZSET, "-inf", now)
+        pipe.zremrangebyscore(PRESENCE_ONLINE_ENCRYPTED_ZSET, "-inf", now)
+        pipe.zcard(PRESENCE_ONLINE_ZSET)
+        pipe.zcard(PRESENCE_ONLINE_NORMAL_ZSET)
+        pipe.zcard(PRESENCE_ONLINE_ENCRYPTED_ZSET)
+        results = await pipe.execute()
+        total = int(results[3] or 0)
+        normal = int(results[4] or 0)
+        encrypted = int(results[5] or 0)
+        return max(total, normal + encrypted), normal, encrypted
+
+    async def get_online_device_ids(self, *, now_unix: float | None = None) -> list[str]:
+        """Return currently online device IDs (newest-heartbeat first) without scanning DB tables."""
+        now = now_unix if now_unix is not None else time.time()
+        pipe = self._redis.pipeline()
+        pipe.zremrangebyscore(PRESENCE_ONLINE_ZSET, "-inf", now)
+        pipe.zrevrange(PRESENCE_ONLINE_ZSET, 0, -1)
+        results = await pipe.execute()
+        raw_ids = results[1] or []
+        return [item.decode("utf-8") if isinstance(item, bytes) else str(item) for item in raw_ids]
 
     async def get_presence(self, device_id: str) -> PresenceSnapshot | None:
         raw = await self._redis.get(f"{PRESENCE_PREFIX}{device_id}")
@@ -555,6 +603,62 @@ class RedisControlStore:
 
     async def release_lock(self, name: str, token: str) -> None:
         await self._redis.eval(_RELEASE_LOCK_LUA, 1, f"{LOCK_PREFIX}{name}", token)
+
+    # ------------------------------------------------------------------
+    # Admin analytics snapshot cache, prewarm heartbeat & recent timezones
+    # ------------------------------------------------------------------
+
+    async def get_analytics_cache(self, cache_key: str) -> dict[str, Any] | None:
+        raw = await self._redis.get(f"{ANALYTICS_CACHE_PREFIX}{cache_key}")
+        if raw is None:
+            return None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else None
+        except (ValueError, TypeError):
+            return None
+
+    async def set_analytics_cache(
+        self,
+        cache_key: str,
+        payload: dict[str, Any],
+        *,
+        ttl_seconds: int,
+    ) -> None:
+        await self._redis.set(
+            f"{ANALYTICS_CACHE_PREFIX}{cache_key}",
+            json.dumps(payload, ensure_ascii=False),
+            ex=max(5, int(ttl_seconds)),
+        )
+
+    async def delete_analytics_cache(self, *cache_keys: str) -> None:
+        if not cache_keys:
+            return
+        await self._redis.delete(*(f"{ANALYTICS_CACHE_PREFIX}{k}" for k in cache_keys))
+
+    async def record_analytics_timezone(self, tz_name: str, *, max_entries: int = 6) -> None:
+        cleaned = tz_name.strip()
+        if not cleaned:
+            return
+        pipe = self._redis.pipeline()
+        pipe.zadd(ANALYTICS_RECENT_TZ_KEY, {cleaned: time.time()})
+        pipe.zremrangebyrank(ANALYTICS_RECENT_TZ_KEY, 0, -(max_entries + 1))
+        pipe.expire(ANALYTICS_RECENT_TZ_KEY, 7 * 86_400)
+        await pipe.execute()
+
+    async def get_recent_analytics_timezones(self) -> list[str]:
+        raw_items = await self._redis.zrevrange(ANALYTICS_RECENT_TZ_KEY, 0, -1)
+        return [item.decode("utf-8") if isinstance(item, bytes) else str(item) for item in (raw_items or [])]
+
+    async def set_analytics_last_prewarm(self, iso_ts: str) -> None:
+        await self._redis.set(ANALYTICS_LAST_PREWARM_KEY, iso_ts, ex=86_400)
+
+    async def get_analytics_last_prewarm(self) -> str | None:
+        raw = await self._redis.get(ANALYTICS_LAST_PREWARM_KEY)
+        if raw is None:
+            return None
+        return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
 
 
 def _decode_presence(raw: Any) -> PresenceSnapshot | None:

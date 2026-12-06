@@ -447,11 +447,35 @@ export function mapAapItemToMessage(
     }
   } else if (item.type === "notice") {
     if (item.kind === "compaction") {
+      const status: "running" | "completed" | "failed" | "cancelled" =
+        turn.status === "running"
+          ? "running"
+          : turn.status === "error"
+            ? "failed"
+            : turn.status === "interrupted"
+              ? "cancelled"
+              : "completed"
+      const summary = item.detail?.trim()
+      const compExt = item.ext?.["aa/compaction"]
+      const extObj =
+        typeof compExt === "object" && compExt !== null && !Array.isArray(compExt)
+          ? (compExt as Record<string, unknown>)
+          : undefined
+      const tokensBefore =
+        typeof extObj?.tokens_before === "number" && Number.isFinite(extObj.tokens_before) && extObj.tokens_before > 0
+          ? Math.round(extObj.tokens_before)
+          : undefined
+      const tokensAfter =
+        typeof extObj?.tokens_after === "number" && Number.isFinite(extObj.tokens_after) && extObj.tokens_after > 0
+          ? Math.round(extObj.tokens_after)
+          : undefined
       part = {
         type: "compaction",
         id: item.id,
-        status: done ? "completed" : "running",
-        summary: item.detail ?? item.title,
+        status,
+        ...(summary ? { summary } : {}),
+        ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
+        ...(tokensAfter !== undefined ? { tokens_after: tokensAfter } : {}),
         at: turn.started_at,
         ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),
       }

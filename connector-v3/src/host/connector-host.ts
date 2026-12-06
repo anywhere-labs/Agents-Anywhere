@@ -518,6 +518,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#gate.revokeClient(profileId, clientPubKey);
       },
       onSessionMetaChanged: (sessionId) => this.#hub.notifySessionMetaChanged(sessionId),
+      onSessionArchive: async (sessionId, archived, alsoAgent) => {
+        await this.#hub.archiveSession({ session_id: sessionId, archived, also_agent: alsoAgent });
+      },
+      onSessionRename: async (sessionId, title, alsoAgent) => {
+        await this.#hub.renameSession({ session_id: sessionId, title, also_agent: alsoAgent }, {});
+      },
       onSettingsChanged: () => {
         this.#localMcp?.refreshDiscovery();
         this.#emitStatus();
@@ -1252,7 +1258,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       getMode: () => this.#activeProfile()?.binding?.mode ?? binding.mode,
       e2ePublicKey: binding.e2ePublicKey,
       getSnapshot: (): PresenceSnapshot => {
-        const sessions = this.#stateDb.listSessionsMeta().slice(0, 50);
+        const sessions = this.#stateDb
+          .listSessionsMeta()
+          .filter((s) => !s.hidden)
+          .slice(0, 50);
         return {
           projects: this.#stateDb.listProjects().map((p) => ({ id: p.id, cwd: p.cwd, name: p.name, updated_at: p.updated_at })),
           sessions: sessions.map((s) => ({ id: s.id, agent_id: s.agent_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at })),

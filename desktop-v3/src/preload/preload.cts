@@ -46,7 +46,7 @@ const IPC = {
 
   connectorGetState: "aa:connector:get-state",
   connectorStart: "aa:connector:start",
-  connectorStop: "aa:connector:stop",
+  connectorRestart: "aa:connector:restart",
   connectorResolveConflict: "aa:connector:resolve-conflict",
   connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
   connectorStateEvent: "aa:connector:state-event",
@@ -132,7 +132,7 @@ const bridge: DesktopBridge = {
   connector: Object.freeze({
     getState: () => invoke<DesktopStateSnapshot>(IPC.connectorGetState),
     start: () => invoke<DesktopStateSnapshot>(IPC.connectorStart),
-    stop: () => invoke<DesktopStateSnapshot>(IPC.connectorStop),
+    restart: () => invoke<DesktopStateSnapshot>(IPC.connectorRestart),
     resolveConflict: (action: ConflictAction) =>
       invoke<DesktopStateSnapshot>(IPC.connectorResolveConflict, action),
     refreshLocalConnection: () =>

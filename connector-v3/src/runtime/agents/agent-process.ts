@@ -10,7 +10,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
 
-import { AapError, connectStdio, type AapClient, type AapHandler } from "@anywhere-labs/aap";
+import { AapError, connectStdio, type AapClient, type AapHandler, type Command, type Selection } from "@anywhere-labs/aap";
+import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 import { AgyAgentAdapter } from "@anywhere-labs/aap-adapter-agy";
 import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
@@ -32,10 +33,17 @@ export interface AgentHandle {
   onExit(cb: (reason: string) => void): () => void;
 }
 
+export interface InitialAgentCatalog {
+  selections?: readonly Selection[];
+  commands?: readonly Command[];
+}
+
 export interface AgentHandlerFactoryInput {
   spec: AgentLaunchSpec;
   title: string;
   defaultCwd: string;
+  /** Previously cached selections/commands so generic ACP adapters avoid re-probing on restart. */
+  initialCatalog?: InitialAgentCatalog;
   /** Lines of the child's stderr (the factory never logs env values). */
   onStderr: (line: string) => void;
 }
@@ -79,7 +87,7 @@ function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
 
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
-  return async ({ spec, title, defaultCwd, onStderr }) => {
+  return async ({ spec, title, defaultCwd, initialCatalog, onStderr }) => {
     if (spec.native === "agy") {
       const exitCallbacks = new Set<(reason: string) => void>();
       let exitReason: string | null = null;
@@ -166,6 +174,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
           defaultCwd,
           preferredVersion: "auto",
           strictHardGate: true,
+          ...(initialCatalog ? { initialCatalog } : {}),
         });
       } catch (err) {
         await rpc.close().catch(() => undefined);
@@ -179,11 +188,14 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       };
     }
 
-    const child: ChildProcess = spawn(spec.command, spec.args, {
+    const env = childEnv(spec);
+    const resolvedSpawn = resolveWindowsSpawnCommand(spec.command, spec.args, { env });
+    const child: ChildProcess = spawn(resolvedSpawn.command, resolvedSpawn.args, {
       cwd: defaultCwd,
-      env: childEnv(spec),
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      ...(resolvedSpawn.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     if (!child.stdin || !child.stdout || !child.stderr) {
       child.kill();
@@ -208,10 +220,10 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       close: async () => {
         await client.close().catch(() => undefined);
         if (!exited) {
-          child.kill();
+          killChildProcessTree(child, { signal: "SIGTERM" });
           await new Promise<void>((resolve) => {
             const t = setTimeout(() => {
-              child.kill("SIGKILL");
+              killChildProcessTree(child, { signal: "SIGKILL" });
               resolve();
             }, 3000);
             child.once("exit", () => {
@@ -305,7 +317,7 @@ export class AgentProcess {
   }
 
   /** Start (no-op while starting or running). Resolves once running; rejects with why it could not. */
-  start(spec: AgentLaunchSpec): Promise<void> {
+  start(spec: AgentLaunchSpec, options?: { initialCatalog?: InitialAgentCatalog }): Promise<void> {
     if (this.status === "running") return Promise.resolve();
     if (this.starting) return this.starting;
     const generation = ++this.generation;
@@ -326,6 +338,7 @@ export class AgentProcess {
           spec,
           title: this.title,
           defaultCwd: this.defaultCwd,
+          ...(options?.initialCatalog ? { initialCatalog: options.initialCatalog } : {}),
           onStderr: (line) => this.log("info", line, { stream: "stderr" }),
         });
         let timer: NodeJS.Timeout | undefined;

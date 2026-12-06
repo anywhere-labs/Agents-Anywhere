@@ -275,7 +275,7 @@ export interface DesktopBridge {
   readonly connector: {
     getState(): Promise<DesktopStateSnapshot>
     start(): Promise<DesktopStateSnapshot>
-    stop(): Promise<DesktopStateSnapshot>
+    restart(): Promise<DesktopStateSnapshot>
     resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>
     refreshLocalConnection(): Promise<DesktopLocalConnection>
     onState(listener: (state: DesktopStateSnapshot) => void): () => void

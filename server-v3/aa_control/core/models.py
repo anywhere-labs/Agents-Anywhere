@@ -381,6 +381,8 @@ class AuthConfigResponse(BaseModel):
     oauth_enabled: bool
     oauth_provider_label: str | None = None
     oidc: OidcPublicConfig | None = None
+    terms_url: str | None = None
+    privacy_url: str | None = None
     server_time: str
 
 
@@ -1056,6 +1058,32 @@ class AdminUserSummaryView(BaseModel):
     last_active_at: str | None = None
 
 
+AdminUserMatchField = Literal["id", "email", "display_name", "oauth_email"]
+AdminUserSortField = Literal["created_desc", "created_asc", "last_active_desc", "devices_desc", "drive_desc"]
+AnalyticsCacheSource = Literal["prewarm", "cache", "live"]
+
+
+class AdminUserSearchHit(BaseModel):
+    id: str
+    email: str | None = None
+    display_name: str
+    role: str
+    disabled: bool
+    matched_via: AdminUserMatchField = "email"
+
+
+class AdminUserSearchResponse(BaseModel):
+    users: list[AdminUserSearchHit]
+
+
+class AdminUserOAuthAccountView(BaseModel):
+    provider: str
+    subject: str
+    email: str | None = None
+    display_name: str | None = None
+    created_at: str
+
+
 class AdminUserListResponse(BaseModel):
     users: list[AdminUserSummaryView]
     total: int
@@ -1118,6 +1146,25 @@ class AdminAuditLogListResponse(BaseModel):
     total: int
 
 
+class AdminUserDetailResponse(BaseModel):
+    user: AdminUserSummaryView
+    oauth_accounts: list[AdminUserOAuthAccountView]
+    recent_devices: list[AdminDeviceSummaryView]
+    drive_policy: DrivePolicyOverrideView | None = None
+    preview_policy: AdminPreviewPolicyRecord | None = None
+    recent_audit_logs: list[AdminAuditLogView]
+    client_platforms: dict[str, int] = Field(default_factory=dict)
+    server_time: str
+
+
+class AdminTopDriveUserItem(BaseModel):
+    user_id: str
+    email: str | None = None
+    display_name: str | None = None
+    used_bytes: int = 0
+    file_count: int = 0
+
+
 class AdminAnalyticsLiveResponse(BaseModel):
     total_users: int
     active_users_24h: int
@@ -1125,12 +1172,24 @@ class AdminAnalyticsLiveResponse(BaseModel):
     active_users_30d: int
     disabled_users: int
     admin_users: int
+    users_with_devices: int = 0
+    dau_mau_ratio: float = 0.0
+    wau_mau_ratio: float = 0.0
+    new_users_24h: int = 0
+    new_users_7d: int = 0
+    new_users_prev_7d: int = 0
+    active_users_prev_7d: int = 0
+    new_devices_7d: int = 0
+    new_devices_prev_7d: int = 0
     total_devices: int
     online_devices: int
     online_normal_devices: int
     online_encrypted_devices: int
+    e2ee_device_ratio: float = 0.0
     devices_by_platform: dict[str, int]
     devices_by_mode: dict[str, int]
+    clients_by_platform: dict[str, int] = Field(default_factory=dict)
+    active_clients_30d_by_platform: dict[str, int] = Field(default_factory=dict)
     active_previews: int
     active_private_previews: int
     active_public_previews: int
@@ -1138,6 +1197,7 @@ class AdminAnalyticsLiveResponse(BaseModel):
     drive_total_files: int
     drive_used_bytes: int
     drive_reserved_bytes: int
+    top_drive_users: list[AdminTopDriveUserItem] = Field(default_factory=list)
     assistant_conversations: int
     assistant_encrypted_conversations: int
     assistant_e2ee_users: int
@@ -1151,6 +1211,12 @@ class AdminAnalyticsLiveResponse(BaseModel):
     uptime_seconds: int
     version: str
     auth_mode: AuthMode
+    cache_hit: bool = False
+    cache_source: AnalyticsCacheSource = "live"
+    cached_at: str | None = None
+    compute_ms: int = 0
+    prewarm_enabled: bool = False
+    last_prewarm_at: str | None = None
     server_time: str
 
 
@@ -1164,6 +1230,42 @@ class AdminAnalyticsDailyPoint(BaseModel):
     mcp_calls: int = 0
     drive_uploads: int = 0
     drive_upload_bytes: int = 0
+    audit_events: int = 0
+    cumulative_users: int = 0
+    cumulative_devices: int = 0
+
+
+class AdminMetricDelta(BaseModel):
+    current: int = 0
+    previous: int = 0
+    delta_pct: float | None = None
+
+
+class AdminAnalyticsPeriodComparison(BaseModel):
+    new_users: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+    new_devices: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+    tunnels_opened: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+    previews_created: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+    mcp_calls: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+    drive_uploads: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+    drive_upload_bytes: AdminMetricDelta = Field(default_factory=AdminMetricDelta)
+
+
+class AdminHourlyActivityPoint(BaseModel):
+    hour: int
+    events: int = 0
+
+
+class AdminRetentionCohortPoint(BaseModel):
+    cohort_start: str
+    cohort_end: str
+    cohort_size: int = 0
+    d1_retained: int | None = None
+    d1_rate: float | None = None
+    d7_retained: int | None = None
+    d7_rate: float | None = None
+    d30_retained: int | None = None
+    d30_rate: float | None = None
 
 
 class AdminKeyCountItem(BaseModel):
@@ -1177,8 +1279,17 @@ class AdminAnalyticsTrendsResponse(BaseModel):
     days: int
     timezone: str
     series: list[AdminAnalyticsDailyPoint]
+    comparison: AdminAnalyticsPeriodComparison = Field(default_factory=AdminAnalyticsPeriodComparison)
+    hourly_activity: list[AdminHourlyActivityPoint] = Field(default_factory=list)
+    retention: list[AdminRetentionCohortPoint] = Field(default_factory=list)
     top_actions: list[AdminKeyCountItem]
     connector_versions: list[AdminKeyCountItem]
+    cache_hit: bool = False
+    cache_source: AnalyticsCacheSource = "live"
+    cached_at: str | None = None
+    compute_ms: int = 0
+    rollup_days_reused: int = 0
+    rollup_days_computed: int = 0
     server_time: str
 
 
@@ -1193,4 +1304,5 @@ class AdminDrivePolicyListItem(BaseModel):
 
 class AdminDrivePolicyListResponse(BaseModel):
     policies: list[AdminDrivePolicyListItem]
+    total: int = 0
 

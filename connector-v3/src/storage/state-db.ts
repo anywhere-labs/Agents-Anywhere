@@ -261,6 +261,8 @@ export class StateDb {
           pinned INTEGER NOT NULL DEFAULT 0,
           sort_key TEXT NOT NULL,
           unread INTEGER NOT NULL DEFAULT 0,
+          archived INTEGER NOT NULL DEFAULT 0,
+          hidden INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           selections_json TEXT NOT NULL DEFAULT '{}',
@@ -327,6 +329,12 @@ export class StateDb {
     }
     if (!cols.some((c) => String(c.name) === "layout_json")) {
       this.db.exec("ALTER TABLE sessions_meta ADD COLUMN layout_json TEXT;");
+    }
+    if (!cols.some((c) => String(c.name) === "archived")) {
+      this.db.exec("ALTER TABLE sessions_meta ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!cols.some((c) => String(c.name) === "hidden")) {
+      this.db.exec("ALTER TABLE sessions_meta ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;");
     }
     const agentConfigCols = this.db.prepare("PRAGMA table_info(agent_configs)").all() as SqlRow[];
     if (!agentConfigCols.some((c) => String(c.name) === "scratch_dirs_json")) {
@@ -869,6 +877,8 @@ export class StateDb {
       pinned: Number(row.pinned) === 1,
       sort_key: String(row.sort_key),
       unread: Number(row.unread) === 1,
+      archived: Number(row.archived) === 1,
+      hidden: Number(row.hidden) === 1,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
       selections: parseJson<Record<string, unknown>>(row.selections_json, {}),
@@ -1005,6 +1015,8 @@ export class StateDb {
       pinned,
       sort_key: sortKey,
       unread,
+      archived: false,
+      hidden: false,
       layout: null,
       created_at: createdAt,
       updated_at: updatedAt,
@@ -1046,6 +1058,8 @@ export class StateDb {
       title?: string;
       pinned?: boolean;
       unread?: boolean;
+      archived?: boolean;
+      hidden?: boolean;
       updatedAt?: string;
       selections?: Record<string, unknown>;
       layout?: SessionLayout | null;
@@ -1064,19 +1078,23 @@ export class StateDb {
       pinned: nextPinned,
       sort_key: sortKey,
       unread: patch.unread ?? existing.unread,
+      archived: patch.archived ?? existing.archived,
+      hidden: patch.hidden ?? existing.hidden,
       updated_at: patch.updatedAt ?? existing.updated_at,
       selections: patch.selections ?? existing.selections,
       layout: patch.layout !== undefined ? patch.layout : existing.layout,
     };
     this.db
       .prepare(
-        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ?, layout_json = ? WHERE id = ?`,
+        `UPDATE sessions_meta SET title = ?, pinned = ?, sort_key = ?, unread = ?, archived = ?, hidden = ?, updated_at = ?, selections_json = ?, layout_json = ? WHERE id = ?`,
       )
       .run(
         updated.title,
         updated.pinned ? 1 : 0,
         updated.sort_key,
         updated.unread ? 1 : 0,
+        updated.archived ? 1 : 0,
+        updated.hidden ? 1 : 0,
         updated.updated_at,
         JSON.stringify(updated.selections),
         updated.layout ? JSON.stringify(updated.layout) : null,

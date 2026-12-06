@@ -48,9 +48,10 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { BrandWordmark } from "@/components/brand-wordmark"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { SectionSwitcher, type SectionDestination } from "@/components/console/section-switcher"
 import { UserAvatar } from "@/components/console/user-avatar"
+import { ADMIN_HOME } from "@/lib/admin/paths"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -98,6 +99,7 @@ import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
@@ -258,7 +260,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const orchesEnabled = preferences.orchesEnabled !== false
   const assistantPrimary = orchesEnabled && preferences.assistantPrimary
   const driveQuota = useDriveQuota()
+  const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
+  const activeDriveTransfers = driveTransfers?.activeCount ?? 0
 
   // Unified sidebar page-flip state (2-pane horizontal slide track):
   // - Default mode: clicking Orches or a remote encrypted device slides Pane 1 left and brings Pane 2 in from right.
@@ -1241,19 +1245,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     )
   }
 
+  const adminDestinations: readonly SectionDestination[] =
+    activeAccount?.user.role === "admin"
+      ? [{ href: ADMIN_HOME, title: t("shell.navAdmin"), icon: ShieldIcon }]
+      : []
+
   const header = (
     <SidebarHeader className="desktop-drag desktop-mac-sidebar-header h-14 justify-center px-2 py-0">
-      <div className="flex items-center gap-0.5">
-        <Link
-          href="/"
-          onClick={() => {
-            closeDrill(false)
-            closeOnMobile()
-          }}
-          className="mr-auto inline-flex h-9 w-fit items-center rounded-full px-3 text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-        >
-          <BrandWordmark size="sm" className="pointer-events-none" />
-        </Link>
+      <SectionSwitcher
+        homeHref="/"
+        homeLabel={t("shell.backToWorkbench")}
+        switchLabel={t("shell.switchConsole")}
+        destinations={adminDestinations}
+        onHomeClick={() => {
+          closeDrill(false)
+          closeOnMobile()
+        }}
+      >
         <Tooltip>
           <TooltipTrigger
             render={
@@ -1293,7 +1301,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </TooltipContent>
           </Tooltip>
         )}
-      </div>
+      </SectionSwitcher>
     </SidebarHeader>
   )
 
@@ -1485,6 +1493,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       <SidebarMenuButton isActive={pathname === "/drive"} render={<Link href="/drive" scroll={false} onClick={closeOnMobile} />}>
         <CloudIcon />
         <span className="min-w-0 flex-1 truncate">{t("shell.navDrive")}</span>
+        {activeDriveTransfers > 0 && (
+          <span className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-foreground/10 px-1.5 text-xs font-medium tabular-nums text-foreground">
+            {activeDriveTransfers}
+          </span>
+        )}
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
@@ -2379,12 +2392,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <span className="flex-1">{t("shell.navSettings")}</span>
                 <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
               </DropdownMenuItem>
-              {activeAccount.user.role === "admin" && (
-                <DropdownMenuItem onClick={() => go("/admin")}>
-                  <ShieldIcon />
-                  <span>{t("shell.navAdmin")}</span>
-                </DropdownMenuItem>
-              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => {

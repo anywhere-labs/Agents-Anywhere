@@ -523,11 +523,17 @@ function Compaction({ part }: { part: CompactPart }) {
   const [open, setOpen] = useState(false)
   const running = part.status === 'running'
   const saved = part.tokens_before && part.tokens_after ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}` : ''
-  if (running || part.status === 'failed' || !part.summary) {
+  if (running || part.status === 'failed' || part.status === 'cancelled' || !part.summary) {
     return (
       <Marker variant="separator">
         <MarkerContent className={cn(running && 'shimmer')}>
-          {running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved })}
+          {running
+            ? t('conv.compacting')
+            : part.status === 'failed'
+              ? t('conv.compactFailed')
+              : part.status === 'cancelled'
+                ? t('conv.stopped')
+                : t('conv.compacted', { saved })}
         </MarkerContent>
       </Marker>
     )

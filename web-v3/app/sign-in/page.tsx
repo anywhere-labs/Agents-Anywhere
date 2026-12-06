@@ -6,6 +6,7 @@ import { Suspense, useCallback, useEffect } from "react"
 import { ArrowLeftIcon, MoonIcon, SunIcon } from "lucide-react"
 import { useTheme } from "next-themes"
 
+import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { useI18n } from "@/components/i18n-provider"
 import { LanguageButton } from "@/components/language-menu"
 import { SignInFlowBody, useSignInController } from "@/components/sign-in/sign-in-flow"
@@ -95,6 +96,7 @@ function SignInInner() {
         <StepHeading title={controller.title} description={controller.description} />
         <SignInFlowBody controller={controller} />
       </div>
+      <AnnouncementGate serverUrl={controller.serverUrl || null} />
     </SignInShell>
   )
 }

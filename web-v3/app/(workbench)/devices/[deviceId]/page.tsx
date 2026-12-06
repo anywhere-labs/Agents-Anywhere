@@ -1626,6 +1626,17 @@ function DeviceWorkbenchPageInner() {
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
                   initialPath={searchParams.get("path") ?? settings?.default_cwd ?? status?.cwd ?? undefined}
+                  openFile={
+                    searchParams.get("file")
+                      ? { path: searchParams.get("file")!, nonce: 1 }
+                      : null
+                  }
+                  onOpenInNewTab={(filePath, dirPath) => {
+                    const params = new URLSearchParams({ tab: "files", file: filePath })
+                    if (dirPath) params.set("path", dirPath)
+                    const href = `/devices/${encodeURIComponent(device.id)}?${params.toString()}`
+                    window.open(href, "_blank", "noopener,noreferrer")
+                  }}
                   layout="split"
                   className="lg:min-h-[28rem] lg:flex-1"
                 />

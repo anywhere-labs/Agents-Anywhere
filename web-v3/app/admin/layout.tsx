@@ -8,6 +8,7 @@ import {
   CloudIcon,
   GlobeIcon,
   LaptopIcon,
+  MegaphoneIcon,
   ScrollTextIcon,
   SlidersHorizontalIcon,
   UsersIcon,
@@ -23,6 +24,7 @@ import { FullPageSpinner } from "@/components/spinner"
 import { SidebarMenu, SidebarMenuItem } from "@/components/ui/sidebar"
 import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import {
+  ADMIN_ANNOUNCEMENTS,
   ADMIN_AUDIT,
   ADMIN_DEVICES,
   ADMIN_DRIVE,
@@ -62,6 +64,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         { title: t("admin.nav.devices"), href: ADMIN_DEVICES, icon: LaptopIcon },
         { title: t("admin.nav.drive"), href: ADMIN_DRIVE, icon: CloudIcon },
         { title: t("admin.nav.previews"), href: ADMIN_PREVIEWS, icon: GlobeIcon },
+        { title: t("admin.nav.announcements"), href: ADMIN_ANNOUNCEMENTS, icon: MegaphoneIcon },
         { title: t("admin.nav.audit"), href: ADMIN_AUDIT, icon: ScrollTextIcon },
         { title: t("admin.nav.settings"), href: ADMIN_SETTINGS, icon: SlidersHorizontalIcon },
       ],

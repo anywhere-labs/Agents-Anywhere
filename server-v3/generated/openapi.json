@@ -8,6 +8,21 @@
             "title": "Active Users",
             "type": "integer"
           },
+          "audit_events": {
+            "default": 0,
+            "title": "Audit Events",
+            "type": "integer"
+          },
+          "cumulative_devices": {
+            "default": 0,
+            "title": "Cumulative Devices",
+            "type": "integer"
+          },
+          "cumulative_users": {
+            "default": 0,
+            "title": "Cumulative Users",
+            "type": "integer"
+          },
           "date": {
             "title": "Date",
             "type": "string"
@@ -56,6 +71,13 @@
       },
       "AdminAnalyticsLiveResponse": {
         "properties": {
+          "active_clients_30d_by_platform": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Active Clients 30D By Platform",
+            "type": "object"
+          },
           "active_mcp_grants": {
             "title": "Active Mcp Grants",
             "type": "integer"
@@ -82,6 +104,11 @@
           },
           "active_users_7d": {
             "title": "Active Users 7D",
+            "type": "integer"
+          },
+          "active_users_prev_7d": {
+            "default": 0,
+            "title": "Active Users Prev 7D",
             "type": "integer"
           },
           "admin_users": {
@@ -111,6 +138,49 @@
             ],
             "title": "Auth Mode",
             "type": "string"
+          },
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cache_source": {
+            "default": "live",
+            "enum": [
+              "prewarm",
+              "cache",
+              "live"
+            ],
+            "title": "Cache Source",
+            "type": "string"
+          },
+          "cached_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached At"
+          },
+          "clients_by_platform": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Clients By Platform",
+            "type": "object"
+          },
+          "compute_ms": {
+            "default": 0,
+            "title": "Compute Ms",
+            "type": "integer"
+          },
+          "dau_mau_ratio": {
+            "default": 0.0,
+            "title": "Dau Mau Ratio",
+            "type": "number"
           },
           "devices_by_mode": {
             "additionalProperties": {
@@ -146,9 +216,50 @@
             "title": "Drive Used Bytes",
             "type": "integer"
           },
+          "e2ee_device_ratio": {
+            "default": 0.0,
+            "title": "E2Ee Device Ratio",
+            "type": "number"
+          },
+          "last_prewarm_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Prewarm At"
+          },
           "meshcall_routers_ok": {
             "title": "Meshcall Routers Ok",
             "type": "boolean"
+          },
+          "new_devices_7d": {
+            "default": 0,
+            "title": "New Devices 7D",
+            "type": "integer"
+          },
+          "new_devices_prev_7d": {
+            "default": 0,
+            "title": "New Devices Prev 7D",
+            "type": "integer"
+          },
+          "new_users_24h": {
+            "default": 0,
+            "title": "New Users 24H",
+            "type": "integer"
+          },
+          "new_users_7d": {
+            "default": 0,
+            "title": "New Users 7D",
+            "type": "integer"
+          },
+          "new_users_prev_7d": {
+            "default": 0,
+            "title": "New Users Prev 7D",
+            "type": "integer"
           },
           "online_devices": {
             "title": "Online Devices",
@@ -164,6 +275,11 @@
           },
           "postgres_ok": {
             "title": "Postgres Ok",
+            "type": "boolean"
+          },
+          "prewarm_enabled": {
+            "default": false,
+            "title": "Prewarm Enabled",
             "type": "boolean"
           },
           "push_queues": {
@@ -185,6 +301,13 @@
             "title": "Server Time",
             "type": "string"
           },
+          "top_drive_users": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTopDriveUserItem"
+            },
+            "title": "Top Drive Users",
+            "type": "array"
+          },
           "total_devices": {
             "title": "Total Devices",
             "type": "integer"
@@ -197,9 +320,19 @@
             "title": "Uptime Seconds",
             "type": "integer"
           },
+          "users_with_devices": {
+            "default": 0,
+            "title": "Users With Devices",
+            "type": "integer"
+          },
           "version": {
             "title": "Version",
             "type": "string"
+          },
+          "wau_mau_ratio": {
+            "default": 0.0,
+            "title": "Wau Mau Ratio",
+            "type": "number"
           }
         },
         "required": [
@@ -240,8 +373,69 @@
         "title": "AdminAnalyticsLiveResponse",
         "type": "object"
       },
+      "AdminAnalyticsPeriodComparison": {
+        "properties": {
+          "drive_upload_bytes": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          },
+          "drive_uploads": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          },
+          "mcp_calls": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          },
+          "new_devices": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          },
+          "new_users": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          },
+          "previews_created": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          },
+          "tunnels_opened": {
+            "$ref": "#/components/schemas/AdminMetricDelta"
+          }
+        },
+        "title": "AdminAnalyticsPeriodComparison",
+        "type": "object"
+      },
       "AdminAnalyticsTrendsResponse": {
         "properties": {
+          "cache_hit": {
+            "default": false,
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "cache_source": {
+            "default": "live",
+            "enum": [
+              "prewarm",
+              "cache",
+              "live"
+            ],
+            "title": "Cache Source",
+            "type": "string"
+          },
+          "cached_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached At"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/AdminAnalyticsPeriodComparison"
+          },
+          "compute_ms": {
+            "default": 0,
+            "title": "Compute Ms",
+            "type": "integer"
+          },
           "connector_versions": {
             "items": {
               "$ref": "#/components/schemas/AdminKeyCountItem"
@@ -256,6 +450,30 @@
           "from_date": {
             "title": "From Date",
             "type": "string"
+          },
+          "hourly_activity": {
+            "items": {
+              "$ref": "#/components/schemas/AdminHourlyActivityPoint"
+            },
+            "title": "Hourly Activity",
+            "type": "array"
+          },
+          "retention": {
+            "items": {
+              "$ref": "#/components/schemas/AdminRetentionCohortPoint"
+            },
+            "title": "Retention",
+            "type": "array"
+          },
+          "rollup_days_computed": {
+            "default": 0,
+            "title": "Rollup Days Computed",
+            "type": "integer"
+          },
+          "rollup_days_reused": {
+            "default": 0,
+            "title": "Rollup Days Reused",
+            "type": "integer"
           },
           "series": {
             "items": {
@@ -636,6 +854,11 @@
             },
             "title": "Policies",
             "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
           }
         },
         "required": [
@@ -671,6 +894,24 @@
         "title": "AdminDrivePolicyResponse",
         "type": "object"
       },
+      "AdminHourlyActivityPoint": {
+        "properties": {
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "hour": {
+            "title": "Hour",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hour"
+        ],
+        "title": "AdminHourlyActivityPoint",
+        "type": "object"
+      },
       "AdminKeyCountItem": {
         "properties": {
           "count": {
@@ -687,6 +928,33 @@
           "count"
         ],
         "title": "AdminKeyCountItem",
+        "type": "object"
+      },
+      "AdminMetricDelta": {
+        "properties": {
+          "current": {
+            "default": 0,
+            "title": "Current",
+            "type": "integer"
+          },
+          "delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Pct"
+          },
+          "previous": {
+            "default": 0,
+            "title": "Previous",
+            "type": "integer"
+          }
+        },
+        "title": "AdminMetricDelta",
         "type": "object"
       },
       "AdminPreviewListResponse": {
@@ -874,6 +1142,95 @@
         "title": "AdminPreviewRecord",
         "type": "object"
       },
+      "AdminRetentionCohortPoint": {
+        "properties": {
+          "cohort_end": {
+            "title": "Cohort End",
+            "type": "string"
+          },
+          "cohort_size": {
+            "default": 0,
+            "title": "Cohort Size",
+            "type": "integer"
+          },
+          "cohort_start": {
+            "title": "Cohort Start",
+            "type": "string"
+          },
+          "d1_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "D1 Rate"
+          },
+          "d1_retained": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "D1 Retained"
+          },
+          "d30_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "D30 Rate"
+          },
+          "d30_retained": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "D30 Retained"
+          },
+          "d7_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "D7 Rate"
+          },
+          "d7_retained": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "D7 Retained"
+          }
+        },
+        "required": [
+          "cohort_start",
+          "cohort_end"
+        ],
+        "title": "AdminRetentionCohortPoint",
+        "type": "object"
+      },
       "AdminServiceInfoResponse": {
         "properties": {
           "auth_mode": {
@@ -1017,6 +1374,51 @@
         "title": "AdminSystemSettingsView",
         "type": "object"
       },
+      "AdminTopDriveUserItem": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "file_count": {
+            "default": 0,
+            "title": "File Count",
+            "type": "integer"
+          },
+          "used_bytes": {
+            "default": 0,
+            "title": "Used Bytes",
+            "type": "integer"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "AdminTopDriveUserItem",
+        "type": "object"
+      },
       "AdminUpdateUserRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1075,6 +1477,74 @@
         "title": "AdminUpdateUserRequest",
         "type": "object"
       },
+      "AdminUserDetailResponse": {
+        "properties": {
+          "client_platforms": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Client Platforms",
+            "type": "object"
+          },
+          "drive_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrivePolicyOverrideView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "oauth_accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUserOAuthAccountView"
+            },
+            "title": "Oauth Accounts",
+            "type": "array"
+          },
+          "preview_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminPreviewPolicyRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent_audit_logs": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAuditLogView"
+            },
+            "title": "Recent Audit Logs",
+            "type": "array"
+          },
+          "recent_devices": {
+            "items": {
+              "$ref": "#/components/schemas/AdminDeviceSummaryView"
+            },
+            "title": "Recent Devices",
+            "type": "array"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/AdminUserSummaryView"
+          }
+        },
+        "required": [
+          "user",
+          "oauth_accounts",
+          "recent_devices",
+          "recent_audit_logs",
+          "server_time"
+        ],
+        "title": "AdminUserDetailResponse",
+        "type": "object"
+      },
       "AdminUserListResponse": {
         "properties": {
           "server_time": {
@@ -1099,6 +1569,117 @@
           "server_time"
         ],
         "title": "AdminUserListResponse",
+        "type": "object"
+      },
+      "AdminUserOAuthAccountView": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "subject",
+          "created_at"
+        ],
+        "title": "AdminUserOAuthAccountView",
+        "type": "object"
+      },
+      "AdminUserSearchHit": {
+        "properties": {
+          "disabled": {
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "matched_via": {
+            "default": "email",
+            "enum": [
+              "id",
+              "email",
+              "display_name",
+              "oauth_email"
+            ],
+            "title": "Matched Via",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "role",
+          "disabled"
+        ],
+        "title": "AdminUserSearchHit",
+        "type": "object"
+      },
+      "AdminUserSearchResponse": {
+        "properties": {
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUserSearchHit"
+            },
+            "title": "Users",
+            "type": "array"
+          }
+        },
+        "required": [
+          "users"
+        ],
+        "title": "AdminUserSearchResponse",
         "type": "object"
       },
       "AdminUserSummaryView": {
@@ -1699,6 +2280,17 @@
               }
             ]
           },
+          "privacy_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Privacy Url"
+          },
           "registration_open": {
             "title": "Registration Open",
             "type": "boolean"
@@ -1706,6 +2298,17 @@
           "server_time": {
             "title": "Server Time",
             "type": "string"
+          },
+          "terms_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terms Url"
           }
         },
         "required": [
@@ -4856,6 +5459,16 @@
         "operationId": "get_admin_analytics_live_admin_analytics_live_get",
         "parameters": [
           {
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Fresh",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -4928,6 +5541,16 @@
             }
           },
           {
+            "in": "query",
+            "name": "fresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Fresh",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -4991,6 +5614,23 @@
                 }
               ],
               "title": "User Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
             }
           },
           {
@@ -5114,6 +5754,23 @@
                 }
               ],
               "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
             }
           },
           {
@@ -5296,6 +5953,40 @@
         "parameters": [
           {
             "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -5303,6 +5994,17 @@
               "maximum": 200,
               "minimum": 1,
               "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
               "type": "integer"
             }
           },
@@ -5536,6 +6238,63 @@
         "operationId": "list_admin_previews_admin_previews_get",
         "parameters": [
           {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -5584,6 +6343,63 @@
       "get": {
         "operationId": "list_admin_preview_policies_admin_previews_policies_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
           {
             "in": "header",
             "name": "authorization",
@@ -5965,6 +6781,23 @@
           },
           {
             "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "created_desc",
+              "enum": [
+                "created_desc",
+                "created_asc",
+                "last_active_desc",
+                "devices_desc",
+                "drive_desc"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -6088,6 +6921,94 @@
         ]
       }
     },
+    "/admin/users/search": {
+      "get": {
+        "operationId": "search_admin_users_admin_users_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 25,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_disabled",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Disabled",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Admin Users",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/users/{user_id}": {
       "delete": {
         "operationId": "delete_admin_user_admin_users__user_id__delete",
@@ -6141,6 +7062,62 @@
           }
         },
         "summary": "Delete Admin User",
+        "tags": [
+          "admin"
+        ]
+      },
+      "get": {
+        "operationId": "get_admin_user_detail_admin_users__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Admin User Detail",
         "tags": [
           "admin"
         ]

@@ -10,6 +10,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { LegalNotice } from "@/components/auth/legal-notice"
 import { PasswordInput } from "@/components/auth/password-input"
 import { DesktopServerChoice } from "@/components/desktop/desktop-server-choice"
 import { Field, Notice } from "@/components/field"
@@ -479,14 +480,17 @@ export function SignInFlowBody({ controller }: { controller: SignInController })
         </div>
       ) : showDesktopServerChoice ? (
         /* Desktop server choice: 1-click Cloud primary + self-hosted disclosure */
-        <DesktopServerChoice
-          busyTarget={desktopBusyTarget}
-          initialCustomUrl={desktopSavedControlUrl}
-          error={desktopChoiceError}
-          onClearError={() => setDesktopChoiceError(null)}
-          onConnectCloud={() => connectDesktopServer("cloud", APP_CONFIG.cloudServerUrl)}
-          onConnectCustom={(url) => connectDesktopServer("server", url)}
-        />
+        <div className="space-y-4">
+          <DesktopServerChoice
+            busyTarget={desktopBusyTarget}
+            initialCustomUrl={desktopSavedControlUrl}
+            error={desktopChoiceError}
+            onClearError={() => setDesktopChoiceError(null)}
+            onConnectCloud={() => connectDesktopServer("cloud", APP_CONFIG.cloudServerUrl)}
+            onConnectCustom={(url) => connectDesktopServer("server", url)}
+          />
+          <LegalNotice />
+        </div>
       ) : (
         <>
           {desktop && desktopServerUrl && (
@@ -540,6 +544,7 @@ export function SignInFlowBody({ controller }: { controller: SignInController })
                   </>
                 )}
               </Button>
+              <LegalNotice termsUrl={config.terms_url} privacyUrl={config.privacy_url} />
             </div>
           ) : (
             /* Simple self-hosted password sign-in */
@@ -622,6 +627,7 @@ export function SignInFlowBody({ controller }: { controller: SignInController })
               )}
 
               <p className="text-center text-xs text-muted-foreground">{t("signIn.localHint")}</p>
+              <LegalNotice termsUrl={config?.terms_url} privacyUrl={config?.privacy_url} />
             </form>
           )}
         </>

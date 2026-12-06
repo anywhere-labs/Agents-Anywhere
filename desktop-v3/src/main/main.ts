@@ -698,9 +698,9 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
         ? {
             label:
               s.ownership === "attached"
-                ? tr("断开外部 Connector", "Detach external Connector")
-                : tr("停止 Connector", "Stop Connector"),
-            click: () => void supervisor.stop(),
+                ? tr("重连外部 Connector", "Reconnect external Connector")
+                : tr("重启 Connector", "Restart Connector"),
+            click: () => void supervisor.restart(),
           }
         : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
       { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
@@ -852,10 +852,10 @@ function installIpc(): void {
   handleIpc(IPC.secureSet, (key, value) => secrets.set(key as string, value as string));
   handleIpc(IPC.secureDelete, (key) => secrets.delete(key as string));
 
-  // Connector lifecycle & local tunnel
+  // Connector lifecycle & local tunnel (restart-only; never allow user to leave Desktop without a Connector)
   handleIpc(IPC.connectorGetState, () => supervisor.getState());
   handleIpc(IPC.connectorStart, () => supervisor.start());
-  handleIpc(IPC.connectorStop, () => supervisor.stop());
+  handleIpc(IPC.connectorRestart, () => supervisor.restart());
   handleIpc(IPC.connectorResolveConflict, (action) =>
     supervisor.resolveConflict(action as ConflictAction),
   );

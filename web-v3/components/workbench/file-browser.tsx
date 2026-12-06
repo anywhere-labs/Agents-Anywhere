@@ -10,8 +10,13 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
+  CloudUploadIcon,
+  CopyIcon,
   DownloadIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
   FileIcon,
@@ -34,7 +39,15 @@ export { languageForPath }
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
@@ -113,6 +126,7 @@ export function FilePreview({
   path,
   mtime,
   onSaved,
+  onOpenInNewTab,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -120,9 +134,12 @@ export function FilePreview({
   path: string
   mtime?: string | null
   onSaved?: () => void
+  onOpenInNewTab?: () => void
   className?: string
 }) {
   const { t } = useI18n()
+  const driveTransfers = useOptionalDriveTransfers()
+  const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [state, setState] = useState<{ path: string; result?: ReadFileResult; error?: string } | null>(null)
   const [showSource, setShowSource] = useState(false)
   const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
@@ -260,6 +277,35 @@ export function FilePreview({
                 {showSource ? t("panel.rendered") : t("panel.source")}
               </Button>
             )}
+            {onOpenInNewTab && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("panel.openInTab")}
+                title={t("panel.openInTab")}
+                onClick={onOpenInNewTab}
+              >
+                <ExternalLinkIcon className="size-3.5" />
+              </Button>
+            )}
+            {driveEnabled && result && device && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("drive.uploadToDrive")}
+                title={t("drive.uploadToDrive")}
+                onClick={() =>
+                  driveTransfers?.enqueueDeviceFile({
+                    device,
+                    path,
+                    name,
+                    size: result.size,
+                  })
+                }
+              >
+                <CloudUploadIcon className="size-3.5" />
+              </Button>
+            )}
             <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={() => setNonce((n) => n + 1)}>
               <RefreshCwIcon className="size-3.5" />
             </Button>
@@ -331,6 +377,8 @@ export function FileBrowser({
   device,
   initialPath,
   openFile,
+  onOpenFile,
+  onOpenInNewTab,
   onMissingInitialPath,
   layout = "split",
   className,
@@ -340,12 +388,24 @@ export function FileBrowser({
   initialPath?: string
   /** Open this file (a path the conversation pointed at); `nonce` reopens it after the user went back. */
   openFile?: { path: string; nonce: number } | null
+  /**
+   * When provided (e.g. conversation SidePanel), clicking a file invokes this callback to open the file in a new
+   * panel tab instead of replacing the file browser tree in-place.
+   */
+  onOpenFile?: (path: string) => void
+  /**
+   * When provided (e.g. Device page split view), adds an "Open in new tab" action on files and preview headers.
+   */
+  onOpenInNewTab?: (path: string, dirPath?: string) => void
   /** Fired when `initialPath` itself no longer exists on the device (e.g. a deleted git worktree). */
   onMissingInitialPath?: (path: string) => void
   layout?: "split" | "stack"
   className?: string
 }) {
   const { t } = useI18n()
+  const driveTransfers = useOptionalDriveTransfers()
+  const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
   const [listing, setListing] = useState<ListDirsResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -353,9 +413,10 @@ export function FileBrowser({
   const [file, setFile] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(false)
   const showHiddenRef = useRef(false)
-  const [seenOpen, setSeenOpen] = useState<number | null>(null)
-  if (openFile && openFile.nonce !== seenOpen) {
-    setSeenOpen(openFile.nonce)
+  const [seenOpen, setSeenOpen] = useState<string | null>(null)
+  const openKey = openFile ? `${openFile.nonce}:${openFile.path}` : null
+  if (openFile && openKey !== seenOpen) {
+    setSeenOpen(openKey)
     setFile(openFile.path)
   }
 
@@ -477,29 +538,97 @@ export function FileBrowser({
     }
   }, [initialPath, load])
 
+  const downloadEntry = useCallback(
+    async (entry: DirEntry) => {
+      if (!tunnelManager || !device || entry.is_dir) return
+      if (entry.size > DOWNLOAD_MAX) {
+        toast.error(t("panel.tooLargeToDownload", { size: formatSize(entry.size), limit: formatSize(DOWNLOAD_MAX) }))
+        return
+      }
+      setDownloadingPath(entry.path)
+      try {
+        const parts: Uint8Array[] = []
+        let offset = 0
+        while (true) {
+          const chunk = await tunnelManager.readFile(device, entry.path, {
+            offsetBytes: offset,
+            maxBytes: BINARY_MAX,
+          })
+          if (offset === 0 && chunk.size > DOWNLOAD_MAX) {
+            toast.error(t("panel.tooLargeToDownload", { size: formatSize(chunk.size), limit: formatSize(DOWNLOAD_MAX) }))
+            return
+          }
+          parts.push(bytesOf(chunk))
+          offset += chunk.bytes_read
+          if (chunk.eof || chunk.bytes_read === 0 || offset >= chunk.size) break
+        }
+        const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOf(entry.path) }))
+        const a = document.createElement("a")
+        a.href = url
+        a.download = entry.name || "file"
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 5000)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+      } finally {
+        setDownloadingPath((cur) => (cur === entry.path ? null : cur))
+      }
+    },
+    [device, t, tunnelManager]
+  )
+
+  const openEntryFile = useCallback(
+    (entryPath: string) => {
+      if (onOpenFile) {
+        onOpenFile(entryPath)
+      } else {
+        setFile(entryPath)
+      }
+    },
+    [onOpenFile]
+  )
+
   if (!device || device.presence !== "online") {
     return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
+  }
+
+  const copyText = (val: string) =>
+    void navigator.clipboard
+      ?.writeText(val)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
+
+  const uploadEntryToDrive = (entry: DirEntry) => {
+    if (!driveTransfers || entry.is_dir) return
+    driveTransfers.enqueueDeviceFile({
+      device,
+      path: entry.path,
+      name: entry.name,
+      size: entry.size,
+    })
   }
 
   const renderEntries = (entries: DirEntry[], depth: number): React.ReactNode =>
     entries.map((entry) => {
       const open = entry.is_dir && expanded.has(entry.path)
       const kids = children[entry.path]
+      const active = !onOpenFile && file === entry.path
+      const isDownloading = downloadingPath === entry.path
+      const canOpenNewTab = !entry.is_dir && Boolean(onOpenFile || onOpenInNewTab)
+      const handleOpenNewTab = () => {
+        if (onOpenFile) onOpenFile(entry.path)
+        else onOpenInNewTab?.(entry.path, listing?.path ?? initialPath)
+      }
+
       return (
         <li key={entry.path}>
-          <button
-            type="button"
-            data-active={file === entry.path || undefined}
-            aria-expanded={entry.is_dir ? open : undefined}
-            className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 text-left text-sm hover:bg-surface-hover data-active:bg-surface-raised"
-            style={{ paddingLeft: 6 + depth * 14 }}
-            onClick={() => (entry.is_dir ? void toggleDir(entry.path) : setFile(entry.path))}
+          <div
+            data-active={active || undefined}
+            className={cn(
+              "group/row flex min-w-0 items-center rounded-lg transition-colors hover:bg-surface-hover",
+              active && "bg-surface-raised"
+            )}
             onContextMenu={(e) => {
-              const copy = (val: string) =>
-                void navigator.clipboard
-                  ?.writeText(val)
-                  .then(() => toast.success(t("common.copied")))
-                  .catch(() => toast.error(t("common.copyFailed")))
               openContextMenu(e, [
                 entry.is_dir
                   ? {
@@ -508,12 +637,27 @@ export function FileBrowser({
                       icon: open ? "chevron-down" : "chevron-right",
                       onSelect: () => void toggleDir(entry.path),
                     }
-                  : {
-                      id: "open-file",
-                      label: t("contextMenu.openFile"),
-                      icon: "file",
-                      onSelect: () => setFile(entry.path),
-                    },
+                  : onOpenFile
+                    ? {
+                        id: "open-in-tab",
+                        label: t("panel.openInTab"),
+                        icon: "external-link",
+                        onSelect: () => onOpenFile(entry.path),
+                      }
+                    : {
+                        id: "open-file",
+                        label: t("contextMenu.openFile"),
+                        icon: "file",
+                        onSelect: () => setFile(entry.path),
+                      },
+                !entry.is_dir && !onOpenFile && onOpenInNewTab
+                  ? {
+                      id: "open-in-tab",
+                      label: t("panel.openInTab"),
+                      icon: "external-link",
+                      onSelect: () => onOpenInNewTab(entry.path, listing?.path ?? initialPath),
+                    }
+                  : null,
                 entry.is_dir
                   ? {
                       id: "open-folder",
@@ -521,52 +665,143 @@ export function FileBrowser({
                       icon: "folder-open",
                       onSelect: () => void load(entry.path),
                     }
+                  : {
+                      id: "download-file",
+                      label: t("attach.download"),
+                      icon: "download",
+                      disabled: isDownloading,
+                      onSelect: () => void downloadEntry(entry),
+                    },
+                !entry.is_dir && driveEnabled
+                  ? {
+                      id: "upload-to-drive",
+                      label: t("drive.uploadToDrive"),
+                      icon: "arrow-up",
+                      onSelect: () => uploadEntryToDrive(entry),
+                    }
                   : null,
                 { type: "separator" },
                 {
                   id: "copy-path",
                   label: t("panel.copyPath"),
                   icon: "copy",
-                  onSelect: () => copy(entry.path),
+                  onSelect: () => copyText(entry.path),
                 },
                 {
                   id: "copy-name",
                   label: t("panel.copyName"),
                   icon: "copy",
-                  onSelect: () => copy(entry.name),
+                  onSelect: () => copyText(entry.name),
                 },
               ])
             }}
           >
-            {entry.is_dir ? (
-              pending.has(entry.path) ? (
-                <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            <button
+              type="button"
+              aria-expanded={entry.is_dir ? open : undefined}
+              className="flex h-9 min-w-0 flex-1 items-center gap-1.5 pr-1 text-left text-sm md:h-7"
+              style={{ paddingLeft: 6 + depth * 14 }}
+              onClick={() => (entry.is_dir ? void toggleDir(entry.path) : openEntryFile(entry.path))}
+            >
+              {entry.is_dir ? (
+                pending.has(entry.path) ? (
+                  <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                ) : (
+                  <ChevronRightIcon
+                    className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+                  />
+                )
               ) : (
-                <ChevronRightIcon
-                  className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-                />
-              )
-            ) : (
-              <span className="size-3.5 shrink-0" />
-            )}
-            {isWindowsDriveEntry(entry) ? (
-              <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
-            ) : entry.is_dir ? (
-              open ? (
-                <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
+                <span className="size-3.5 shrink-0" />
+              )}
+              {isWindowsDriveEntry(entry) ? (
+                <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : entry.is_dir ? (
+                open ? (
+                  <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
+                ) : (
+                  <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                )
+              ) : IMAGE_EXT.test(entry.name) ? (
+                <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : (
-                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              )
-            ) : IMAGE_EXT.test(entry.name) ? (
-              <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
-            ) : (
-              <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
-            )}
-            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-            {!entry.is_dir && (
-              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(entry.size)}</span>
-            )}
-          </button>
+                <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+              {!entry.is_dir && (
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {isDownloading ? (
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  ) : (
+                    formatSize(entry.size)
+                  )}
+                </span>
+              )}
+            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("drive.moreActions", { name: entry.name })}
+                    className="mr-0.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+                  />
+                }
+              >
+                <EllipsisIcon className="size-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                {entry.is_dir ? (
+                  <>
+                    <DropdownMenuItem onClick={() => void toggleDir(entry.path)}>
+                      {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                      {open ? t("wb.collapse") : t("wb.expand")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => void load(entry.path)}>
+                      <FolderOpenIcon />
+                      {t("panel.openFolder")}
+                    </DropdownMenuItem>
+                  </>
+                ) : (
+                  <>
+                    {!onOpenFile && (
+                      <DropdownMenuItem onClick={() => setFile(entry.path)}>
+                        <FileTextIcon />
+                        {t("contextMenu.openFile")}
+                      </DropdownMenuItem>
+                    )}
+                    {canOpenNewTab && (
+                      <DropdownMenuItem onClick={handleOpenNewTab}>
+                        <ExternalLinkIcon />
+                        {t("panel.openInTab")}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem disabled={isDownloading} onClick={() => void downloadEntry(entry)}>
+                      <DownloadIcon />
+                      {t("attach.download")}
+                    </DropdownMenuItem>
+                    {driveEnabled && (
+                      <DropdownMenuItem onClick={() => uploadEntryToDrive(entry)}>
+                        <CloudUploadIcon />
+                        {t("drive.uploadToDrive")}
+                      </DropdownMenuItem>
+                    )}
+                  </>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => copyText(entry.path)}>
+                  <CopyIcon />
+                  {t("panel.copyPath")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => copyText(entry.name)}>
+                  <CopyIcon />
+                  {t("panel.copyName")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
           {open && kids && (
             <ul className="flex flex-col gap-0.5 pt-0.5">
               {kids.length === 0 ? (
@@ -693,7 +928,7 @@ export function FileBrowser({
   if (layout === "stack") {
     return (
       <div className={cn("flex min-h-0 flex-1 flex-col", className)}>
-        {file ? (
+        {!onOpenFile && file ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div>
               <Button variant="ghost" size="xs" onClick={() => setFile(null)}>
@@ -707,6 +942,7 @@ export function FileBrowser({
               path={file}
               mtime={activeMtime}
               onSaved={() => void load(listing?.path ?? initialPath)}
+              onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
               className="flex-1"
             />
           </div>
@@ -742,6 +978,7 @@ export function FileBrowser({
               path={file}
               mtime={activeMtime}
               onSaved={() => void load(listing?.path ?? initialPath)}
+              onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
               className="flex-1"
             />
           </>

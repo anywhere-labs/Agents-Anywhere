@@ -434,9 +434,46 @@ export default function SessionWorkspacePage() {
   const runRewind = useCallback(
     (target: { id: string; content?: string }, mode: "conversation" | "both" = "conversation") => {
       if (!tunnelManager || !tunnelDevice) return
-      void call(() => tunnelManager.rewindSession(tunnelDevice, sessionId, target.id, target.content, mode))
+      // Snapshot the rewound user message before the RPC removes it from the timeline so we can
+      // restore it straight into the composer for quick editing (pure rewind only, not regenerate).
+      const rewoundMsg = !target.content
+        ? store.get().messages.find((m) => m.id === target.id && m.role === "user")
+        : undefined
+      const restoreText =
+        rewoundMsg && rewoundMsg.role === "user"
+          ? rewoundMsg.parts
+              .filter((p) => p.type === "text")
+              .map((p) => p.text)
+              .join("")
+          : ""
+      const restoreFileRefs =
+        rewoundMsg && rewoundMsg.role === "user"
+          ? rewoundMsg.parts.filter(
+              (p): p is Extract<(typeof rewoundMsg.parts)[number], { type: "file" }> =>
+                p.type === "file" && Boolean(p.isFileRef && p.path)
+            )
+          : []
+
+      void call(async () => {
+        const res = await tunnelManager.rewindSession(
+          tunnelDevice,
+          sessionId,
+          target.id,
+          target.content,
+          mode
+        )
+        if (!target.content) {
+          if (restoreText) {
+            setInject((prev) => ({ text: restoreText, nonce: (prev?.nonce ?? 0) + 1 }))
+          }
+          for (const ref of restoreFileRefs) {
+            drafts.addFileRef(ref.path, ref.name, ref.size)
+          }
+        }
+        return res
+      })
     },
-    [call, sessionId, tunnelDevice, tunnelManager]
+    [call, drafts, sessionId, store, tunnelDevice, tunnelManager]
   )
 
   const handleConfig = useCallback(

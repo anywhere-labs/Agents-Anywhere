@@ -105,6 +105,37 @@ test("Batch 3: findExecutable performs case-insensitive Windows PATHEXT matching
   assert.equal(found, exePath);
 });
 
+test("Windows findExecutable prefers .cmd over extensionless npm POSIX #!/bin/sh shim and never returns a POSIX shim", (t) => {
+  const npmDir = tmpDir(t, "aa-win-npm-");
+  const posixShim = path.join(npmDir, "claude");
+  const cmdShim = path.join(npmDir, "claude.cmd");
+  const ps1Shim = path.join(npmDir, "claude.ps1");
+  writeFileSync(posixShim, "#!/bin/sh\nexec node cli.js \"$@\"\n", "utf8");
+  writeFileSync(cmdShim, "@ECHO off\r\nnode cli.js %*\r\n", "utf8");
+  writeFileSync(ps1Shim, "& node cli.js $args\n", "utf8");
+
+  assert.equal(
+    findExecutable(["claude"], {
+      platform: "win32",
+      pathEnv: npmDir,
+      env: { PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+    }),
+    cmdShim,
+  );
+
+  // Even when only the extensionless POSIX shim exists, Windows lookup must skip it.
+  const onlyPosixDir = tmpDir(t, "aa-win-posix-only-");
+  writeFileSync(path.join(onlyPosixDir, "claude"), "#!/bin/sh\necho hi\n", "utf8");
+  assert.equal(
+    findExecutable(["claude"], {
+      platform: "win32",
+      pathEnv: onlyPosixDir,
+      env: { PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+    }),
+    undefined,
+  );
+});
+
 test("Batch 3: assertX25519PublicKey rejects non-canonical base64url trailing bits", () => {
   const valid = randomBytes(32).toString("base64url");
   assert.equal(assertX25519PublicKey(valid), valid);
@@ -391,4 +422,42 @@ test("Batch 3: offlineAgentSettings supports scratch_dirs and invalidates caps/s
     assert.equal(cacheDb.getAgentsScan().size, 0);
     cacheDb.close();
   }
+});
+
+test("MultiAgentAapHub does not spawn uninstalled built-in adapter agents (e.g. stale amp.enabled = 1) on boot or resolveSpec", async (t) => {
+  const dataDir = tmpDir(t, "aa-stale-amp-");
+  const stateDb = new StateDb(dataDir);
+  const cacheDb = new CacheDb(dataDir);
+  t.after(() => {
+    cacheDb.close();
+    stateDb.close();
+  });
+
+  // Simulate stale state.db where uninstalled `amp` had enabled = 1 from an earlier bug.
+  stateDb.upsertAgentConfig("amp", { enabled: true });
+
+  const spawnedAgents: string[] = [];
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir,
+    tickIntervalMs: 0,
+    probeBinary: async () => ({ path: undefined, version: null }),
+    handlerFactory: async ({ spec }) => {
+      spawnedAgents.push(spec.agentId);
+      throw new Error(`unexpected spawn of ${spec.agentId}`);
+    },
+  });
+  t.after(() => hub.dispose());
+
+  hub.start();
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.deepEqual(spawnedAgents, [], "boot must not spawn npx -y amp-acp for uninstalled amp");
+  assert.equal(hub.runtimeInfo("amp").last_error, null);
+  assert.equal(hub.runtimeInfo("amp").status, "disabled");
+
+  // Direct resolveSpec also refuses to launch uninstalled amp when no custom command is set.
+  const resolved = await hub.resolveSpec("amp");
+  assert.equal(resolved.ok, false);
 });

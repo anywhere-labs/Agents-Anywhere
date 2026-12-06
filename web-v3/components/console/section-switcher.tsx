@@ -32,6 +32,7 @@ export function SectionSwitcher({
   badge,
   destinations = [],
   switchLabel = "Switch console",
+  onHomeClick,
   children,
 }: {
   homeHref: string
@@ -40,10 +41,11 @@ export function SectionSwitcher({
   badge?: string
   destinations?: readonly SectionDestination[]
   switchLabel?: string
+  onHomeClick?: () => void
   children?: React.ReactNode
 }) {
   const pathname = usePathname()
-  const { isMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   const [open, setOpen] = useState(false)
   const cardId = useId()
   const root = useRef<HTMLDivElement>(null)
@@ -79,11 +81,12 @@ export function SectionSwitcher({
           href={homeHref}
           transitionTypes={slideTo(homeHref)}
           aria-label={homeLabel}
-          className="flex min-w-0 items-center gap-2 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+          onClick={onHomeClick}
+          className="desktop-no-drag flex min-w-0 items-center gap-2 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
           {brand}
         </Link>
-        {children}
+        {children && <div className="desktop-no-drag flex items-center gap-0.5">{children}</div>}
       </div>
     )
   }
@@ -110,7 +113,7 @@ export function SectionSwitcher({
         aria-expanded={open}
         aria-controls={cardId}
         onClick={() => setOpen(!open)}
-        className="flex h-9 min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+        className="desktop-no-drag flex h-9 min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
       >
         {brand}
         <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-data-open/switch:rotate-180 group-data-open/switch:text-foreground motion-reduce:transition-none" />
@@ -119,24 +122,28 @@ export function SectionSwitcher({
         id={cardId}
         aria-label={switchLabel}
         inert={!open}
-        className="invisible absolute inset-x-0 top-full mt-1.5 flex -translate-y-1 flex-col gap-0.5 rounded-3xl bg-popover p-1.5 text-popover-foreground opacity-0 shadow-2xl ring-1 ring-foreground/5 transition-[opacity,translate,visibility] duration-150 group-data-open/switch:visible group-data-open/switch:translate-y-0 group-data-open/switch:opacity-100 motion-reduce:transition-none dark:ring-foreground/10"
+        className="desktop-no-drag invisible absolute inset-x-0 top-full mt-1.5 flex -translate-y-1 flex-col gap-0.5 rounded-3xl bg-popover p-1.5 text-popover-foreground opacity-0 shadow-2xl ring-1 ring-foreground/5 transition-[opacity,translate,visibility] duration-150 group-data-open/switch:visible group-data-open/switch:translate-y-0 group-data-open/switch:opacity-100 motion-reduce:transition-none dark:ring-foreground/10"
       >
         {destinations.map((destination) => (
           <Link
             key={destination.href}
             href={destination.href}
             transitionTypes={slideTo(destination.href)}
+            onClick={() => {
+              setOpen(false)
+              if (isMobile) setOpenMobile(false)
+            }}
             className="flex items-center gap-2.5 rounded-full px-3.5 py-2 text-sm outline-none hover:bg-accent focus-visible:bg-accent [&_svg]:size-4 [&_svg]:shrink-0"
           >
             <destination.icon />
-            <span className="min-w-0 truncate">{destination.title}</span>
+            <span className="min-w-0 flex-1 truncate">{destination.title}</span>
             {sectionTransitionTypes(pathname, destination.href)[0] === NAV_FORWARD && (
               <ForwardIndicator />
             )}
           </Link>
         ))}
       </nav>
-      <div className="ml-auto flex items-center">{children}</div>
+      {children && <div className="desktop-no-drag ml-auto flex items-center gap-0.5">{children}</div>}
     </div>
   )
 }

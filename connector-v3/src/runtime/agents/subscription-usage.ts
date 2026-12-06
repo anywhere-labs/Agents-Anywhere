@@ -14,6 +14,8 @@ import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable } from "../../common/executable.js";
 
@@ -302,10 +304,18 @@ function classifyAgyUsageFailure(message: string): SubscriptionUsage["status"] {
 
 function execAgyUsage(command: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; error: Error | null }> {
   return new Promise((resolve) => {
+    const env = inheritedEnv();
+    const resolved = resolveWindowsSpawnCommand(command, ["usage", "--json"], { env });
     execFile(
-      command,
-      ["usage", "--json"],
-      { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, env: inheritedEnv(), windowsHide: true },
+      resolved.command,
+      resolved.args,
+      {
+        timeout: timeoutMs,
+        maxBuffer: 2 * 1024 * 1024,
+        env,
+        windowsHide: true,
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      },
       (error, stdout, stderr) => {
         resolve({ stdout: stdout ?? "", stderr: stderr ?? "", error });
       },

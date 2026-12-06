@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import Link from "next/link"
+import { useId, useState } from "react"
 import { LockIcon, UnlockIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -19,6 +20,26 @@ export interface ActionRankItem {
   label: string
   count: number
   colorVar: string
+  href?: string
+}
+
+export interface DriveConsumerRankItem {
+  userId: string
+  label: string
+  sublabel: string
+  usedBytes: number
+  formattedBytes: string
+  fileCount: number
+  href: string
+}
+
+export interface RetentionCohortRowData {
+  cohortStart: string
+  cohortEnd: string
+  cohortSize: number
+  d1Rate: number | null
+  d7Rate: number | null
+  d30Rate: number | null
 }
 
 const SERIES_VARS = [
@@ -54,6 +75,9 @@ export function formatPlatformName(raw: string): string {
   if (lower === "windows" || lower === "win32") return "Windows"
   if (lower === "ios") return "iOS"
   if (lower === "android") return "Android"
+  if (lower === "web") return "Web"
+  if (lower === "desktop") return "Desktop"
+  if (lower === "cli") return "CLI"
   return raw
 }
 
@@ -73,13 +97,16 @@ export function UsageTrendsChart({
   ariaLabel,
   hoveredIdx,
   onHoverIdx,
+  formatValue,
 }: {
   points: { date: string; value: number }[]
   colorVar: string
   ariaLabel: string
   hoveredIdx: number | null
   onHoverIdx: (idx: number | null) => void
+  formatValue?: (value: number) => string
 }) {
+  const fmt = formatValue ?? ((v: number) => String(v))
   const values = points.map((p) => p.value)
   const rawMax = values.length > 0 ? Math.max(...values) : 0
   const maxVal = Math.max(1, rawMax)
@@ -96,10 +123,10 @@ export function UsageTrendsChart({
         {/* Subtle Y-axis labels */}
         <div
           aria-hidden="true"
-          className="mr-2.5 flex w-7 shrink-0 flex-col justify-between pb-0.5 text-right font-mono text-[10px] text-muted-foreground/75 tabular-nums select-none"
+          className="mr-2.5 flex min-w-9 shrink-0 flex-col justify-between pb-0.5 text-right font-mono text-[10px] text-muted-foreground/75 tabular-nums select-none"
         >
-          <span>{maxVal}</span>
-          <span>{midVal > 0 && midVal < maxVal ? midVal : ""}</span>
+          <span>{rawMax > 0 ? fmt(maxVal) : "1"}</span>
+          <span>{midVal > 0 && midVal < maxVal ? fmt(midVal) : ""}</span>
           <span>0</span>
         </div>
 
@@ -123,7 +150,7 @@ export function UsageTrendsChart({
               <button
                 key={pt.date}
                 type="button"
-                aria-label={`${pt.date}: ${v}`}
+                aria-label={`${pt.date}: ${fmt(v)}`}
                 onMouseEnter={() => onHoverIdx(idx)}
                 onFocus={() => onHoverIdx(idx)}
                 className="group relative z-10 flex h-full min-w-0 flex-1 flex-col items-center justify-end focus-visible:outline-none"
@@ -152,7 +179,7 @@ export function UsageTrendsChart({
       </div>
 
       {/* X-axis ticks */}
-      <div className="flex items-center justify-between pl-10 pr-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+      <div className="flex items-center justify-between pl-12 pr-1 font-mono text-[11px] text-muted-foreground tabular-nums">
         <span>{formatShortDate(points[0]?.date ?? "")}</span>
         {points.length >= 14 && (
           <span>{formatShortDate(points[Math.floor(points.length * 0.33)]?.date ?? "")}</span>
@@ -175,32 +202,359 @@ export function UsageTrendsChart({
 }
 
 /**
- * Interactive SVG Donut ring + compact legend + segmented platform & version strips.
- * Replaces repetitive full-width progress bars with balanced visual hierarchy.
+ * Interactive SVG cumulative growth area + line chart using semantic CSS variables.
+ */
+export function CumulativeGrowthChart({
+  points,
+  colorVar,
+  ariaLabel,
+  hoveredIdx,
+  onHoverIdx,
+}: {
+  points: { date: string; value: number }[]
+  colorVar: string
+  ariaLabel: string
+  hoveredIdx: number | null
+  onHoverIdx: (idx: number | null) => void
+}) {
+  const gradId = useId()
+  const values = points.map((p) => p.value)
+  const rawMax = values.length > 0 ? Math.max(...values) : 0
+  const rawMin = values.length > 0 ? Math.min(...values) : 0
+  const yMin = rawMax === rawMin ? Math.max(0, rawMin - 1) : Math.max(0, Math.floor(rawMin * 0.9))
+  const yMax = Math.max(yMin + 1, rawMax)
+  const yMid = Math.round((yMax + yMin) / 2)
+
+  const vbW = 480
+  const vbH = 148
+  const padY = 10
+  const plotH = vbH - padY * 2
+
+  const coords = points.map((pt, i) => {
+    const x = points.length <= 1 ? vbW / 2 : (i / (points.length - 1)) * vbW
+    const ratio = (pt.value - yMin) / (yMax - yMin)
+    const y = padY + plotH - ratio * plotH
+    return { x, y, ...pt }
+  })
+
+  const linePath = coords
+    .map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+    .join(" ")
+  const areaPath =
+    coords.length > 0
+      ? `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${vbH} L${coords[0].x.toFixed(1)},${vbH} Z`
+      : ""
+
+  const active = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null
+
+  return (
+    <div className="space-y-2">
+      <div
+        className="relative flex h-44 rounded-2xl bg-background/80 px-3 pt-3.5 pb-2.5"
+        role="img"
+        aria-label={ariaLabel}
+        onMouseLeave={() => onHoverIdx(null)}
+      >
+        <div
+          aria-hidden="true"
+          className="mr-2.5 flex min-w-8 shrink-0 flex-col justify-between pb-0.5 text-right font-mono text-[10px] text-muted-foreground/75 tabular-nums select-none"
+        >
+          <span>{yMax}</span>
+          <span>{yMid > yMin && yMid < yMax ? yMid : ""}</span>
+          <span>{yMin}</span>
+        </div>
+
+        <div className="relative flex-1 overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex flex-col justify-between"
+          >
+            <div className="border-t border-dashed border-border/60" />
+            <div className="border-t border-dashed border-border/50" />
+            <div className="border-t border-border/80" />
+          </div>
+
+          <svg
+            viewBox={`0 0 ${vbW} ${vbH}`}
+            preserveAspectRatio="none"
+            className="relative z-10 h-full w-full overflow-visible"
+          >
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={colorVar} stopOpacity="0.32" />
+                <stop offset="100%" stopColor={colorVar} stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+            {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
+            {linePath && (
+              <path
+                d={linePath}
+                fill="none"
+                stroke={colorVar}
+                strokeWidth="2.25"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+            {active && (
+              <line
+                x1={active.x}
+                y1={0}
+                x2={active.x}
+                y2={vbH}
+                stroke={colorVar}
+                strokeOpacity="0.45"
+                strokeDasharray="3 3"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+          </svg>
+
+          {/* Accessible hover hit targets aligned to points */}
+          <div className="absolute inset-0 z-20 flex">
+            {points.map((pt, idx) => (
+              <button
+                key={pt.date}
+                type="button"
+                aria-label={`${pt.date}: ${pt.value}`}
+                onMouseEnter={() => onHoverIdx(idx)}
+                onFocus={() => onHoverIdx(idx)}
+                className="h-full flex-1 focus-visible:outline-none"
+              />
+            ))}
+          </div>
+
+          {active && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute z-30 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-background"
+              style={{
+                left: `${(active.x / vbW) * 100}%`,
+                top: `${(active.y / vbH) * 100}%`,
+                backgroundColor: colorVar,
+              }}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between pl-11 pr-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+        <span>{formatShortDate(points[0]?.date ?? "")}</span>
+        {points.length > 2 && (
+          <span>{formatShortDate(points[Math.floor(points.length / 2)]?.date ?? "")}</span>
+        )}
+        <span>{formatShortDate(points[points.length - 1]?.date ?? "")}</span>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * 24-hour local-time activity distribution bar chart for peak traffic analysis.
+ */
+export function HourlyActivityChart({
+  hours,
+  emptyLabel,
+  ariaLabel,
+  peakSummary,
+}: {
+  hours: { hour: number; events: number }[]
+  emptyLabel: string
+  ariaLabel: string
+  peakSummary: (hour: string, count: number) => string
+}) {
+  const [hoveredHour, setHoveredHour] = useState<number | null>(null)
+  const total = hours.reduce((acc, h) => acc + h.events, 0)
+  const maxEvents = hours.reduce((m, h) => Math.max(m, h.events), 0)
+  const peakEntry =
+    hours.length > 0
+      ? hours.reduce((best, cur) => (cur.events > best.events ? cur : best), hours[0])
+      : null
+  const activeEntry =
+    hoveredHour !== null
+      ? hours.find((h) => h.hour === hoveredHour) ?? null
+      : peakEntry
+
+  if (total === 0) {
+    return (
+      <div className="flex h-36 items-center justify-center rounded-2xl bg-background/80 text-xs text-muted-foreground">
+        {emptyLabel}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between text-xs tabular-nums">
+        <span className="text-muted-foreground">00:00 – 23:00</span>
+        {activeEntry && (
+          <span className="rounded-full bg-background px-2.5 py-0.5 font-mono text-[11px] text-foreground">
+            {peakSummary(String(activeEntry.hour).padStart(2, "0"), activeEntry.events)}
+          </span>
+        )}
+      </div>
+
+      <div
+        className="flex h-32 items-end gap-1 rounded-2xl bg-background/80 px-3 pt-4 pb-2"
+        role="img"
+        aria-label={ariaLabel}
+        onMouseLeave={() => setHoveredHour(null)}
+      >
+        {hours.map((entry) => {
+          const isPeak = peakEntry && entry.hour === peakEntry.hour && entry.events > 0
+          const isHighlighted = hoveredHour === entry.hour
+          const isDimmed = hoveredHour !== null && !isHighlighted
+          const pct = entry.events === 0 ? 4 : Math.max(10, Math.round((entry.events / Math.max(1, maxEvents)) * 100))
+          const barColor = isPeak || isHighlighted ? "var(--series-1)" : "var(--series-7)"
+          return (
+            <button
+              key={entry.hour}
+              type="button"
+              aria-label={`${String(entry.hour).padStart(2, "0")}:00 — ${entry.events}`}
+              onMouseEnter={() => setHoveredHour(entry.hour)}
+              onFocus={() => setHoveredHour(entry.hour)}
+              className="flex h-full min-w-0 flex-1 flex-col items-center justify-end focus-visible:outline-none"
+            >
+              <span
+                className={cn(
+                  "w-full rounded-t-sm transition-all duration-200 motion-reduce:transition-none",
+                  entry.events === 0 && "bg-surface-raised"
+                )}
+                style={
+                  entry.events === 0
+                    ? { height: "3px" }
+                    : {
+                        height: `${pct}%`,
+                        backgroundColor: barColor,
+                        opacity: isDimmed ? 0.35 : isPeak || isHighlighted ? 1 : 0.72,
+                      }
+                }
+              />
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="flex items-center justify-between px-1 font-mono text-[10px] text-muted-foreground tabular-nums">
+        <span>00:00</span>
+        <span>06:00</span>
+        <span>12:00</span>
+        <span>18:00</span>
+        <span>23:00</span>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Compact weekly signup cohort retention table (D1 / D7 / D30).
+ */
+export function RetentionCohortCard({
+  title,
+  description,
+  emptyLabel,
+  headers,
+  rows,
+}: {
+  title: string
+  description: string
+  emptyLabel: string
+  headers: { cohort: string; size: string; d1: string; d7: string; d30: string }
+  rows: RetentionCohortRowData[]
+}) {
+  const renderCell = (rate: number | null) => {
+    if (rate === null) {
+      return <span className="text-muted-foreground/50">—</span>
+    }
+    const alpha = Math.min(48, Math.max(8, Math.round(rate * 0.45)))
+    return (
+      <span
+        className="inline-flex min-w-12 justify-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground tabular-nums"
+        style={{
+          backgroundColor:
+            rate > 0 ? `color-mix(in srgb, var(--series-1) ${alpha}%, transparent)` : "transparent",
+        }}
+      >
+        {rate.toFixed(0)}%
+      </span>
+    )
+  }
+
+  return (
+    <section className="flex h-full flex-col gap-3 rounded-card bg-card p-5">
+      <div className="space-y-0.5">
+        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="py-8 text-center text-xs text-muted-foreground">{emptyLabel}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-border/60 text-[11px] text-muted-foreground">
+                <th className="py-2 pr-2 font-medium">{headers.cohort}</th>
+                <th className="px-2 py-2 text-right font-medium">{headers.size}</th>
+                <th className="px-1.5 py-2 text-center font-medium">{headers.d1}</th>
+                <th className="px-1.5 py-2 text-center font-medium">{headers.d7}</th>
+                <th className="py-2 pl-1.5 text-center font-medium">{headers.d30}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/40">
+              {rows.map((row) => (
+                <tr key={row.cohortStart} className="hover:bg-background/40">
+                  <td className="py-2 pr-2 font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+                    {formatShortDate(row.cohortStart)}–{formatShortDate(row.cohortEnd)}
+                  </td>
+                  <td className="px-2 py-2 text-right font-mono font-medium text-foreground tabular-nums">
+                    {row.cohortSize}
+                  </td>
+                  <td className="px-1.5 py-2 text-center">{renderCell(row.d1Rate)}</td>
+                  <td className="px-1.5 py-2 text-center">{renderCell(row.d7Rate)}</td>
+                  <td className="py-2 pl-1.5 text-center">{renderCell(row.d30Rate)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * Interactive SVG Donut ring + compact legend + segmented platform, client & version strips.
  */
 export function FleetCompositionCard({
   title,
   modeHeading,
   platformHeading,
+  clientPlatformsHeading,
   versionHeading,
   totalLabel,
   emptyLabel,
   modes,
   platforms,
+  clientPlatforms = [],
   versions,
 }: {
   title: string
   modeHeading: string
   platformHeading: string
+  clientPlatformsHeading?: string
   versionHeading: string
   totalLabel: string
   emptyLabel: string
   modes: DistributionSlice[]
   platforms: DistributionSlice[]
+  clientPlatforms?: DistributionSlice[]
   versions: DistributionSlice[]
 }) {
   const [hoveredMode, setHoveredMode] = useState<string | null>(null)
   const [hoveredPlatform, setHoveredPlatform] = useState<string | null>(null)
+  const [hoveredClient, setHoveredClient] = useState<string | null>(null)
   const [hoveredVersion, setHoveredVersion] = useState<string | null>(null)
 
   const totalDevices = modes.reduce((sum, item) => sum + item.count, 0)
@@ -239,7 +593,7 @@ export function FleetCompositionCard({
         </div>
 
         {totalDevices === 0 ? (
-          <p className="py-10 text-center text-xs text-muted-foreground">{emptyLabel}</p>
+          <p className="py-8 text-center text-xs text-muted-foreground">{emptyLabel}</p>
         ) : (
           <div className="flex flex-col items-center gap-4 @[300px]:flex-row @[300px]:gap-5">
             {/* Donut SVG */}
@@ -338,8 +692,8 @@ export function FleetCompositionCard({
         )}
       </div>
 
-      {/* Platform & Connector Version Segmented Strips */}
-      {(platforms.length > 0 || versions.length > 0) && (
+      {/* Platform, Client App & Connector Version Segmented Strips */}
+      {(platforms.length > 0 || clientPlatforms.length > 0 || versions.length > 0) && (
         <div className="space-y-4 border-t border-border/70 pt-4">
           {platforms.length > 0 && (
             <SegmentedDistributionRow
@@ -347,6 +701,14 @@ export function FleetCompositionCard({
               items={platforms}
               hoveredKey={hoveredPlatform}
               onHover={setHoveredPlatform}
+            />
+          )}
+          {clientPlatforms.length > 0 && clientPlatformsHeading && (
+            <SegmentedDistributionRow
+              heading={clientPlatformsHeading}
+              items={clientPlatforms}
+              hoveredKey={hoveredClient}
+              onHover={setHoveredClient}
             />
           )}
           {versions.length > 0 && (
@@ -387,7 +749,6 @@ function SegmentedDistributionRow({
         <span className="font-mono text-muted-foreground/80 tabular-nums">{items.length}</span>
       </div>
 
-      {/* Single compact proportional multi-segment bar */}
       <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-surface-raised">
         {items.map((item) => {
           const pct = (item.count / total) * 100
@@ -407,7 +768,6 @@ function SegmentedDistributionRow({
         })}
       </div>
 
-      {/* Compact inline legend chips */}
       <div className="flex flex-wrap gap-1.5">
         {items.map((item) => {
           const pct = Math.round((item.count / total) * 100)
@@ -432,7 +792,7 @@ function SegmentedDistributionRow({
                 {item.label}
               </span>
               <span className="font-mono tabular-nums">
-                {item.count} · {pct}%
+                {item.sublabel ?? `${item.count} · ${pct}%`}
               </span>
             </button>
           )
@@ -443,8 +803,79 @@ function SegmentedDistributionRow({
 }
 
 /**
+ * Ranked Cloud Drive storage consumers leaderboard with direct quota management links.
+ */
+export function TopDriveConsumersCard({
+  title,
+  description,
+  emptyLabel,
+  items,
+}: {
+  title: string
+  description: string
+  emptyLabel: string
+  items: DriveConsumerRankItem[]
+}) {
+  const maxBytes = items.reduce((m, item) => Math.max(m, item.usedBytes), 1)
+  return (
+    <section className="flex w-full flex-col gap-3 rounded-card bg-card p-5">
+      <div className="space-y-0.5">
+        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-xs text-muted-foreground">{emptyLabel}</p>
+      ) : (
+        <div className="space-y-2">
+          {items.map((item, idx) => {
+            const widthPct = Math.max(5, Math.round((item.usedBytes / maxBytes) * 100))
+            return (
+              <Link
+                key={item.userId}
+                href={item.href}
+                className="group relative block overflow-hidden rounded-xl bg-background/60 transition-colors hover:bg-background/90"
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 rounded-r-lg transition-all duration-300 motion-reduce:transition-none"
+                  style={{
+                    width: `${widthPct}%`,
+                    backgroundColor: "color-mix(in srgb, var(--series-6) 18%, transparent)",
+                  }}
+                />
+                <div className="relative z-10 flex items-center justify-between gap-3 px-3.5 py-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="w-4 shrink-0 font-mono text-[11px] text-muted-foreground/75 tabular-nums">
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-foreground group-hover:text-primary">
+                        {item.label}
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-muted-foreground">
+                        {item.sublabel}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right font-mono text-xs tabular-nums">
+                    <span className="font-semibold text-foreground">{item.formattedBytes}</span>
+                    <span className="ml-1.5 text-[11px] text-muted-foreground">
+                      ({item.fileCount})
+                    </span>
+                  </div>
+                </div>
+              </Link>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
  * Plausible / Vercel Analytics-style inline proportional ranked breakdown for control actions.
- * Bars scale smoothly against the leading item so long-tail items remain crisp and legible.
  */
 export function TopActionsCard({
   title,
@@ -481,16 +912,8 @@ export function TopActionsCard({
             const barWidthPct = Math.max(4, Math.round((item.count / maxCount) * 100))
             const active = hoveredAction === item.action
             const dimmed = hoveredAction !== null && !active
-            return (
-              <div
-                key={item.action}
-                onMouseEnter={() => setHoveredAction(item.action)}
-                className={cn(
-                  "relative overflow-hidden rounded-xl bg-background/60 transition-opacity duration-200 motion-reduce:transition-none",
-                  dimmed && "opacity-60"
-                )}
-              >
-                {/* Soft proportional fill bar scaled relative to top action */}
+            const inner = (
+              <>
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-y-0 left-0 rounded-r-lg transition-all duration-300 motion-reduce:transition-none"
@@ -501,8 +924,6 @@ export function TopActionsCard({
                       : `color-mix(in srgb, ${item.colorVar} 16%, transparent)`,
                   }}
                 />
-
-                {/* Row foreground content */}
                 <div className="relative z-10 flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span className="w-4 shrink-0 font-mono text-[11px] text-muted-foreground/75 tabular-nums">
@@ -528,6 +949,28 @@ export function TopActionsCard({
                     </span>
                   </div>
                 </div>
+              </>
+            )
+            const rowClass = cn(
+              "relative block overflow-hidden rounded-xl bg-background/60 transition-opacity duration-200 motion-reduce:transition-none",
+              dimmed && "opacity-60"
+            )
+            return item.href ? (
+              <Link
+                key={item.action}
+                href={item.href}
+                onMouseEnter={() => setHoveredAction(item.action)}
+                className={rowClass}
+              >
+                {inner}
+              </Link>
+            ) : (
+              <div
+                key={item.action}
+                onMouseEnter={() => setHoveredAction(item.action)}
+                className={rowClass}
+              >
+                {inner}
               </div>
             )
           })}

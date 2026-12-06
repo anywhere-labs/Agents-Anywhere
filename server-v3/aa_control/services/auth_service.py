@@ -140,6 +140,8 @@ class AuthService:
                 oauth_enabled=True,
                 oauth_provider_label=self._settings.oidc_auth.provider_label,
                 oidc=await self._oidc.public_config(),
+                terms_url=self._settings.terms_url,
+                privacy_url=self._settings.privacy_url,
                 server_time=utc_now_iso(),
             )
         needs_bootstrap = (await self._repo.count_users()) == 0
@@ -151,6 +153,8 @@ class AuthService:
             oauth_enabled=provider is not None,
             oauth_provider_label=provider.label if provider is not None else None,
             oidc=None,
+            terms_url=self._settings.terms_url,
+            privacy_url=self._settings.privacy_url,
             server_time=utc_now_iso(),
         )
 

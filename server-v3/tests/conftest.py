@@ -307,6 +307,7 @@ def app(
         start_push_worker=False,
         start_drive_cleanup_worker=False,
         start_oidc_sync_worker=False,
+        start_analytics_prewarm_worker=False,
     )
 
 

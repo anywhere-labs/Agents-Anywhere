@@ -16,7 +16,10 @@ from aa_control.core.models import (
     AdminServiceInfoResponse,
     AdminSystemSettingsView,
     AdminUpdateUserRequest,
+    AdminUserDetailResponse,
     AdminUserListResponse,
+    AdminUserSearchResponse,
+    AdminUserSortField,
     AdminUserSummaryView,
     OkResponse,
     PublicAnnouncementResponse,
@@ -117,6 +120,17 @@ async def update_admin_settings(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/admin/users/search", response_model=AdminUserSearchResponse)
+async def search_admin_users(
+    _admin: Annotated[UserView, Depends(require_admin_user)],
+    admin_svc: Annotated[AdminService, Depends(get_admin_service)],
+    q: Annotated[str | None, Query(max_length=128)] = None,
+    limit: Annotated[int, Query(ge=1, le=25)] = 10,
+    include_disabled: Annotated[bool, Query()] = True,
+) -> AdminUserSearchResponse:
+    return await admin_svc.search_users(query=q, limit=limit, include_disabled=include_disabled)
+
+
 @router.get("/admin/users", response_model=AdminUserListResponse)
 async def list_admin_users(
     _admin: Annotated[UserView, Depends(require_admin_user)],
@@ -124,10 +138,27 @@ async def list_admin_users(
     q: Annotated[str | None, Query(max_length=128)] = None,
     role: Annotated[str | None, Query()] = None,
     disabled: Annotated[bool | None, Query()] = None,
+    sort: Annotated[AdminUserSortField, Query()] = "created_desc",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminUserListResponse:
-    return await admin_svc.list_users(query=q, role=role, disabled=disabled, limit=limit, offset=offset)
+    return await admin_svc.list_users(
+        query=q,
+        role=role,
+        disabled=disabled,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/admin/users/{user_id}", response_model=AdminUserDetailResponse)
+async def get_admin_user_detail(
+    user_id: str,
+    _admin: Annotated[UserView, Depends(require_admin_user)],
+    admin_svc: Annotated[AdminService, Depends(get_admin_service)],
+) -> AdminUserDetailResponse:
+    return await admin_svc.get_user_detail(target_user_id=user_id)
 
 
 @router.post("/admin/users", response_model=AdminUserSummaryView, status_code=201)
@@ -169,6 +200,7 @@ async def list_admin_devices(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     admin_svc: Annotated[AdminService, Depends(get_admin_service)],
     q: Annotated[str | None, Query(max_length=128)] = None,
+    user_id: Annotated[str | None, Query(max_length=128)] = None,
     mode: Annotated[str | None, Query()] = None,
     presence: Annotated[str | None, Query()] = None,
     platform: Annotated[str | None, Query()] = None,
@@ -177,6 +209,7 @@ async def list_admin_devices(
 ) -> AdminDeviceListResponse:
     return await admin_svc.list_devices(
         query=q,
+        user_id=user_id,
         mode=mode,
         presence=presence,
         platform=platform,
@@ -205,6 +238,7 @@ async def list_admin_audit_logs(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     admin_svc: Annotated[AdminService, Depends(get_admin_service)],
     user_id: Annotated[str | None, Query(max_length=128)] = None,
+    q: Annotated[str | None, Query(max_length=128)] = None,
     action: Annotated[str | None, Query(max_length=128)] = None,
     device_id: Annotated[str | None, Query(max_length=128)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -212,6 +246,7 @@ async def list_admin_audit_logs(
 ) -> AdminAuditLogListResponse:
     return await admin_svc.list_audit_logs(
         user_id=user_id,
+        query=q,
         action=action,
         device_id=device_id,
         limit=limit,
@@ -223,9 +258,12 @@ async def list_admin_audit_logs(
 async def list_admin_drive_policies(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     admin_svc: Annotated[AdminService, Depends(get_admin_service)],
+    q: Annotated[str | None, Query(max_length=128)] = None,
+    user_id: Annotated[str | None, Query(max_length=128)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminDrivePolicyListResponse:
-    return await admin_svc.list_drive_policies(limit=limit)
+    return await admin_svc.list_drive_policies(query=q, user_id=user_id, limit=limit, offset=offset)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +276,7 @@ async def get_admin_analytics_live(
     request: Request,
     _admin: Annotated[UserView, Depends(require_admin_user)],
     admin_svc: Annotated[AdminService, Depends(get_admin_service)],
+    fresh: Annotated[bool, Query()] = False,
 ) -> AdminAnalyticsLiveResponse:
     state = request.app.state
     db_ok = await check_database_health(state.engine)
@@ -251,6 +290,7 @@ async def get_admin_analytics_live(
         routers_ok=routers_ok,
         uptime_seconds=uptime,
         drive_enabled=state.drive_service.enabled,
+        fresh=fresh,
     )
 
 
@@ -260,5 +300,6 @@ async def get_admin_analytics_trends(
     admin_svc: Annotated[AdminService, Depends(get_admin_service)],
     days: Annotated[int, Query(ge=1, le=90)] = 30,
     tz: Annotated[str, Query(max_length=64)] = "UTC",
+    fresh: Annotated[bool, Query()] = False,
 ) -> AdminAnalyticsTrendsResponse:
-    return await admin_svc.analytics_trends(days=days, timezone_name=tz)
+    return await admin_svc.analytics_trends(days=days, timezone_name=tz, fresh=fresh)

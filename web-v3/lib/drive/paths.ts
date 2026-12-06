@@ -82,6 +82,12 @@ export function driveFileHref(folder: string, fileId: string): string {
   return `${href}${href.includes("?") ? "&" : "?"}file=${encodeURIComponent(fileId)}`
 }
 
+/** Link to the Drive page's Transfers tab (preserving the current folder when supplied). */
+export function driveTransfersHref(folder?: string): string {
+  const href = folder ? driveHref(folder) : "/drive"
+  return `${href}${href.includes("?") ? "&" : "?"}tab=transfers`
+}
+
 /** Where the extension starts, for selecting just the stem when renaming (`q3.pdf` → 2, `.env` → 4). */
 export function driveStemLength(name: string): number {
   const lower = name.toLowerCase()
