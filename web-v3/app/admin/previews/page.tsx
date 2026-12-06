@@ -270,7 +270,7 @@ export default function AdminPreviewsPage() {
             {t("common.loading")}
           </div>
         ) : previews.length === 0 ? (
-          <p className="py-6 text-sm text-muted-foreground">{t("previews.empty")}</p>
+          <p className="py-6 text-sm text-muted-foreground">{t("admin.previews.emptyAll")}</p>
         ) : (
           <div className="space-y-2">
             {previews.map((p) => (

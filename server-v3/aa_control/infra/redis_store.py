@@ -1,0 +1,644 @@
+from __future__ import annotations
+
+import json
+import secrets
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from redis.asyncio import Redis
+
+from aa_control.core.auth import AccessLevel
+from aa_control.core.models import (
+    AssistantStreamEvent,
+    NormalDeviceSummary,
+    SessionListPayload,
+    WatchDevicesEvent,
+)
+
+PRESENCE_PREFIX = "aa:v3:presence:"
+NORMAL_DIGEST_PREFIX = "aa:v3:digest:"
+WATCH_CHANNEL_PREFIX = "aa:v3:user:"
+RATE_LIMIT_PREFIX = "aa:v3:rl:"
+LOCK_PREFIX = "aa:v3:lock:"
+DEVICE_FLOW_DEV_PREFIX = "aa:v3:df:dev:"
+DEVICE_FLOW_USR_PREFIX = "aa:v3:df:usr:"
+PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
+PUSH_READY_KEY = "aa:v3:push:ready"
+PUSH_DELAYED_KEY = "aa:v3:push:delayed"
+PUSH_DEAD_KEY = "aa:v3:push:dead"
+USER_ENTITLEMENTS_PREFIX = "aa:v3:entitlements:"
+
+_RELEASE_LOCK_LUA = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+else
+    return 0
+end
+"""
+
+# Atomically consume a claimed device-flow record once on poll, deleting both device_code and user_code keys.
+_CONSUME_CLAIMED_DEVICE_FLOW_LUA = """
+local raw = redis.call("get", KEYS[1])
+if not raw then
+    return nil
+end
+local data = cjson.decode(raw)
+if data["status"] == "claimed" then
+    redis.call("del", KEYS[1])
+    if data["user_code"] then
+        redis.call("del", KEYS[2])
+    end
+    return raw
+end
+return raw
+"""
+
+# Atomically fetch and delete a single-use preview auth code (compatible with Redis 6+ & fakeredis).
+_POP_KEY_LUA = """
+local raw = redis.call("get", KEYS[1])
+if raw then
+    redis.call("del", KEYS[1])
+end
+return raw
+"""
+
+
+class AssistantEventSubscription:
+    """Subscribed Redis Pub/Sub handle for one user's cross-device assistant events."""
+
+    def __init__(self, pubsub: Any, channel: str) -> None:
+        self._pubsub = pubsub
+        self._channel = channel
+
+    async def next_event(self, *, timeout: float = 1.0) -> AssistantStreamEvent | None:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            message = await self._pubsub.get_message(ignore_subscribe_messages=False, timeout=remaining)
+            if not message:
+                return None
+            if message.get("type") != "message":
+                continue
+            data = message.get("data")
+            if isinstance(data, bytes):
+                data = data.decode("utf-8")
+            if not isinstance(data, str):
+                continue
+            try:
+                parsed = json.loads(data)
+                return AssistantStreamEvent.model_validate(parsed)
+            except (ValueError, TypeError):
+                continue
+
+    async def close(self) -> None:
+        await self._pubsub.unsubscribe(self._channel)
+        await self._pubsub.aclose()
+
+
+@dataclass(frozen=True)
+class PresenceSnapshot:
+    device_id: str
+    mode_hint: str
+    platform: str
+    connector_version: str
+    last_seen_at: str
+    router_ids: tuple[str, ...]
+    summary: NormalDeviceSummary | None
+    e2e_public_key_hint: str | None
+
+
+@dataclass(frozen=True)
+class NormalDeviceDigestCache:
+    device_id: str
+    payload: SessionListPayload
+    updated_at_unix: float
+
+
+@dataclass(frozen=True)
+class DeviceFlowRecord:
+    device_code: str
+    user_code: str
+    access_level: AccessLevel
+    client_label: str | None
+    platform: str | None
+    status: str  # "pending" | "claimed" | "denied"
+    expires_at_unix: int
+    expires_at_iso: str
+    interval: int
+    last_poll_at_unix: float
+    user_id: str | None = None
+    entitlements: dict[str, Any] | None = None
+    email: str | None = None
+    display_name: str | None = None
+    role: str | None = None
+    plan: str | None = None
+
+
+@dataclass(frozen=True)
+class PreviewAuthCodeRecord:
+    preview_id: str
+    user_id: str
+    subdomain: str
+    next_path: str
+    expires_at_unix: int
+
+
+class RedisControlStore:
+    """Single Redis backing store for presence TTL, normal-device digest cache, device flow, Pub/Sub, rate limiting, and push retries."""
+
+    def __init__(
+        self,
+        client: Redis,
+        *,
+        presence_ttl_seconds: int = 45,
+        normal_digest_cache_ttl_seconds: int = 3600,
+    ) -> None:
+        self._redis = client
+        self._presence_ttl = presence_ttl_seconds
+        self._digest_ttl = normal_digest_cache_ttl_seconds
+
+    @property
+    def client(self) -> Redis:
+        return self._redis
+
+    async def ping(self) -> bool:
+        try:
+            return bool(await self._redis.ping())
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def close(self) -> None:
+        await self._redis.aclose()
+
+    # ------------------------------------------------------------------
+    # Presence (TTL-backed online state)
+    # ------------------------------------------------------------------
+
+    async def set_presence(self, snapshot: PresenceSnapshot) -> None:
+        payload = {
+            "device_id": snapshot.device_id,
+            "mode_hint": snapshot.mode_hint,
+            "platform": snapshot.platform,
+            "connector_version": snapshot.connector_version,
+            "last_seen_at": snapshot.last_seen_at,
+            "router_ids": list(snapshot.router_ids),
+            "summary": (
+                snapshot.summary.model_dump()
+                if snapshot.mode_hint == "normal" and snapshot.summary is not None
+                else None
+            ),
+            "e2e_public_key_hint": snapshot.e2e_public_key_hint if snapshot.mode_hint == "encrypted" else None,
+        }
+        await self._redis.set(
+            f"{PRESENCE_PREFIX}{snapshot.device_id}",
+            json.dumps(payload),
+            ex=self._presence_ttl,
+        )
+
+    async def clear_presence(self, device_id: str) -> None:
+        await self._redis.delete(f"{PRESENCE_PREFIX}{device_id}")
+
+    async def get_presence(self, device_id: str) -> PresenceSnapshot | None:
+        raw = await self._redis.get(f"{PRESENCE_PREFIX}{device_id}")
+        if raw is None:
+            return None
+        return _decode_presence(raw)
+
+    async def get_presences(self, device_ids: list[str]) -> dict[str, PresenceSnapshot]:
+        if not device_ids:
+            return {}
+        keys = [f"{PRESENCE_PREFIX}{did}" for did in device_ids]
+        values = await self._redis.mget(keys)
+        result: dict[str, PresenceSnapshot] = {}
+        for did, raw in zip(device_ids, values, strict=True):
+            if raw is not None:
+                snap = _decode_presence(raw)
+                if snap is not None:
+                    result[did] = snap
+        return result
+
+    # ------------------------------------------------------------------
+    # Classic-mode normal-device digest cache (NEVER for encrypted devices)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _digest_key(user_id: str, device_id: str) -> str:
+        return f"{NORMAL_DIGEST_PREFIX}{user_id}:{device_id}"
+
+    async def set_normal_device_digest(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        payload: SessionListPayload,
+    ) -> None:
+        record = {
+            "device_id": device_id,
+            "payload": payload.model_dump(),
+            "updated_at_unix": time.time(),
+        }
+        await self._redis.set(
+            self._digest_key(user_id, device_id),
+            json.dumps(record, ensure_ascii=False),
+            ex=max(60, self._digest_ttl),
+        )
+
+    async def get_normal_device_digest(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+    ) -> NormalDeviceDigestCache | None:
+        raw = await self._redis.get(self._digest_key(user_id, device_id))
+        if raw is None:
+            return None
+        return _decode_digest(raw)
+
+    async def get_normal_device_digests(
+        self,
+        *,
+        user_id: str,
+        device_ids: list[str],
+    ) -> dict[str, NormalDeviceDigestCache]:
+        if not device_ids:
+            return {}
+        keys = [self._digest_key(user_id, did) for did in device_ids]
+        values = await self._redis.mget(keys)
+        result: dict[str, NormalDeviceDigestCache] = {}
+        for did, raw in zip(device_ids, values, strict=True):
+            if raw is not None:
+                entry = _decode_digest(raw)
+                if entry is not None:
+                    result[did] = entry
+        return result
+
+    async def clear_normal_device_digest(self, *, user_id: str, device_id: str) -> None:
+        await self._redis.delete(self._digest_key(user_id, device_id))
+
+    # ------------------------------------------------------------------
+    # Unified RFC 8628 Device Flow state (atomic claim & one-time poll consume)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _df_dev_key(device_code: str) -> str:
+        return f"{DEVICE_FLOW_DEV_PREFIX}{device_code}"
+
+    @staticmethod
+    def _df_usr_key(user_code: str) -> str:
+        return f"{DEVICE_FLOW_USR_PREFIX}{user_code}"
+
+    async def create_device_flow(self, record: DeviceFlowRecord, *, ttl_seconds: int) -> bool:
+        """Reserve ``user_code`` and persist the pending device-flow record; returns False on user_code collision."""
+        ttl = max(30, ttl_seconds)
+        usr_key = self._df_usr_key(record.user_code)
+        reserved = await self._redis.set(usr_key, record.device_code, nx=True, ex=ttl)
+        if not reserved:
+            return False
+        await self._redis.set(
+            self._df_dev_key(record.device_code),
+            json.dumps(_encode_device_flow(record), ensure_ascii=False),
+            ex=ttl,
+        )
+        return True
+
+    async def get_device_flow_by_user_code(self, user_code: str) -> DeviceFlowRecord | None:
+        raw_dev_code = await self._redis.get(self._df_usr_key(user_code))
+        if raw_dev_code is None:
+            return None
+        dev_code = raw_dev_code.decode("utf-8") if isinstance(raw_dev_code, bytes) else str(raw_dev_code)
+        return await self.get_device_flow_by_device_code(dev_code)
+
+    async def get_device_flow_by_device_code(self, device_code: str) -> DeviceFlowRecord | None:
+        raw = await self._redis.get(self._df_dev_key(device_code))
+        if raw is None:
+            return None
+        return _decode_device_flow(raw)
+
+    async def save_device_flow(self, record: DeviceFlowRecord) -> None:
+        remaining = max(1, record.expires_at_unix - int(time.time()))
+        await self._redis.set(
+            self._df_dev_key(record.device_code),
+            json.dumps(_encode_device_flow(record), ensure_ascii=False),
+            ex=remaining,
+        )
+        await self._redis.set(
+            self._df_usr_key(record.user_code),
+            record.device_code,
+            ex=remaining,
+        )
+
+    async def poll_device_flow(self, device_code: str) -> tuple[DeviceFlowRecord | None, bool]:
+        """Return ``(record, consumed)``. If ``status == 'claimed'``, atomically deletes both keys once."""
+        dev_key = self._df_dev_key(device_code)
+        existing = await self.get_device_flow_by_device_code(device_code)
+        if existing is None:
+            return None, False
+        usr_key = self._df_usr_key(existing.user_code)
+        raw = await self._redis.eval(_CONSUME_CLAIMED_DEVICE_FLOW_LUA, 2, dev_key, usr_key)
+        if raw is None:
+            return None, False
+        record = _decode_device_flow(raw)
+        if record is None:
+            return None, False
+        return record, record.status == "claimed"
+
+    # ------------------------------------------------------------------
+    # Preview single-use 60s auth codes
+    # ------------------------------------------------------------------
+
+    async def create_preview_auth_code(
+        self,
+        *,
+        code: str,
+        record: PreviewAuthCodeRecord,
+        ttl_seconds: int,
+    ) -> None:
+        payload = {
+            "preview_id": record.preview_id,
+            "user_id": record.user_id,
+            "subdomain": record.subdomain,
+            "next_path": record.next_path,
+            "expires_at_unix": record.expires_at_unix,
+        }
+        await self._redis.set(
+            f"{PREVIEW_AUTH_CODE_PREFIX}{code}",
+            json.dumps(payload),
+            ex=max(10, ttl_seconds),
+        )
+
+    async def consume_preview_auth_code(self, code: str) -> PreviewAuthCodeRecord | None:
+        raw = await self._redis.eval(_POP_KEY_LUA, 1, f"{PREVIEW_AUTH_CODE_PREFIX}{code}")
+        if raw is None:
+            return None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            data = json.loads(text)
+            record = PreviewAuthCodeRecord(
+                preview_id=str(data["preview_id"]),
+                user_id=str(data["user_id"]),
+                subdomain=str(data["subdomain"]),
+                next_path=str(data.get("next_path") or "/"),
+                expires_at_unix=int(data["expires_at_unix"]),
+            )
+            if record.expires_at_unix < int(time.time()):
+                return None
+            return record
+        except (ValueError, TypeError, KeyError):
+            return None
+
+    # ------------------------------------------------------------------
+    # Multi-instance watch_devices Pub/Sub
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _user_channel(user_id: str) -> str:
+        return f"{WATCH_CHANNEL_PREFIX}{user_id}:devices"
+
+    async def publish_device_event(self, user_id: str, event: WatchDevicesEvent) -> None:
+        await self._redis.publish(
+            self._user_channel(user_id),
+            json.dumps(event.to_contract_dict()),
+        )
+
+    async def subscribe_device_events(self, user_id: str) -> AsyncIterator[WatchDevicesEvent]:
+        pubsub = self._redis.pubsub()
+        channel = self._user_channel(user_id)
+        await pubsub.subscribe(channel)
+        try:
+            async for message in pubsub.listen():
+                if message.get("type") != "message":
+                    continue
+                data = message.get("data")
+                if isinstance(data, bytes):
+                    data = data.decode("utf-8")
+                if not isinstance(data, str):
+                    continue
+                parsed = json.loads(data)
+                yield WatchDevicesEvent.model_validate(parsed)
+        finally:
+            await pubsub.unsubscribe(channel)
+            await pubsub.aclose()
+
+    # ------------------------------------------------------------------
+    # Fixed-window rate limiting
+    # ------------------------------------------------------------------
+
+    async def check_rate_limit(self, *, bucket: str, limit: int, window_seconds: int = 60) -> bool:
+        """Return True if within limit, False if exhausted."""
+        window = int(time.time()) // window_seconds
+        key = f"{RATE_LIMIT_PREFIX}{bucket}:{window}"
+        count = int(await self._redis.incr(key))
+        if count == 1:
+            await self._redis.expire(key, window_seconds + 5)
+        return count <= limit
+
+    # ------------------------------------------------------------------
+    # Push notification queue & delayed retry ZSET
+    # ------------------------------------------------------------------
+
+    async def enqueue_push_job(self, job: dict[str, Any]) -> None:
+        await self._redis.rpush(PUSH_READY_KEY, json.dumps(job))
+
+    async def pop_push_job(self, *, timeout: float = 0.0) -> dict[str, Any] | None:
+        if timeout > 0:
+            res = await self._redis.blpop(PUSH_READY_KEY, timeout=timeout)
+            raw = res[1] if res else None
+        else:
+            raw = await self._redis.lpop(PUSH_READY_KEY)
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        return json.loads(raw)
+
+    async def schedule_push_retry(self, job: dict[str, Any], *, deliver_at_unix: float) -> None:
+        await self._redis.zadd(PUSH_DELAYED_KEY, {json.dumps(job): deliver_at_unix})
+
+    async def promote_due_push_retries(self, *, now_unix: float | None = None) -> int:
+        now = now_unix if now_unix is not None else time.time()
+        due = await self._redis.zrangebyscore(PUSH_DELAYED_KEY, min="-inf", max=now)
+        promoted = 0
+        for item in due:
+            removed = await self._redis.zrem(PUSH_DELAYED_KEY, item)
+            if removed:
+                raw = item.decode("utf-8") if isinstance(item, bytes) else str(item)
+                await self._redis.rpush(PUSH_READY_KEY, raw)
+                promoted += 1
+        return promoted
+
+    async def record_dead_push_job(self, job: dict[str, Any]) -> None:
+        await self._redis.rpush(PUSH_DEAD_KEY, json.dumps(job))
+
+    async def push_queue_lengths(self) -> dict[str, int]:
+        return {
+            "ready": int(await self._redis.llen(PUSH_READY_KEY)),
+            "delayed": int(await self._redis.zcard(PUSH_DELAYED_KEY)),
+            "dead": int(await self._redis.llen(PUSH_DEAD_KEY)),
+        }
+
+    # ------------------------------------------------------------------
+    # Cached OIDC entitlement snapshots (for Connector/self-signed token calls)
+    # ------------------------------------------------------------------
+
+    async def set_user_entitlements(
+        self,
+        user_id: str,
+        entitlements: dict[str, Any],
+        *,
+        ttl_seconds: int = 86_400,
+    ) -> None:
+        if not entitlements:
+            return
+        await self._redis.set(
+            f"{USER_ENTITLEMENTS_PREFIX}{user_id}",
+            json.dumps(entitlements),
+            ex=max(60, ttl_seconds),
+        )
+
+    async def get_user_entitlements(self, user_id: str) -> dict[str, Any] | None:
+        raw = await self._redis.get(f"{USER_ENTITLEMENTS_PREFIX}{user_id}")
+        if raw is None:
+            return None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            data = json.loads(text)
+            return data if isinstance(data, dict) else None
+        except (ValueError, TypeError):
+            return None
+
+    # ------------------------------------------------------------------
+    # Multi-instance assistant cross-device Pub/Sub & distributed locks
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _assistant_channel(user_id: str) -> str:
+        return f"{WATCH_CHANNEL_PREFIX}{user_id}:assistant"
+
+    async def publish_assistant_event(self, user_id: str, event: AssistantStreamEvent) -> None:
+        await self._redis.publish(
+            self._assistant_channel(user_id),
+            json.dumps(event.model_dump(), ensure_ascii=False),
+        )
+
+    @asynccontextmanager
+    async def open_assistant_events(self, user_id: str) -> AsyncIterator[AssistantEventSubscription]:
+        pubsub = self._redis.pubsub()
+        channel = self._assistant_channel(user_id)
+        await pubsub.subscribe(channel)
+        sub = AssistantEventSubscription(pubsub, channel)
+        try:
+            yield sub
+        finally:
+            await sub.close()
+
+    async def subscribe_assistant_events(self, user_id: str) -> AsyncIterator[AssistantStreamEvent]:
+        async with self.open_assistant_events(user_id) as sub:
+            while True:
+                event = await sub.next_event(timeout=1.0)
+                if event is not None:
+                    yield event
+
+    async def acquire_lock(self, name: str, *, ttl_seconds: int = 30) -> str | None:
+        token = secrets.token_urlsafe(16)
+        acquired = await self._redis.set(
+            f"{LOCK_PREFIX}{name}",
+            token,
+            nx=True,
+            ex=max(1, ttl_seconds),
+        )
+        return token if acquired else None
+
+    async def release_lock(self, name: str, token: str) -> None:
+        await self._redis.eval(_RELEASE_LOCK_LUA, 1, f"{LOCK_PREFIX}{name}", token)
+
+
+def _decode_presence(raw: Any) -> PresenceSnapshot | None:
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    summary_raw = data.get("summary")
+    mode_hint = str(data.get("mode_hint") or "normal")
+    summary = (
+        NormalDeviceSummary.model_validate(summary_raw)
+        if mode_hint == "normal" and isinstance(summary_raw, dict)
+        else None
+    )
+    return PresenceSnapshot(
+        device_id=str(data["device_id"]),
+        mode_hint=mode_hint,
+        platform=str(data["platform"]),
+        connector_version=str(data["connector_version"]),
+        last_seen_at=str(data["last_seen_at"]),
+        router_ids=tuple(str(r) for r in (data.get("router_ids") or [])),
+        summary=summary,
+        e2e_public_key_hint=data.get("e2e_public_key_hint") if mode_hint == "encrypted" else None,
+    )
+
+
+def _decode_digest(raw: Any) -> NormalDeviceDigestCache | None:
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        data = json.loads(text)
+        return NormalDeviceDigestCache(
+            device_id=str(data["device_id"]),
+            payload=SessionListPayload.model_validate(data["payload"]),
+            updated_at_unix=float(data.get("updated_at_unix") or 0.0),
+        )
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _encode_device_flow(record: DeviceFlowRecord) -> dict[str, Any]:
+    return {
+        "device_code": record.device_code,
+        "user_code": record.user_code,
+        "access_level": record.access_level,
+        "client_label": record.client_label,
+        "platform": record.platform,
+        "status": record.status,
+        "expires_at_unix": record.expires_at_unix,
+        "expires_at_iso": record.expires_at_iso,
+        "interval": record.interval,
+        "last_poll_at_unix": record.last_poll_at_unix,
+        "user_id": record.user_id,
+        "entitlements": record.entitlements,
+        "email": record.email,
+        "display_name": record.display_name,
+        "role": record.role,
+        "plan": record.plan,
+    }
+
+
+def _decode_device_flow(raw: Any) -> DeviceFlowRecord | None:
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        data = json.loads(text)
+        lvl = data.get("access_level")
+        access_level: AccessLevel = "full" if lvl == "full" else "device"
+        return DeviceFlowRecord(
+            device_code=str(data["device_code"]),
+            user_code=str(data["user_code"]),
+            access_level=access_level,
+            client_label=str(data["client_label"]) if data.get("client_label") else None,
+            platform=str(data["platform"]) if data.get("platform") else None,
+            status=str(data.get("status") or "pending"),
+            expires_at_unix=int(data["expires_at_unix"]),
+            expires_at_iso=str(data["expires_at_iso"]),
+            interval=int(data.get("interval") or 5),
+            last_poll_at_unix=float(data.get("last_poll_at_unix") or 0.0),
+            user_id=str(data["user_id"]) if data.get("user_id") else None,
+            entitlements=data.get("entitlements") if isinstance(data.get("entitlements"), dict) else None,
+            email=str(data["email"]) if data.get("email") else None,
+            display_name=str(data["display_name"]) if data.get("display_name") else None,
+            role=str(data["role"]) if data.get("role") else None,
+            plan=str(data["plan"]) if data.get("plan") else None,
+        )
+    except (ValueError, TypeError, KeyError):
+        return None

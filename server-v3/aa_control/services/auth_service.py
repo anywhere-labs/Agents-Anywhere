@@ -1,0 +1,763 @@
+from __future__ import annotations
+
+import asyncio
+import hmac
+import secrets
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from loguru import logger
+
+from aa_control.core.assistant import is_first_party_oidc_session
+from aa_control.core.auth import (
+    AccessLevel,
+    create_access_token,
+    format_client_principal,
+    format_device_principal,
+    generate_device_user_code,
+    generate_opaque_token,
+    hash_password,
+    hash_secret_digest,
+    is_self_signed_jwt_header,
+    normalize_device_user_code,
+    verify_access_token,
+    verify_password,
+    verify_secret_digest,
+)
+from aa_control.core.config import ControlSettings
+from aa_control.core.entitlements import merge_entitlements
+from aa_control.core.errors import (
+    ConflictError,
+    ControlError,
+    ForbiddenError,
+    NotFoundError,
+    RateLimitError,
+    UnauthenticatedError,
+    UpstreamUnavailableError,
+    ValidationError,
+)
+from aa_control.core.models import (
+    AuthConfigResponse,
+    AuthTokenResponse,
+    ClientPlatform,
+    ClientRouterTokenResponse,
+    DeviceAuthClaimResponse,
+    DeviceAuthPreviewResponse,
+    DeviceAuthStartRequest,
+    DeviceAuthStartResponse,
+    DeviceRouterTokenResponse,
+    LoginRequest,
+    RegisterRequest,
+    UserView,
+)
+from aa_control.core.utc import unix_ms_to_iso, utc_now_iso
+from aa_control.infra.db.repositories import ControlRepository, DeviceRow, UserRow
+from aa_control.infra.oidc import OidcVerifierPort
+from aa_control.infra.redis_store import DeviceFlowRecord, RedisControlStore
+from aa_control.infra.router_pool import RouterPoolPort
+
+
+@dataclass(frozen=True)
+class AuthenticatedUserSession:
+    user: UserView
+    access_level: AccessLevel
+    is_first_party_session: bool
+    client_id: str | None = None
+
+
+@dataclass(frozen=True)
+class DeviceFlowPollResult:
+    status: str  # "approved" | "pending" | "slow_down" | "denied" | "expired"
+    tokens: AuthTokenResponse | None = None
+    interval: int | None = None
+
+
+def _user_view(
+    row: UserRow,
+    *,
+    email_override: str | None = None,
+    display_name_override: str | None = None,
+    role_override: str | None = None,
+    plan: str | None = None,
+    entitlements: Mapping[str, Any] | None = None,
+    active_context: dict[str, Any] | None = None,
+) -> UserView:
+    return UserView(
+        id=row.id,
+        email=email_override if email_override is not None else row.email,
+        display_name=display_name_override if display_name_override is not None else row.display_name,
+        role=role_override if role_override is not None else row.role,
+        created_at=row.created_at,
+        plan=plan,
+        entitlements=merge_entitlements(None, entitlements),
+        active_context=active_context,
+    )
+
+
+class AuthService:
+    def __init__(
+        self,
+        *,
+        settings: ControlSettings,
+        repo: ControlRepository,
+        redis_store: RedisControlStore,
+        router_pool: RouterPoolPort,
+        oidc_verifier: OidcVerifierPort | None = None,
+    ) -> None:
+        if settings.auth_mode == "oidc" and oidc_verifier is None:
+            raise ValueError("oidc_verifier is required when auth_mode='oidc'")
+        self._settings = settings
+        self._repo = repo
+        self._redis = redis_store
+        self._routers = router_pool
+        self._oidc = oidc_verifier
+
+    def _require_local_mode(self) -> None:
+        if self._settings.auth_mode != "local":
+            raise ForbiddenError(
+                "local password authentication is disabled in oidc auth mode",
+                code="local_auth_disabled",
+            )
+
+    async def _is_registration_open(self) -> bool:
+        override = await self._repo.get_system_setting("registration_open")
+        if isinstance(override, bool):
+            return override
+        return self._settings.registration_open
+
+    async def auth_config(self) -> AuthConfigResponse:
+        if self._settings.auth_mode == "oidc":
+            assert self._settings.oidc_auth is not None
+            assert self._oidc is not None
+            return AuthConfigResponse(
+                auth_mode="oidc",
+                needs_bootstrap=False,
+                registration_open=False,
+                oauth_enabled=True,
+                oauth_provider_label=self._settings.oidc_auth.provider_label,
+                oidc=await self._oidc.public_config(),
+                server_time=utc_now_iso(),
+            )
+        needs_bootstrap = (await self._repo.count_users()) == 0
+        provider = self._settings.oauth_provider
+        return AuthConfigResponse(
+            auth_mode="local",
+            needs_bootstrap=needs_bootstrap,
+            registration_open=await self._is_registration_open(),
+            oauth_enabled=provider is not None,
+            oauth_provider_label=provider.label if provider is not None else None,
+            oidc=None,
+            server_time=utc_now_iso(),
+        )
+
+    async def register(self, req: RegisterRequest) -> AuthTokenResponse:
+        self._require_local_mode()
+        email = req.email.strip().lower()
+        if "@" not in email:
+            raise ValidationError("valid email is required")
+
+        user_count = await self._repo.count_users()
+        if user_count == 0:
+            if self._settings.bootstrap_setup_token:
+                if not req.setup_token or not hmac.compare_digest(
+                    req.setup_token, self._settings.bootstrap_setup_token
+                ):
+                    raise UnauthenticatedError("invalid or missing setup token")
+            role = "admin"
+        else:
+            if not await self._is_registration_open():
+                raise ForbiddenError("registration is closed", code="registration_closed")
+            role = "member"
+
+        existing = await self._repo.get_user_by_email(email)
+        if existing is not None:
+            raise ConflictError("email is already registered")
+
+        pw_hash = hash_password(req.password, iterations=self._settings.password_iterations)
+        user = await self._repo.create_user(
+            email=email,
+            password_hash=pw_hash,
+            display_name=req.display_name.strip(),
+            role=role,
+        )
+        return await self._issue_account_session(
+            user=user,
+            client_id=req.client_id,
+            client_platform=req.client_platform,
+            access_level="full",
+        )
+
+    async def login(self, req: LoginRequest) -> AuthTokenResponse:
+        self._require_local_mode()
+        email = req.email.strip().lower()
+        user = await self._repo.get_user_by_email(email)
+        if user is None or not user.password_hash:
+            raise UnauthenticatedError("invalid email or password")
+        if user.disabled:
+            raise ForbiddenError("account is disabled", code="account_disabled")
+        if not verify_password(req.password, user.password_hash, iterations=self._settings.password_iterations):
+            raise UnauthenticatedError("invalid email or password")
+        return await self._issue_account_session(
+            user=user,
+            client_id=req.client_id,
+            client_platform=req.client_platform,
+            access_level="full",
+        )
+
+    async def refresh(self, refresh_token: str) -> AuthTokenResponse:
+        """Rotate a server-issued refresh token (supported in BOTH local and oidc modes for Device Flow tokens)."""
+        token_hash = hash_secret_digest(refresh_token)
+        stored = await self._repo.get_refresh_token_by_hash(token_hash)
+        if stored is None or stored.revoked_at is not None or stored.expires_at < int(time.time()):
+            raise UnauthenticatedError("refresh token is invalid or expired")
+
+        # In OIDC mode, opportunistically re-check upstream ban & entitlements on refresh (spec §3).
+        if self._settings.auth_mode == "oidc":
+            await self.sync_oidc_user_status(stored.user_id)
+
+        user = await self._repo.get_user_by_id(stored.user_id)
+        if user is None or user.disabled:
+            raise UnauthenticatedError("account is unavailable")
+
+        # Rotate refresh token (revoke old before issuing new) preserving exact access_level tier.
+        await self._repo.revoke_refresh_token(token_hash)
+        lvl: AccessLevel = "device" if stored.access_level == "device" else "full"
+        entitlements = await self._effective_entitlements(user.id)
+        return await self._issue_account_session(
+            user=user,
+            client_id=stored.client_id,
+            client_platform="desktop" if lvl == "full" else "web",
+            access_level=lvl,
+            entitlements_override=entitlements,
+            touch_client=False,
+        )
+
+    async def logout(self, refresh_token: str) -> bool:
+        """Revoke a server-issued refresh token (supported in BOTH local and oidc modes)."""
+        return await self._repo.revoke_refresh_token(hash_secret_digest(refresh_token))
+
+    # ------------------------------------------------------------------
+    # Unified RFC 8628 Device Flow (spec §3, works in local & oidc modes)
+    # ------------------------------------------------------------------
+
+    async def start_device_flow(
+        self,
+        *,
+        req: DeviceAuthStartRequest,
+        origin_fallback: str,
+        rate_key: str,
+    ) -> DeviceAuthStartResponse:
+        allowed = await self._redis.check_rate_limit(
+            bucket=f"device-flow-start:{rate_key}",
+            limit=30,
+            window_seconds=60,
+        )
+        if not allowed:
+            raise RateLimitError("device authorization start rate limit exceeded")
+
+        now_unix = int(time.time())
+        ttl = self._settings.device_flow_ttl_seconds
+        expires_at_unix = now_unix + ttl
+        expires_at_iso = unix_ms_to_iso(expires_at_unix * 1000)
+        interval = self._settings.device_flow_poll_interval_seconds
+        device_code = generate_opaque_token("aadc_", 32)
+
+        user_code: str | None = None
+        for _ in range(8):
+            candidate = generate_device_user_code()
+            record = DeviceFlowRecord(
+                device_code=device_code,
+                user_code=candidate,
+                access_level=req.access_level,
+                client_label=req.effective_label,
+                platform=req.platform,
+                status="pending",
+                expires_at_unix=expires_at_unix,
+                expires_at_iso=expires_at_iso,
+                interval=interval,
+                last_poll_at_unix=0.0,
+            )
+            if await self._redis.create_device_flow(record, ttl_seconds=ttl):
+                user_code = candidate
+                break
+
+        if user_code is None:
+            raise UpstreamUnavailableError("failed to allocate device verification code")
+
+        claim_base = (self._settings.web_origin or self._settings.public_origin or origin_fallback).rstrip("/")
+        verification_uri = f"{claim_base}/claim"
+        verification_uri_complete = f"{verification_uri}?{urlencode({'code': user_code})}"
+
+        return DeviceAuthStartResponse(
+            device_code=device_code,
+            user_code=user_code,
+            verification_uri=verification_uri,
+            verification_uri_complete=verification_uri_complete,
+            access_level=req.access_level,
+            expires_at=expires_at_iso,
+            expires_in=ttl,
+            interval=interval,
+        )
+
+    async def preview_device_flow(self, *, raw_user_code: str) -> DeviceAuthPreviewResponse:
+        normalized = normalize_device_user_code(raw_user_code)
+        if normalized is None:
+            raise ValidationError("invalid user_code format (expected XXXX-XXXX)", code="invalid_user_code")
+        record = await self._redis.get_device_flow_by_user_code(normalized)
+        if record is None:
+            raise NotFoundError("authorization code not found or expired", code="invalid_user_code")
+
+        now_unix = int(time.time())
+        status: str = "expired" if record.expires_at_unix <= now_unix else record.status
+        if status not in ("pending", "claimed", "expired"):
+            status = "expired"
+
+        return DeviceAuthPreviewResponse(
+            user_code=record.user_code,
+            access_level=record.access_level,
+            client_label=record.client_label,
+            platform=record.platform,
+            expires_at=record.expires_at_iso,
+            status=status,  # type: ignore[arg-type]
+        )
+
+    async def claim_device_flow(
+        self,
+        *,
+        user: UserView,
+        raw_user_code: str,
+    ) -> DeviceAuthClaimResponse:
+        normalized = normalize_device_user_code(raw_user_code)
+        if normalized is None:
+            raise ValidationError("invalid user_code format (expected XXXX-XXXX)", code="invalid_user_code")
+        record = await self._redis.get_device_flow_by_user_code(normalized)
+        if record is None:
+            raise NotFoundError("authorization code not found or expired", code="invalid_user_code")
+        if record.expires_at_unix <= int(time.time()):
+            raise ControlError("authorization code has expired", code="expired_token", http_status=410)
+        if record.status == "claimed":
+            raise ConflictError("authorization code has already been claimed", code="already_claimed")
+        if record.status != "pending":
+            raise ControlError("authorization code is no longer valid", code="expired_token", http_status=410)
+
+        claimed = DeviceFlowRecord(
+            device_code=record.device_code,
+            user_code=record.user_code,
+            access_level=record.access_level,
+            client_label=record.client_label,
+            platform=record.platform,
+            status="claimed",
+            expires_at_unix=record.expires_at_unix,
+            expires_at_iso=record.expires_at_iso,
+            interval=record.interval,
+            last_poll_at_unix=record.last_poll_at_unix,
+            user_id=user.id,
+            entitlements=dict(user.entitlements),
+            email=user.email,
+            display_name=user.display_name,
+            role=user.role,
+            plan=user.plan,
+        )
+        await self._redis.save_device_flow(claimed)
+        if user.entitlements:
+            await self._redis.set_user_entitlements(user.id, dict(user.entitlements))
+        await self._repo.record_audit(
+            user_id=user.id,
+            actor=f"user:{user.id}",
+            action="auth.device.claim",
+            metadata={
+                "access_level": record.access_level,
+                "client_label": record.client_label,
+                "platform": record.platform,
+            },
+        )
+        return DeviceAuthClaimResponse(ok=True, access_level=record.access_level)
+
+    async def poll_device_flow(self, *, device_code: str) -> DeviceFlowPollResult:
+        record, consumed = await self._redis.poll_device_flow(device_code)
+        if record is None:
+            return DeviceFlowPollResult(status="expired")
+
+        now_unix = time.time()
+        if record.expires_at_unix <= int(now_unix):
+            return DeviceFlowPollResult(status="expired")
+
+        if record.status == "denied":
+            return DeviceFlowPollResult(status="denied")
+
+        if record.status == "pending":
+            min_gap = max(0, self._settings.device_flow_min_poll_interval_seconds)
+            if record.last_poll_at_unix > 0 and (now_unix - record.last_poll_at_unix) < min_gap:
+                bumped = min(30, record.interval + 2)
+                updated = DeviceFlowRecord(
+                    **{**record.__dict__, "interval": bumped, "last_poll_at_unix": now_unix}
+                )
+                await self._redis.save_device_flow(updated)
+                return DeviceFlowPollResult(status="slow_down", interval=bumped)
+            updated = DeviceFlowRecord(**{**record.__dict__, "last_poll_at_unix": now_unix})
+            await self._redis.save_device_flow(updated)
+            return DeviceFlowPollResult(status="pending", interval=record.interval)
+
+        if record.status == "claimed" and consumed and record.user_id:
+            user = await self._repo.get_user_by_id(record.user_id)
+            if user is None or user.disabled:
+                return DeviceFlowPollResult(status="denied")
+            entitlements = record.entitlements or await self._effective_entitlements(user.id)
+            tokens = await self._issue_account_session(
+                user=user,
+                client_id=None,
+                client_platform="desktop" if record.access_level == "full" else "web",
+                access_level=record.access_level,
+                entitlements_override=entitlements,
+                plan_override=record.plan,
+            )
+            return DeviceFlowPollResult(status="approved", tokens=tokens)
+
+        return DeviceFlowPollResult(status="expired")
+
+    # ------------------------------------------------------------------
+    # Access token authentication (local JWT, self-signed Device Flow JWT, & OIDC JWKS)
+    # ------------------------------------------------------------------
+
+    async def authenticate_access_token(self, token: str) -> UserView:
+        session = await self.authenticate_access_token_session(token)
+        return session.user
+
+    async def authenticate_access_token_session(self, token: str) -> AuthenticatedUserSession:
+        # 1. Server-issued HS256 JWT (used by local logins AND by Device Flow `device`/`full` tokens in BOTH modes).
+        if self._settings.auth_mode == "local" or is_self_signed_jwt_header(token):
+            payload = verify_access_token(
+                secret_key=self._settings.secret_key,
+                token=token,
+                expected_type="user",
+            )
+            if payload is not None:
+                user = await self._repo.get_user_by_id(str(payload["sub"]))
+                if user is None or user.disabled:
+                    raise UnauthenticatedError("account is unavailable")
+                raw_lvl = str(payload.get("lvl") or "full").strip().lower()
+                access_level: AccessLevel = "device" if raw_lvl == "device" else "full"
+                kind = str(payload.get("kind") or "").strip().lower()
+                first_party = (
+                    access_level == "full"
+                    and kind not in {"oauth", "mcp", "third_party"}
+                    and not bool(payload.get("oauth_client"))
+                )
+                raw_cid = payload.get("cid")
+                client_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
+                entitlements = await self._effective_entitlements(user.id)
+                return AuthenticatedUserSession(
+                    user=_user_view(user, entitlements=entitlements),
+                    access_level=access_level,
+                    is_first_party_session=first_party,
+                    client_id=client_id,
+                )
+            if self._settings.auth_mode == "local":
+                raise UnauthenticatedError("invalid or expired access token")
+
+        # 2. Upstream OIDC asymmetric JWT (auth_mode == "oidc").
+        assert self._oidc is not None
+        assert self._settings.oidc_auth is not None
+        identity = await self._oidc.verify_token(token)
+        user = await self._repo.upsert_oidc_user(
+            issuer=identity.issuer,
+            subject=identity.subject,
+            email=identity.email,
+            email_verified=identity.email_verified,
+            display_name=identity.display_name,
+            role=identity.role,
+        )
+        if user.disabled:
+            raise UnauthenticatedError("account is unavailable")
+        if identity.entitlements:
+            await self._redis.set_user_entitlements(user.id, identity.entitlements)
+        allowed_clients = self._settings.assistant.allowed_tokens_client_ids
+        if not allowed_clients and self._settings.oidc_auth.client_id:
+            allowed_clients = (self._settings.oidc_auth.client_id,)
+        first_party = is_first_party_oidc_session(
+            identity.raw_claims,
+            allowed_client_ids=allowed_clients,
+        )
+        raw_cid = identity.raw_claims.get("azp") or identity.raw_claims.get("client_id")
+        client_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
+        return AuthenticatedUserSession(
+            user=_user_view(
+                user,
+                email_override=identity.email or user.email,
+                display_name_override=identity.display_name or user.display_name,
+                role_override=identity.role,
+                plan=identity.plan,
+                entitlements=identity.entitlements,
+                active_context=identity.active_context,
+            ),
+            access_level="full",
+            is_first_party_session=first_party,
+            client_id=client_id,
+        )
+
+    async def sync_oidc_user_status(self, user_id: str) -> None:
+        """Re-check one user's ban state and entitlements from upstream OIDC when configured."""
+        if self._settings.auth_mode != "oidc" or self._oidc is None:
+            return
+        status = await self._oidc.fetch_user_status(user_id)
+        if status is None:
+            return
+        if status.disabled:
+            await self._repo.set_user_disabled(user_id, True)
+            await self._repo.revoke_all_refresh_tokens_for_user(user_id)
+            await self._repo.close_all_previews_for_user(user_id)
+        else:
+            existing = await self._repo.get_user_by_id(user_id)
+            if existing is not None and existing.disabled:
+                await self._repo.set_user_disabled(user_id, False)
+        if status.entitlements is not None:
+            await self._redis.set_user_entitlements(user_id, status.entitlements)
+
+    async def run_oidc_status_sync_loop(self) -> None:
+        """Periodic background loop syncing upstream OIDC ban state & entitlements snapshots (spec §3)."""
+        if (
+            self._settings.auth_mode != "oidc"
+            or self._settings.oidc_auth is None
+            or not self._settings.oidc_auth.status_sync_endpoint
+        ):
+            return
+        interval = self._settings.oidc_auth.status_sync_interval_seconds
+        issuer = self._settings.oidc_auth.issuer
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                subjects = await self._repo.list_oidc_subjects(issuer=issuer)
+                for user_id, _subject in subjects:
+                    await self.sync_oidc_user_status(user_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OIDC periodic status sync pass failed: {}", exc)
+
+    async def _effective_entitlements(self, user_id: str) -> dict[str, Any]:
+        cached = await self._redis.get_user_entitlements(user_id)
+        return merge_entitlements(self._settings.default_entitlements, cached)
+
+    # ------------------------------------------------------------------
+    # MeshCall Router tokens (clients & devices)
+    # ------------------------------------------------------------------
+
+    async def issue_client_router_tokens(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        platform: ClientPlatform,
+    ) -> ClientRouterTokenResponse:
+        allowed = await self._redis.check_rate_limit(
+            bucket=f"client-token:{user_id}",
+            limit=self._settings.token_issue_rate_limit_per_min,
+            window_seconds=60,
+        )
+        if not allowed:
+            raise RateLimitError("router token issuance rate limit exceeded")
+
+        await self._repo.upsert_client(
+            client_id=client_id,
+            user_id=user_id,
+            platform=platform,
+            update_push_token=False,
+        )
+        principal = format_client_principal(user_id, client_id)
+        tokens = await self._routers.issue_client_tokens(
+            principal=principal,
+            ttl_seconds=self._settings.client_router_token_ttl_seconds,
+        )
+        return ClientRouterTokenResponse(principal=principal, tokens=tokens)
+
+    async def authenticate_device_credentials(
+        self,
+        *,
+        device_id: str,
+        device_secret: str,
+    ) -> DeviceRow:
+        device = await self._repo.get_device(device_id)
+        secret_hash = await self._repo.get_device_secret_hash(device_id)
+        if device is None or secret_hash is None:
+            raise UnauthenticatedError("unknown or revoked device credentials")
+        if not verify_secret_digest(device_secret, secret_hash):
+            raise UnauthenticatedError("invalid device credentials")
+        owner = await self._repo.get_user_by_id(device.user_id)
+        if owner is None or owner.disabled:
+            raise UnauthenticatedError("account is unavailable")
+        return device
+
+    async def issue_device_router_tokens(
+        self,
+        *,
+        device_id: str,
+        device_secret: str,
+    ) -> DeviceRouterTokenResponse:
+        allowed = await self._redis.check_rate_limit(
+            bucket=f"device-token:{device_id}",
+            limit=self._settings.token_issue_rate_limit_per_min,
+            window_seconds=60,
+        )
+        if not allowed:
+            raise RateLimitError("device router token rate limit exceeded")
+
+        device = await self.authenticate_device_credentials(device_id=device_id, device_secret=device_secret)
+        # Spec §3 hard gate: refuse to issue Router tokens if device has not declared a valid security mode.
+        if device.mode_hint not in ("normal", "encrypted"):
+            raise ForbiddenError(
+                "device must declare a valid mode_hint ('normal' or 'encrypted') before going online",
+                code="invalid_device_mode",
+            )
+        if device.mode_hint == "encrypted" and not device.e2e_public_key_hint:
+            raise ForbiddenError(
+                "encrypted device must register e2e_public_key_hint before going online",
+                code="missing_e2e_public_key",
+            )
+
+        principal = format_device_principal(device_id)
+        tokens = await self._routers.issue_device_tokens(
+            device_id=device_id,
+            principal=principal,
+            ttl_seconds=self._settings.device_router_token_ttl_seconds,
+        )
+        return DeviceRouterTokenResponse(device_id=device_id, principal=principal, tokens=tokens)
+
+    # ------------------------------------------------------------------
+    # Optional OAuth login provider (local mode)
+    # ------------------------------------------------------------------
+
+    def oauth_authorize_url(self, *, state: str, redirect_uri: str) -> str:
+        self._require_local_mode()
+        provider = self._settings.oauth_provider
+        if provider is None:
+            raise NotFoundError("OAuth login provider is not configured")
+        params = urlencode(
+            {
+                "response_type": "code",
+                "client_id": provider.client_id,
+                "redirect_uri": redirect_uri,
+                "scope": provider.scopes,
+                "state": state,
+            }
+        )
+        sep = "&" if "?" in provider.authorize_url else "?"
+        return f"{provider.authorize_url}{sep}{params}"
+
+    async def oauth_complete_login(
+        self,
+        *,
+        code: str,
+        redirect_uri: str,
+        client_id: str | None = None,
+        client_platform: ClientPlatform = "web",
+        http_client: httpx.AsyncClient | None = None,
+    ) -> AuthTokenResponse:
+        self._require_local_mode()
+        provider = self._settings.oauth_provider
+        if provider is None:
+            raise NotFoundError("OAuth login provider is not configured")
+        own_client = http_client is None
+        client = http_client or httpx.AsyncClient(timeout=10.0)
+        try:
+            token_resp = await client.post(
+                provider.token_url,
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": provider.client_id,
+                    "client_secret": provider.client_secret,
+                },
+                headers={"Accept": "application/json"},
+            )
+            if token_resp.status_code >= 400:
+                raise UpstreamUnavailableError("OAuth token exchange failed")
+            access_token = token_resp.json().get("access_token")
+            if not access_token:
+                raise UpstreamUnavailableError("OAuth provider did not return an access_token")
+            user_resp = await client.get(
+                provider.userinfo_url,
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+            )
+            if user_resp.status_code >= 400:
+                raise UpstreamUnavailableError("OAuth userinfo fetch failed")
+            info = user_resp.json()
+        finally:
+            if own_client:
+                await client.aclose()
+
+        subject = str(info.get("sub") or info.get("id") or "").strip()
+        if not subject:
+            raise UpstreamUnavailableError("OAuth userinfo missing subject")
+        email = info.get("email")
+        display_name = str(info.get("name") or info.get("preferred_username") or "")
+        user = await self._repo.get_or_create_oauth_user(
+            provider=provider.name,
+            subject=subject,
+            email=str(email) if email else None,
+            display_name=display_name,
+            allow_create=await self._is_registration_open(),
+        )
+        if user is None:
+            raise ForbiddenError("OAuth registration is closed", code="registration_closed")
+        if user.disabled:
+            raise ForbiddenError("account is disabled", code="account_disabled")
+        return await self._issue_account_session(
+            user=user,
+            client_id=client_id,
+            client_platform=client_platform,
+            access_level="full",
+        )
+
+    async def _issue_account_session(
+        self,
+        *,
+        user: UserRow,
+        client_id: str | None,
+        client_platform: ClientPlatform,
+        access_level: AccessLevel = "full",
+        entitlements_override: Mapping[str, Any] | None = None,
+        plan_override: str | None = None,
+        touch_client: bool = True,
+    ) -> AuthTokenResponse:
+        resolved_client_id = client_id or f"cli_{secrets.token_hex(12)}"
+        if touch_client:
+            await self._repo.upsert_client(
+                client_id=resolved_client_id,
+                user_id=user.id,
+                platform=client_platform,
+                update_push_token=False,
+            )
+        raw_refresh = generate_opaque_token("aart_")
+        expires_at = int(time.time()) + self._settings.refresh_token_ttl_seconds
+        await self._repo.create_refresh_token(
+            user_id=user.id,
+            client_id=resolved_client_id,
+            token_hash=hash_secret_digest(raw_refresh),
+            expires_at=expires_at,
+            access_level=access_level,
+        )
+        access_token = create_access_token(
+            secret_key=self._settings.secret_key,
+            user_id=user.id,
+            expires_in=self._settings.access_token_ttl_seconds,
+            access_level=access_level,
+            extra={"cid": resolved_client_id},
+        )
+        entitlements = (
+            entitlements_override
+            if entitlements_override is not None
+            else self._settings.default_entitlements
+        )
+        return AuthTokenResponse(
+            user=_user_view(user, plan=plan_override, entitlements=entitlements),
+            access_token=access_token,
+            refresh_token=raw_refresh,
+            expires_in=self._settings.access_token_ttl_seconds,
+            client_id=resolved_client_id,
+            access_level=access_level,
+        )

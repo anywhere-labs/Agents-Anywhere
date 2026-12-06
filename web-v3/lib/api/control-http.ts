@@ -280,6 +280,301 @@ export function setAdminPreviewPolicy(
   )
 }
 
+// ── Admin Console: Analytics, Users, Devices, Audit, Settings & Announcements ──
+
+export interface AdminAnalyticsLive {
+  total_users: number
+  active_users_24h: number
+  active_users_7d: number
+  active_users_30d: number
+  disabled_users: number
+  admin_users: number
+  total_devices: number
+  online_devices: number
+  online_normal_devices: number
+  online_encrypted_devices: number
+  devices_by_platform: Record<string, number>
+  devices_by_mode: Record<string, number>
+  active_previews: number
+  active_private_previews: number
+  active_public_previews: number
+  drive_enabled: boolean
+  drive_total_files: number
+  drive_used_bytes: number
+  drive_reserved_bytes: number
+  assistant_conversations: number
+  assistant_encrypted_conversations: number
+  assistant_e2ee_users: number
+  assistant_tokens_users: number
+  active_mcp_grants: number
+  registered_mcp_clients: number
+  postgres_ok: boolean
+  redis_ok: boolean
+  meshcall_routers_ok: boolean
+  push_queues: Record<string, number>
+  uptime_seconds: number
+  version: string
+  auth_mode: "local" | "oidc"
+  server_time: string
+}
+
+export interface AdminAnalyticsDailyPoint {
+  date: string
+  new_users: number
+  active_users: number
+  new_devices: number
+  tunnels_opened: number
+  previews_created: number
+  mcp_calls: number
+  drive_uploads: number
+  drive_upload_bytes: number
+}
+
+export interface AdminKeyCountItem {
+  key: string
+  count: number
+}
+
+export interface AdminAnalyticsTrends {
+  from_date: string
+  to_date: string
+  days: number
+  timezone: string
+  series: AdminAnalyticsDailyPoint[]
+  top_actions: AdminKeyCountItem[]
+  connector_versions: AdminKeyCountItem[]
+  server_time: string
+}
+
+export interface AdminServiceInfo {
+  version: string
+  auth_mode: "local" | "oidc"
+  public_origin: string
+  web_origin: string | null
+  database_dialect: string
+  database_target: string
+  postgres_ok: boolean
+  redis_ok: boolean
+  meshcall_routers_ok: boolean
+  router_ids: string[]
+  drive_enabled: boolean
+  previews_enabled: boolean
+  push_status: Record<string, unknown>
+  started_at: string
+  uptime_seconds: number
+  server_time: string
+}
+
+export interface AdminAnnouncementSettings {
+  enabled: boolean
+  markdown: string
+  published_at: string | null
+}
+
+export interface AdminSystemSettings {
+  auth_mode: "local" | "oidc"
+  registration_open: boolean
+  preview_enabled: boolean
+  preview_public_enabled: boolean
+  announcement: AdminAnnouncementSettings
+  server_time: string
+}
+
+export interface AdminUserSummary {
+  id: string
+  email: string | null
+  display_name: string
+  role: string
+  disabled: boolean
+  created_at: string
+  updated_at: string
+  device_count: number
+  online_device_count: number
+  drive_used_bytes: number
+  active_previews: number
+  active_mcp_grants: number
+  last_active_at: string | null
+}
+
+export interface AdminDeviceSummary {
+  id: string
+  user_id: string
+  user_email: string | null
+  user_display_name: string | null
+  name: string
+  platform: DevicePlatform
+  connector_version: string
+  mode_hint: DeviceMode
+  presence: "online" | "offline"
+  created_at: string
+  last_seen_at: string
+}
+
+export interface AdminAuditLogEntry {
+  id: string
+  user_id: string
+  user_email: string | null
+  actor: string
+  action: string
+  device_id: string | null
+  session_id: string | null
+  metadata: Record<string, unknown>
+  created_at: string
+}
+
+export interface AdminDrivePolicySummary {
+  user_id: string
+  email: string | null
+  display_name: string | null
+  used_bytes: number
+  file_count: number
+  override: AdminDrivePolicyResponse["override"]
+}
+
+export function fetchAdminAnalyticsLive(serverUrl: string, token: string): Promise<AdminAnalyticsLive> {
+  return requestJson<AdminAnalyticsLive>(serverUrl, "/admin/analytics/live", { token })
+}
+
+export function fetchAdminAnalyticsTrends(
+  serverUrl: string,
+  token: string,
+  params?: { days?: number; tz?: string }
+): Promise<AdminAnalyticsTrends> {
+  const q = new URLSearchParams()
+  if (params?.days != null) q.set("days", String(params.days))
+  if (params?.tz) q.set("tz", params.tz)
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson<AdminAnalyticsTrends>(serverUrl, `/admin/analytics/trends${qs}`, { token })
+}
+
+export function fetchAdminServiceInfo(serverUrl: string, token: string): Promise<AdminServiceInfo> {
+  return requestJson<AdminServiceInfo>(serverUrl, "/admin/service", { token })
+}
+
+export function fetchAdminSystemSettings(serverUrl: string, token: string): Promise<AdminSystemSettings> {
+  return requestJson<AdminSystemSettings>(serverUrl, "/admin/settings", { token })
+}
+
+export function updateAdminSystemSettings(
+  serverUrl: string,
+  token: string,
+  patch: Partial<Omit<AdminSystemSettings, "auth_mode" | "server_time">>
+): Promise<AdminSystemSettings> {
+  return requestJson<AdminSystemSettings>(serverUrl, "/admin/settings", {
+    method: "PATCH",
+    token,
+    body: JSON.stringify(patch),
+  })
+}
+
+export function listAdminUsers(
+  serverUrl: string,
+  token: string,
+  params?: { q?: string; role?: string; disabled?: boolean; limit?: number; offset?: number }
+): Promise<{ users: AdminUserSummary[]; total: number; server_time: string }> {
+  const q = new URLSearchParams()
+  if (params?.q) q.set("q", params.q)
+  if (params?.role) q.set("role", params.role)
+  if (params?.disabled != null) q.set("disabled", String(params.disabled))
+  if (params?.limit != null) q.set("limit", String(params.limit))
+  if (params?.offset != null) q.set("offset", String(params.offset))
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson(serverUrl, `/admin/users${qs}`, { token })
+}
+
+export function createAdminUser(
+  serverUrl: string,
+  token: string,
+  payload: { email: string; password: string; display_name?: string; role?: "admin" | "member" }
+): Promise<AdminUserSummary> {
+  return requestJson(serverUrl, "/admin/users", {
+    method: "POST",
+    token,
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateAdminUser(
+  serverUrl: string,
+  token: string,
+  userId: string,
+  patch: { display_name?: string; role?: "admin" | "member"; disabled?: boolean; password?: string }
+): Promise<AdminUserSummary> {
+  return requestJson(serverUrl, `/admin/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    token,
+    body: JSON.stringify(patch),
+  })
+}
+
+export function deleteAdminUser(
+  serverUrl: string,
+  token: string,
+  userId: string
+): Promise<{ ok: boolean }> {
+  return requestJson(serverUrl, `/admin/users/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    token,
+  })
+}
+
+export function listAdminDevices(
+  serverUrl: string,
+  token: string,
+  params?: {
+    q?: string
+    mode?: string
+    presence?: string
+    platform?: string
+    limit?: number
+    offset?: number
+  }
+): Promise<{ devices: AdminDeviceSummary[]; total: number; online_total: number; server_time: string }> {
+  const q = new URLSearchParams()
+  if (params?.q) q.set("q", params.q)
+  if (params?.mode) q.set("mode", params.mode)
+  if (params?.presence) q.set("presence", params.presence)
+  if (params?.platform) q.set("platform", params.platform)
+  if (params?.limit != null) q.set("limit", String(params.limit))
+  if (params?.offset != null) q.set("offset", String(params.offset))
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson(serverUrl, `/admin/devices${qs}`, { token })
+}
+
+export function deleteAdminDevice(
+  serverUrl: string,
+  token: string,
+  deviceId: string
+): Promise<{ ok: boolean }> {
+  return requestJson(serverUrl, `/admin/devices/${encodeURIComponent(deviceId)}`, {
+    method: "DELETE",
+    token,
+  })
+}
+
+export function listAdminAuditLogs(
+  serverUrl: string,
+  token: string,
+  params?: { user_id?: string; action?: string; device_id?: string; limit?: number; offset?: number }
+): Promise<{ logs: AdminAuditLogEntry[]; total: number }> {
+  const q = new URLSearchParams()
+  if (params?.user_id) q.set("user_id", params.user_id)
+  if (params?.action) q.set("action", params.action)
+  if (params?.device_id) q.set("device_id", params.device_id)
+  if (params?.limit != null) q.set("limit", String(params.limit))
+  if (params?.offset != null) q.set("offset", String(params.offset))
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson(serverUrl, `/admin/audit-logs${qs}`, { token })
+}
+
+export function listAdminDrivePolicies(
+  serverUrl: string,
+  token: string,
+  limit = 50
+): Promise<{ policies: AdminDrivePolicySummary[] }> {
+  return requestJson(serverUrl, `/admin/drive/policies?limit=${limit}`, { token })
+}
+
 export function issueClientRouterToken(
   serverUrl: string,
   token: string,

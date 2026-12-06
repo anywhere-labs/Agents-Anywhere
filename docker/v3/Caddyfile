@@ -1,0 +1,31 @@
+# Agents Anywhere v3 reverse proxy (Caddy 2)
+# Example production hosts:
+#   AA_DOMAIN=v3.agents-anywhere.com
+#   AA_API_DOMAIN=api.v3.agents-anywhere.com
+#   AA_ROUTER_DOMAIN=router.v3.agents-anywhere.com
+
+{$AA_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:3000
+}
+
+{$AA_API_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy control:8080 {
+		# MCP and Assistant SSE streams must not be buffered.
+		flush_interval -1
+	}
+}
+
+{$AA_ROUTER_DOMAIN} {
+	reverse_proxy router:8765 {
+		flush_interval -1
+	}
+}
+
+{$AA_FILES_DOMAIN} {
+	request_body {
+		max_size 1GB
+	}
+	reverse_proxy s3:9000
+}

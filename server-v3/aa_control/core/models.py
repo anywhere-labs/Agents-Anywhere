@@ -1,0 +1,1196 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from aa_control.core.auth import AccessLevel
+from aa_control.core.config import AuthMode
+from aa_control.core.entitlements import EntitlementValue
+
+DeviceMode = Literal["normal", "encrypted"]
+DevicePlatform = Literal["macos", "linux", "windows"]
+ClientPlatform = Literal["ios", "android", "desktop", "web"]
+PresenceState = Literal["online", "offline"]
+SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
+DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
+PushEventType = Literal["approval", "activity", "error"]
+McpScope = Literal["devices:read", "sessions:read", "sessions:write", "approvals:answer"]
+PreviewVisibility = Literal["private", "public"]
+SasPairingStatus = Literal[
+    "awaiting_allow",
+    "pending_reveal",
+    "awaiting_approval",
+    "approved",
+    "rejected",
+    "expired",
+    "invalidated",
+]
+
+ALL_MCP_SCOPES: tuple[McpScope, ...] = (
+    "devices:read",
+    "sessions:read",
+    "sessions:write",
+    "approvals:answer",
+)
+DEFAULT_CHECKED_MCP_SCOPES: tuple[McpScope, ...] = (
+    "devices:read",
+    "sessions:read",
+    "sessions:write",
+)
+
+
+# ---------------------------------------------------------------------------
+# Control Plane RPC & Presence models (`aa.v3.Control` / `aa.v3.DeviceAdmin`)
+# ---------------------------------------------------------------------------
+
+
+class DeviceError(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1)
+    message: str
+
+
+class NormalDeviceSummary(BaseModel):
+    """Reported ONLY by normal-mode devices. Encrypted devices MUST omit this."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    runtimes: list[str] = Field(default_factory=list)
+    active_sessions: int = Field(default=0, ge=0)
+    pending_approvals: int = Field(default=0, ge=0)
+
+
+class PresenceProjectDigest(BaseModel):
+    """Lightweight project digest reported ONLY by normal-mode devices (cached in Redis, never PG)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1, max_length=128)
+    cwd: str = Field(max_length=2048)
+    name: str = Field(max_length=256)
+    updated_at: str | None = None
+
+
+class PresenceSessionDigest(BaseModel):
+    """Lightweight session digest reported ONLY by normal-mode devices (cached in Redis, never PG)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1, max_length=256)
+    agent_id: str | None = None
+    cwd: str | None = None
+    title: str | None = None
+    state: SessionState | None = None
+    unread: bool = False
+    pinned: bool = False
+    updated_at: str | None = None
+
+
+class DeviceRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=128)
+    platform: DevicePlatform
+    connector_version: str = Field(min_length=1, max_length=64)
+    mode_hint: DeviceMode
+    presence: PresenceState
+    created_at: str
+    last_seen_at: str
+    summary: NormalDeviceSummary | None = None
+    e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class PresenceReport(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    platform: DevicePlatform
+    connector_version: str = Field(min_length=1, max_length=64)
+    mode_hint: DeviceMode
+    sent_at: str
+    summary: NormalDeviceSummary | None = None
+    projects: list[PresenceProjectDigest] | None = None
+    sessions: list[PresenceSessionDigest] | None = None
+    e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class WatchDevicesEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["snapshot", "upsert", "remove"]
+    devices: list[DeviceRecord] | None = None
+    device: DeviceRecord | None = None
+    device_id: str | None = None
+
+    def to_contract_dict(self) -> dict[str, Any]:
+        if self.type == "snapshot":
+            return {
+                "type": "snapshot",
+                "devices": [d.model_dump(exclude_none=True) for d in (self.devices or [])],
+            }
+        if self.type == "upsert":
+            assert self.device is not None
+            return {"type": "upsert", "device": self.device.model_dump(exclude_none=True)}
+        return {"type": "remove", "device_id": self.device_id}
+
+
+class OpenTunnelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    e2e_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class OpenTunnelResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    router_url: str
+    credential: str = Field(pattern=r"^mtun_")
+    tunnel_id: str = Field(min_length=1, max_length=128)
+    expires_at: str
+    mode: DeviceMode
+
+
+class RevokeTunnelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    tunnel_id: str = Field(min_length=1, max_length=128)
+
+
+class RevokeTunnelResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    revoked: bool
+    device_notified: bool = False
+
+
+class SessionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=256)
+    title: str
+    agent: str = Field(min_length=1)
+    device_id: str = Field(min_length=1, max_length=128)
+    cwd: str
+    state: SessionState
+    unread: bool = False
+    pinned: bool = False
+    updated_at: str
+
+
+class SessionListPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sessions: list[SessionSummary] = Field(default_factory=list)
+    projects: list[str] = Field(default_factory=list)
+
+
+class DeviceSessionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    status: DeviceResultStatus
+    value: SessionListPayload | None = None
+    error: DeviceError | None = None
+
+
+class ListSessionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_ids: list[str] | None = None
+    limit_per_device: int | None = Field(default=None, ge=1, le=500)
+
+
+class ListSessionsOnceResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    results: list[DeviceSessionResult]
+
+
+class DeviceAdminPingResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    ok: Literal[True] = True
+    device_id: str | None = None
+    device_name: str | None = None
+    mode: DeviceMode | None = None
+    connector_version: str | None = None
+    server_time: str
+    uptime_seconds: int | None = None
+
+
+class DeviceAdminCloseTunnelSessionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_pub_key: str | None = Field(default=None, min_length=1, max_length=256)
+    tunnel_id: str | None = Field(default=None, min_length=1, max_length=256)
+    reason: str | None = Field(default=None, max_length=256)
+
+
+class DeviceAdminCloseTunnelSessionsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    closed: int = Field(default=0, ge=0)
+
+
+class DeviceAdminUpdateInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    current_version: str | None = None
+    latest_version: str | None = None
+    update_available: bool = False
+    checked_at: str | None = None
+    release_url: str | None = None
+
+
+class DeviceAdminRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_name: str = Field(min_length=1, max_length=128)
+
+
+class DeviceAdminRenameResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_name: str
+
+
+class PairingStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pairing_id: str = Field(min_length=1, max_length=256)
+    c_pub: str = Field(min_length=1, max_length=64)
+    client_label: str = Field(min_length=1, max_length=128)
+    commit: str = Field(min_length=1, max_length=64)
+    platform: str | None = Field(default=None, max_length=32)
+
+
+class PairingStartResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_id: str
+    status: SasPairingStatus
+    expires_at: str
+
+
+class PairingRevealRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pairing_id: str = Field(min_length=1, max_length=256)
+    nonce_c: str = Field(min_length=1, max_length=64)
+
+
+class PairingStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pairing_id: str = Field(min_length=1, max_length=256)
+
+
+class PairingStatusResponse(BaseModel):
+    """SAS pairing relay status; deliberately NEVER carries `sas_code`."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    pairing_id: str
+    device_id: str
+    status: SasPairingStatus
+    expires_at: str
+    d_pub: str | None = None
+    nonce_d: str | None = None
+
+
+class PushNotificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    event_type: PushEventType
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    title: str | None = Field(default=None, max_length=160)
+    body: str | None = Field(default=None, max_length=512)
+
+
+class PushNotificationAck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    queued: int
+    content_stripped: bool
+
+
+class RegisterClientPushRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    platform: ClientPlatform
+    push_token: str | None = Field(default=None, max_length=512)
+    label: str | None = Field(default=None, max_length=128)
+
+
+class EmptyRequest(BaseModel):
+    pass
+
+
+class OkResponse(BaseModel):
+    ok: bool = True
+
+
+class ListDevicesResponse(BaseModel):
+    devices: list[DeviceRecord]
+
+
+class PresenceAck(BaseModel):
+    accepted: int
+
+
+# ---------------------------------------------------------------------------
+# FastAPI HTTP auth, RFC 8628 Device Flow & device lifecycle models
+# ---------------------------------------------------------------------------
+
+
+class UserView(BaseModel):
+    id: str
+    email: str | None = None
+    display_name: str
+    role: str
+    created_at: str
+    plan: str | None = None
+    entitlements: dict[str, EntitlementValue] = Field(default_factory=dict)
+    active_context: dict[str, Any] | None = None
+
+
+class OidcPublicConfig(BaseModel):
+    issuer: str
+    client_id: str | None = None
+    scopes: str
+    authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
+    userinfo_endpoint: str | None = None
+    jwks_uri: str | None = None
+    end_session_endpoint: str | None = None
+
+
+class AuthConfigResponse(BaseModel):
+    auth_mode: AuthMode = "local"
+    needs_bootstrap: bool
+    registration_open: bool
+    oauth_enabled: bool
+    oauth_provider_label: str | None = None
+    oidc: OidcPublicConfig | None = None
+    server_time: str
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=256)
+    display_name: str = Field(default="", max_length=128)
+    setup_token: str | None = None
+    client_id: str | None = Field(default=None, max_length=128)
+    client_platform: ClientPlatform = "web"
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+    client_id: str | None = Field(default=None, max_length=128)
+    client_platform: ClientPlatform = "web"
+
+
+class AuthTokenResponse(BaseModel):
+    user: UserView
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    client_id: str
+    access_level: AccessLevel = "full"
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=16)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str = Field(min_length=16)
+
+
+class DeviceAuthStartRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    access_level: AccessLevel = "device"
+    client_name: str | None = Field(default=None, max_length=128)
+    client_label: str | None = Field(default=None, max_length=128)
+    platform: str | None = Field(default=None, max_length=32)
+
+    @property
+    def effective_label(self) -> str | None:
+        raw = (self.client_name or self.client_label or "").strip()
+        return raw or None
+
+
+class DeviceAuthStartResponse(BaseModel):
+    device_code: str
+    user_code: str
+    verification_uri: str
+    verification_uri_complete: str
+    access_level: AccessLevel
+    expires_at: str
+    expires_in: int
+    interval: int
+
+
+class DeviceAuthPreviewResponse(BaseModel):
+    user_code: str
+    access_level: AccessLevel
+    client_label: str | None = None
+    platform: str | None = None
+    expires_at: str
+    status: Literal["pending", "claimed", "expired"]
+
+
+class DeviceAuthClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_code: str = Field(min_length=4, max_length=32)
+
+
+class DeviceAuthClaimResponse(BaseModel):
+    ok: Literal[True] = True
+    access_level: AccessLevel
+
+
+class DeviceAuthPollRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_code: str = Field(min_length=16, max_length=256)
+
+
+class ClientRouterTokenRequest(BaseModel):
+    client_id: str = Field(min_length=1, max_length=128)
+    platform: ClientPlatform = "web"
+
+
+class RouterTokenEntry(BaseModel):
+    router_id: str
+    router_url: str
+    token: str
+    token_id: str
+    expires_at: str
+
+
+class ClientRouterTokenResponse(BaseModel):
+    principal: str
+    tokens: list[RouterTokenEntry]
+
+
+class RegisterDeviceRequest(BaseModel):
+    """Explicit device registration (spec §3): ``mode_hint`` is mandatory with NO default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str | None = Field(default=None, min_length=8, max_length=128)
+    name: str = Field(min_length=1, max_length=128)
+    platform: DevicePlatform
+    mode_hint: DeviceMode
+    connector_version: str = Field(default="3.0.0", min_length=1, max_length=64)
+    e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+
+    @model_validator(mode="after")
+    def _validate_encrypted_key(self) -> RegisterDeviceRequest:
+        if self.mode_hint == "encrypted" and not self.e2e_public_key_hint:
+            raise ValueError("e2e_public_key_hint is required when mode_hint='encrypted'")
+        return self
+
+
+class UpdateDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    mode_hint: DeviceMode | None = None
+    connector_version: str | None = Field(default=None, min_length=1, max_length=64)
+    e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class DeviceEnvelopeResponse(BaseModel):
+    device: DeviceRecord
+
+
+class RegisterDeviceResponse(BaseModel):
+    device: DeviceRecord
+    device_secret: str
+    notice: str = "Device name is visible to the control plane server."
+
+
+class DeviceRouterTokenRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=128)
+    device_secret: str = Field(min_length=16)
+
+
+class DeviceRouterTokenResponse(BaseModel):
+    device_id: str
+    principal: str
+    tokens: list[RouterTokenEntry]
+
+
+# ---------------------------------------------------------------------------
+# Port Previews & FRP HTTP Plugin models (spec §5)
+# ---------------------------------------------------------------------------
+
+
+class FrpTlsConfigView(BaseModel):
+    enable: bool = True
+    server_name: str | None = None
+    ca_cert_pem: str | None = None
+    disable_custom_tls_first_byte: bool | None = None
+
+
+class CreatePreviewSlotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    local_port: int = Field(ge=1, le=65535)
+    local_host: str = Field(default="127.0.0.1", min_length=1, max_length=255)
+    visibility: PreviewVisibility = "private"
+    ttl_minutes: int | None = Field(default=None, ge=1, le=1440)
+    title: str | None = Field(default=None, max_length=200)
+    device_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class PreviewSlotGrantResponse(BaseModel):
+    preview_id: str
+    url: str
+    subdomain: str
+    frp_server_addr: str
+    frp_tls_config: FrpTlsConfigView | None = None
+    preview_ticket: str
+    visibility: PreviewVisibility
+    expires_at: str
+    title: str | None = None
+
+
+class UpdatePreviewSlotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visibility: PreviewVisibility | None = None
+    title: str | None = Field(default=None, max_length=200)
+
+
+class UpdatedPreviewSlotResponse(BaseModel):
+    preview_id: str
+    visibility: PreviewVisibility
+    title: str | None = None
+    expires_at: str
+    url: str
+
+
+class PreviewSummaryView(BaseModel):
+    preview_id: str
+    device_id: str
+    url: str
+    subdomain: str
+    local_host: str
+    local_port: int
+    visibility: PreviewVisibility
+    title: str | None = None
+    created_at: str
+    expires_at: str
+
+
+class ListPreviewsResponse(BaseModel):
+    previews: list[PreviewSummaryView]
+
+
+class AdminPreviewRecord(BaseModel):
+    preview_id: str
+    user_id: str
+    user_email: str | None = None
+    device_id: str
+    url: str
+    subdomain: str
+    visibility: PreviewVisibility
+    title: str | None = None
+    created_at: str
+    expires_at: str
+
+
+class AdminPreviewListResponse(BaseModel):
+    previews: list[AdminPreviewRecord]
+
+
+class AdminPreviewPolicyRecord(BaseModel):
+    user_id: str
+    email: str | None = None
+    display_name: str | None = None
+    allow_private: bool | None = None
+    allow_public: bool | None = None
+    max_active: int | None = None
+    max_ttl_minutes: int | None = None
+
+
+class AdminPreviewPolicyListResponse(BaseModel):
+    policies: list[AdminPreviewPolicyRecord]
+
+
+class UpdateAdminPreviewPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allow_private: bool | None = None
+    allow_public: bool | None = None
+    max_active: int | None = Field(default=None, ge=0)
+    max_ttl_minutes: int | None = Field(default=None, ge=1, le=1440)
+
+
+class PreviewAuthCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    next_path: str = Field(default="/", max_length=1024)
+
+
+class PreviewAuthCodeResponse(BaseModel):
+    code: str
+    redirect_url: str
+    expires_in: int
+
+
+class VerifyPreviewAuthCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=16, max_length=256)
+    subdomain: str = Field(min_length=1, max_length=63)
+
+
+class VerifyPreviewAuthCodeResponse(BaseModel):
+    preview_id: str
+    user_id: str
+    subdomain: str
+    cookie_name: str
+    cookie_value: str
+    expires_at: str
+    next_path: str
+
+
+# ---------------------------------------------------------------------------
+# Quota-limited cloud drive & large-file relay models
+# ---------------------------------------------------------------------------
+
+DrivePurpose = Literal["transfer", "assistant_vfs"]
+DriveEncryptionMode = Literal["none", "account_dek", "ephemeral_key"]
+DriveFileStatus = Literal["pending", "ready"]
+DriveConflictPolicy = Literal["rename", "fail", "replace"]
+DriveSystemFolder = Literal["transfers", "orches"]
+DriveEntryKind = Literal["file", "folder"]
+
+
+class PresignedHttpTarget(BaseModel):
+    method: Literal["PUT", "GET"]
+    url: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    expires_at: str
+
+
+class DriveFileView(BaseModel):
+    id: str
+    purpose: DrivePurpose
+    status: DriveFileStatus
+    size_bytes: int
+    sha256: str
+    etag: str | None = None
+    filename: str | None = None
+    mime_type: str | None = None
+    vfs_path: str | None = None
+    path: str
+    name: str
+    parent_path: str
+    ref: str
+    managed: bool = False
+    encryption_mode: DriveEncryptionMode = "none"
+    encryption_nonce: str | None = None
+    encryption_key_version: int | None = None
+    encrypted_meta: str | None = None
+    source_device_id: str | None = None
+    ttl_seconds: int
+    created_at: str
+    completed_at: str | None = None
+    expires_at: str
+
+
+class DriveFolderView(BaseModel):
+    id: str
+    path: str
+    name: str
+    parent_path: str
+    ref: str
+    system: DriveSystemFolder | None = None
+    managed: bool = False
+    created_at: str
+    updated_at: str
+
+
+class DriveQuotaView(BaseModel):
+    enabled: bool
+    rpc_direct_max_bytes: int
+    quota_bytes: int | None = None
+    used_bytes: int
+    reserved_bytes: int
+    remaining_bytes: int | None = None
+    max_file_bytes: int | None = None
+    default_ttl_seconds: int
+    max_ttl_seconds: int
+    file_count: int
+    policy_source: str
+
+
+class CreateDriveUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: DrivePurpose = "transfer"
+    size_bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    filename: str | None = Field(default=None, max_length=255)
+    mime_type: str | None = Field(default=None, max_length=128)
+    vfs_path: str | None = Field(default=None, max_length=512)
+    path: str | None = Field(default=None, min_length=1, max_length=2048)
+    folder: str | None = Field(default=None, min_length=1, max_length=2048)
+    on_conflict: DriveConflictPolicy | None = None
+    ttl_seconds: int | None = Field(default=None, ge=60)
+    encryption_mode: DriveEncryptionMode = "none"
+    encryption_nonce: str | None = Field(default=None, max_length=64)
+    encryption_key_version: int | None = Field(default=None, ge=1)
+    encrypted_meta: str | None = Field(default=None, max_length=8192)
+
+
+class CreateDriveUploadResponse(BaseModel):
+    file: DriveFileView
+    upload: PresignedHttpTarget
+
+
+class CompleteDriveUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    etag: str | None = Field(default=None, max_length=256)
+    on_conflict: DriveConflictPolicy | None = None
+
+
+class DriveDownloadUrlResponse(BaseModel):
+    file: DriveFileView
+    download: PresignedHttpTarget
+
+
+class ListDriveFilesResponse(BaseModel):
+    files: list[DriveFileView]
+    quota: DriveQuotaView
+
+
+class DriveEntriesResponse(BaseModel):
+    path: str
+    ref: str
+    folder: DriveFolderView | None = None
+    folders: list[DriveFolderView]
+    files: list[DriveFileView]
+    total_files: int
+    quota: DriveQuotaView
+
+
+class CreateDriveFolderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=2048)
+    exist_ok: bool = False
+
+
+class MoveDriveEntryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=2048)
+
+
+class DriveFolderMoveResponse(BaseModel):
+    folder: DriveFolderView
+    moved_folders: int
+    moved_files: int
+
+
+class DriveFolderDeleteResponse(BaseModel):
+    ok: bool
+    deleted_folders: int
+    deleted_files: int
+
+
+class DriveResolveResponse(BaseModel):
+    kind: DriveEntryKind
+    path: str
+    ref: str
+    folder: DriveFolderView | None = None
+    file: DriveFileView | None = None
+
+
+class DrivePolicyOverrideView(BaseModel):
+    quota_bytes: int | None = None
+    max_file_bytes: int | None = None
+    default_ttl_seconds: int | None = None
+    max_ttl_seconds: int | None = None
+    updated_by: str | None = None
+    updated_at: str | None = None
+
+
+class UpdateDrivePolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quota_bytes: int | None = Field(default=None, ge=-1)
+    max_file_bytes: int | None = Field(default=None, ge=-1)
+    default_ttl_seconds: int | None = Field(default=None, ge=60)
+    max_ttl_seconds: int | None = Field(default=None, ge=60)
+
+
+class AdminDrivePolicyResponse(BaseModel):
+    user_id: str
+    override: DrivePolicyOverrideView | None = None
+    effective: DriveQuotaView
+
+
+# ---------------------------------------------------------------------------
+# Portable assistant (Orches) sync, KEK/DEK key envelope & Tokens Anywhere
+# ---------------------------------------------------------------------------
+
+AssistantKdf = Literal["pbkdf2-sha256", "argon2id"]
+AssistantWrapAlg = Literal["AES-256-GCM"]
+AssistantEventType = Literal["assistant", "assistant_encryption", "assistant_tokens"]
+
+
+class PutAssistantConversationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    encrypted: bool = False
+    updated_at: int = Field(ge=0)
+    hash: str = Field(min_length=1, max_length=64)
+    device: str = Field(min_length=1, max_length=64)
+    title: str | None = Field(default=None, max_length=200)
+    messages: list[dict[str, Any]] | None = None
+    settings: dict[str, Any] | None = None
+    key_version: int | None = Field(default=None, ge=1)
+    dek_epoch: int | None = Field(default=None, ge=1)
+    nonce: str | None = Field(default=None, max_length=64)
+    ciphertext: str | None = None
+    encrypted_meta: str | None = None
+    meta_nonce: str | None = Field(default=None, max_length=64)
+
+
+class AssistantConversationMeta(BaseModel):
+    id: str
+    encrypted: bool = False
+    title: str | None = None
+    encrypted_meta: str | None = None
+    meta_nonce: str | None = None
+    key_version: int | None = None
+    dek_epoch: int | None = None
+    updated_at: int
+    hash: str
+    device: str
+    size: int
+
+
+class AssistantConversationDetail(AssistantConversationMeta):
+    settings: dict[str, Any] | None = None
+    messages: list[dict[str, Any]] | None = None
+    nonce: str | None = None
+    ciphertext: str | None = None
+
+
+class ListAssistantConversationsResponse(BaseModel):
+    conversations: list[AssistantConversationMeta]
+    max_conversations: int
+    max_conversation_bytes: int
+
+
+class AssistantStreamEvent(BaseModel):
+    event: AssistantEventType
+    payload: dict[str, Any]
+
+
+class AssistantKeyEnvelopePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kdf: AssistantKdf
+    kdf_params: dict[str, Any]
+    salt: str = Field(min_length=16, max_length=256)
+    wrap_alg: AssistantWrapAlg = "AES-256-GCM"
+    wrap_nonce: str | None = Field(default=None, max_length=64)
+    wrapped_dek: str = Field(min_length=32, max_length=1024)
+
+
+class PutAssistantKeyEnvelopeRequest(AssistantKeyEnvelopePayload):
+    expected_version: int | None = Field(default=None, ge=0)
+    device: str | None = Field(default=None, max_length=64)
+
+
+class ResetAssistantEncryptionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm_wipe: bool
+    new_envelope: AssistantKeyEnvelopePayload | None = None
+    wipe_drive_vfs: bool = True
+    device: str | None = Field(default=None, max_length=64)
+
+
+class AssistantKeyEnvelopeView(BaseModel):
+    kdf: AssistantKdf
+    kdf_params: dict[str, Any]
+    salt: str
+    wrap_alg: AssistantWrapAlg
+    wrap_nonce: str | None = None
+    wrapped_dek: str
+    key_version: int
+    dek_epoch: int
+    created_at: str
+    updated_at: str
+
+
+class AssistantEncryptionStatusResponse(BaseModel):
+    enabled: bool
+    envelope: AssistantKeyEnvelopeView | None = None
+
+
+class ResetAssistantEncryptionResponse(BaseModel):
+    enabled: bool
+    envelope: AssistantKeyEnvelopeView | None = None
+    wiped_conversations: int
+    wiped_drive_files: int
+
+
+class PutAssistantTokensRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=8, max_length=300)
+    refresh: str | None = Field(default=None, max_length=500)
+
+
+class AssistantTokensView(BaseModel):
+    connected: bool
+    key: str | None = None
+    prefix: str | None = None
+    connected_at: str | None = None
+    refreshed_at: str | None = None
+    kept: bool | None = None
+    hint: str | None = None
+    tokens_url: str
+    client_id: str
+
+
+class DeleteAssistantTokensResponse(BaseModel):
+    connected: bool
+    removed: bool
+
+
+# ---------------------------------------------------------------------------
+# Admin console management, analytics & announcements models
+# ---------------------------------------------------------------------------
+
+
+class PublicAnnouncementView(BaseModel):
+    markdown: str
+    published_at: str
+
+
+class PublicAnnouncementResponse(BaseModel):
+    announcement: PublicAnnouncementView | None = None
+
+
+class AdminAnnouncementSettings(BaseModel):
+    enabled: bool = False
+    markdown: str = ""
+    published_at: str | None = None
+
+
+class AdminSystemSettingsView(BaseModel):
+    auth_mode: AuthMode
+    registration_open: bool
+    preview_enabled: bool
+    preview_public_enabled: bool
+    announcement: AdminAnnouncementSettings
+    server_time: str
+
+
+class UpdateAdminSystemSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    registration_open: bool | None = None
+    preview_enabled: bool | None = None
+    preview_public_enabled: bool | None = None
+    announcement: AdminAnnouncementSettings | None = None
+
+
+class AdminServiceInfoResponse(BaseModel):
+    version: str
+    auth_mode: AuthMode
+    public_origin: str
+    web_origin: str | None = None
+    database_dialect: str
+    database_target: str
+    postgres_ok: bool
+    redis_ok: bool
+    meshcall_routers_ok: bool
+    router_ids: list[str]
+    drive_enabled: bool
+    previews_enabled: bool
+    push_status: dict[str, Any]
+    started_at: str
+    uptime_seconds: int
+    server_time: str
+
+
+class AdminUserSummaryView(BaseModel):
+    id: str
+    email: str | None = None
+    display_name: str
+    role: str
+    disabled: bool
+    created_at: str
+    updated_at: str
+    device_count: int = 0
+    online_device_count: int = 0
+    drive_used_bytes: int = 0
+    active_previews: int = 0
+    active_mcp_grants: int = 0
+    last_active_at: str | None = None
+
+
+class AdminUserListResponse(BaseModel):
+    users: list[AdminUserSummaryView]
+    total: int
+    server_time: str
+
+
+class AdminCreateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=256)
+    display_name: str = Field(default="", max_length=128)
+    role: Literal["admin", "member"] = "member"
+
+
+class AdminUpdateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, max_length=128)
+    role: Literal["admin", "member"] | None = None
+    disabled: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=256)
+
+
+class AdminDeviceSummaryView(BaseModel):
+    id: str
+    user_id: str
+    user_email: str | None = None
+    user_display_name: str | None = None
+    name: str
+    platform: DevicePlatform
+    connector_version: str
+    mode_hint: DeviceMode
+    presence: PresenceState
+    created_at: str
+    last_seen_at: str
+
+
+class AdminDeviceListResponse(BaseModel):
+    devices: list[AdminDeviceSummaryView]
+    total: int
+    online_total: int
+    server_time: str
+
+
+class AdminAuditLogView(BaseModel):
+    id: str
+    user_id: str
+    user_email: str | None = None
+    actor: str
+    action: str
+    device_id: str | None = None
+    session_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class AdminAuditLogListResponse(BaseModel):
+    logs: list[AdminAuditLogView]
+    total: int
+
+
+class AdminAnalyticsLiveResponse(BaseModel):
+    total_users: int
+    active_users_24h: int
+    active_users_7d: int
+    active_users_30d: int
+    disabled_users: int
+    admin_users: int
+    total_devices: int
+    online_devices: int
+    online_normal_devices: int
+    online_encrypted_devices: int
+    devices_by_platform: dict[str, int]
+    devices_by_mode: dict[str, int]
+    active_previews: int
+    active_private_previews: int
+    active_public_previews: int
+    drive_enabled: bool
+    drive_total_files: int
+    drive_used_bytes: int
+    drive_reserved_bytes: int
+    assistant_conversations: int
+    assistant_encrypted_conversations: int
+    assistant_e2ee_users: int
+    assistant_tokens_users: int
+    active_mcp_grants: int
+    registered_mcp_clients: int
+    postgres_ok: bool
+    redis_ok: bool
+    meshcall_routers_ok: bool
+    push_queues: dict[str, int]
+    uptime_seconds: int
+    version: str
+    auth_mode: AuthMode
+    server_time: str
+
+
+class AdminAnalyticsDailyPoint(BaseModel):
+    date: str
+    new_users: int = 0
+    active_users: int = 0
+    new_devices: int = 0
+    tunnels_opened: int = 0
+    previews_created: int = 0
+    mcp_calls: int = 0
+    drive_uploads: int = 0
+    drive_upload_bytes: int = 0
+
+
+class AdminKeyCountItem(BaseModel):
+    key: str
+    count: int
+
+
+class AdminAnalyticsTrendsResponse(BaseModel):
+    from_date: str
+    to_date: str
+    days: int
+    timezone: str
+    series: list[AdminAnalyticsDailyPoint]
+    top_actions: list[AdminKeyCountItem]
+    connector_versions: list[AdminKeyCountItem]
+    server_time: str
+
+
+class AdminDrivePolicyListItem(BaseModel):
+    user_id: str
+    email: str | None = None
+    display_name: str | None = None
+    used_bytes: int = 0
+    file_count: int = 0
+    override: DrivePolicyOverrideView | None = None
+
+
+class AdminDrivePolicyListResponse(BaseModel):
+    policies: list[AdminDrivePolicyListItem]
+

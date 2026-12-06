@@ -2,7 +2,16 @@
 
 // The admin console: anywhere-ui's console template (ConsoleShell — wordmark switcher, grouped nav, account switcher
 // at the bottom), separate from the workbench. Only admins get in; everyone else goes back to the workbench.
-import { ArrowLeftIcon, CloudIcon, GlobeIcon, LayoutDashboardIcon } from "lucide-react"
+import {
+  ArrowLeftIcon,
+  BarChart3Icon,
+  CloudIcon,
+  GlobeIcon,
+  LaptopIcon,
+  ScrollTextIcon,
+  SlidersHorizontalIcon,
+  UsersIcon,
+} from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
 
@@ -13,7 +22,15 @@ import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { SidebarMenu, SidebarMenuItem } from "@/components/ui/sidebar"
 import { SignInDialog } from "@/components/workbench/sign-in-dialog"
-import { ADMIN_DRIVE, ADMIN_HOME, ADMIN_PREVIEWS } from "@/lib/admin/paths"
+import {
+  ADMIN_AUDIT,
+  ADMIN_DEVICES,
+  ADMIN_DRIVE,
+  ADMIN_HOME,
+  ADMIN_PREVIEWS,
+  ADMIN_SETTINGS,
+  ADMIN_USERS,
+} from "@/lib/admin/paths"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -35,9 +52,18 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     {
       label: t("admin.navGroup"),
       items: [
-        { title: t("admin.nav.overview"), href: ADMIN_HOME, icon: LayoutDashboardIcon },
+        { title: t("admin.nav.overview"), href: ADMIN_HOME, icon: BarChart3Icon },
+      ],
+    },
+    {
+      label: t("admin.navManageGroup"),
+      items: [
+        { title: t("admin.nav.users"), href: ADMIN_USERS, icon: UsersIcon },
+        { title: t("admin.nav.devices"), href: ADMIN_DEVICES, icon: LaptopIcon },
         { title: t("admin.nav.drive"), href: ADMIN_DRIVE, icon: CloudIcon },
         { title: t("admin.nav.previews"), href: ADMIN_PREVIEWS, icon: GlobeIcon },
+        { title: t("admin.nav.audit"), href: ADMIN_AUDIT, icon: ScrollTextIcon },
+        { title: t("admin.nav.settings"), href: ADMIN_SETTINGS, icon: SlidersHorizontalIcon },
       ],
     },
   ]

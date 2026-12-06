@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import httpx
+
+
+async def _register(client: httpx.AsyncClient, email: str) -> dict:
+    resp = await client.post(
+        "/auth/register",
+        json={"email": email, "password": "password-1234", "display_name": email.split("@")[0]},
+    )
+    assert resp.status_code == 200
+    return resp.json()
+
+
+async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_client: httpx.AsyncClient) -> None:
+    admin = await _register(http_client, "admin@example.test")
+    member = await _register(http_client, "member@example.test")
+    admin_hdr = {"Authorization": f"Bearer {admin['access_token']}"}
+    member_hdr = {"Authorization": f"Bearer {member['access_token']}"}
+
+    # Member obtains a `device`-tier token (as Connector does) and registers a device.
+    started = (await http_client.post("/auth/device/start", json={"access_level": "device"})).json()
+    assert (
+        await http_client.post("/auth/device/claim", json={"user_code": started["user_code"]}, headers=member_hdr)
+    ).status_code == 200
+    dev_tok = (await http_client.post("/auth/device/poll", json={"device_code": started["device_code"]})).json()
+    dev_hdr = {"Authorization": f"Bearer {dev_tok['access_token']}"}
+
+    device = (
+        await http_client.post(
+            "/devices/register",
+            json={"name": "Dev Laptop", "platform": "macos", "mode_hint": "normal"},
+            headers=dev_hdr,
+        )
+    ).json()["device"]
+
+    # 1. Default policy allows `private` previews, forbids `public` previews.
+    pub_denied = await http_client.post(
+        "/previews",
+        json={"local_port": 3000, "local_host": "127.0.0.1", "visibility": "public"},
+        headers={**dev_hdr, "X-AA-Device-Id": device["id"]},
+    )
+    assert pub_denied.status_code == 403
+    assert pub_denied.json()["code"] == "preview_public_forbidden"
+
+    priv_res = await http_client.post(
+        "/previews",
+        json={"local_port": 3000, "local_host": "127.0.0.1", "visibility": "private", "title": "Next.js"},
+        headers={**dev_hdr, "X-AA-Device-Id": device["id"]},
+    )
+    assert priv_res.status_code == 201, priv_res.text
+    grant = priv_res.json()
+    assert grant["subdomain"].startswith("p-")
+    assert grant["url"] == f"https://{grant['subdomain']}.aa-preview.test"
+    assert grant["frp_server_addr"] == "frp.aa-preview.test:7000"
+    assert grant["preview_ticket"].startswith("aaprv_")
+
+    # 2. frps HTTP plugin verification (requires X-AA-Frps-Secret).
+    frps_hdr = {"X-AA-Frps-Secret": "frps-test-secret"}
+    no_secret = await http_client.post("/internal/frps/handler", json={"op": "Login", "content": {}})
+    assert no_secret.status_code == 403
+
+    bad_ticket = await http_client.post(
+        "/internal/frps/handler",
+        json={"op": "Login", "content": {"metas": {"preview_id": grant["preview_id"], "preview_ticket": "wrong"}}},
+        headers=frps_hdr,
+    )
+    assert bad_ticket.status_code == 200
+    assert bad_ticket.json()["reject"] is True
+
+    good_login = await http_client.post(
+        "/internal/frps/handler",
+        json={
+            "op": "Login",
+            "content": {"metas": {"preview_id": grant["preview_id"], "preview_ticket": grant["preview_ticket"]}},
+        },
+        headers=frps_hdr,
+    )
+    assert good_login.json() == {"reject": False, "unchange": True}
+
+    # NewProxy rejects non-http or mismatched subdomain, accepts exact match.
+    bad_sub = await http_client.post(
+        "/internal/frps/handler",
+        json={
+            "op": "NewProxy",
+            "content": {
+                "proxy_type": "http",
+                "subdomain": "hijacked-sub",
+                "user": {"metas": {"preview_id": grant["preview_id"]}},
+            },
+        },
+        headers=frps_hdr,
+    )
+    assert bad_sub.json()["reject"] is True
+
+    bad_type = await http_client.post(
+        "/internal/frps/handler",
+        json={
+            "op": "NewProxy",
+            "content": {
+                "proxy_type": "tcp",
+                "subdomain": grant["subdomain"],
+                "user": {"metas": {"preview_id": grant["preview_id"]}},
+            },
+        },
+        headers=frps_hdr,
+    )
+    assert bad_type.json()["reject"] is True
+
+    good_proxy = await http_client.post(
+        "/internal/frps/handler",
+        json={
+            "op": "NewProxy",
+            "content": {
+                "proxy_type": "http",
+                "subdomain": grant["subdomain"],
+                "user": {"metas": {"preview_id": grant["preview_id"]}},
+            },
+        },
+        headers=frps_hdr,
+    )
+    assert good_proxy.json() == {"reject": False, "unchange": True}
+
+    # 3. Private preview `__Host-aa_preview` gateway auth exchange.
+    host_header = f"{grant['subdomain']}.aa-preview.test"
+    unauth_check = await http_client.get(
+        "/internal/previews/check",
+        headers={**frps_hdr, "X-Forwarded-Host": host_header},
+    )
+    assert unauth_check.status_code == 401
+
+    # Member issues single-use 60s code (requires `full` session!).
+    code_res = await http_client.post(
+        f"/previews/{grant['preview_id']}/auth-code",
+        json={"next_path": "/dashboard"},
+        headers=member_hdr,
+    )
+    assert code_res.status_code == 200
+    code = code_res.json()["code"]
+
+    # Gateway verifies code once and obtains signed host-only cookie value.
+    exchanged = await http_client.post(
+        "/internal/previews/verify-code",
+        json={"code": code, "subdomain": grant["subdomain"]},
+        headers=frps_hdr,
+    )
+    assert exchanged.status_code == 200
+    cookie_val = exchanged.json()["cookie_value"]
+    assert exchanged.json()["cookie_name"] == "__Host-aa_preview"
+
+    # Reusing the same 60s code MUST fail!
+    replay = await http_client.post(
+        "/internal/previews/verify-code",
+        json={"code": code, "subdomain": grant["subdomain"]},
+        headers=frps_hdr,
+    )
+    assert replay.status_code == 401
+
+    # Valid cookie grants access to THIS preview subdomain.
+    ok_check = await http_client.get(
+        "/internal/previews/check",
+        headers={
+            **frps_hdr,
+            "X-Forwarded-Host": host_header,
+            "Cookie": f"__Host-aa_preview={cookie_val}",
+        },
+    )
+    assert ok_check.status_code == 200
+    assert ok_check.headers["X-AA-Preview-Id"] == grant["preview_id"]
+
+    # 4. Admin grants member `allow_public = True`, member switches preview to public -> gateway adds X-Robots-Tag!
+    pol = await http_client.put(
+        f"/admin/previews/policies/{member['user']['id']}",
+        json={"allow_private": True, "allow_public": True, "max_active": 3, "max_ttl_minutes": 120},
+        headers=admin_hdr,
+    )
+    assert pol.status_code == 200
+    assert pol.json()["allow_public"] is True
+
+    switched = await http_client.patch(
+        f"/previews/{grant['preview_id']}",
+        json={"visibility": "public", "title": "Public Demo"},
+        headers=dev_hdr,
+    )
+    assert switched.status_code == 200
+    assert switched.json()["visibility"] == "public"
+
+    pub_check = await http_client.get(
+        "/internal/previews/check",
+        headers={**frps_hdr, "X-Forwarded-Host": host_header},
+    )
+    assert pub_check.status_code == 200
+    assert pub_check.headers["X-Robots-Tag"] == "noindex, nofollow"
+
+    # 5. Admin lists active previews and force-revokes it -> subsequent checks & frps reject!
+    admin_list = await http_client.get("/admin/previews", headers=admin_hdr)
+    assert admin_list.status_code == 200
+    assert len(admin_list.json()["previews"]) == 1
+
+    revoked = await http_client.delete(f"/admin/previews/{grant['preview_id']}", headers=admin_hdr)
+    assert revoked.status_code == 200
+    after_revoke = await http_client.get(
+        "/internal/previews/check",
+        headers={**frps_hdr, "X-Forwarded-Host": host_header},
+    )
+    assert after_revoke.status_code == 404
