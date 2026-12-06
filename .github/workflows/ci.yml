@@ -4,9 +4,9 @@ name: CI
 # at the changed paths and turns on only the jobs that can be affected,
 # including downstream consumers: the DSH plugin tests execute Connector and
 # Server code, and the Server tests import the Connector package. The v3 rewrite
-# (`connector-v3`, `web-v3`, `desktop-v3`) is checked by its own three jobs:
-# Web and Desktop read the Connector's generated contract, and Desktop starts a
-# real Connector process.
+# (`connector-v3`, `web-v3`, `desktop-v3`, `server-v3`) is checked by its own four
+# jobs: Web and Desktop read the Connector's generated contract, Desktop starts a
+# real Connector process, and the control plane runs against Postgres and Redis.
 
 on:
   pull_request:
@@ -68,6 +68,7 @@ jobs:
       connector_v3: ${{ steps.paths.outputs.connector_v3 }}
       web_v3: ${{ steps.paths.outputs.web_v3 }}
       desktop_v3: ${{ steps.paths.outputs.desktop_v3 }}
+      server_v3: ${{ steps.paths.outputs.server_v3 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -87,6 +88,7 @@ jobs:
           connector_v3=false
           web_v3=false
           desktop_v3=false
+          server_v3=false
 
           run_everything() {
             echo "::notice::$1; running every check"
@@ -99,6 +101,7 @@ jobs:
             connector_v3=true
             web_v3=true
             desktop_v3=true
+            server_v3=true
           }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
@@ -144,11 +147,12 @@ jobs:
                 connector-v3/*|vendor/aap/*) connector_v3=true; web_v3=true; desktop_v3=true ;;
                 web-v3/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
+                server-v3/*) server_v3=true ;;
               esac
             done < "$RUNNER_TEMP/changed-paths"
           fi
 
-          for scope in plugin connector acp server web desktop connector_v3 web_v3 desktop_v3; do
+          for scope in plugin connector acp server web desktop connector_v3 web_v3 desktop_v3 server_v3; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -497,3 +501,55 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Verify Desktop v3
         run: corepack yarn check
+
+  server-v3:
+    name: Server v3 checks
+    needs: changes
+    if: needs.changes.outputs.server_v3 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aa_control_test
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Disposable databases: the tests drop and recreate every table and flush Redis.
+      AA_CONTROL_TEST_DB_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/aa_control_test
+      AA_CONTROL_TEST_REDIS_URL: redis://localhost:6379/15
+    defaults:
+      run:
+        working-directory: server-v3
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: server-v3/pyproject.toml
+      - name: Lint and test the control plane
+        run: |
+          uv run ruff check aa_control tests
+          uv run pytest -q
