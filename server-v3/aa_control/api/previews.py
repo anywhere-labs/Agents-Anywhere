@@ -204,6 +204,21 @@ async def internal_frps_handler(
     return JSONResponse(status_code=200, content=decision)
 
 
+@router.post("/internal/frps/handler/{plugin_secret}", include_in_schema=False)
+async def internal_frps_handler_path_secret(
+    plugin_secret: str,
+    request: Request,
+    previews: Annotated[PreviewService, Depends(get_preview_service)],
+) -> JSONResponse:
+    """Variant for frps ``[[httpPlugins]]`` (frps 0.61 does not support custom HTTP plugin headers)."""
+    _verify_internal_secret(request, plugin_secret)
+    body: dict[str, Any] = await request.json()
+    op = str(body.get("op") or request.query_params.get("op") or "")
+    content = body.get("content") if isinstance(body.get("content"), dict) else {}
+    decision = await previews.handle_frps_plugin(op=op, content=content)
+    return JSONResponse(status_code=200, content=decision)
+
+
 # ---------------------------------------------------------------------------
 # Admin Port Previews & Per-User Policies (`/admin/previews*`)
 # ---------------------------------------------------------------------------

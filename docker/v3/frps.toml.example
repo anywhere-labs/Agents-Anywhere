@@ -12,8 +12,5 @@ force = true
 [[httpPlugins]]
 name = "aa-control-preview-auth"
 addr = "control:8080"
-path = "/internal/frps/handler"
+path = "/internal/frps/handler/{{ .Envs.AA_PREVIEW_FRP_PLUGIN_SECRET }}"
 ops = ["Login", "NewProxy"]
-
-[httpPlugins.headers]
-X-AA-Frps-Secret = "{{ .Envs.AA_PREVIEW_FRP_PLUGIN_SECRET }}"

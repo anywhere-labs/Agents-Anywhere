@@ -78,6 +78,22 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
     )
     assert good_login.json() == {"reject": False, "unchange": True}
 
+    # Path-secret variant used by frps 0.61 `[[httpPlugins]]` (no custom header support).
+    bad_path_secret = await http_client.post(
+        "/internal/frps/handler/wrong-secret",
+        json={"op": "Login", "content": {}},
+    )
+    assert bad_path_secret.status_code == 403
+    good_path_secret = await http_client.post(
+        "/internal/frps/handler/frps-test-secret",
+        json={
+            "op": "Login",
+            "content": {"metas": {"preview_id": grant["preview_id"], "preview_ticket": grant["preview_ticket"]}},
+        },
+    )
+    assert good_path_secret.status_code == 200
+    assert good_path_secret.json() == {"reject": False, "unchange": True}
+
     # NewProxy rejects non-http or mismatched subdomain, accepts exact match.
     bad_sub = await http_client.post(
         "/internal/frps/handler",
