@@ -21,14 +21,23 @@ async def root(request: Request):
 
 
 @router.get("/healthz")
-async def healthz() -> dict:
-    return {
+async def healthz(request: Request) -> dict:
+    payload: dict = {
         "ok": True,
         "status": "ok",
         "service": "aa-control-plane",
         "version": APP_VERSION,
         "server_time": utc_now_iso(),
     }
+    # Desktop falls back to the connected server when its own update feed is unreachable.
+    desktop_update = request.app.state.settings.desktop_update
+    if desktop_update.latest_version:
+        payload["desktop_latest_version"] = desktop_update.latest_version
+    if desktop_update.release_notes:
+        payload["desktop_release_notes"] = desktop_update.release_notes
+    if desktop_update.download_urls:
+        payload["desktop_download_urls"] = desktop_update.download_urls
+    return payload
 
 
 @router.get("/readyz")

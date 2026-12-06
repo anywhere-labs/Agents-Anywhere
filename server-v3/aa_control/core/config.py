@@ -348,6 +348,20 @@ class PushConfig:
 
 
 @dataclass(frozen=True)
+class DesktopUpdateConfig:
+    """What the control plane announces about the Desktop app on ``/healthz``.
+
+    Desktop reads ``desktop_latest_version`` / ``desktop_download_urls`` / ``desktop_release_notes`` from a
+    connected server when its own update feed is unreachable, so self-hosted deployments can point
+    ``desktop_download_urls`` at their own release assets.
+    """
+
+    latest_version: str | None = None
+    release_notes: str | None = None
+    download_urls: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ControlSettings:
     database_url: str
     redis_url: str
@@ -362,6 +376,7 @@ class ControlSettings:
     assistant: AssistantConfig = field(default_factory=AssistantConfig)
     previews: PreviewConfig = field(default_factory=PreviewConfig)
     push: PushConfig = field(default_factory=PushConfig)
+    desktop_update: DesktopUpdateConfig = field(default_factory=DesktopUpdateConfig)
     registration_open: bool = True
     bootstrap_setup_token: str | None = field(default=None, repr=False)
     access_token_ttl_seconds: int = 3600
@@ -424,6 +439,7 @@ class ControlSettings:
         assistant = _parse_assistant_env()
         previews = _parse_preview_env()
         push = _parse_push_env()
+        desktop_update = parse_desktop_update_env()
         registration_open = _env_bool("AA_CONTROL_REGISTRATION_OPEN", default=True)
         password_iterations = int(
             os.environ.get(
@@ -448,6 +464,7 @@ class ControlSettings:
             assistant=assistant,
             previews=previews,
             push=push,
+            desktop_update=desktop_update,
             registration_open=registration_open,
             bootstrap_setup_token=os.environ.get("AA_CONTROL_SETUP_TOKEN") or None,
             access_token_ttl_seconds=int(os.environ.get("AA_CONTROL_ACCESS_TOKEN_TTL", "3600")),
@@ -703,6 +720,30 @@ def _parse_fcm_env() -> FcmConfig | None:
         raw,
         project_id_override=project_id,
         request_timeout_seconds=float(os.environ.get("AA_CONTROL_FCM_TIMEOUT", "10")),
+    )
+
+
+def parse_desktop_update_env() -> DesktopUpdateConfig:
+    raw_urls = os.environ.get("AA_CONTROL_DESKTOP_DOWNLOAD_URLS", "").strip()
+    download_urls: dict[str, str] = {}
+    if raw_urls:
+        try:
+            parsed = json.loads(raw_urls)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "AA_CONTROL_DESKTOP_DOWNLOAD_URLS must be a JSON object of platform → URL"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("AA_CONTROL_DESKTOP_DOWNLOAD_URLS must be a JSON object of platform → URL")
+        download_urls = {
+            str(platform): str(url).strip()
+            for platform, url in parsed.items()
+            if str(url).strip()
+        }
+    return DesktopUpdateConfig(
+        latest_version=os.environ.get("AA_CONTROL_DESKTOP_LATEST_VERSION", "").strip() or None,
+        release_notes=os.environ.get("AA_CONTROL_DESKTOP_RELEASE_NOTES", "").strip() or None,
+        download_urls=download_urls,
     )
 
 
