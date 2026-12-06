@@ -1,9 +1,10 @@
 # Copy to frps.toml when enabling `--profile previews`.
+# frps reads AA_PREVIEW_DOMAIN and AA_PREVIEW_FRP_PLUGIN_SECRET from container environment.
 # frps verifies every Login (preview_ticket) and NewProxy (strict subdomain match) via server-v3.
 bindAddr = "0.0.0.0"
 bindPort = 7000
 vhostHTTPPort = 8081
-subDomainHost = "preview.example.com"
+subDomainHost = "{{ .Envs.AA_PREVIEW_DOMAIN }}"
 
 [transport.tls]
 force = true
@@ -13,6 +14,6 @@ name = "aa-control-preview-auth"
 addr = "control:8080"
 path = "/internal/frps/handler"
 ops = ["Login", "NewProxy"]
-# Optional shared secret checked against AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET:
-# [httpPlugins.headers]
-# X-AA-Frps-Secret = "change-me"
+
+[httpPlugins.headers]
+X-AA-Frps-Secret = "{{ .Envs.AA_PREVIEW_FRP_PLUGIN_SECRET }}"

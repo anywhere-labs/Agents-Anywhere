@@ -454,10 +454,10 @@ def build_s3_target(
     base_path = parsed.path.rstrip("/")
     if path_style:
         host = parsed.netloc
-        raw_path = f"{base_path}/{bucket}/{key}"
+        raw_path = f"{base_path}/{bucket}/{key}" if key else f"{base_path}/{bucket}"
     else:
         host = f"{bucket}.{parsed.netloc}"
-        raw_path = f"{base_path}/{key}"
+        raw_path = f"{base_path}/{key}" if key else (base_path or "/")
     canonical_uri = _uri_encode_path(raw_path)
     return f"{parsed.scheme}://{host}", host, canonical_uri
 

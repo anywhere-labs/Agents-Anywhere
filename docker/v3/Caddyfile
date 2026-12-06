@@ -1,31 +1,116 @@
 # Agents Anywhere v3 reverse proxy (Caddy 2)
-# Example production hosts (the control plane is the main domain: Desktop's default server URL):
-#   AA_DOMAIN=web.v3.agents-anywhere.com
-#   AA_API_DOMAIN=v3.agents-anywhere.com
-#   AA_ROUTER_DOMAIN=router.v3.agents-anywhere.com
+# Single primary domain architecture:
+#   https://{$AA_DOMAIN}                 -> Web workbench (Next.js)
+#   https://{$AA_DOMAIN}/api/control/*   -> Control plane (server-v3 HTTP / SSE / MCP)
+#   wss://{$AA_DOMAIN}/mesh              -> MeshCall Router (WebSocket & HTTP /v1/call)
+#   https://{$AA_DOMAIN}/<bucket>/*      -> Bundled Cloud Drive S3 (RustFS, path-style)
+#   https://*.{$AA_PREVIEW_DOMAIN}       -> Optional Port Previews gateway (`--profile previews`)
+{
+	on_demand_tls {
+		ask http://control:8080/internal/previews/tls-ask
+	}
+}
 
 {$AA_DOMAIN} {
-	encode zstd gzip
-	reverse_proxy web:3000
-}
+	# Never expose internal control-plane endpoints (frps plugin, preview check, tls-ask) publicly.
+	handle /api/control/internal/* {
+		respond 404
+	}
+	handle /internal/* {
+		respond 404
+	}
 
-{$AA_API_DOMAIN} {
-	encode zstd gzip
-	reverse_proxy control:8080 {
-		# MCP and Assistant SSE streams must not be buffered.
-		flush_interval -1
+	# Control plane HTTP + SSE + MCP API under /api/control/*
+	handle_path /api/control/* {
+		encode zstd gzip
+		reverse_proxy control:8080 {
+			flush_interval -1
+		}
+	}
+
+	# Root-level MCP OAuth discovery (RFC 8414 / RFC 9728) + MCP endpoint + health probes
+	@well_known_protected path /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+	handle @well_known_protected {
+		rewrite * /.well-known/oauth-protected-resource
+		reverse_proxy control:8080
+	}
+	@well_known_auth path /.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/*
+	handle @well_known_auth {
+		rewrite * /.well-known/oauth-authorization-server
+		reverse_proxy control:8080
+	}
+	handle /mcp {
+		reverse_proxy control:8080 {
+			flush_interval -1
+		}
+	}
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy control:8080
+	}
+
+	# MeshCall Router (WebSocket at /mesh and HTTP /v1/call under /mesh/*)
+	handle /mesh {
+		rewrite * /
+		reverse_proxy router:8765 {
+			flush_interval -1
+		}
+	}
+	handle_path /mesh/* {
+		reverse_proxy router:8765 {
+			flush_interval -1
+		}
+	}
+
+	# Bundled Cloud Drive S3 (RustFS, path-style) under /<bucket>/* — preserves URI & Host for SigV4.
+	# Sandboxed CSP + nosniff prevents same-origin script execution on uploaded files.
+	handle /{$AA_S3_BUCKET:aa-drive}/* {
+		request_body {
+			max_size 1GB
+		}
+		header Content-Security-Policy "default-src 'none'; sandbox"
+		header X-Content-Type-Options "nosniff"
+		reverse_proxy s3:9000
+	}
+
+	# Web workbench (Next.js standalone)
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
 	}
 }
 
-{$AA_ROUTER_DOMAIN} {
-	reverse_proxy router:8765 {
-		flush_interval -1
+# Optional Port Previews gateway (`--profile previews`, spec §5).
+# Set AA_PREVIEW_DOMAIN=preview.v3.agents-anywhere.com (or a separate registrable domain) with a
+# wildcard DNS A record pointing to this host; Caddy mints per-preview HTTPS certs via on_demand_tls.
+https:// {
+	tls {
+		on_demand
 	}
-}
 
-{$AA_FILES_DOMAIN} {
-	request_body {
-		max_size 1GB
+	@preview host *.{$AA_PREVIEW_DOMAIN:preview.localhost}
+	handle @preview {
+		# One-time auth code exchange -> sets host-only __Host-aa_preview cookie & 302 redirects.
+		handle /__aa/auth {
+			reverse_proxy control:8080 {
+				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+			}
+		}
+
+		# All other requests must pass server-v3 visibility/cookie check before reaching frps.
+		handle {
+			forward_auth control:8080 {
+				uri /internal/previews/check
+				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+				copy_headers X-Robots-Tag
+			}
+			reverse_proxy frps:8081 {
+				flush_interval -1
+			}
+		}
 	}
-	reverse_proxy s3:9000
+
+	handle {
+		respond 404
+	}
 }

@@ -68,6 +68,58 @@ class S3ObjectStore:
         if self._owns_client:
             await self._http.aclose()
 
+    async def ensure_bucket(self) -> bool:
+        """Idempotently verify or create the configured S3 bucket on startup (best-effort)."""
+        head_url, head_headers = sign_s3_request_headers(
+            method="HEAD",
+            endpoint=self._config.endpoint,
+            bucket=self._config.bucket,
+            object_key="",
+            access_key_id=self._config.access_key_id,
+            secret_access_key=self._config.secret_access_key,
+            region=self._config.region,
+            path_style=self._config.path_style,
+        )
+        try:
+            head_resp = await self._http.head(head_url, headers=head_headers)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("S3 bucket check failed for {}: {}", self._config.bucket, exc)
+            return False
+        if head_resp.status_code in {200, 204}:
+            return True
+        if head_resp.status_code != 404:
+            logger.warning(
+                "S3 bucket check for {} returned HTTP {}; skipping auto-create",
+                self._config.bucket,
+                head_resp.status_code,
+            )
+            return False
+
+        put_url, put_headers = sign_s3_request_headers(
+            method="PUT",
+            endpoint=self._config.endpoint,
+            bucket=self._config.bucket,
+            object_key="",
+            access_key_id=self._config.access_key_id,
+            secret_access_key=self._config.secret_access_key,
+            region=self._config.region,
+            path_style=self._config.path_style,
+        )
+        try:
+            put_resp = await self._http.put(put_url, headers=put_headers)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("S3 bucket auto-create failed for {}: {}", self._config.bucket, exc)
+            return False
+        if put_resp.status_code in {200, 204, 409}:
+            logger.info("S3 bucket {} initialized (HTTP {})", self._config.bucket, put_resp.status_code)
+            return True
+        logger.warning(
+            "S3 bucket auto-create for {} returned HTTP {}",
+            self._config.bucket,
+            put_resp.status_code,
+        )
+        return False
+
     def build_object_key(self, *, user_id: str, purpose: str, file_id: str) -> str:
         parts = [p for p in (self._config.key_prefix, "u", user_id, purpose, file_id) if p]
         return "/".join(parts)

@@ -1,5 +1,5 @@
-# Agents Anywhere v3 production & self-hosted stack
-# Services: Caddy (HTTPS) -> web-v3 · server-v3 (control plane) · meshcall-router (v0.5.0),
+# Agents Anywhere v3 production & self-hosted stack (single primary domain)
+# Services: Caddy (HTTPS) -> web-v3 · server-v3 (single worker) · meshcall-router (v0.5.0),
 # backed by PostgreSQL 17 and Redis 8.
 # Optional profiles:
 #   --profile drive     bundled S3-compatible object store (RustFS) for Cloud Drive
@@ -13,11 +13,11 @@ x-control-env: &control-env
   AA_CONTROL_AUTH_MODE: ${AA_CONTROL_AUTH_MODE:-local}
   AA_CONTROL_SETUP_TOKEN: ${AA_CONTROL_SETUP_TOKEN:-}
   AA_CONTROL_REGISTRATION_OPEN: ${AA_CONTROL_REGISTRATION_OPEN:-false}
-  AA_CONTROL_PUBLIC_ORIGIN: https://${AA_API_DOMAIN:?set AA_API_DOMAIN in .env}
-  AA_CONTROL_WEB_ORIGIN: https://${AA_DOMAIN:?set AA_DOMAIN in .env}
+  AA_CONTROL_PUBLIC_ORIGIN: https://${AA_DOMAIN:?set AA_DOMAIN in .env}/api/control
+  AA_CONTROL_WEB_ORIGIN: https://${AA_DOMAIN}
   AA_CONTROL_CORS_ORIGINS: https://${AA_DOMAIN}
   AA_CONTROL_ROUTER_URL: ${AA_CONTROL_ROUTER_URL:-ws://router:8765}
-  AA_CONTROL_ROUTER_PUBLIC_URL: wss://${AA_ROUTER_DOMAIN:?set AA_ROUTER_DOMAIN in .env}
+  AA_CONTROL_ROUTER_PUBLIC_URL: ${AA_CONTROL_ROUTER_PUBLIC_URL:-wss://${AA_DOMAIN}/mesh}
   AA_CONTROL_ROUTER_USERNAME: control
   AA_CONTROL_ROUTER_PASSWORD: ${AA_ROUTER_PASSWORD:?set AA_ROUTER_PASSWORD in .env}
   # Optional OIDC mode (e.g. account.agents-anywhere.com)
@@ -26,7 +26,14 @@ x-control-env: &control-env
   AA_CONTROL_OIDC_AUDIENCE: ${AA_CONTROL_OIDC_AUDIENCE:-}
   AA_CONTROL_OIDC_STATUS_SYNC_URL: ${AA_CONTROL_OIDC_STATUS_SYNC_URL:-}
   AA_CONTROL_OIDC_STATUS_SYNC_API_KEY: ${AA_CONTROL_OIDC_STATUS_SYNC_API_KEY:-}
-  # Optional Cloud Drive S3/R2
+  # Optional Tokens Anywhere managed key reuse (Orches)
+  AA_CONTROL_TOKENS_URL: ${AA_TOKENS_URL:-https://tokens.agents-anywhere.com}
+  AA_CONTROL_TOKENS_CLIENT_ID: ${AA_TOKENS_CLIENT_ID:-}
+  AA_CONTROL_TOKENS_CLIENT_SECRET: ${AA_TOKENS_CLIENT_SECRET:-}
+  AA_CONTROL_TOKENS_ENCRYPTION_SECRET: ${AA_TOKENS_ENCRYPTION_SECRET:-}
+  # Admin analytics background prewarmer
+  AA_CONTROL_ANALYTICS_PREWARM_ENABLED: ${AA_ANALYTICS_PREWARM_ENABLED:-true}
+  # Optional Cloud Drive S3 / RustFS / R2 / TOS
   AA_CONTROL_S3_ENDPOINT: ${AA_S3_ENDPOINT:-}
   AA_CONTROL_S3_PUBLIC_ENDPOINT: ${AA_S3_PUBLIC_ENDPOINT:-}
   AA_CONTROL_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
@@ -34,12 +41,15 @@ x-control-env: &control-env
   AA_CONTROL_S3_ACCESS_KEY_ID: ${AA_S3_ACCESS_KEY_ID:-}
   AA_CONTROL_S3_SECRET_ACCESS_KEY: ${AA_S3_SECRET_ACCESS_KEY:-}
   AA_CONTROL_S3_PATH_STYLE: ${AA_S3_PATH_STYLE:-true}
-  # Optional Port Previews (spec §5)
+  # Optional Desktop release announcement (/healthz fallback)
   AA_CONTROL_DESKTOP_LATEST_VERSION: ${AA_DESKTOP_LATEST_VERSION:-}
   AA_CONTROL_DESKTOP_RELEASE_NOTES: ${AA_DESKTOP_RELEASE_NOTES:-}
   AA_CONTROL_DESKTOP_DOWNLOAD_URLS: ${AA_DESKTOP_DOWNLOAD_URLS:-}
+  # Optional Port Previews (spec §5)
   AA_CONTROL_PREVIEW_ENABLED: ${AA_PREVIEW_ENABLED:-false}
   AA_CONTROL_PREVIEW_PUBLIC_ENABLED: ${AA_PREVIEW_PUBLIC_ENABLED:-false}
+  AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PRIVATE: ${AA_PREVIEW_DEFAULT_ALLOW_PRIVATE:-true}
+  AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PUBLIC: ${AA_PREVIEW_DEFAULT_ALLOW_PUBLIC:-false}
   AA_CONTROL_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-}
   AA_CONTROL_PREVIEW_FRP_SERVER_ADDR: ${AA_PREVIEW_FRP_SERVER_ADDR:-}
   AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
@@ -100,7 +110,7 @@ services:
       context: ../..
       dockerfile: docker/v3/web.Dockerfile
       args:
-        NEXT_PUBLIC_AA_CONTROL_URL: https://${AA_API_DOMAIN}
+        NEXT_PUBLIC_AA_CONTROL_URL: /api/control
     restart: unless-stopped
     depends_on: [control]
 
@@ -110,9 +120,9 @@ services:
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:
       AA_DOMAIN: ${AA_DOMAIN}
-      AA_API_DOMAIN: ${AA_API_DOMAIN}
-      AA_ROUTER_DOMAIN: ${AA_ROUTER_DOMAIN}
-      AA_FILES_DOMAIN: ${AA_FILES_DOMAIN:-files.localhost}
+      AA_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
+      AA_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-preview.localhost}
+      AA_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -133,6 +143,9 @@ services:
     image: snowdreamtech/frps:0.61.1
     restart: unless-stopped
     ports: ["7000:7000"]
+    environment:
+      AA_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-}
+      AA_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
     volumes:
       - ./frps.toml:/etc/frp/frps.toml:ro
     depends_on: [control]

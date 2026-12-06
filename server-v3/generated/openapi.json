@@ -10143,6 +10143,50 @@
         ]
       }
     },
+    "/internal/previews/tls-ask": {
+      "get": {
+        "description": "Caddy on-demand TLS check: allow cert issuance strictly for active preview subdomains.",
+        "operationId": "internal_preview_tls_ask_internal_previews_tls_ask_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Domain",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Internal Preview Tls Ask",
+        "tags": [
+          "previews"
+        ]
+      }
+    },
     "/internal/previews/verify-code": {
       "post": {
         "operationId": "internal_verify_preview_auth_code_internal_previews_verify_code_post",

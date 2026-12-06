@@ -12,8 +12,9 @@ export const APP_CONFIG = {
   defaultLocale: "zh-CN" as "en" | "zh-CN",
   enableAdminConsole: true,
   cloudServerUrl:
-    (process.env.NEXT_PUBLIC_AA_CLOUD_URL ?? "https://v3.agents-anywhere.com").trim().replace(/\/+$/, "") ||
-    "https://v3.agents-anywhere.com",
+    (process.env.NEXT_PUBLIC_AA_CLOUD_URL ?? "https://v3.agents-anywhere.com/api/control")
+      .trim()
+      .replace(/\/+$/, "") || "https://v3.agents-anywhere.com/api/control",
   termsUrl: cleanLegalUrl(process.env.NEXT_PUBLIC_AA_TERMS_URL, "/terms"),
   privacyUrl: cleanLegalUrl(process.env.NEXT_PUBLIC_AA_PRIVACY_URL, "/privacy"),
 } as const

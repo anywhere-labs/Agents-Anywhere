@@ -198,6 +198,8 @@ def create_app(
         analytics_prewarm_task: asyncio.Task[None] | None = None
         try:
             control_rpc.bind_loop(asyncio.get_running_loop())
+            if isinstance(store, S3ObjectStore):
+                await store.ensure_bucket()
             if isinstance(pool, MeshCallRouterPool):
                 await pool.start(control_service=control_rpc)
             if start_push_worker:

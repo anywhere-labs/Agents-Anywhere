@@ -4,7 +4,7 @@ import hmac
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from aa_control.api.deps import (
     current_user,
@@ -123,6 +123,46 @@ async def internal_verify_preview_auth_code(
 ) -> VerifyPreviewAuthCodeResponse:
     _verify_internal_secret(request, x_aa_preview_secret)
     return await previews.verify_auth_code(code=payload.code, subdomain=payload.subdomain)
+
+
+@router.get("/__aa/auth", include_in_schema=False)
+async def gateway_exchange_preview_auth_code(
+    request: Request,
+    previews: Annotated[PreviewService, Depends(get_preview_service)],
+    code: Annotated[str, Query(min_length=8, max_length=256)],
+    x_forwarded_host: Annotated[str | None, Header(alias="X-Forwarded-Host")] = None,
+    x_aa_preview_secret: Annotated[str | None, Header(alias="X-AA-Frps-Secret")] = None,
+) -> Response:
+    """Reverse-proxy callback for ``https://<sub.preview_domain>/__aa/auth?code=...`` (spec §5)."""
+    _verify_internal_secret(request, x_aa_preview_secret)
+    host = x_forwarded_host or request.headers.get("host") or ""
+    verified, max_age = await previews.exchange_auth_code_for_host(host=host, code=code)
+    resp = RedirectResponse(
+        url=verified.next_path,
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+    resp.set_cookie(
+        key=verified.cookie_name,
+        value=verified.cookie_value,
+        max_age=max_age,
+        path="/",
+        httponly=True,
+        secure=request.app.state.settings.previews.scheme == "https",
+        samesite="lax",
+    )
+    return resp
+
+
+@router.get("/internal/previews/tls-ask")
+async def internal_preview_tls_ask(
+    previews: Annotated[PreviewService, Depends(get_preview_service)],
+    domain: Annotated[str, Query(min_length=1, max_length=255)] = "",
+) -> Response:
+    """Caddy on-demand TLS check: allow cert issuance strictly for active preview subdomains."""
+    if domain and await previews.is_active_preview_host(host=domain):
+        return Response(status_code=200)
+    return Response(status_code=404)
 
 
 @router.get("/internal/previews/check")

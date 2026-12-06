@@ -245,11 +245,40 @@ export function useSignInController({
     [bridge, returnTo, t]
   )
 
+  const resolveSelfHostedControlUrl = useCallback(async (rawUrl: string): Promise<string> => {
+    const cleaned = rawUrl.trim().replace(/\/+$/, "")
+    let hasRootPathOnly = false
+    try {
+      const parsed = new URL(cleaned)
+      hasRootPathOnly = parsed.pathname === "/" || parsed.pathname === ""
+    } catch {
+      return cleaned
+    }
+    if (!hasRootPathOnly) return cleaned
+    try {
+      const direct = await fetchAuthConfig(cleaned)
+      if (direct && typeof direct.auth_mode === "string") return cleaned
+    } catch {
+      // Fall through to single-domain `/api/control` probe.
+    }
+    const prefixed = `${cleaned}/api/control`
+    try {
+      const nested = await fetchAuthConfig(prefixed)
+      if (nested && typeof nested.auth_mode === "string") return prefixed
+    } catch {
+      // Keep original URL so the real error surfaces to the user.
+    }
+    return cleaned
+  }, [])
+
   const connectDesktopServer = useCallback(
-    async (target: "cloud" | "server", targetUrl: string) => {
+    async (target: "cloud" | "server", rawTargetUrl: string) => {
       setDesktopBusyTarget(target)
       setDesktopChoiceError(null)
       try {
+        await ensureDesktopAllowedOrigin(rawTargetUrl)
+        const targetUrl =
+          target === "server" ? await resolveSelfHostedControlUrl(rawTargetUrl) : rawTargetUrl
         if (bridge) {
           await bridge.settings.setControlUrl(targetUrl).catch(() => undefined)
           setDesktopSavedControlUrl(targetUrl)
@@ -283,7 +312,15 @@ export function useSignInController({
         setDesktopBusyTarget(null)
       }
     },
-    [bridge, desktopConnectorLoggedIn, desktopConnectorReady, formatServerError, handleOidc, isAddingAccount]
+    [
+      bridge,
+      desktopConnectorLoggedIn,
+      desktopConnectorReady,
+      formatServerError,
+      handleOidc,
+      isAddingAccount,
+      resolveSelfHostedControlUrl,
+    ]
   )
 
   const cancelDesktopSso = useCallback(async () => {
