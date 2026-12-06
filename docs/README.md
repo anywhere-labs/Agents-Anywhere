@@ -6,7 +6,7 @@
 | --- | --- |
 | 安装客户端、登录、连接设备 | [安装与首次使用](getting-started.md) |
 | 查看每个版本改了什么 | [更新日志](../CHANGELOG.md) |
-| 查看 2.2.0 的接口变化与各端最低版本 | [2.2.0 发布说明](releases/2.2.0.md)（日期待定）；上一版见 [2.1.0](releases/2.1.0.md)，安装包记录见 [2.0.3](releases/2.0.3.md)，历史版本见 [2.0.0](releases/2.0.0.md) |
+| 查看版本发布说明与接口变化 | **v3 预发布**：[3.0.0-alpha.1 发布说明](releases/3.0.0-alpha.1.md)（架构重写）；**v2 稳定线**：[2.2.0](releases/2.2.0.md)、[2.1.0](releases/2.1.0.md)、[2.0.3](releases/2.0.3.md)、[2.0.0](releases/2.0.0.md) |
 | 部署自己的服务 | [Docker](../docker/README.md)、[Server](../server/README.md) |
 | 升级已有部署或从 v1 迁移 | [升级指南](upgrading.md) |
 | 版本号含义与发版规则 | [版本号规则](versioning.md) |
