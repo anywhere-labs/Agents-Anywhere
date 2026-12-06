@@ -8,6 +8,7 @@
 // thread (≥ 1280), over it (768–1279) or in a bottom sheet (phones).
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  BotIcon,
   ChevronRightIcon,
   FileDiffIcon,
   FilesIcon,
@@ -22,7 +23,9 @@ import {
 } from "lucide-react"
 
 import { diffCounts, lineDiff } from "@/components/conversation/diff"
+import type { ThreadEnv } from "@/components/conversation/env"
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
+import { SubagentPanelView } from "@/components/conversation/subagent-view"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
@@ -48,6 +51,7 @@ const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
   diff: FileDiffIcon,
   terminal: SquareTerminalIcon,
   file: FileTextIcon,
+  subagent: BotIcon,
 }
 
 export function SidePanel({
@@ -57,6 +61,7 @@ export function SidePanel({
   cwd,
   messages,
   control,
+  threadEnv,
   tabs,
   activeId,
   onActivate,
@@ -64,6 +69,7 @@ export function SidePanel({
   onNewTab,
   onOpenView,
   onOpenPath,
+  onOpenSubagent,
   onTerminal,
   onMissingCwd,
   onClose,
@@ -75,6 +81,7 @@ export function SidePanel({
   cwd?: string
   messages: Message[]
   control: Control | null
+  threadEnv?: ThreadEnv
   tabs: readonly PanelTabSpec[]
   activeId: string | null
   onActivate: (id: string) => void
@@ -83,6 +90,8 @@ export function SidePanel({
   /** Open a view from the new-tab page: navigate the active blank tab, or focus/open that view's tab. */
   onOpenView: (kind: PanelViewKind) => void
   onOpenPath: (path: string) => void
+  /** Open a subagent timeline in its own tab (or focus the tab already showing it). */
+  onOpenSubagent: (subagentId: string, title?: string) => void
   /** A terminal tab created, attached to or lost its device terminal. */
   onTerminal: (tabId: string, terminalId: string | null) => void
   /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
@@ -98,6 +107,7 @@ export function SidePanel({
     }
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
@@ -116,6 +126,7 @@ export function SidePanel({
     onCloseTab,
     onOpen: onOpenView,
     onOpenPath,
+    onOpenSubagent,
   }
 
   return (
@@ -232,6 +243,21 @@ export function SidePanel({
               />
             )
           }
+          if (tab.kind === "subagent" && tab.subagentId) {
+            return (
+              <SubagentPanelView
+                key={tab.id}
+                tunnelManager={tunnelManager}
+                device={device}
+                sessionId={sessionId}
+                subagentId={tab.subagentId}
+                title={tab.title}
+                messages={messages}
+                threadEnv={threadEnv}
+                className="min-h-0 flex-1"
+              />
+            )
+          }
           if (tab.kind === "diff") {
             return (
               <ChangesTab
@@ -247,7 +273,16 @@ export function SidePanel({
           }
           return <PanelNewTab key={tab.id} {...newTabPageProps} currentTabId={tab.id} />
         })}
-        {activeTab === null && <PanelNewTab {...newTabPageProps} currentTabId={null} />}
+        {activeTab === null && (
+          <button
+            type="button"
+            onClick={onNewTab}
+            className="flex min-h-0 w-full flex-1 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl text-muted-foreground transition-colors hover:bg-surface-hover/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+          >
+            <PlusIcon className="size-6 stroke-[1.5]" aria-hidden />
+            <span className="text-xs">{t("panel.noTabs")}</span>
+          </button>
+        )}
       </div>
     </aside>
   )

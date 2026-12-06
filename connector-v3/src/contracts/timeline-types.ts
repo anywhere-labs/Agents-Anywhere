@@ -36,7 +36,7 @@ export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
  * that opens the conversation sees the same panel; a terminal tab carries the device terminal it is attached to, so
  * another client can reattach to it.
  */
-export const SessionLayoutTabKindSchema = z.enum(["blank", "files", "diff", "terminal", "file"]);
+export const SessionLayoutTabKindSchema = z.enum(["blank", "files", "diff", "terminal", "file", "subagent"]);
 
 export const SessionLayoutTabSchema = z
   .object({
@@ -45,6 +45,10 @@ export const SessionLayoutTabSchema = z
     terminal_id: z.string().min(1).optional(),
     /** The file a `file` tab shows. */
     path: z.string().min(1).optional(),
+    /** The subagent slot/part id a `subagent` tab shows. */
+    subagent_id: z.string().min(1).optional(),
+    /** Display label for a `subagent` tab before its timeline hydrates. */
+    title: z.string().min(1).optional(),
   })
   .meta({ id: "SessionLayoutTab" });
 
@@ -71,13 +75,21 @@ export function sanitizeSessionLayout(layout: SessionLayout): SessionLayout {
     if (tabs.length >= SESSION_LAYOUT_MAX_TABS) break;
     if (tabs.some((t) => t.id === tab.id)) continue;
     if (tab.kind === "file" && !tab.path) continue;
+    if (tab.kind === "subagent" && !tab.subagent_id) continue;
     if (SINGLETON_LAYOUT_KINDS.has(tab.kind) && tabs.some((t) => t.kind === tab.kind)) continue;
     tabs.push(
       tab.kind === "terminal"
-        ? tab
+        ? { id: tab.id, kind: tab.kind, ...(tab.terminal_id ? { terminal_id: tab.terminal_id } : {}) }
         : tab.kind === "file"
           ? { id: tab.id, kind: tab.kind, path: tab.path }
-          : { id: tab.id, kind: tab.kind }
+          : tab.kind === "subagent"
+            ? {
+                id: tab.id,
+                kind: tab.kind,
+                subagent_id: tab.subagent_id,
+                ...(tab.title ? { title: tab.title } : {}),
+              }
+            : { id: tab.id, kind: tab.kind }
     );
   }
   const active =

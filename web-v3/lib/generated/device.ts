@@ -402,9 +402,11 @@ export interface SessionLayout {
 
 export interface SessionLayoutTab {
   id: string;
-  kind: "blank" | "files" | "diff" | "terminal" | "file";
+  kind: "blank" | "files" | "diff" | "terminal" | "file" | "subagent";
   terminal_id?: string;
   path?: string;
+  subagent_id?: string;
+  title?: string;
 }
 
 export interface WorkbenchSessionMeta {
@@ -527,7 +529,8 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
             "files",
             "diff",
             "terminal",
-            "file"
+            "file",
+            "subagent"
           ]
         },
         "terminal_id": {
@@ -535,6 +538,14 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
           "minLength": 1
         },
         "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subagent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
           "type": "string",
           "minLength": 1
         }

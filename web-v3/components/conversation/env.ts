@@ -28,6 +28,8 @@ export interface ThreadEnv {
   loadImage?: (path: string, mime: string) => Promise<string | null>
   answer: (request_id: string, option_id: string, input?: unknown) => void
   open: (target: OpenTarget) => void
+  /** Open a subagent's timeline in the host's side panel (when omitted, e.g. mobile embed, it expands inline). */
+  openSubagent?: (subagentId: string, title?: string) => void
   copy: (text: string) => void
   rewind?: (message_id: string, filesRestorable?: boolean) => void
   /** Ask for the last reply again: the host resends the prompt `message_id` (a rewind with the same text). */

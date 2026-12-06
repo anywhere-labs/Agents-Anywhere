@@ -4,7 +4,7 @@
 
 import type { SessionLayout } from "@/lib/generated/device"
 
-export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file"
+export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent"
 
 /** What a blank tab's new-tab page offers, in the order it lists them (plus the terminal). */
 export const PANEL_VIEW_KINDS: readonly PanelViewKind[] = ["files", "diff", "terminal"]
@@ -16,6 +16,10 @@ export interface PanelTabSpec {
   terminalId?: string
   /** The file a file tab shows. */
   path?: string
+  /** The subagent slot / part id a subagent tab shows. */
+  subagentId?: string
+  /** Display label for a subagent tab before its timeline hydrates. */
+  title?: string
 }
 
 /** Kinds that are open at most once; blank tabs and terminals may be opened again and again. */
@@ -26,7 +30,7 @@ export const DEFAULT_PANEL_TABS: readonly PanelTabSpec[] = [{ id: "blank:home", 
 export function isPanelViewKind(value: unknown): value is PanelViewKind {
   return (
     typeof value === "string" &&
-    (value === "blank" || value === "file" || (PANEL_VIEW_KINDS as readonly string[]).includes(value))
+    (value === "blank" || value === "file" || value === "subagent" || (PANEL_VIEW_KINDS as readonly string[]).includes(value))
   )
 }
 
@@ -38,17 +42,29 @@ function migrateLegacyKind(value: unknown): PanelViewKind | null {
 
 function parseTab(raw: unknown): PanelTabSpec | null {
   if (!raw || typeof raw !== "object") return null
-  const { id, kind, terminalId, path } = raw as { id?: unknown; kind?: unknown; terminalId?: unknown; path?: unknown }
+  const { id, kind, terminalId, path, subagentId, title } = raw as {
+    id?: unknown
+    kind?: unknown
+    terminalId?: unknown
+    path?: unknown
+    subagentId?: unknown
+    title?: unknown
+  }
   if (typeof id !== "string" || id === "" || !isPanelViewKind(kind)) return null
   if (kind === "file") {
     return typeof path === "string" && path !== "" ? { id, kind, path } : null
+  }
+  if (kind === "subagent") {
+    if (typeof subagentId !== "string" || subagentId === "") return null
+    return typeof title === "string" && title !== "" ? { id, kind, subagentId, title } : { id, kind, subagentId }
   }
   return typeof terminalId === "string" && terminalId !== "" ? { id, kind, terminalId } : { id, kind }
 }
 
 /**
  * The stored tab set (or a legacy single `tab` id) as tabs plus the active tab. Tabs of unknown shape are dropped,
- * duplicate ids and a second singleton tab of the same kind are skipped, and nothing usable falls back to a blank tab.
+ * duplicate ids and a second singleton tab of the same kind are skipped; an explicitly saved empty array stays empty
+ * (no tabs open), while missing/unreadable storage falls back to a blank tab.
  */
 export function normalizePanelTabs(
   rawTabs: unknown,
@@ -63,6 +79,7 @@ export function normalizePanelTabs(
       if (SINGLETON_KINDS.has(tab.kind) && tabs.some((t) => t.kind === tab.kind)) continue
       tabs.push(tab)
     }
+    if (tabs.length === 0) return { tabs: [], active: null }
   }
   if (tabs.length === 0) {
     const legacyKind = migrateLegacyKind(legacyTab)
@@ -87,6 +104,30 @@ export function addFileTab(
   if (existing) return { tabs: [...tabs], active: existing.id }
   const id = newId()
   return { tabs: [...tabs, { id, kind: "file", path }], active: id }
+}
+
+/** Open a subagent in a new tab, or focus the tab already showing it. */
+export function addSubagentTab(
+  tabs: readonly PanelTabSpec[],
+  active: string | null,
+  subagentId: string,
+  title: string | undefined,
+  newId: () => string
+): { tabs: PanelTabSpec[]; active: string } {
+  const cleanTitle = title?.trim() || undefined
+  const existing = tabs.find((t) => t.kind === "subagent" && t.subagentId === subagentId)
+  if (existing) {
+    const nextTabs =
+      cleanTitle && !existing.title
+        ? tabs.map((t) => (t.id === existing.id ? { ...t, title: cleanTitle } : t))
+        : [...tabs]
+    return { tabs: nextTabs, active: existing.id }
+  }
+  const id = newId()
+  return {
+    tabs: [...tabs, { id, kind: "subagent", subagentId, ...(cleanTitle ? { title: cleanTitle } : {}) }],
+    active: id,
+  }
 }
 
 /** Open `kind` in a new tab: a singleton view focuses its tab if it is already open; blank and terminal add one. */
@@ -140,8 +181,8 @@ export function setPanelTabTerminalId(
 }
 
 /**
- * Close one tab; when it was the active one, its neighbour (right, else left) takes over. The panel always keeps a
- * tab: closing the last one leaves a fresh blank tab in its place.
+ * Close one tab; when it was the active one, its neighbour (right, else left) takes over. Closing the last tab
+ * leaves the panel empty (`tabs: [], active: null`) so the user sees the empty state and can create a tab on demand.
  */
 export function closePanelTab(
   tabs: readonly PanelTabSpec[],
@@ -152,8 +193,7 @@ export function closePanelTab(
   if (index < 0) return { tabs: [...tabs], active }
   const rest = tabs.filter((t) => t.id !== id)
   if (rest.length === 0) {
-    const blank: PanelTabSpec = { id: `blank:${Date.now().toString(36)}`, kind: 'blank' }
-    return { tabs: [blank], active: blank.id }
+    return { tabs: [], active: null }
   }
   if (active !== id) return { tabs: rest, active }
   const next = rest[Math.min(index, rest.length - 1)]
@@ -165,7 +205,7 @@ export function terminalTabOrdinal(tabs: readonly PanelTabSpec[], id: string): n
   return tabs.filter((t) => t.kind === "terminal").findIndex((t) => t.id === id) + 1
 }
 
-/** The tabs saved with a conversation on the device as panel tabs. */
+/** The tabs saved with a conversation on the device as panel tabs (preserves an explicitly empty tab strip). */
 export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
   const tabs: PanelTabSpec[] = []
   for (const tab of layout.tabs) {
@@ -173,11 +213,21 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
       if (tab.path) tabs.push({ id: tab.id, kind: "file", path: tab.path })
       continue
     }
+    if (tab.kind === "subagent") {
+      if (tab.subagent_id) {
+        tabs.push({
+          id: tab.id,
+          kind: "subagent",
+          subagentId: tab.subagent_id,
+          ...(tab.title ? { title: tab.title } : {}),
+        })
+      }
+      continue
+    }
     if (tab.kind !== "blank" && tab.kind !== "files" && tab.kind !== "diff" && tab.kind !== "terminal") continue
     tabs.push(tab.terminal_id ? { id: tab.id, kind: tab.kind, terminalId: tab.terminal_id } : { id: tab.id, kind: tab.kind })
   }
-  // The panel always shows a tab: a conversation saved without one opens on a new blank tab.
-  return tabs.length > 0 ? tabs : [...DEFAULT_PANEL_TABS]
+  return tabs
 }
 
 /** A panel tab set as the layout saved with the conversation. */
@@ -186,10 +236,12 @@ export function toSessionLayout(tabs: readonly PanelTabSpec[], active: string | 
     tabs: tabs.map((tab) =>
       tab.kind === "file" && tab.path
         ? { id: tab.id, kind: tab.kind, path: tab.path }
-        : tab.terminalId && tab.kind === "terminal"
-          ? { id: tab.id, kind: tab.kind, terminal_id: tab.terminalId }
-          : { id: tab.id, kind: tab.kind }
+        : tab.kind === "subagent" && tab.subagentId
+          ? { id: tab.id, kind: tab.kind, subagent_id: tab.subagentId, ...(tab.title ? { title: tab.title } : {}) }
+          : tab.terminalId && tab.kind === "terminal"
+            ? { id: tab.id, kind: tab.kind, terminal_id: tab.terminalId }
+            : { id: tab.id, kind: tab.kind }
     ),
-    active: active && tabs.some((tab) => tab.id === active) ? active : (tabs[0]?.id ?? null),
+    active: active && tabs.some((t) => t.id === active) ? active : (tabs[0]?.id ?? null),
   }
 }

@@ -322,34 +322,67 @@ export function mapAapItemToMessage(
   } else if (item.type === "thinking") {
     part = { type: "thinking", text: item.text }
   } else if (item.type === "tool") {
-    const resolvedBy = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : undefined
-    part = {
-      type: "tool",
-      id: item.id,
-      title: item.title,
-      kind: mapToolKind(item.kind),
-      status: item.status,
-      ...(item.input !== undefined ? { input: item.input } : {}),
-      ...(item.output !== undefined ? { output: item.output } : {}),
-      ...(item.diffs?.length ? { diffs: item.diffs } : {}),
-      ...(item.locations?.length
-        ? {
-            locations: item.locations.map((loc) => ({
-              path: loc.path,
-              ...(loc.start_line != null ? { line: loc.start_line } : {}),
-            })),
-          }
-        : {}),
-      ...(resolvedBy ? { resolved_by: resolvedBy } : {}),
+    const childSlot = snapshot.slots.find(
+      (s) => s.kind === "timeline" && s.parent_item_id === item.id
+    )
+    if (childSlot) {
+      const extType =
+        typeof childSlot.ext?.["claude/subagent_type"] === "string"
+          ? childSlot.ext["claude/subagent_type"]
+          : undefined
+      const roleType =
+        childSlot.role && childSlot.role !== "subagent" ? childSlot.role : undefined
+      const agentType = extType ?? roleType
+      const toolOutput =
+        typeof item.output === "string" && item.output.trim()
+          ? item.output
+          : undefined
+      part = {
+        type: "subagent",
+        id: childSlot.id,
+        title: childSlot.title || item.title,
+        ...(childSlot.summary ? { description: childSlot.summary } : {}),
+        ...(agentType ? { agent_type: agentType } : {}),
+        status: mapSlotStatus(
+          childSlot.status ?? (item.status === "failed" ? "failed" : done ? "completed" : "running")
+        ),
+        started_at: turn.started_at,
+        ...(done && turn.ended_at ? { ended_at: turn.ended_at } : {}),
+        ...(toolOutput ? { result: toolOutput } : {}),
+        tool_count: 0,
+        parts: [],
+      }
+    } else {
+      const resolvedBy = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : undefined
+      part = {
+        type: "tool",
+        id: item.id,
+        title: item.title,
+        kind: mapToolKind(item.kind),
+        status: item.status,
+        ...(item.input !== undefined ? { input: item.input } : {}),
+        ...(item.output !== undefined ? { output: item.output } : {}),
+        ...(item.diffs?.length ? { diffs: item.diffs } : {}),
+        ...(item.locations?.length
+          ? {
+              locations: item.locations.map((loc) => ({
+                path: loc.path,
+                ...(loc.start_line != null ? { line: loc.start_line } : {}),
+              })),
+            }
+          : {}),
+        ...(resolvedBy ? { resolved_by: resolvedBy } : {}),
+      }
     }
   } else if (item.type === "slot_ref") {
     const slot = snapshot.slots.find((s) => s.id === item.slot_id)
+    const roleType = item.role && item.role !== "subagent" ? item.role : undefined
     part = {
       type: "subagent",
       id: item.slot_id,
       title: slot?.title ?? item.title,
       ...(slot?.summary ? { description: slot.summary } : {}),
-      ...(item.role ? { agent_type: item.role } : {}),
+      ...(roleType ? { agent_type: roleType } : {}),
       status: mapSlotStatus(slot?.status ?? (done ? "completed" : "running")),
       started_at: turn.started_at,
       ...(done && turn.ended_at ? { ended_at: turn.ended_at } : {}),

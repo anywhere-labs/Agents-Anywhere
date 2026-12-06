@@ -67,8 +67,8 @@ import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addFileTab,
   addPanelTab,
+  addSubagentTab,
   closePanelTab,
-  DEFAULT_PANEL_TABS,
   fromSessionLayout,
   navigatePanelTab,
   setPanelTabTerminalId,
@@ -539,9 +539,7 @@ export default function SessionWorkspacePage() {
   )
   const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
   const savedPanel = summary?.layout ? fromSessionLayout(summary.layout) : null
-  // No tab set, whoever dropped it, still gets a blank tab: the panel never shows a page without a tab above it.
-  const storedTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
-  const panelTabs = storedTabs.length > 0 ? storedTabs : [...DEFAULT_PANEL_TABS]
+  const panelTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
   const preferredActive = draft?.active ?? (savedPanel ? (summary?.layout?.active ?? null) : prefs.panel.active)
   const panelActiveId =
     preferredActive && panelTabs.some((tab) => tab.id === preferredActive)
@@ -555,13 +553,13 @@ export default function SessionWorkspacePage() {
   )
   const persistPanel = useCallback(
     (next: { tabs: PanelTabSpec[]; active: string | null }) => {
-      const tabs = next.tabs.length > 0 ? next.tabs : [...DEFAULT_PANEL_TABS]
+      const tabs = next.tabs
       const active = next.active && tabs.some((tab) => tab.id === next.active) ? next.active : (tabs[0]?.id ?? null)
       setPanelDraft({ key: panelSessionKey, tabs, active })
       savePanel({ tabs, active })
       if (tunnelManager && tunnelDevice && !offline) {
         void tunnelManager
-          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(next.tabs, next.active))
+          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active))
           .catch(() => undefined)
       }
     },
@@ -623,6 +621,21 @@ export default function SessionWorkspacePage() {
     },
     [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId, setPanel]
   )
+  /** Open a subagent timeline in a new side-panel tab, or focus the tab already showing it. */
+  const openSubagentInPanel = useCallback(
+    (subagentId: string, title?: string) => {
+      const next = addSubagentTab(panelTabs, panelActiveId, subagentId, title, newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active })
+      setPanel(true)
+    },
+    [panelActiveId, panelTabs, persistPanel, setPanel]
+  )
+  // Keep stable refs for ThreadEnv callbacks so opening files/subagents from the thread always reads fresh tabs
+  // without forcing the entire thread to re-memoize whenever panel tabs change.
+  const panelOpenRef = useRef({ openPath: openPathInPanel, openSubagent: openSubagentInPanel })
+  useEffect(() => {
+    panelOpenRef.current = { openPath: openPathInPanel, openSubagent: openSubagentInPanel }
+  }, [openPathInPanel, openSubagentInPanel])
 
   const caps = session?.capabilities
   const canRename = caps?.rename ? caps.rename.available : true
@@ -694,10 +707,10 @@ export default function SessionWorkspacePage() {
         } else {
           path = target.path
         }
-        pushRecentFile(deviceId, sessionId, path)
-        const next = addFileTab(panelTabs, panelActiveId, path, newPanelTabId)
-        persistPanel({ tabs: next.tabs, active: next.active })
-        setPanel(true)
+        panelOpenRef.current.openPath(path)
+      },
+      openSubagent: (subagentId, title) => {
+        panelOpenRef.current.openSubagent(subagentId, title)
       },
       copy,
       rewind: canRewind
@@ -823,6 +836,7 @@ export default function SessionWorkspacePage() {
       cwd={cwd}
       messages={timeline.messages}
       control={control}
+      threadEnv={threadEnv}
       tabs={panelTabs}
       activeId={panelActiveId}
       onActivate={(id) => {
@@ -833,6 +847,7 @@ export default function SessionWorkspacePage() {
       onNewTab={addBlankPanelTab}
       onOpenView={openPanelView}
       onOpenPath={openPathInPanel}
+      onOpenSubagent={openSubagentInPanel}
       onTerminal={setPanelTabTerminal}
       onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}

@@ -259,4 +259,54 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     expect(store.snapshot().control?.state).toBe("running")
     expect(store.snapshot().control?.error).toBeUndefined()
   })
+
+  it("maps a tool item linked to a timeline subagent slot into a SubagentPart", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const snap = makeSnapshot()
+    snap.turns[0]!.items = [
+      { id: "item_u0", seq: 0, type: "user", parts: [{ type: "text", text: "Verify game" }] },
+      {
+        id: "toolu_agent_1",
+        seq: 1,
+        type: "tool",
+        title: "Browser Game Verifier: check rules",
+        kind: "other",
+        status: "completed",
+        output: "All checks passed",
+      },
+    ]
+    snap.slots = [
+      {
+        id: "sub_toolu_agent_1",
+        kind: "timeline",
+        role: "subagent",
+        title: "check rules",
+        status: "completed",
+        parent_turn_id: "turn_0",
+        parent_item_id: "toolu_agent_1",
+        updated_at: "2026-12-01T00:01:30Z",
+        ext: { "claude/subagent_type": "Browser Game Verifier" },
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    const msg = store.snapshot().messages[1]
+    expect(msg?.role).toBe("assistant")
+    if (msg?.role === "assistant") {
+      expect(msg.parts[0]).toMatchObject({
+        type: "subagent",
+        id: "sub_toolu_agent_1",
+        agent_type: "Browser Game Verifier",
+        title: "check rules",
+        status: "completed",
+        result: "All checks passed",
+      })
+    }
+  })
 })

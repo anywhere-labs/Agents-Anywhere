@@ -7,7 +7,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
 import { createContext, useContext } from 'react'
-import { CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
+import { ChevronRightIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
 import type { Locale } from '@/lib/i18n'
 import { mapAapTurnsToMessages } from '@/lib/aap/timeline-adapter'
@@ -657,16 +657,17 @@ export function PlanStep({ message, part }: { message: AssistantMessage; part: P
 
 function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
   const env = useThreadEnv()
+  const opensInPanel = Boolean(env.openSubagent)
   const state = useOpen(false)
   const [slotTurns, setSlotTurns] = useState<AapTurn[] | null>(null)
   const [slotSummary, setSlotSummary] = useState<string | null>(null)
   const [slotStatus, setSlotStatus] = useState<SubagentPart['status'] | null>(null)
   const [loadedSlotId, setLoadedSlotId] = useState<string | null>(null)
   const loadingSlot =
-    state.open && Boolean(env.watchSlot || env.getSlot) && loadedSlotId !== part.id && slotTurns === null
+    !opensInPanel && state.open && Boolean(env.watchSlot || env.getSlot) && loadedSlotId !== part.id && slotTurns === null
 
   useEffect(() => {
-    if (!state.open || (!env.watchSlot && !env.getSlot)) return
+    if (opensInPanel || !state.open || (!env.watchSlot && !env.getSlot)) return
     const abort = new AbortController()
     let alive = true
     const applySnapshot = (snap: SlotSnapshot) => {
@@ -712,7 +713,7 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
       alive = false
       abort.abort()
     }
-  }, [env, part.id, state.open])
+  }, [env, opensInPanel, part.id, state.open])
 
   const liveMessages = useMemo(() => {
     if (!slotTurns) return null
@@ -740,7 +741,7 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
     ? steps.filter((s) => s.parts[0].type === 'tool').length
     : part.tool_count
   const { t, locale } = useI18n()
-  const who = part.agent_type ?? t('conv.subagentFallback')
+  const who = part.agent_type && part.agent_type !== 'subagent' ? part.agent_type : t('conv.subagentFallback')
   const what = slotSummary || part.description || part.title
   const subVerb =
     locale === 'zh-CN'
@@ -758,6 +759,30 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
           : effectiveStatus === 'cancelled'
             ? 'Cancelled'
             : 'Ran'
+  if (env.openSubagent) {
+    const tabTitle =
+      (part.agent_type && part.agent_type !== 'subagent' ? part.agent_type : null) ||
+      part.title ||
+      t('conv.subagentFallback')
+    return (
+      <button
+        type="button"
+        onClick={() => env.openSubagent!(part.id, tabTitle)}
+        className="flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 has-[[data-status=error]]:text-destructive"
+      >
+        <TraceLine status={running ? 'running' : failed ? 'error' : undefined}>
+          <TraceTitle>
+            {subVerb} {who}
+            {locale === 'zh-CN' ? `：${what}` : `: ${what}`}
+          </TraceTitle>
+          {toolCalls > 0 && <TraceDescription className="tabular-nums">{t('conv.subagentCalls', { count: toolCalls })}</TraceDescription>}
+        </TraceLine>
+        <TraceIcon>
+          <ChevronRightIcon />
+        </TraceIcon>
+      </button>
+    )
+  }
   return (
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>

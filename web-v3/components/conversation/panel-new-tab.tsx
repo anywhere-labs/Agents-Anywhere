@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import {
+  BotIcon,
   ChevronRightIcon,
   CircleCheckIcon,
   CircleDotIcon,
@@ -49,6 +50,7 @@ export function PanelNewTab({
   onCloseTab,
   onOpen,
   onOpenPath,
+  onOpenSubagent,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -68,6 +70,7 @@ export function PanelNewTab({
   onCloseTab: (id: string) => void
   onOpen: (kind: "files" | "diff" | "terminal") => void
   onOpenPath: (path: string) => void
+  onOpenSubagent?: (subagentId: string, title?: string) => void
   className?: string
 }) {
   const { t, locale } = useI18n()
@@ -88,9 +91,12 @@ export function PanelNewTab({
           ? FileDiffIcon
           : kind === "terminal"
             ? SquareTerminalIcon
-            : FileTextIcon
+            : kind === "subagent"
+              ? BotIcon
+              : FileTextIcon
   const tabLabel = (tab: PanelTabSpec): string => {
     if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "terminal") {
       const ordinal = terminalTabOrdinal(tabs, tab.id)
@@ -391,6 +397,7 @@ export function PanelNewTab({
         sessionId={sessionId}
         messages={messages}
         control={control}
+        onOpenSubagent={onOpenSubagent}
       />
 
       {edits && edits.length > 0 && (
@@ -467,12 +474,14 @@ function SessionOverview({
   sessionId,
   messages,
   control,
+  onOpenSubagent,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   sessionId: string
   messages: Message[]
   control: Control | null
+  onOpenSubagent?: (subagentId: string, title?: string) => void
 }) {
   const { t } = useI18n()
   const plan = useMemo(() => {
@@ -483,6 +492,7 @@ function SessionOverview({
     return null
   }, [messages])
   const slots = control?.slots ?? []
+  const timelines = useMemo(() => slots.filter((s) => s.kind === "timeline"), [slots])
   const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
   const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
   const logs = useMemo(() => slots.filter((s) => s.kind === "log"), [slots])
@@ -516,6 +526,38 @@ function SessionOverview({
                 >
                   {e.content}
                 </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {timelines.length > 0 && onOpenSubagent && (
+        <section className="space-y-1.5">
+          <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+            {t("panel.subagents")}
+            <span className="tabular-nums text-muted-foreground/60">{timelines.length}</span>
+          </p>
+          <ul className="flex flex-col divide-y divide-border/60">
+            {timelines.map((slot) => (
+              <li key={slot.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpenSubagent(slot.id, slot.title || undefined)}
+                  className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                >
+                  {slot.status === "running" ? (
+                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                  ) : (
+                    <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{slot.title || t("conv.subagentFallback")}</span>
+                  {slot.summary && (
+                    <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground tabular-nums">
+                      {slot.summary}
+                    </span>
+                  )}
+                  <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                </button>
               </li>
             ))}
           </ul>

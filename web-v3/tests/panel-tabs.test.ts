@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   addFileTab,
   addPanelTab,
+  addSubagentTab,
   closePanelTab,
   DEFAULT_PANEL_TABS,
   fromSessionLayout,
@@ -45,9 +46,9 @@ describe("normalizePanelTabs", () => {
     expect(normalizePanelTabs(undefined, "terminal")).toEqual({ tabs: [{ id: "terminal", kind: "terminal" }], active: "terminal" })
   })
 
-  it("falls back to the default set when nothing usable is stored", () => {
+  it("falls back to the default set when missing and preserves an explicitly empty tab strip", () => {
     expect(normalizePanelTabs(undefined, "nonsense")).toEqual({ tabs: [...DEFAULT_PANEL_TABS], active: "blank:home" })
-    expect(normalizePanelTabs([], undefined)).toEqual({ tabs: [...DEFAULT_PANEL_TABS], active: "blank:home" })
+    expect(normalizePanelTabs([], undefined)).toEqual({ tabs: [], active: null })
   })
 
   it("drops malformed entries, duplicate ids and a repeated singleton kind", () => {
@@ -123,6 +124,38 @@ describe("addFileTab", () => {
   })
 })
 
+describe("addSubagentTab", () => {
+  it("opens a new tab per subagent and focuses the tab already showing it", () => {
+    let n = 0
+    const nextId = () => `tab:s${++n}`
+    let state: { tabs: PanelTabSpec[]; active: string | null } = {
+      tabs: [{ id: "blank:home", kind: "blank" }],
+      active: "blank:home",
+    }
+    state = addSubagentTab(state.tabs, state.active, "slot-1", "Browser Game Verifier", nextId)
+    expect(state).toEqual({
+      tabs: [
+        { id: "blank:home", kind: "blank" },
+        { id: "tab:s1", kind: "subagent", subagentId: "slot-1", title: "Browser Game Verifier" },
+      ],
+      active: "tab:s1",
+    })
+    const again = addSubagentTab(state.tabs, "blank:home", "slot-1", "Browser Game Verifier", nextId)
+    expect(again.tabs).toEqual(state.tabs)
+    expect(again.active).toBe("tab:s1")
+  })
+
+  it("drops a subagent tab without a subagentId while normalizing", () => {
+    const raw = [
+      { id: "tab:x", kind: "subagent" },
+      { id: "tab:y", kind: "subagent", subagentId: "slot-2", title: "Researcher" },
+    ]
+    expect(normalizePanelTabs(raw).tabs).toEqual([
+      { id: "tab:y", kind: "subagent", subagentId: "slot-2", title: "Researcher" },
+    ])
+  })
+})
+
 describe("navigatePanelTab", () => {
   it("turns the tab itself into the view", () => {
     const tabs: PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
@@ -177,11 +210,8 @@ describe("closePanelTab", () => {
     expect(closePanelTab(tabs, "diff", "diff").active).toBe("tab:a")
   })
 
-  it("leaves a fresh blank tab when the last tab closes", () => {
-    const { tabs: left, active } = closePanelTab([tabs[0]!], "blank:home", "blank:home")
-    expect(left).toHaveLength(1)
-    expect(left[0]!.kind).toBe("blank")
-    expect(active).toBe(left[0]!.id)
+  it("leaves the panel empty when the last tab closes", () => {
+    expect(closePanelTab([tabs[0]!], "blank:home", "blank:home")).toEqual({ tabs: [], active: null })
   })
 
   it("ignores an unknown id", () => {
@@ -227,10 +257,18 @@ describe("the layout saved with the conversation", () => {
     expect(fromSessionLayout(saved)).toEqual(tabs)
   })
 
-  it("opens a blank tab for a conversation saved without any", () => {
-    const tabs = fromSessionLayout({ tabs: [], active: null })
-    expect(tabs).toHaveLength(1)
-    expect(tabs[0]!.kind).toBe("blank")
+  it("round-trips a subagent tab with its id and title", () => {
+    const tabs: PanelTabSpec[] = [{ id: "tab:s", kind: "subagent", subagentId: "slot-1", title: "Browser Game Verifier" }]
+    const saved = toSessionLayout(tabs, "tab:s")
+    expect(saved).toEqual({
+      tabs: [{ id: "tab:s", kind: "subagent", subagent_id: "slot-1", title: "Browser Game Verifier" }],
+      active: "tab:s",
+    })
+    expect(fromSessionLayout(saved)).toEqual(tabs)
+  })
+
+  it("preserves an explicitly empty layout without spawning a tab", () => {
+    expect(fromSessionLayout({ tabs: [], active: null })).toEqual([])
   })
 
   it("falls back to the first tab as active and ignores a binding on a non-terminal tab", () => {
