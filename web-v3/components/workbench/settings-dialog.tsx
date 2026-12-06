@@ -43,6 +43,7 @@ import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 
 export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption"
 
@@ -222,6 +223,7 @@ function SettingsBody({
 }) {
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
+  const { openOnboarding } = useWorkbenchUi()
   const {
     activeAccount,
     clientIdentity,
@@ -391,6 +393,19 @@ function SettingsBody({
                   </button>
                 ))}
               </div>
+            </Row>
+            <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onClose()
+                  openOnboarding()
+                }}
+              >
+                {t("onboarding.replayAction")}
+              </Button>
             </Row>
           </Card>
         </Group>

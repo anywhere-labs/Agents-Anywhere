@@ -729,4 +729,23 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "admin.analytics.pushQueueDetail": "待发 {ready} · 延迟 {delayed} · 死信 {dead}",
   "admin.analytics.prewarmStatusOn": "定时预热已开启",
   "admin.analytics.prewarmStatusOff": "定时预热未开启",
+
+  // 首次启动欢迎弹窗
+  "onboarding.title": "欢迎使用 Agents Anywhere",
+  "onboarding.subtitle": "把多台电脑上的 AI 编程助手收进一个工作台，随时随地继续工作。",
+  "onboarding.feat1.title": "多 Agent 跨设备协同",
+  "onboarding.feat1.desc":
+    "原生接入 Claude Code、Codex、Antigravity、DSH 与 Pi，在桌面、网页和手机上随时接续会话与审批。",
+  "onboarding.feat2.title": "Orches 调度与一体化工作区",
+  "onboarding.feat2.desc":
+    "一处统筹多机任务，会话旁直接打开实时终端、文件 Diff 与本地端口预览。",
+  "onboarding.feat3.title": "本机优先，支持端到端加密",
+  "onboarding.feat3.desc":
+    "桌面端离线开箱即用；开启加密模式后全程 Noise_IK 直连并由本机核验，中继零明文。",
+  "onboarding.signInNow": "登录账号，同步所有设备",
+  "onboarding.continueOffline": "暂不登录，先离线使用",
+  "onboarding.startWorking": "开始使用",
+  "onboarding.replayTitle": "欢迎引导",
+  "onboarding.replayDesc": "重新查看 Agents Anywhere 的核心功能介绍。",
+  "onboarding.replayAction": "查看",
 }

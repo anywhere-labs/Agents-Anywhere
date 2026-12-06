@@ -727,4 +727,23 @@ export const enV3 = {
   "admin.analytics.pushQueueDetail": "Ready {ready} · Delayed {delayed} · Dead {dead}",
   "admin.analytics.prewarmStatusOn": "Prewarmer active",
   "admin.analytics.prewarmStatusOff": "Prewarmer off",
+
+  // First-run welcome modal
+  "onboarding.title": "Welcome to Agents Anywhere",
+  "onboarding.subtitle": "One calm workspace to control your AI coding agents across every device.",
+  "onboarding.feat1.title": "All your agents, synced across devices",
+  "onboarding.feat1.desc":
+    "Use Claude Code, Codex, Antigravity, DSH, and Pi—continue sessions and answer approvals from desktop, web, or mobile.",
+  "onboarding.feat2.title": "Orches & built-in workspace tools",
+  "onboarding.feat2.desc":
+    "Coordinate tasks across machines with Orches, paired with live terminals, Git diffs, file browsing, and port previews.",
+  "onboarding.feat3.title": "Local-first & end-to-end encrypted",
+  "onboarding.feat3.desc":
+    "Works offline on Desktop out of the box, with optional Noise_IK end-to-end encryption and local SAS verification.",
+  "onboarding.signInNow": "Sign in to sync devices",
+  "onboarding.continueOffline": "Continue offline for now",
+  "onboarding.startWorking": "Start working",
+  "onboarding.replayTitle": "Welcome guide",
+  "onboarding.replayDesc": "View the Agents Anywhere overview again.",
+  "onboarding.replayAction": "View",
 } as const

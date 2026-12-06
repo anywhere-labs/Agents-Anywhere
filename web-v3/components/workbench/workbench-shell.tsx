@@ -30,6 +30,7 @@ import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
+import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { RegisterDeviceDialog } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
@@ -85,7 +86,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [signInOpen, setSignInOpen] = useState(false)
   const [signInAddAccount, setSignInAddAccount] = useState(false)
   const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
+  const onboardingAutoCheckedRef = useRef(false)
 
   const lastNonOrchesPathRef = useRef<string>("/")
   const orchesEnabled = preferences.orchesEnabled !== false
@@ -153,13 +156,14 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
   }
 
-  // Open a settings section (`?settings=<section>`) or the sign-in dialog (`?sign-in=1` / `?sign-in=add`) via URL query.
+  // Open a settings section (`?settings=<section>`), sign-in (`?sign-in=1` / `?sign-in=add`), or onboarding (`?onboarding=1`) via URL query.
   useEffect(() => {
     if (typeof window === "undefined") return
     const url = new URL(window.location.href)
     const rawSettings = url.searchParams.get("settings")
     const rawSignIn = url.searchParams.get("sign-in")
-    if (!rawSettings && !rawSignIn) return
+    const rawOnboarding = url.searchParams.get("onboarding")
+    if (!rawSettings && !rawSignIn && !rawOnboarding) return
     if (rawSettings) {
       const sec = settingsSectionFrom(rawSettings) ?? "general"
       queueMicrotask(() => {
@@ -178,8 +182,25 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       url.searchParams.delete("sign-in")
       url.searchParams.delete("next")
     }
+    if (rawOnboarding) {
+      queueMicrotask(() => {
+        setOnboardingOpen(true)
+      })
+      url.searchParams.delete("onboarding")
+    }
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
   }, [pathname])
+
+  // Auto-open the welcome onboarding modal once on first launch when no other primary dialog is open.
+  useEffect(() => {
+    if (!canRenderWorkbench || onboardingAutoCheckedRef.current) return
+    onboardingAutoCheckedRef.current = true
+    if (hasSeenOnboarding()) return
+    if (signInOpen || settingsOpen || paletteOpen) return
+    queueMicrotask(() => {
+      setOnboardingOpen(true)
+    })
+  }, [canRenderWorkbench, paletteOpen, settingsOpen, signInOpen])
 
   const [sidebarOpen, setSidebarOpenState] = useState(storedSidebarOpen)
   const setSidebarOpen = useCallback((open: boolean) => {
@@ -253,6 +274,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSignInAddAccount(Boolean(opts?.addAccount))
         setSignInNextPath(null)
         setSignInOpen(true)
+      },
+      openOnboarding: () => {
+        setOnboardingOpen(true)
       },
       orchesEnabled,
       orchesSheetOpen: orchesEnabled && orchesSheetOpen,
@@ -371,6 +395,16 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           }}
           section={settingsSection}
           onSection={setSettingsSection}
+        />
+        <OnboardingDialog
+          open={onboardingOpen}
+          onOpenChange={setOnboardingOpen}
+          signedIn={Boolean(activeAccount)}
+          onRequestSignIn={() => {
+            setSignInAddAccount(false)
+            setSignInNextPath(null)
+            setSignInOpen(true)
+          }}
         />
         <SignInDialog
           open={signInOpen}

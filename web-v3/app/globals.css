@@ -782,3 +782,22 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
     }
   }
 }
+
+/* Subtle one-shot staggered entrance for the welcome onboarding sheet
+   (compositor-only transform/opacity, opt-in under prefers-reduced-motion: no-preference). */
+@keyframes aa-onboard-stagger {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .aa-onboard-stagger {
+    animation: aa-onboard-stagger 380ms cubic-bezier(0.22, 1, 0.36, 1) var(--aa-delay, 0ms) both;
+  }
+}

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { isCompatibleConnectorVersion } from "../src/main/connector-supervisor.js";
 import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
+import { resolveTrayIconPath } from "../src/main/paths.js";
 import {
   createElectronKeychainCipher,
   SecureStore,
@@ -165,4 +166,19 @@ test("preload.cts IPC channel map matches src/shared/bridge.ts verbatim", () => 
   const pairs = [...match[1]!.matchAll(/(\w+):\s*"([^"]+)"/gu)].map((m) => [m[1]!, m[2]!]);
   const preloadIpc = Object.fromEntries(pairs);
   assert.deepEqual(preloadIpc, IPC);
+  assert.ok("connectorRestart" in IPC);
+  assert.ok(!("connectorStop" in IPC));
+});
+
+test("resolveTrayIconPath uses macOS monochrome Template icons (1x + 2x) matching AA v2", () => {
+  const macTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "darwin" });
+  assert.equal(path.basename(macTray), "trayTemplate.png");
+  assert.equal(existsSync(macTray), true, "trayTemplate.png must exist");
+  assert.equal(
+    existsSync(path.join(path.dirname(macTray), "trayTemplate@2x.png")),
+    true,
+    "trayTemplate@2x.png must exist for Retina menu bars",
+  );
+  const winTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32" });
+  assert.equal(path.basename(winTray), "icon.ico");
 });

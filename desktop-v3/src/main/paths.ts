@@ -57,6 +57,32 @@ export function resolveIconPath(
   return path.join(appRoot, "resources", filename);
 }
 
+/**
+ * Resolves the OS tray / menu-bar status icon:
+ * - macOS: monochrome `trayTemplate.png` (paired with `trayTemplate@2x.png` for Retina), matching AA v2's `>_` glyph.
+ * - Windows / Linux: standard app icon (`icon.ico` / `icon.png`).
+ */
+export function resolveTrayIconPath(
+  appRoot: string,
+  options?: {
+    isPackaged?: boolean;
+    resourcesPath?: string;
+    platform?: NodeJS.Platform;
+  },
+): string {
+  const platform = options?.platform ?? process.platform;
+  if (platform === "darwin") {
+    const filename = "trayTemplate.png";
+    if (options?.isPackaged && options.resourcesPath) {
+      const packaged = path.join(options.resourcesPath, "resources", filename);
+      if (existsSync(packaged)) return packaged;
+    }
+    const local = path.join(appRoot, "resources", filename);
+    if (existsSync(local)) return local;
+  }
+  return resolveIconPath(appRoot, options);
+}
+
 export function resolveConfigPath(appRoot: string): string {
   return path.join(appRoot, "config.json");
 }
