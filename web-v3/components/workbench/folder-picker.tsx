@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, ListDirsResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { tildePath } from "@/lib/workbench/tree"
+import { isHomeDirectory, tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -191,7 +191,8 @@ export function DirectoryOptions({
   onBrowse: () => void
 }) {
   const { t } = useI18n()
-  const isHome = value !== null && tildePath(value) === "~"
+  const isHome = isHomeDirectory(value)
+  const nonHomeRecent = recent.filter((p) => !isHomeDirectory(p.cwd))
   const row = (key: string, active: boolean, icon: React.ReactNode, label: string, meta: string | null, onClick: () => void) => (
     <button
       key={key}
@@ -211,11 +212,11 @@ export function DirectoryOptions({
     <div className="flex min-h-0 flex-1 flex-col gap-0.5">
       {row("no-project", value === null, <MessageSquareDashedIcon />, t("newConv.noProject"), t("newConv.temporaryMeta"), () => onPick(null))}
       {row("home", isHome, <HomeIcon />, t("newConv.homeDirectory"), "~", () => onPick("~"))}
-      {recent.length > 0 && (
+      {nonHomeRecent.length > 0 && (
         <>
           <p className="shrink-0 px-3 pt-2 pb-1 text-xs text-muted-foreground">{t("device.projects")}</p>
           <div className="sidebar-scroll-fade flex max-h-[min(14rem,40dvh)] min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain">
-            {recent.map((p) =>
+            {nonHomeRecent.map((p) =>
               row(
                 p.cwd,
                 value === p.cwd,

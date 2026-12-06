@@ -35,6 +35,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { isImeComposing } from "@/lib/ui/ime"
 import { formatSize } from "@/lib/workbench/time"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { isDeviceEncrypted, SessionStatusIndicator } from "@/components/workbench/device-status"
 import { Button } from "@/components/ui/button"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import {
@@ -80,11 +81,7 @@ function isMarkdownPath(path: string): boolean {
 }
 
 function ConnectionStatusDot({ state, offline }: { state?: SessionSummary["state"]; offline: boolean }) {
-  if (offline) return <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
-  if (state === "running") return <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-  if (state === "waiting") return <span className="size-2 shrink-0 rounded-full bg-warning" />
-  if (state === "error") return <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" />
-  return <span className="size-1.5 shrink-0 rounded-full bg-success" />
+  return <SessionStatusIndicator state={state} offline={offline} showIdle />
 }
 
 export function OrchesSidePanel({
@@ -116,7 +113,7 @@ export function OrchesSidePanel({
 }) {
   const { t } = useI18n()
   const router = useRouter()
-  const { activeAccount, devices, sessions } = useWorkbench()
+  const { activeAccount, devices, deviceTrusts, sessions } = useWorkbench()
   const {
     vfsFiles,
     vfsSyncing,
@@ -195,11 +192,11 @@ export function OrchesSidePanel({
     return sessions
       .filter((s) => {
         const dev = deviceById.get(s.device_id)
-        if (!dev || dev.mode_hint === "encrypted") return false
+        if (!dev || isDeviceEncrypted(dev, deviceTrusts[dev.id])) return false
         return !linked.has(`${s.device_id}:${s.id}`)
       })
       .slice(0, 20)
-  }, [connections, deviceById, sessions])
+  }, [connections, deviceById, deviceTrusts, sessions])
 
   const tabLabel = (tab: OrchesPanelTab): string => {
     if (tab.kind === "blank") return t("panel.newTab")

@@ -9,11 +9,11 @@
 //                      and it now reports normal mode (it will not be talked to in plaintext)
 // Sized like a 16px icon so it lines up with the other rows' icons.
 import { useSyncExternalStore } from "react"
-import { LockIcon, LockOpenIcon } from "lucide-react"
+import { CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceRecord } from "@/lib/types/v3"
+import type { ClientDeviceTrustRecord, DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
@@ -46,6 +46,17 @@ export function resolveDeviceColor(deviceId: string, customColorId?: string | nu
     hash = (hash * 31 + deviceId.charCodeAt(i)) >>> 0
   }
   return DEVICE_COLOR_PALETTE[hash % DEVICE_COLOR_PALETTE.length]!
+}
+
+/**
+ * Single source of truth for whether a device requires E2EE protection (either currently reporting
+ * `mode_hint === "encrypted"` OR pinned locally for E2EE in the client vault, preventing downgrade).
+ */
+export function isDeviceEncrypted(
+  device: Pick<DeviceRecord, "mode_hint">,
+  trust?: ClientDeviceTrustRecord | null
+): boolean {
+  return device.mode_hint === "encrypted" || Boolean(trust)
 }
 
 export function deviceState(
@@ -124,4 +135,41 @@ export function DeviceStatusIcon({
       )}
     </span>
   )
+}
+
+/**
+ * Single consistent status indicator for a conversation across Sidebar, Device page, and Orches panel:
+ * - running: spinner (never a solid green dot that conflicts with "idle/online")
+ * - waiting: amber warning dot
+ * - error: destructive alert icon / dot
+ * - offline: muted dot
+ * - idle: optional subtle muted dot (or null when omitted)
+ */
+export function SessionStatusIndicator({
+  state,
+  offline = false,
+  showIdle = false,
+  className,
+}: {
+  state?: SessionSummary["state"]
+  offline?: boolean
+  showIdle?: boolean
+  className?: string
+}) {
+  if (offline) {
+    return <span className={cn("size-1.5 shrink-0 rounded-full bg-muted-foreground/40", className)} />
+  }
+  if (state === "running") {
+    return <LoaderCircleIcon className={cn("size-3.5 shrink-0 animate-spin text-muted-foreground", className)} />
+  }
+  if (state === "waiting") {
+    return <span className={cn("size-2 shrink-0 rounded-full bg-warning", className)} />
+  }
+  if (state === "error") {
+    return <CircleAlertIcon className={cn("size-3.5 shrink-0 text-destructive", className)} />
+  }
+  if (showIdle) {
+    return <span className={cn("size-1.5 shrink-0 rounded-full bg-muted-foreground/60", className)} />
+  }
+  return null
 }

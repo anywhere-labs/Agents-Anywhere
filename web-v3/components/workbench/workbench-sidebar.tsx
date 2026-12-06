@@ -103,7 +103,7 @@ import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
 import {
@@ -113,7 +113,10 @@ import {
   buildSidebarSections,
   capSidebarSessions,
   deviceHref,
+  explicitProjectCwdSet,
+  formatProjectDisplayName,
   isRemoteEncryptedDevice,
+  isTemporarySession,
   sessionHref,
   sessionKey,
   tildePath,
@@ -121,7 +124,6 @@ import {
   type DeviceProjectGroup,
   type SidebarFilter,
   type SortMode,
-  type TemporarySessionContext,
 } from "@/lib/workbench/tree"
 
 const PROJECT_SESSION_PREVIEW = 8
@@ -410,17 +412,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return out
   }, [deviceInfoVersion, devices, tunnelManager])
 
-  const tempContext = useMemo<TemporarySessionContext>(() => {
-    void deviceInfoVersion
-    const deviceScratchRoots: Record<string, string | undefined> = {}
-    const deviceAgentScratchDirs: Record<string, Record<string, readonly string[] | undefined> | undefined> = {}
-    for (const dev of devices) {
-      const st = tunnelManager ? deviceInfoCache.get(tunnelManager, dev.id).status : null
-      if (st?.scratch_root) deviceScratchRoots[dev.id] = st.scratch_root
-      if (st?.agent_scratch_dirs) deviceAgentScratchDirs[dev.id] = st.agent_scratch_dirs
-    }
-    return { deviceScratchRoots, deviceAgentScratchDirs }
-  }, [deviceInfoVersion, devices, tunnelManager])
+  const tempContext = useTemporarySessionContext()
 
   const sidebarSections = useMemo(
     () =>
@@ -450,7 +442,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const duplicateProjectNames = useMemo(() => {
     const counts = new Map<string, Set<string>>()
     for (const p of [...sidebarSections.pinnedProjects, ...sidebarSections.regularProjects]) {
-      const label = tildePath(p.cwd) === "~" && p.name === "~" ? t("newConv.homeDirectory") : p.name
+      const label = formatProjectDisplayName(p.cwd, p.name, t("newConv.homeDirectory"))
       let set = counts.get(label)
       if (!set) counts.set(label, (set = new Set()))
       set.add(p.deviceId)
@@ -1880,6 +1872,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const online = dev.presence === "online"
     const meshState = isRemoteEnc(dev) ? encryptedMeshStates[dev.id] : undefined
     const devSessions = sessions.filter((s) => s.device_id === dev.id)
+    const devExplicitManualCwds = explicitProjectCwdSet(deviceProjectsMap[dev.id])
+    const devTempSessions = devSessions
+      .filter((s) => isTemporarySession(s, tempContext, devExplicitManualCwds))
+      .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
     const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
     const showBody = !unpaired && !(meshState?.status === "connecting" && !hasAnyData) && !(meshState?.status === "error" && !hasAnyData)
     return (
@@ -1973,18 +1969,30 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </div>
           </SidebarGroup>
         ) : (
-          <SidebarGroup>
-            <SidebarGroupLabel>{t("device.projects")}</SidebarGroupLabel>
-            {dev.presence === "online" && (
-              <SidebarGroupAction
-                title={t("projects.addFolder")}
-                onClick={() => openCreateProject(dev.id)}
-              >
-                <FolderPlusIcon />
-              </SidebarGroupAction>
+          <>
+            <SidebarGroup>
+              <SidebarGroupLabel>{t("device.projects")}</SidebarGroupLabel>
+              {dev.presence === "online" && (
+                <SidebarGroupAction
+                  title={t("projects.addFolder")}
+                  onClick={() => openCreateProject(dev.id)}
+                >
+                  <FolderPlusIcon />
+                </SidebarGroupAction>
+              )}
+              <SidebarGroupContent>{renderDeviceProjects(dev)}</SidebarGroupContent>
+            </SidebarGroup>
+            {devTempSessions.length > 0 && (
+              <SidebarGroup>
+                <SidebarGroupLabel>{t("shell.navRecent")}</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {devTempSessions.map((s) => renderRow(s, false))}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
             )}
-            <SidebarGroupContent>{renderDeviceProjects(dev)}</SidebarGroupContent>
-          </SidebarGroup>
+          </>
         )}
       </>
     )
@@ -2035,6 +2043,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const online = dev.presence === "online"
     const meshState = encryptedMeshStates[dev.id]
     const devSessions = sessions.filter((s) => s.device_id === dev.id)
+    const devExplicitManualCwds = explicitProjectCwdSet(deviceProjectsMap[dev.id])
+    const devTempSessions = devSessions
+      .filter((s) => isTemporarySession(s, tempContext, devExplicitManualCwds))
+      .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
     const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
     const devSections = buildSidebarSections({
       devices: [dev],

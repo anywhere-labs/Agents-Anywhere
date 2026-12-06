@@ -32,7 +32,7 @@ import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/c
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
 import { clientAuthorOf } from "@/lib/workbench/authors"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -60,7 +60,6 @@ import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
-import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
@@ -547,6 +546,10 @@ export default function SessionWorkspacePage() {
     setDeleting(true)
     try {
       await tunnelManager.deleteSession(tunnelDevice, sessionId)
+      const deletedKey = `${deviceId}:${sessionId}`
+      if (prefs.pins.includes(deletedKey)) {
+        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== deletedKey) }))
+      }
       toast.success(t("conv.deleted"))
       setDeleteOpen(false)
       void refreshSessions()
@@ -869,7 +872,7 @@ export default function SessionWorkspacePage() {
         if (target.kind === "url") {
           const url = target.url
           if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith("file:")) {
-            window.open(url, "_blank", "noopener,noreferrer")
+            openExternalUrl(url)
             return
           }
           let local = url.replace(/^file:\/\//, "")

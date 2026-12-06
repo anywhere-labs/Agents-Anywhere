@@ -12,6 +12,7 @@ import { PairingError } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, DeviceRecord, DeviceSettings, DeviceStatus, DriveQuotaView } from "@/lib/types/v3"
 import { isInstalled } from "@/lib/workbench/agents"
+import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
 export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -174,6 +175,59 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
     return deviceInfoCache.load(tunnelManager, tunnelDevice, true)
   }, [tunnelDevice, tunnelManager])
   return { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager }
+}
+
+/**
+ * Pure builder for `TemporarySessionContext` from `deviceInfoCache` plus optional live agent overrides.
+ * Never populates an empty `{}` map under `deviceAgentScratchDirs` so offline/partial status reads
+ * still fall back to `DEFAULT_AGENT_SCRATCH_DIRS`.
+ */
+export function buildTemporarySessionContext(
+  deviceIds: readonly string[],
+  tunnelManager: DeviceTunnelManager | null,
+  extraAgentEntriesByDevice?: Record<string, readonly AgentEntry[] | null | undefined>
+): TemporarySessionContext {
+  const deviceScratchRoots: Record<string, string | undefined> = {}
+  const deviceAgentScratchDirs: Record<string, Record<string, readonly string[] | undefined> | undefined> = {}
+  for (const deviceId of deviceIds) {
+    const status = tunnelManager ? deviceInfoCache.get(tunnelManager, deviceId).status : null
+    if (status?.scratch_root) {
+      deviceScratchRoots[deviceId] = status.scratch_root
+    }
+    const merged: Record<string, readonly string[] | undefined> = {
+      ...(status?.agent_scratch_dirs ?? {}),
+    }
+    for (const entry of extraAgentEntriesByDevice?.[deviceId] ?? []) {
+      if (entry.scratch_dirs !== undefined) {
+        merged[entry.id] = entry.scratch_dirs
+      }
+    }
+    if (Object.keys(merged).length > 0) {
+      deviceAgentScratchDirs[deviceId] = merged
+    }
+  }
+  return { deviceScratchRoots, deviceAgentScratchDirs }
+}
+
+/** Single reactive source for `TemporarySessionContext` across sidebar, ⌘K, /new, device page, and header. */
+export function useTemporarySessionContext(
+  deviceIds?: readonly string[],
+  extraAgentEntriesByDevice?: Record<string, readonly AgentEntry[] | null | undefined>
+): TemporarySessionContext {
+  const { devices, tunnelManager } = useWorkbench()
+  const version = useSyncExternalStore(
+    deviceInfoCache.subscribe,
+    deviceInfoCache.version,
+    deviceInfoCache.version
+  )
+  const targetIds = useMemo(
+    () => (deviceIds ? [...deviceIds] : devices.map((d) => d.id)),
+    [deviceIds, devices]
+  )
+  return useMemo(() => {
+    void version
+    return buildTemporarySessionContext(targetIds, tunnelManager, extraAgentEntriesByDevice)
+  }, [extraAgentEntriesByDevice, targetIds, tunnelManager, version])
 }
 
 // ── Drive quota (account-wide) ──

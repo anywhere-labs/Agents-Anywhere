@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest"
+
+import { formatBytes, languageOf } from "@/components/conversation/text"
+import { deviceState, isDeviceEncrypted } from "@/components/workbench/device-status"
+import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
+import { languageForPath } from "@/lib/workbench/file-lang"
+import {
+  buildSidebarSections,
+  formatProjectDisplayName,
+  isHomeDirectory,
+  projectCwdOf,
+  resolveProjectCwd,
+} from "@/lib/workbench/tree"
+import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+
+const mkSession = (id: string, cwd: string, overrides: Partial<SessionSummary> = {}): SessionSummary => ({
+  id,
+  title: id,
+  agent: "claude",
+  device_id: "d1",
+  cwd,
+  state: "idle",
+  unread: false,
+  pinned: false,
+  updated_at: "2026-12-06T10:00:00Z",
+  ...overrides,
+})
+
+describe("Batch 2: Project paths, empty tempContext, pinned projects, and Windows worktrees", () => {
+  it("falls back to DEFAULT_AGENT_SCRATCH_DIRS when deviceAgentScratchDirs is an empty object", () => {
+    const resolved = resolveProjectCwd("/Users/alice/Documents/Claude/demo", {
+      deviceId: "d1",
+      agent: "claude",
+      tempContext: { deviceAgentScratchDirs: { d1: {} } },
+    })
+    expect(resolved).toBeNull()
+  })
+
+  it("preserves Windows drive casing and backslash style when rewriting worktree paths", () => {
+    expect(projectCwdOf("C:\\Users\\alice\\repo\\.claude\\worktrees\\feat-a")).toBe(
+      "C:\\Users\\alice\\repo"
+    )
+    expect(projectCwdOf("C:\\Users\\alice\\repo")).toBe("C:\\Users\\alice\\repo")
+  })
+
+  it("keeps pinned auto projects and projects whose sessions are all pinned visible in sidebar", () => {
+    const rec: ProjectRecordView = {
+      id: "p1",
+      cwd: "/code/auto-pinned",
+      name: "auto-pinned",
+      pinned: true,
+      manual: false,
+      sort_key: "a0",
+      archived: false,
+      created_at: "2026-12-06T00:00:00Z",
+      updated_at: "2026-12-06T00:00:00Z",
+    }
+    const sections = buildSidebarSections({
+      devices: [{ id: "d1", name: "Mac", presence: "online" }],
+      sessions: [mkSession("s1", "/code/all-pinned-sess", { pinned: true })],
+      deviceProjectsMap: { d1: [rec] },
+    })
+    expect(sections.pinnedProjects.map((p) => p.cwd)).toEqual(["/code/auto-pinned"])
+    expect(sections.regularProjects.map((p) => p.cwd)).toEqual(["/code/all-pinned-sess"])
+  })
+
+  it("formats home directory and custom names consistently", () => {
+    expect(isHomeDirectory("~")).toBe(true)
+    expect(isHomeDirectory("/Users/alice")).toBe(true)
+    expect(isHomeDirectory("C:\\Users\\alice")).toBe(true)
+    expect(isHomeDirectory("/Users/alice/code")).toBe(false)
+    expect(formatProjectDisplayName("/Users/alice", "~", "主目录")).toBe("主目录")
+    expect(formatProjectDisplayName("/Users/alice", "Home Custom", "主目录")).toBe("Home Custom")
+    expect(formatProjectDisplayName("/Users/alice/code/app", null, "主目录")).toBe("app")
+  })
+})
+
+describe("Batch 2: Device security state, settings sections, sizes, and file languages", () => {
+  it("flags pinned E2EE devices downgraded to normal mode as encrypted & problem", () => {
+    const dev = { mode_hint: "normal" as const, presence: "online" as const }
+    const trust = {
+      device_id: "d1",
+      device_pub: "pub",
+      require_e2ee: true as const,
+      trust_tier: "web_browser" as const,
+      paired_at: "2026-12-06T00:00:00Z",
+    }
+    expect(isDeviceEncrypted(dev, trust)).toBe(true)
+    expect(deviceState(dev, { paired: true, error: null })).toBe("problem")
+  })
+
+  it("computes visible settings sections consistently for desktop/web and signed-in/offline", () => {
+    const offlineDesktop = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
+    expect(offlineDesktop.map((s) => s.id)).toEqual(["general", "local", "orches", "encryption"])
+    const signedInWeb = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true })
+    expect(signedInWeb.map((s) => s.id)).toEqual(["general", "orches", "account", "drive", "apps", "encryption"])
+  })
+
+  it("formats gigabytes in formatBytes and unifies language detection", () => {
+    expect(formatBytes(10 * 1024 * 1024 * 1024)).toBe("10.0 GB")
+    expect(languageOf("src/main.rs")).toBe("rust")
+    expect(languageForPath("Dockerfile")).toBe("dockerfile")
+  })
+})

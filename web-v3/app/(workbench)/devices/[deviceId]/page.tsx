@@ -55,7 +55,7 @@ import { DeviceAgents } from "@/components/workbench/device-agents"
 import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
-import { resolveDeviceColor } from "@/components/workbench/device-status"
+import { SessionStatusIndicator, useDeviceState } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { FileBrowser } from "@/components/workbench/file-browser"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
@@ -67,16 +67,18 @@ import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
-import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDevice, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { formatSize, shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   buildProjectGroups,
   explicitProjectCwdSet,
+  formatProjectDisplayName,
   isTemporarySession,
   matchesQuery,
   projectCwdOf,
@@ -87,7 +89,6 @@ import {
   tildePath,
   type DeviceProjectGroup,
   type SortMode,
-  type TemporarySessionContext,
 } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
@@ -107,12 +108,6 @@ function formatPlatform(platform: string): string {
   if (platform === "windows" || platform === "win32") return "Windows"
   if (platform === "linux") return "Linux"
   return platform
-}
-
-const STATE_DOT: Partial<Record<SessionSummary["state"], string>> = {
-  running: "bg-success",
-  waiting: "bg-warning",
-  error: "bg-destructive",
 }
 
 function SessionRow({
@@ -232,9 +227,13 @@ function SessionRow({
         {showAgent && <AgentIcon agent={s.agent} name={agentLabel(s.agent)} className="text-muted-foreground" />}
         <span className="min-w-0 flex-1 truncate text-sm text-foreground">{s.title || t("wb.untitled")}</span>
         {pinned && <PinIcon className="size-3 shrink-0 text-muted-foreground" />}
-        {(STATE_DOT[s.state] || s.unread) && (
-          <span title={state} className={cn("size-1.5 shrink-0 rounded-full", STATE_DOT[s.state] ?? "bg-foreground")} />
-        )}
+        {s.state === "running" || s.state === "waiting" || s.state === "error" ? (
+          <span title={state} className="flex shrink-0 items-center">
+            <SessionStatusIndicator state={s.state} />
+          </span>
+        ) : s.unread ? (
+          <span className="size-1.5 shrink-0 rounded-full bg-foreground" />
+        ) : null}
         {state && <span className="sr-only">{state}</span>}
         <span className="w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
           {shortAgo(s.updated_at, locale)}
@@ -517,21 +516,15 @@ function DeviceWorkbenchPageInner() {
         : toast.error(t("install.failedToast", { agent: entry.name })),
   })
 
-  const tempContext = useMemo<TemporarySessionContext>(() => {
-    const scratchDirsByAgent: Record<string, readonly string[] | undefined> = {
-      ...(status?.agent_scratch_dirs ?? {}),
-    }
-    for (const entry of deviceAgents.entries ?? []) {
-      if (entry.scratch_dirs !== undefined) {
-        scratchDirsByAgent[entry.id] = entry.scratch_dirs
-      }
-    }
-    return {
-      deviceScratchRoots: status?.scratch_root ? { [deviceId]: status.scratch_root } : undefined,
-      deviceAgentScratchDirs:
-        Object.keys(scratchDirsByAgent).length > 0 ? { [deviceId]: scratchDirsByAgent } : undefined,
-    }
-  }, [deviceAgents.entries, deviceId, status])
+  const deviceIds = useMemo(() => [deviceId], [deviceId])
+  const extraAgentEntries = useMemo(
+    () => (deviceAgents.entries ? { [deviceId]: deviceAgents.entries } : undefined),
+    [deviceAgents.entries, deviceId]
+  )
+  const tempContext = useTemporarySessionContext(deviceIds, extraAgentEntries)
+  const liveDeviceState = useDeviceState(
+    device ?? { id: deviceId, presence: "offline", mode_hint: "normal", is_local: false }
+  )
 
   const projectGroups = useMemo(
     () => buildProjectGroups(deviceId, deviceSessions, projectRecords, sortMode, localPins, tempContext),
@@ -583,7 +576,7 @@ function DeviceWorkbenchPageInner() {
         ? g.sessions.filter((s) => matchesQuery(filter, s.title, s.agent, agentLabel(s.agent), s.cwd, g.name))
         : g.sessions
       const projectMatches = !filter.trim() || matchesQuery(filter, g.name, g.cwd)
-      if (matchingSessions.length > 0 || (projectMatches && !filter.trim())) {
+      if (matchingSessions.length > 0 || projectMatches) {
         out.push({ ...g, sessions: matchingSessions })
       }
     }
@@ -626,8 +619,8 @@ function DeviceWorkbenchPageInner() {
   }
 
   const online = device.presence === "online"
-  const degraded = online && !unpaired && Boolean(tunnelError && tunnelError.code !== "e2e_not_paired")
-  const deviceColor = resolveDeviceColor(device.id, preferences.deviceColors?.[device.id])
+  const degraded = liveDeviceState.state === "problem"
+  const deviceColor = liveDeviceState.color
   const newHref = (query: Record<string, string>) =>
     `/new?${new URLSearchParams({ device: device.id, ...query }).toString()}`
 
@@ -752,7 +745,7 @@ function DeviceWorkbenchPageInner() {
 
   const shownProjects = allProjects ? projectGroups : projectGroups.slice(0, PROJECTS_SHOWN)
   const displayProjectName = (p: DeviceProjectGroup) =>
-    tildePath(p.cwd) === "~" && p.name === "~" ? t("newConv.homeDirectory") : p.name
+    formatProjectDisplayName(p.cwd, p.name, t("newConv.homeDirectory"))
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -770,7 +763,7 @@ function DeviceWorkbenchPageInner() {
                 onChange={(e) => setEditingName(e.target.value)}
                 onBlur={commitName}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                  if (isImeComposing(e)) return
                   if (e.key === "Enter") {
                     e.preventDefault()
                     commitName()
@@ -798,7 +791,10 @@ function DeviceWorkbenchPageInner() {
                 </button>
               </h1>
             )}
-            <span className="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground">
+            <span
+              title={liveDeviceState.label}
+              className="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
+            >
               <span
                 className={cn(
                   "size-2 rounded-full",

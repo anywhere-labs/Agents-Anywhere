@@ -1188,7 +1188,7 @@ export class DeviceTunnelManager {
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
         scratch_root: info.scratch_root,
-        agent_scratch_dirs: agentScratchDirs,
+        ...(Object.keys(agentScratchDirs).length > 0 ? { agent_scratch_dirs: agentScratchDirs } : {}),
         runtimes,
       }
     })
@@ -1445,7 +1445,8 @@ export class DeviceTunnelManager {
           existingKeys.length > 0 ? existingKeys : undefined,
           null,
           null,
-          update.restart_if_running ?? true
+          update.restart_if_running ?? true,
+          null
         )
         latestSettings = res.settings
       } else {

@@ -812,7 +812,7 @@ export function OrchesWorkspace({
     a.href = url
     a.download = `${conversation.id}.json`
     a.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }, [conversation])
 
   const enabledMcps = useMemo(

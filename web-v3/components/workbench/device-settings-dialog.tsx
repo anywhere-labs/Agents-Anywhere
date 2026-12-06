@@ -74,7 +74,7 @@ export function DeviceSettingsDialog({
   onDelete?: () => void
 }) {
   const { t } = useI18n()
-  const { preferences, updatePreferences } = useWorkbench()
+  const { preferences, updatePreferences, refreshDeviceProjects, refreshDesktopState } = useWorkbench()
   const online = device?.presence === "online"
   const deviceColorId = device ? preferences.deviceColors?.[device.id] : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
@@ -254,6 +254,7 @@ export function DeviceSettingsDialog({
                                   sort_mode: val === "manual" ? "manual" : "recent",
                                 })
                               )
+                              void refreshDeviceProjects(device.id)
                             }, t("common.saved"))
                           }
                           label={t("device.sortMode")}
@@ -305,10 +306,13 @@ export function DeviceSettingsDialog({
               {onDelete && (
                 <Group>
                   <Card>
-                    <Row label={t("device.delete")} hint={t("devices.deleteConfirmDesc")}>
+                    <Row
+                      label={isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                      hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
+                    >
                       <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
                         <Trash2Icon className="size-3.5" />
-                        {t("common.delete")}
+                        {isLocal ? t("desktop.unbindDevice") : t("common.delete")}
                       </Button>
                     </Row>
                   </Card>
@@ -329,6 +333,7 @@ export function DeviceSettingsDialog({
                       onCheckedChange={(checked) =>
                         void call(async () => {
                           await bridge.auth.setMcp(Boolean(checked))
+                          await refreshDesktopState()
                           if (tunnelManager && device) {
                             onSettings(await tunnelManager.getDeviceSettings(device))
                           }

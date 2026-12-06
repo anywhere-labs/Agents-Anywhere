@@ -23,7 +23,6 @@ import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
-import { formatBytes } from "@/components/conversation/text"
 import { DriveUsage } from "@/components/drive/drive-usage"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
@@ -36,7 +35,8 @@ import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { useDriveQuota } from "@/lib/workbench/device-info"
 import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
-import type { DriveQuotaView, McpGrantView } from "@/lib/types/v3"
+import { formatSize } from "@/lib/workbench/time"
+import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { DesktopThisComputer } from "@/components/desktop/this-computer"
@@ -46,17 +46,56 @@ import { SplitDialog } from "@/components/workbench/split-dialog"
 
 export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption"
 
-const SECTIONS: { id: SettingsSection; label: MessageKey; Icon: typeof UserIcon }[] = [
-  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon },
-  { id: "local", label: "settings.nav.local", Icon: LaptopIcon },
-  { id: "orches", label: "settings.nav.orches", Icon: OrchesIcon as typeof UserIcon },
-  { id: "account", label: "settings.nav.account", Icon: UserIcon },
-  { id: "drive", label: "settings.nav.drive", Icon: CloudIcon },
-  { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon },
-  { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon },
+export interface SettingsSectionMeta {
+  id: SettingsSection
+  label: MessageKey
+  Icon: typeof UserIcon
+  keywords: string
+  desktopOnly?: boolean
+  cloudOnly?: boolean
+  driveOnly?: boolean
+}
+
+export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
+  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon, keywords: "theme language appearance" },
+  {
+    id: "local",
+    label: "settings.nav.local",
+    Icon: LaptopIcon,
+    keywords: "local computer connector pid data dir offline cloud",
+    desktopOnly: true,
+  },
+  {
+    id: "orches",
+    label: "settings.nav.orches",
+    Icon: OrchesIcon as typeof UserIcon,
+    keywords: "orches assistant mode enable byok tokens mcp e2ee model",
+  },
+  { id: "account", label: "settings.nav.account", Icon: UserIcon, keywords: "account role limits quota", cloudOnly: true },
+  {
+    id: "drive",
+    label: "settings.nav.drive",
+    Icon: CloudIcon,
+    keywords: "drive storage quota files",
+    cloudOnly: true,
+    driveOnly: true,
+  },
+  { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon, keywords: "mcp grants oauth apps", cloudOnly: true },
+  { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon, keywords: "vault e2ee keys pairing encryption" },
 ]
 
-const CLOUD_SECTIONS: ReadonlySet<SettingsSection> = new Set(["account", "drive", "apps"])
+export function visibleSettingsSections(opts: {
+  desktop: boolean
+  signedIn: boolean
+  driveEnabled: boolean
+}): SettingsSectionMeta[] {
+  return SETTINGS_SECTIONS.filter((s) => {
+    if (s.desktopOnly && !opts.desktop) return false
+    if (s.driveOnly && !opts.driveEnabled) return false
+    if (s.cloudOnly && !opts.signedIn) return false
+    return true
+  })
+}
 
 /** Earlier anchors (`/settings#vault` …), still in old links. */
 const LEGACY_SECTIONS: Record<string, SettingsSection> = {
@@ -70,7 +109,7 @@ export function settingsSectionFrom(raw: string | null | undefined): SettingsSec
   if (!raw) return null
   const id = decodeURIComponent(raw.replace(/^#/, ""))
   const mapped = LEGACY_SECTIONS[id] ?? id
-  return SECTIONS.some((s) => s.id === mapped) ? (mapped as SettingsSection) : null
+  return SETTINGS_SECTIONS.some((s) => s.id === mapped) ? (mapped as SettingsSection) : null
 }
 
 const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
@@ -97,7 +136,7 @@ const SEND_WHILE_RUNNING_OPTIONS: readonly {
 
 /** A size limit, or "unlimited" when there is none. */
 function sizeOrUnlimited(bytes: number | null | undefined, unlimited: string): string {
-  return bytes && bytes > 0 ? formatBytes(bytes) : unlimited
+  return bytes && bytes > 0 ? formatSize(bytes) : unlimited
 }
 
 const SCOPE_LABELS: Partial<Record<string, MessageKey>> = {
@@ -128,13 +167,11 @@ export function SettingsDialog({
   // Orches always remains listed here so users can enable, disable, or configure it at any time.
   const sections = useMemo(
     () =>
-      SECTIONS.filter(({ id }) =>
-        id === "local"
-          ? desktop
-          : id === "drive"
-            ? driveEnabled
-            : activeAccount || !CLOUD_SECTIONS.has(id)
-      ).map(({ id, label, Icon }) => ({
+      visibleSettingsSections({
+        desktop,
+        signedIn: Boolean(activeAccount),
+        driveEnabled,
+      }).map(({ id, label, Icon }) => ({
         id,
         label: t(label),
         Icon,
@@ -203,6 +240,7 @@ function SettingsBody({
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
+  const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
   const [fingerprints, setFingerprints] = useState<Record<string, string>>({})
 
@@ -486,7 +524,7 @@ function SettingsBody({
                     label={trust.device_name_hint || trust.device_id}
                     hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
                   >
-                    <Button variant="outline" size="sm" onClick={() => void removeLocalDeviceTrust(trust.device_id)}>
+                    <Button variant="outline" size="sm" onClick={() => setUnpairTarget(trust)}>
                       {t("settings.unpairDevice")}
                     </Button>
                   </Row>
@@ -525,6 +563,23 @@ function SettingsBody({
           await revokeMcpGrant(activeAccount.serverUrl, tok, revokeTarget.id)
           setRevokeTarget(null)
           await load()
+          toast.success(t("common.saved"))
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(unpairTarget)}
+        onOpenChange={(o) => {
+          if (!o) setUnpairTarget(null)
+        }}
+        title={t("device.removePin")}
+        description={t(isDesktopApp() ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+        confirmLabel={t("settings.unpairDevice")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        onConfirm={async () => {
+          if (!unpairTarget) return
+          await removeLocalDeviceTrust(unpairTarget.device_id)
+          setUnpairTarget(null)
           toast.success(t("common.saved"))
         }}
       />

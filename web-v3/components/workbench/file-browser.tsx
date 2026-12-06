@@ -27,7 +27,9 @@ import {
 import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
-import { languageOf } from "@/components/conversation/text"
+import { languageForPath } from "@/lib/workbench/file-lang"
+
+export { languageForPath }
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
@@ -67,40 +69,6 @@ const MIME_BY_EXT: Record<string, string> = {
   pdf: "application/pdf",
 }
 const mimeOf = (path: string) => MIME_BY_EXT[(path.split(".").pop() ?? "").toLowerCase()] ?? "application/octet-stream"
-
-const LANG_EXTRA: Record<string, string> = {
-  go: "go",
-  rs: "rust",
-  rb: "ruby",
-  java: "java",
-  kt: "kotlin",
-  swift: "swift",
-  c: "c",
-  h: "c",
-  cpp: "cpp",
-  cc: "cpp",
-  css: "css",
-  scss: "scss",
-  html: "html",
-  xml: "xml",
-  toml: "toml",
-  zsh: "bash",
-  bash: "bash",
-  mjs: "javascript",
-  cjs: "javascript",
-  mts: "typescript",
-  vue: "vue",
-  svelte: "svelte",
-  php: "php",
-  lua: "lua",
-  dockerfile: "dockerfile",
-}
-export function languageForPath(path: string): string {
-  const base = path.split(/[\\/]/).pop() ?? ""
-  if (/^dockerfile$/i.test(base)) return "dockerfile"
-  if (/^makefile$/i.test(base)) return "makefile"
-  return languageOf(path) || LANG_EXTRA[(base.split(".").pop() ?? "").toLowerCase()] || "text"
-}
 
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64)

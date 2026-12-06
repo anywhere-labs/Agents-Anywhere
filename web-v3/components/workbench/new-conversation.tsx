@@ -47,12 +47,20 @@ import { formatCommandInvocationText } from "@/lib/aap/parts"
 import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
+import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
 import type { SignInMethod } from "@/lib/types/v3"
 import { signInText } from "@/lib/workbench/sign-in"
-import { agentLabel, deviceHref, deviceProjects, projectName, sessionHref, tildePath } from "@/lib/workbench/tree"
+import {
+  agentLabel,
+  deviceHref,
+  deviceProjects,
+  formatProjectDisplayName,
+  isHomeDirectory,
+  sessionHref,
+  tildePath,
+} from "@/lib/workbench/tree"
 import { titleFromMessage } from "@/lib/workbench/title"
 
 const CHIP =
@@ -123,18 +131,8 @@ function NewConversationInner() {
       : deviceId
         ? (last?.cwdByDevice?.[deviceId] ?? null)
         : null
-  const tempContext = useMemo(
-    () =>
-      deviceId
-        ? {
-            deviceScratchRoots: info.status?.scratch_root ? { [deviceId]: info.status.scratch_root } : undefined,
-            deviceAgentScratchDirs: info.status?.agent_scratch_dirs
-              ? { [deviceId]: info.status.agent_scratch_dirs }
-              : undefined,
-          }
-        : undefined,
-    [deviceId, info.status]
-  )
+  const activeDeviceIds = useMemo(() => (deviceId ? [deviceId] : []), [deviceId])
+  const tempContext = useTemporarySessionContext(activeDeviceIds)
   const recent = useMemo(
     () =>
       deviceProjects(
@@ -150,8 +148,15 @@ function NewConversationInner() {
     [deviceId, deviceProjectsMap, info.settings?.sort_mode, sessions, tempContext]
   )
   const selectedProjectName = useMemo(
-    () => (cwd ? (recent.find((p) => p.cwd === cwd)?.name ?? projectName(cwd)) : null),
-    [cwd, recent]
+    () =>
+      cwd
+        ? formatProjectDisplayName(
+            cwd,
+            recent.find((p) => p.cwd === cwd)?.name,
+            t("newConv.homeDirectory")
+          )
+        : null,
+    [cwd, recent, t]
   )
   const [dirMenuOpen, setDirMenuOpen] = useState(false)
   const [browseOpen, setBrowseOpen] = useState(false)
@@ -422,19 +427,15 @@ function NewConversationInner() {
             >
               {cwd === null ? (
                 <MessageSquareDashedIcon className="size-4 shrink-0 text-muted-foreground" />
-              ) : tildePath(cwd) === "~" ? (
+              ) : isHomeDirectory(cwd) ? (
                 <HomeIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : (
                 <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
               )}
               <span className="truncate" title={cwd ?? t("newConv.noProject")}>
-                {cwd === null
-                  ? t("newConv.noProject")
-                  : tildePath(cwd) === "~"
-                    ? t("newConv.homeDirectory")
-                    : selectedProjectName}
+                {cwd === null ? t("newConv.noProject") : selectedProjectName}
               </span>
-              {cwd && tildePath(cwd) !== "~" && (
+              {cwd && !isHomeDirectory(cwd) && (
                 <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>
               )}
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />

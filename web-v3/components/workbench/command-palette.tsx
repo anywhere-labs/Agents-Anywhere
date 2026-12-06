@@ -13,18 +13,16 @@ import {
   LaptopIcon,
   LockIcon,
   MessageSquareIcon,
-  PaletteIcon,
   PlusIcon,
   SearchIcon,
-  ShieldIcon,
-  UserIcon,
   SquarePenIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { isDeviceEncrypted } from "@/components/workbench/device-status"
 import { useAssistant } from "@/lib/state/assistant-context"
-import { settingsSectionFrom } from "@/components/workbench/settings-dialog"
+import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
@@ -32,20 +30,19 @@ import { isDesktopApp } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   deviceHref,
   deviceProjects,
   explicitProjectCwdSet,
+  formatProjectDisplayName,
   matchesQuery,
-  projectName,
   resolveProjectCwd,
   sessionHref,
   sessionKey,
   tildePath,
-  type TemporarySessionContext,
 } from "@/lib/workbench/tree"
 
 interface PaletteItem {
@@ -78,6 +75,7 @@ export function CommandPalette({
   const orchesEnabled = preferences.orchesEnabled !== false
   const driveQuota = useDriveQuota()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
+  const tempContext = useTemporarySessionContext()
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
     deviceInfoCache.version,
@@ -163,24 +161,16 @@ export function CommandPalette({
       }
     )
 
-    const tempContext: TemporarySessionContext = {
-      deviceScratchRoots: Object.fromEntries(
-        devices
-          .map((d) => [d.id, tunnelManager ? deviceInfoCache.get(tunnelManager, d.id).status?.scratch_root : undefined])
-          .filter((pair): pair is [string, string] => Boolean(pair[1]))
-      ),
-      deviceAgentScratchDirs: Object.fromEntries(
-        devices
-          .map((d) => [
-            d.id,
-            tunnelManager ? deviceInfoCache.get(tunnelManager, d.id).status?.agent_scratch_dirs : undefined,
-          ])
-          .filter((pair): pair is [string, Record<string, string[]>] => Boolean(pair[1]))
-      ),
-    }
     const explicitManualByDevice = new Map<string, Set<string>>()
+    const projectNameByKey = new Map<string, string>()
     for (const d of devices) {
-      explicitManualByDevice.set(d.id, explicitProjectCwdSet(deviceProjectsMap[d.id]))
+      const records = deviceProjectsMap[d.id] ?? []
+      explicitManualByDevice.set(d.id, explicitProjectCwdSet(records))
+      for (const rec of records) {
+        if (!rec.archived && rec.cwd && rec.name) {
+          projectNameByKey.set(`${d.id}:${rec.cwd}`, rec.name)
+        }
+      }
     }
 
     for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
@@ -190,9 +180,16 @@ export function CommandPalette({
         tempContext,
         explicitManualCwds: explicitManualByDevice.get(s.device_id),
       })
-      const meta = !projectCwd
+      const displayProj = projectCwd
+        ? formatProjectDisplayName(
+            projectCwd,
+            projectNameByKey.get(`${s.device_id}:${projectCwd}`),
+            t("newConv.homeDirectory")
+          )
+        : null
+      const meta = !displayProj
         ? `${agentLabel(s.agent)} · ${deviceName(s.device_id)}`
-        : `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${projectName(projectCwd)}`
+        : `${agentLabel(s.agent)} · ${deviceName(s.device_id)} · ${displayProj}`
       out.push({
         key: `conv:${sessionKey(s)}`,
         group: gConv,
@@ -223,7 +220,7 @@ export function CommandPalette({
     }
 
     for (const d of devices) {
-      const encrypted = d.mode_hint === "encrypted" || Boolean(deviceTrusts[d.id])
+      const encrypted = isDeviceEncrypted(d, deviceTrusts[d.id])
       out.push({
         key: `dev:${d.id}`,
         group: gDevices,
@@ -257,53 +254,34 @@ export function CommandPalette({
         { deviceId: d.id }
       )
       for (const proj of devProjects) {
+        const label = formatProjectDisplayName(proj.cwd, proj.name, t("newConv.homeDirectory"))
         out.push({
           key: `proj:${d.id}:${proj.cwd}`,
           group: gProjects,
           icon: <FolderIcon />,
-          label: proj.name,
+          label,
           meta: `${d.name} · ${tildePath(proj.cwd)}`,
-          haystack: `${proj.name} ${proj.cwd} ${d.name} project`,
+          haystack: `${label} ${proj.cwd} ${d.name} project`,
           run: () =>
             router.push(`${deviceHref(d.id, "conversations")}&cwd=${encodeURIComponent(proj.cwd)}`),
         })
       }
     }
 
-    // Account, drive and app grants are kept by the cloud server: with no account there is nothing to open,
-    // and Cloud Drive is only listed when enabled on the server.
-    const settings: [string, ReactNode, string, string][] = [
-      ["general", <PaletteIcon key="i" />, t("settings.nav.general"), "theme language appearance"],
-      ...(isDesktopApp()
-        ? ([
-            ["local", <LaptopIcon key="i" />, t("settings.nav.local"), "local computer connector pid data dir offline cloud"],
-          ] as [string, ReactNode, string, string][])
-        : []),
-      ["orches", <OrchesIcon key="i" />, t("settings.nav.orches"), "orches assistant mode enable byok tokens mcp e2ee model"],
-      ...(activeAccount
-        ? ([
-            ["account", <UserIcon key="i" />, t("settings.nav.account"), "account role limits quota"],
-            ...(driveEnabled
-              ? ([["drive", <CloudIcon key="i" />, t("settings.driveTitle"), "drive storage quota files"]] as [
-                  string,
-                  ReactNode,
-                  string,
-                  string,
-                ][])
-              : []),
-            ["apps", <ShieldIcon key="i" />, t("settings.mcpGrantsTitle"), "mcp grants oauth apps"],
-          ] as [string, ReactNode, string, string][])
-        : []),
-      ["encryption", <LockIcon key="i" />, t("settings.vaultTitle"), "vault e2ee keys pairing encryption"],
-    ]
-    for (const [id, icon, label, words] of settings) {
+    for (const sec of visibleSettingsSections({
+      desktop: isDesktopApp(),
+      signedIn: Boolean(activeAccount),
+      driveEnabled,
+    })) {
+      const Icon = sec.Icon
+      const label = t(sec.label)
       out.push({
-        key: `set:${id}`,
+        key: `set:${sec.id}`,
         group: gSettings,
-        icon,
+        icon: <Icon />,
         label,
-        haystack: `${label} ${words} settings`,
-        run: () => openSettings(settingsSectionFrom(id) ?? undefined),
+        haystack: `${label} ${sec.keywords} settings`,
+        run: () => openSettings(sec.id),
       })
     }
     return out
@@ -327,6 +305,7 @@ export function CommandPalette({
     selectConversation,
     sessions,
     t,
+    tempContext,
     tunnelManager,
   ])
 

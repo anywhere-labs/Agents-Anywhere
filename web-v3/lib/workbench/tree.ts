@@ -56,18 +56,44 @@ export function agentLabel(agent: string, runtimes?: { id: string; name: string 
   return agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : agent
 }
 
+/** True when `cwd` represents the user's home directory (`~`, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>`). */
+export function isHomeDirectory(cwd: string | null | undefined): boolean {
+  if (!cwd) return false
+  const trimmed = cwd.trim().replace(/[\\/]+$/, "")
+  if (!trimmed) return false
+  if (trimmed === "~") return true
+  return (
+    /^(\/Users|\/home)\/[^/]+$/.test(trimmed) ||
+    /^[A-Za-z]:[\\/]Users[\\/][^\\/]+$/i.test(trimmed)
+  )
+}
+
 /** The project name for a working directory: its last path segment ("~" for a home directory). */
 export function projectName(cwd: string): string {
-  const trimmed = cwd.replace(/[\\/]+$/, "")
-  if (!trimmed || trimmed === "~") return "~"
-  if (/^(\/Users|\/home)\/[^/]+$/.test(trimmed) || /^[A-Za-z]:\\Users\\[^\\]+$/.test(trimmed)) return "~"
+  const trimmed = cwd.trim().replace(/[\\/]+$/, "")
+  if (!trimmed || isHomeDirectory(trimmed)) return "~"
   const parts = trimmed.split(/[\\/]/)
   return parts[parts.length - 1] || trimmed
 }
 
+/**
+ * Display label for a project directory: respects custom project names, maps home directory (`~`)
+ * to `homeLabel` when provided (e.g. `t("newConv.homeDirectory")`), otherwise falls back to `projectName(cwd)`.
+ */
+export function formatProjectDisplayName(
+  cwd: string,
+  customName?: string | null,
+  homeLabel?: string
+): string {
+  const name = customName?.trim()
+  if (name && !(isHomeDirectory(cwd) && name === "~")) return name
+  if (isHomeDirectory(cwd)) return homeLabel ?? "~"
+  return projectName(cwd)
+}
+
 /** A path with the home directory written as `~`. */
 export function tildePath(path: string): string {
-  return path.replace(/^(\/Users|\/home)\/[^/]+/, "~").replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~")
+  return path.replace(/^(\/Users|\/home)\/[^/]+/, "~").replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+/i, "~")
 }
 
 /** Offline fallback temporary conversation subdirectories matching Connector's `AGENT_CATALOG`. */
@@ -157,9 +183,15 @@ const WORKTREE_PATH_RE = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i
 export function projectCwdOf(cwd: string): string {
   const trimmed = cwd.trim()
   if (!trimmed) return ""
-  const slash = normalizeSlashPath(trimmed)
-  const match = WORKTREE_PATH_RE.exec(slash)
-  if (match?.[1]) return match[1]
+  const slashPreservingCase = trimmed
+    .replace(/[\\/]+/g, "/")
+    .replace(/\/+$/, "")
+    .replace(/^\/private\/(tmp|var)(?=\/|$)/, "/$1")
+  const match = WORKTREE_PATH_RE.exec(slashPreservingCase)
+  if (match?.[1]) {
+    const useBackslash = /^[A-Za-z]:\\/.test(trimmed) && !trimmed.includes("/")
+    return useBackslash ? match[1].replace(/\//g, "\\") : match[1]
+  }
   if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed
   return trimmed.replace(/[\\/]+$/, "")
 }
@@ -186,12 +218,13 @@ function isScratchPathForDevice(
   if (/\/connector-v3\/workspaces(?:\/|$)/.test(slash)) return true
 
   const deviceAgents = tempContext?.deviceAgentScratchDirs?.[deviceId]
+  const hasDeviceAgents = Boolean(deviceAgents && Object.keys(deviceAgents).length > 0)
   if (agent) {
-    const live = deviceAgents?.[agent]
+    const live = hasDeviceAgents ? deviceAgents?.[agent] : undefined
     const dirs = live !== undefined ? live : (DEFAULT_AGENT_SCRATCH_DIRS[agent.toLowerCase()] ?? [])
     return dirs.some((d) => isPathWithin(trimmed, d))
   }
-  if (deviceAgents) {
+  if (hasDeviceAgents && deviceAgents) {
     for (const dirs of Object.values(deviceAgents)) {
       if (dirs?.some((d) => isPathWithin(trimmed, d))) return true
     }
@@ -516,6 +549,35 @@ export function buildProjectGroups(
   })
 }
 
+interface ProjectOrderLike {
+  pinned: boolean
+  sort_key: string
+  hasRunning?: boolean
+  emptyManual?: boolean
+  updated_at: string
+  name: string
+  tieKey: string
+}
+
+function compareProjectOrder(a: ProjectOrderLike, b: ProjectOrderLike, sortMode: SortMode): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+  if (sortMode === "manual") {
+    if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
+      return compareSortKey(a.sort_key, b.sort_key)
+    }
+    if (a.sort_key && !b.sort_key) return -1
+    if (!a.sort_key && b.sort_key) return 1
+  }
+  if (Boolean(a.hasRunning) !== Boolean(b.hasRunning)) return a.hasRunning ? -1 : 1
+  if (a.hasRunning) return compareSortKey(a.tieKey, b.tieKey)
+  if (Boolean(a.emptyManual) !== Boolean(b.emptyManual)) return a.emptyManual ? -1 : 1
+  return (
+    b.updated_at.localeCompare(a.updated_at) ||
+    a.name.localeCompare(b.name) ||
+    compareSortKey(a.tieKey, b.tieKey)
+  )
+}
+
 /**
  * Every visible project of one device, aligned 1:1 with `WorkbenchSidebar` (`buildFilteredProjectGroups`):
  * pinned projects first, then ordered by device `sortMode` (`manual` sort_key or merged latest session `updated_at` desc),
@@ -593,22 +655,29 @@ export function deviceProjects(
 
   const visible = [...byCwd.values()]
     .filter((entry) => entry.manuallyCreated || entry.pinned || entry.hasSession)
-    .toSorted((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-      if (sortMode === "manual") {
-        if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
-          return compareSortKey(a.sort_key, b.sort_key)
-        }
-        if (a.sort_key && !b.sort_key) return -1
-        if (!a.sort_key && b.sort_key) return 1
-      }
-      if (a.hasRunning !== b.hasRunning) return a.hasRunning ? -1 : 1
-      if (a.hasRunning) return compareSortKey(a.cwd, b.cwd)
-      const aEmptyManual = a.manuallyCreated && !a.hasSession
-      const bEmptyManual = b.manuallyCreated && !b.hasSession
-      if (aEmptyManual !== bEmptyManual) return aEmptyManual ? -1 : 1
-      return b.updated_at.localeCompare(a.updated_at) || a.name.localeCompare(b.name) || compareSortKey(a.cwd, b.cwd)
-    })
+    .toSorted((a, b) =>
+      compareProjectOrder(
+        {
+          pinned: a.pinned,
+          sort_key: a.sort_key,
+          hasRunning: a.hasRunning,
+          emptyManual: a.manuallyCreated && !a.hasSession,
+          updated_at: a.updated_at,
+          name: a.name,
+          tieKey: a.cwd,
+        },
+        {
+          pinned: b.pinned,
+          sort_key: b.sort_key,
+          hasRunning: b.hasRunning,
+          emptyManual: b.manuallyCreated && !b.hasSession,
+          updated_at: b.updated_at,
+          name: b.name,
+          tieKey: b.cwd,
+        },
+        sortMode
+      )
+    )
 
   const seen = new Set(visible.map((entry) => entry.cwd))
   const out: { cwd: string; name: string; pinned?: boolean }[] = visible.map((entry) => ({
@@ -706,25 +775,29 @@ function sortCrossDeviceProjects(
   groups: readonly CrossDeviceProjectGroup[],
   singleDeviceManual: boolean
 ): CrossDeviceProjectGroup[] {
-  return groups.toSorted((a, b) => {
-    if (singleDeviceManual) {
-      if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
-        return compareSortKey(a.sort_key, b.sort_key)
-      }
-      if (a.sort_key && !b.sort_key) return -1
-      if (!a.sort_key && b.sort_key) return 1
-    }
-    if (a.hasRunning !== b.hasRunning) return a.hasRunning ? -1 : 1
-    if (a.hasRunning) return compareSortKey(a.key, b.key)
-    const aEmptyManual = a.manuallyCreated && a.sessions.length === 0 && a.agents.length === 0
-    const bEmptyManual = b.manuallyCreated && b.sessions.length === 0 && b.agents.length === 0
-    if (aEmptyManual !== bEmptyManual) return aEmptyManual ? -1 : 1
-    return (
-      b.updated_at.localeCompare(a.updated_at) ||
-      a.name.localeCompare(b.name) ||
-      compareSortKey(a.key, b.key)
+  return groups.toSorted((a, b) =>
+    compareProjectOrder(
+      {
+        pinned: a.pinned,
+        sort_key: a.sort_key,
+        hasRunning: a.hasRunning,
+        emptyManual: a.manuallyCreated && a.sessions.length === 0 && a.agents.length === 0,
+        updated_at: a.updated_at,
+        name: a.name,
+        tieKey: a.key,
+      },
+      {
+        pinned: b.pinned,
+        sort_key: b.sort_key,
+        hasRunning: b.hasRunning,
+        emptyManual: b.manuallyCreated && b.sessions.length === 0 && b.agents.length === 0,
+        updated_at: b.updated_at,
+        name: b.name,
+        tieKey: b.key,
+      },
+      singleDeviceManual ? "manual" : "recent"
     )
-  })
+  )
 }
 
 function buildFilteredProjectGroups(args: {
@@ -844,7 +917,10 @@ function buildFilteredProjectGroups(args: {
       localPins
     )
 
-    const isVisible = g.manuallyCreated ? filter.agent === "all" || regularSessions.length > 0 : regularSessions.length > 0
+    const isVisible =
+      g.pinned || g.manuallyCreated
+        ? filter.agent === "all" || matchingAll.length > 0
+        : matchingAll.length > 0
     if (!isVisible) continue
 
     const agentCounts = new Map<string, number>()

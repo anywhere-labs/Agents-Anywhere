@@ -311,6 +311,16 @@ export function isDesktopApp(): boolean {
   return getDesktopBridge() !== null
 }
 
+/** Open an external URL via Electron shell in Desktop, or a safe new tab in the browser. */
+export function openExternalUrl(url: string): void {
+  const bridge = getDesktopBridge()
+  if (bridge) {
+    void bridge.openExternal(url)
+    return
+  }
+  window.open(url, "_blank", "noopener,noreferrer")
+}
+
 /** Trust tier of this client for pinned E2EE devices: the desktop bundle is verified, a browser is not. */
 export function clientTrustTier(): TrustTier {
   return isDesktopApp() ? "verified_app" : "web_browser"

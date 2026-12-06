@@ -1,28 +1,11 @@
 // Small text helpers shared by the thread's parts.
-import type { AgentKind, ToolPart } from '@/lib/types/v3'
-
-/** What people call an agent. Display only: nothing in the UI branches on it. */
-export function agentLabel(agent: AgentKind): string {
-  return ({ codex: 'Codex', claude: 'Claude Code', dsh: 'DSH' } as Record<string, string>)[agent] ?? agent
-}
+import type { ToolPart } from '@/lib/types/v3'
+import { languageForPath } from '@/lib/workbench/file-lang'
+import { formatSize } from '@/lib/workbench/time'
 
 export const basename = (p: string) => p.split(/[\\/]/).pop() || p
 export const extOf = (p: string) => (basename(p).split('.').slice(1).pop() ?? '').toLowerCase()
-
-const LANG_BY_EXT: Record<string, string> = {
-  py: 'python',
-  ts: 'typescript',
-  tsx: 'typescript',
-  js: 'javascript',
-  jsx: 'javascript',
-  json: 'json',
-  sh: 'bash',
-  sql: 'sql',
-  yml: 'yaml',
-  yaml: 'yaml',
-  md: 'markdown',
-}
-export const languageOf = (path: string) => LANG_BY_EXT[extOf(path)] ?? ''
+export const languageOf = (path: string) => languageForPath(path, '')
 
 export function formatTokens(v: number) {
   if (v < 1000) return String(v)
@@ -31,9 +14,7 @@ export function formatTokens(v: number) {
 }
 
 export function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
+  return formatSize(n)
 }
 
 export function duration(ms: number) {

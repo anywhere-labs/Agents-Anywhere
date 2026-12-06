@@ -50,7 +50,8 @@ import {
   type UserPreferences,
 } from "@/lib/storage/idb"
 import { clientLabel as formatClientLabel } from "@/lib/terminal/label"
-import { isRemoteEncryptedDevice } from "@/lib/workbench/tree"
+import { buildTemporarySessionContext } from "@/lib/workbench/device-info"
+import { explicitProjectCwdSet, isRemoteEncryptedDevice, resolveProjectCwd } from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
   DevicePlatform,
@@ -971,9 +972,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 return next
               })
               if (ev.type === "session_upsert") {
-                const cwd = ev.session.cwd?.trim()
                 const knownProjects = deviceProjectsMapRef.current[dev.id] ?? []
-                if (cwd && !knownProjects.some((p) => p.cwd === cwd)) {
+                const resolvedCwd = resolveProjectCwd(ev.session.cwd, {
+                  deviceId: dev.id,
+                  agent: ev.session.agent?.id,
+                  tempContext: buildTemporarySessionContext([dev.id], tunnelManager),
+                  explicitManualCwds: explicitProjectCwdSet(knownProjects),
+                })
+                if (resolvedCwd && !knownProjects.some((p) => p.cwd === resolvedCwd)) {
                   void refreshDeviceProjects(dev.id)
                 }
               }

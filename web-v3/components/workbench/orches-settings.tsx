@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { isDeviceEncrypted } from "@/components/workbench/device-status"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
 import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
@@ -87,6 +88,7 @@ export function OrchesSettings({
   const {
     activeAccount,
     devices,
+    deviceTrusts,
     preferences,
     getFreshAccessToken,
     setOrchesEnabled,
@@ -160,8 +162,11 @@ export function OrchesSettings({
     )
   }, [modelSearch, tokensModels])
 
-  // MCP Mount Dialog & External MCP
-  const normalDevices = useMemo(() => devices.filter((d) => d.mode_hint !== "encrypted"), [devices])
+  // MCP Mount Dialog & External MCP (exclude any E2EE or locally pinned encrypted devices)
+  const normalDevices = useMemo(
+    () => devices.filter((d) => !isDeviceEncrypted(d, deviceTrusts[d.id])),
+    [deviceTrusts, devices]
+  )
   const [mountOpen, setMountOpen] = useState(false)
   const [mountDeviceIds, setMountDeviceIds] = useState<string[]>([])
   const [mountScopes, setMountScopes] = useState<McpScope[]>(["devices:read", "sessions:read", "sessions:write"])

@@ -7,7 +7,7 @@
 // details, copy ID, export, open device, delete.
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import {
   CopyIcon,
   DownloadIcon,
@@ -47,9 +47,17 @@ import { isImeComposing } from "@/lib/ui/ime"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { useWorkbench } from "@/lib/state/workbench-context"
 import type { SessionState } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { deviceHref, projectName, tildePath } from "@/lib/workbench/tree"
+import { useTemporarySessionContext } from "@/lib/workbench/device-info"
+import {
+  deviceHref,
+  explicitProjectCwdSet,
+  formatProjectDisplayName,
+  resolveProjectCwd,
+  tildePath,
+} from "@/lib/workbench/tree"
 
 export interface HeaderActions {
   rename: (title: string) => Promise<void>
@@ -112,6 +120,25 @@ export function ConversationHeader({
   const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
   const { orchesEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
+  const { deviceProjectsMap } = useWorkbench()
+  const headerDeviceIds = useMemo(() => [deviceId], [deviceId])
+  const tempContext = useTemporarySessionContext(headerDeviceIds)
+  const resolvedProject = useMemo(() => {
+    if (!cwd) return null
+    const records = deviceProjectsMap[deviceId] ?? []
+    const projectCwd = resolveProjectCwd(cwd, {
+      deviceId,
+      agent,
+      tempContext,
+      explicitManualCwds: explicitProjectCwdSet(records),
+    })
+    if (!projectCwd) return null
+    const record = records.find((r) => !r.archived && r.cwd === projectCwd)
+    return {
+      cwd: projectCwd,
+      label: formatProjectDisplayName(projectCwd, record?.name, t("newConv.homeDirectory")),
+    }
+  }, [agent, cwd, deviceId, deviceProjectsMap, t, tempContext])
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
   const sessionActive = state === "running" || state === "waiting" || pendingCount > 0
@@ -284,22 +311,22 @@ export function ConversationHeader({
             <Link href={deviceHref(deviceId)} className="min-w-0 truncate transition-colors hover:text-foreground">
               {deviceName ?? deviceId}
             </Link>
-            {cwd && (
+            {resolvedProject && (
               <>
                 <span aria-hidden className="hidden shrink-0 lg:inline">·</span>
                 <Tooltip>
                   <TooltipTrigger
                     render={
                       <Link
-                        href={`${deviceHref(deviceId, "conversations")}&cwd=${encodeURIComponent(cwd)}`}
+                        href={`${deviceHref(deviceId, "conversations")}&cwd=${encodeURIComponent(resolvedProject.cwd)}`}
                         className="hidden max-w-48 min-w-0 truncate transition-colors hover:text-foreground lg:inline"
                       />
                     }
                   >
-                    {projectName(cwd)}
+                    {resolvedProject.label}
                   </TooltipTrigger>
                   <TooltipContent>
-                    <span className="font-mono">{tildePath(cwd)}</span>
+                    <span className="font-mono">{tildePath(resolvedProject.cwd)}</span>
                   </TooltipContent>
                 </Tooltip>
               </>
