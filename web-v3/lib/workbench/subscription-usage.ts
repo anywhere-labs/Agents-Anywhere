@@ -180,3 +180,93 @@ export function useSubscriptionUsage({
     refresh,
   }
 }
+
+// ── Per-(device, agent) Model Picker usage disclosure persistence ────────────────────────────────────────────────
+
+const PICKER_USAGE_EXPANDED_KEY = "aa-v3.picker-usage-expanded"
+const expandedListeners = new Set<() => void>()
+let expandedRev = 0
+
+function notifyExpanded() {
+  expandedRev += 1
+  for (const listener of expandedListeners) listener()
+}
+
+function readExpandedMap(): Record<string, boolean> {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(PICKER_USAGE_EXPANDED_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const out: Record<string, boolean> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "boolean") out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function pickerUsageKey(deviceId: string, agentId: string): string {
+  return `${deviceId}:${agentId}`
+}
+
+export function readPickerUsageExpanded(
+  deviceId: string | null | undefined,
+  agentId: string | null | undefined
+): boolean {
+  if (!deviceId || !agentId) return false
+  return readExpandedMap()[pickerUsageKey(deviceId, agentId)] === true
+}
+
+export function writePickerUsageExpanded(deviceId: string, agentId: string, expanded: boolean): void {
+  if (!deviceId || !agentId || typeof window === "undefined") return
+  const map = readExpandedMap()
+  const key = pickerUsageKey(deviceId, agentId)
+  if (expanded) map[key] = true
+  else delete map[key]
+  try {
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(PICKER_USAGE_EXPANDED_KEY)
+    } else {
+      window.localStorage.setItem(PICKER_USAGE_EXPANDED_KEY, JSON.stringify(map))
+    }
+  } catch {
+    // Storage unavailable: ignore write error.
+  }
+  notifyExpanded()
+}
+
+function subscribeExpanded(listener: () => void) {
+  expandedListeners.add(listener)
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === PICKER_USAGE_EXPANDED_KEY) notifyExpanded()
+  }
+  if (typeof window !== "undefined") window.addEventListener("storage", onStorage)
+  return () => {
+    expandedListeners.delete(listener)
+    if (typeof window !== "undefined") window.removeEventListener("storage", onStorage)
+  }
+}
+
+export function usePickerUsageExpanded(
+  deviceId: string | null | undefined,
+  agentId: string | null | undefined
+): [boolean, (next: boolean) => void] {
+  useSyncExternalStore(
+    subscribeExpanded,
+    () => expandedRev,
+    () => 0
+  )
+  const expanded = readPickerUsageExpanded(deviceId, agentId)
+  const setExpanded = useCallback(
+    (next: boolean) => {
+      if (!deviceId || !agentId) return
+      writePickerUsageExpanded(deviceId, agentId, next)
+    },
+    [agentId, deviceId]
+  )
+  return [expanded, setExpanded]
+}

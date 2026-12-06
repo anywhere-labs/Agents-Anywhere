@@ -38,6 +38,7 @@ import type { ConfigOption } from "@/lib/types/v3"
 import {
   formatUsageReset,
   usageWindowKey,
+  usePickerUsageExpanded,
   useSubscriptionUsage,
   type UsageTunnelDevice,
 } from "@/lib/workbench/subscription-usage"
@@ -234,22 +235,26 @@ function PickerUsageSection({
   withSeparator: boolean
 }) {
   const { t, locale } = useI18n()
+  const deviceId = usageContext.device?.id ?? null
   const online = usageContext.device?.presence === "online"
   const active = usageContext.supported && online && Boolean(usageContext.agentId)
-  const { usage, loading, refresh } = useSubscriptionUsage({
+  const [expanded, setExpanded] = usePickerUsageExpanded(deviceId, usageContext.agentId)
+  const { usage, loading, error, refresh } = useSubscriptionUsage({
     tunnelManager: usageContext.tunnelManager,
     device: usageContext.device,
     agentId: usageContext.agentId,
-    enabled: open && active,
+    enabled: open && active && expanded,
   })
 
   if (!active) return null
-  if (!usage) {
-    if (!loading) return null
-    return (
-      <>
-        {withSeparator && <DropdownMenuSeparator className="shrink-0" />}
-        <div role="status" aria-busy="true" className="shrink-0 space-y-2 px-3 pt-1.5 pb-2">
+
+  let body: React.ReactNode = null
+  if (expanded) {
+    if (error) {
+      body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error })}</p>
+    } else if (!usage) {
+      body = (
+        <div role="status" aria-busy="true" className="space-y-2">
           <span className="sr-only">{t("common.loading")}</span>
           <div aria-hidden="true" className="flex items-center justify-between gap-2">
             <Skeleton className="h-3 w-14 rounded-full bg-foreground/10" />
@@ -262,37 +267,19 @@ function PickerUsageSection({
           </div>
           <Skeleton aria-hidden="true" className="h-1 w-full rounded-full bg-foreground/10" />
         </div>
-      </>
-    )
-  }
-
-  if (usage.status !== "ok" || usage.windows.length === 0) return null
-
-  return (
-    <>
-      {withSeparator && <DropdownMenuSeparator className="shrink-0" />}
-      <div className="shrink-0 px-3 pt-1.5 pb-2" data-slot="picker-usage">
-        <div className="flex items-center justify-between gap-2 pb-1.5">
-          <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <span className="shrink-0">{t("models.usage")}</span>
-            {usage.plan && <span className="truncate font-normal opacity-80">· {usage.plan}</span>}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="size-5 text-muted-foreground hover:text-foreground"
-            aria-label={t("common.refresh")}
-            disabled={loading}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              void refresh()
-            }}
-          >
-            <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
-          </Button>
-        </div>
+      )
+    } else if (usage.status === "signed_out") {
+      body = <p className="text-xs text-muted-foreground">{t("models.signedOut", { agent: usageContext.agentId })}</p>
+    } else if (usage.status === "expired") {
+      body = <p className="text-xs text-muted-foreground">{t("models.expired")}</p>
+    } else if (usage.status === "refresh_pending") {
+      body = <p className="text-xs text-muted-foreground">{t("models.refreshPending", { agent: usageContext.agentId })}</p>
+    } else if (usage.status === "error") {
+      body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error: usage.error ?? "" })}</p>
+    } else if (usage.windows.length === 0) {
+      body = <p className="text-xs text-muted-foreground">{t("models.noWindows")}</p>
+    } else {
+      body = (
         <div className="space-y-2">
           {usage.windows.map((window) => {
             const percent = Math.min(100, Math.max(0, window.used_percent))
@@ -328,6 +315,60 @@ function PickerUsageSection({
               </div>
             )
           })}
+        </div>
+      )
+    }
+  }
+
+  return (
+    <>
+      {withSeparator && <DropdownMenuSeparator className="shrink-0" />}
+      <div className="shrink-0 px-1 py-0.5" data-slot="picker-usage" data-expanded={expanded ? "true" : "false"}>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setExpanded(!expanded)
+            }}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none"
+          >
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 shrink-0 opacity-75 motion-safe:transition-transform motion-safe:duration-150",
+                !expanded && "-rotate-90"
+              )}
+            />
+            <span className="shrink-0 font-medium">{t("models.usage")}</span>
+            {expanded && usage?.plan && <span className="truncate font-normal opacity-80">· {usage.plan}</span>}
+          </button>
+          {expanded && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="mr-1 size-6 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={t("common.refresh")}
+              disabled={loading}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void refresh()
+              }}
+            >
+              <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+            </Button>
+          )}
+        </div>
+        <div
+          className={cn(
+            "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200",
+            expanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+          )}
+        >
+          <div className="overflow-hidden">{expanded && <div className="px-2 pt-1 pb-2">{body}</div>}</div>
         </div>
       </div>
     </>

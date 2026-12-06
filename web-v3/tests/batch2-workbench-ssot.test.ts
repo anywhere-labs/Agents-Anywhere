@@ -4,6 +4,7 @@ import { formatBytes, languageOf } from "@/components/conversation/text"
 import { deviceState, isDeviceEncrypted } from "@/components/workbench/device-status"
 import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import { languageForPath } from "@/lib/workbench/file-lang"
+import { readPickerUsageExpanded, writePickerUsageExpanded } from "@/lib/workbench/subscription-usage"
 import {
   buildSidebarSections,
   formatProjectDisplayName,
@@ -100,5 +101,47 @@ describe("Batch 2: Device security state, settings sections, sizes, and file lan
     expect(formatBytes(10 * 1024 * 1024 * 1024)).toBe("10.0 GB")
     expect(languageOf("src/main.rs")).toBe("rust")
     expect(languageForPath("Dockerfile")).toBe("dockerfile")
+  })
+
+  it("remembers model picker subscription usage expand state per (device, agent), collapsed by default", () => {
+    const store = new Map<string, string>()
+    const fakeWindow = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = fakeWindow
+    try {
+      expect(readPickerUsageExpanded("dev-1", "antigravity")).toBe(false)
+      expect(readPickerUsageExpanded("dev-1", "claude")).toBe(false)
+      expect(readPickerUsageExpanded("dev-2", "antigravity")).toBe(false)
+
+      writePickerUsageExpanded("dev-1", "antigravity", true)
+      expect(readPickerUsageExpanded("dev-1", "antigravity")).toBe(true)
+      expect(readPickerUsageExpanded("dev-1", "claude")).toBe(false)
+      expect(readPickerUsageExpanded("dev-2", "antigravity")).toBe(false)
+
+      writePickerUsageExpanded("dev-2", "claude", true)
+      expect(readPickerUsageExpanded("dev-2", "claude")).toBe(true)
+
+      writePickerUsageExpanded("dev-1", "antigravity", false)
+      expect(readPickerUsageExpanded("dev-1", "antigravity")).toBe(false)
+      expect(readPickerUsageExpanded("dev-2", "claude")).toBe(true)
+
+      writePickerUsageExpanded("dev-2", "claude", false)
+      expect(store.size).toBe(0)
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
   })
 })
