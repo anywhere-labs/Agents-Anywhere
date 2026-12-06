@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.engine import check_database_health
 from aa_control.services.admin_service import APP_VERSION
 
 router = APIRouter(tags=["health"])
+
+
+@router.get("/", include_in_schema=False)
+async def root(request: Request):
+    """The control plane can live on the main domain (Desktop's default server), so a browser that opens it
+    lands on the Web workbench instead of a bare 404."""
+    web_origin = request.app.state.settings.web_origin
+    if web_origin:
+        return RedirectResponse(f"{web_origin}/", status_code=307)
+    return {"ok": True, "service": "aa-control-plane", "version": APP_VERSION}
 
 
 @router.get("/healthz")

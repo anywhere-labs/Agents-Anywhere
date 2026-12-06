@@ -1,7 +1,7 @@
 # Agents Anywhere v3 reverse proxy (Caddy 2)
-# Example production hosts:
-#   AA_DOMAIN=v3.agents-anywhere.com
-#   AA_API_DOMAIN=api.v3.agents-anywhere.com
+# Example production hosts (the control plane is the main domain: Desktop's default server URL):
+#   AA_DOMAIN=web.v3.agents-anywhere.com
+#   AA_API_DOMAIN=v3.agents-anywhere.com
 #   AA_ROUTER_DOMAIN=router.v3.agents-anywhere.com
 
 {$AA_DOMAIN} {
