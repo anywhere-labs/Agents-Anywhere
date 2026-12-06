@@ -40,8 +40,21 @@ export function resolveConnectorEntry(options: {
   return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
 }
 
-export function resolveIconPath(appRoot: string): string {
-  return path.join(appRoot, "resources", "icon.png");
+export function resolveIconPath(
+  appRoot: string,
+  options?: {
+    isPackaged?: boolean;
+    resourcesPath?: string;
+    platform?: NodeJS.Platform;
+  },
+): string {
+  const platform = options?.platform ?? process.platform;
+  const filename = platform === "win32" ? "icon.ico" : "icon.png";
+  if (options?.isPackaged && options.resourcesPath) {
+    const packaged = path.join(options.resourcesPath, "resources", filename);
+    if (existsSync(packaged)) return packaged;
+  }
+  return path.join(appRoot, "resources", filename);
 }
 
 export function resolveConfigPath(appRoot: string): string {

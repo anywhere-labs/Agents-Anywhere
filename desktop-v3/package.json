@@ -58,6 +58,14 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "resources/icon.png",
+        "to": "resources/icon.png"
+      },
+      {
+        "from": "resources/icon.ico",
+        "to": "resources/icon.ico"
       }
     ],
     "protocols": [

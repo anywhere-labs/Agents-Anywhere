@@ -26,13 +26,12 @@ import {
 } from "@/components/ui/dialog"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { RegisterDeviceDialog } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
-import { isMacPlatform, ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
+import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import { WorkbenchSidebar } from "@/components/workbench/workbench-sidebar"
@@ -326,42 +325,24 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                   aria-label={orchesEnabled ? t("shell.quickAssistant") : t("wb.search")}
                   className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                 >
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("wb.search")}
-                          onClick={() => setPaletteOpen(true)}
-                        />
-                      }
-                    >
-                      <SearchIcon className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("wb.search")} · {isMacPlatform() ? "⌘K" : "Ctrl+K"}
-                    </TooltipContent>
-                  </Tooltip>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("wb.search")}
+                    onClick={() => setPaletteOpen(true)}
+                  >
+                    <SearchIcon className="size-4" />
+                  </Button>
                   {orchesEnabled && (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t("shell.quickAssistant")}
-                            aria-pressed={onOrchesRoute || orchesSheetOpen}
-                            onClick={toggleOrches}
-                          />
-                        }
-                      >
-                        <OrchesIcon className="size-4" />
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
-                      </TooltipContent>
-                    </Tooltip>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("shell.quickAssistant")}
+                      aria-pressed={onOrchesRoute || orchesSheetOpen}
+                      onClick={toggleOrches}
+                    >
+                      <OrchesIcon className="size-4" />
+                    </Button>
                   )}
                 </GlassPillGroup>
               </>

@@ -42,7 +42,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { isImeComposing } from "@/lib/ui/ime"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
@@ -336,41 +335,25 @@ export function ConversationHeader({
 
         <GlassPillGroup aria-label={t("conv.more")}>
           {orchesEnabled && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("shell.quickAssistant")}
-                    aria-pressed={orchesSheetOpen}
-                    onClick={toggleOrches}
-                  />
-                }
-              >
-                <OrchesIcon className="size-4" />
-              </TooltipTrigger>
-              <TooltipContent>
-                {t("shell.quickAssistant")} · {isMacPlatform() ? "⌘J" : "Ctrl+J"}
-              </TooltipContent>
-            </Tooltip>
-          )}
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("conv.togglePanel")}
-                  aria-pressed={panelOpen}
-                  onClick={onTogglePanel}
-                />
-              }
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("shell.quickAssistant")}
+              aria-pressed={orchesSheetOpen}
+              onClick={toggleOrches}
             >
-              {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
-            </TooltipTrigger>
-            <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
-          </Tooltip>
+              <OrchesIcon className="size-4" />
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("conv.togglePanel")}
+            aria-pressed={panelOpen}
+            onClick={onTogglePanel}
+          >
+            {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
+          </Button>
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("conv.more")} />}>
               <EllipsisIcon className="size-4" />
