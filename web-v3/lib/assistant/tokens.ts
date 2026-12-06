@@ -629,6 +629,17 @@ export async function fetchTokensModels(
     .filter((item): item is TokensModelItem => item !== null)
 }
 
+export const REASONING_MODEL_RE =
+  /claude|o1|o3|o4|gpt-[56]|deepseek-(r|v4|flash)|gemini-(2\.5|[34])|kimi-k3|glm-5|minimax-m[34]/i
+
+export function isReasoningCapableModel(modelId: string): boolean {
+  return REASONING_MODEL_RE.test(modelId)
+}
+
+export function defaultThinkingForModel(modelId: string): AssistantModelPref["thinking"] {
+  return isReasoningCapableModel(modelId) ? "medium" : "off"
+}
+
 export function pickDefaultTokensModel(models: TokensModelItem[]): TokensModelItem | undefined {
   const match = (re: RegExp) =>
     models

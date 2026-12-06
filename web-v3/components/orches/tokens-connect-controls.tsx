@@ -1,110 +1,25 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { CheckIcon, CopyIcon, ExternalLinkIcon, Loader2Icon } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { ArrowLeftIcon, CheckIcon, CopyIcon, ExternalLinkIcon, Loader2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
-  detectTokensRegion,
   launchTokensAuthorize,
   TOKENS_SITES,
   tokensHostLabel,
-  type TokensRegion,
 } from "@/lib/assistant/tokens"
-import type { TokensDeviceFlowState } from "@/lib/state/assistant-context"
-import { cn } from "@/lib/utils"
-
-export function resolveTokensUrl(region: TokensRegion, customUrl: string): string {
-  if (region === "cn") return TOKENS_SITES.cn
-  if (region === "com") return TOKENS_SITES.com
-  return customUrl.trim()
-}
-
-export function formatTokensSiteBadge(
-  tokensUrl: string | null | undefined,
-  t: (key: "assistant.tokensSiteCn" | "assistant.tokensSiteCom") => string
-): string {
-  if (!tokensUrl) return ""
-  const region = detectTokensRegion(tokensUrl)
-  if (region === "cn") return `${t("assistant.tokensSiteCn")} · tokens-anywhere.cn`
-  if (region === "com") return `${t("assistant.tokensSiteCom")} · tokens-anywhere.com`
-  return tokensHostLabel(tokensUrl)
-}
-
-export function TokensSiteSelector({
-  region,
-  onRegionChange,
-  customUrl,
-  onCustomUrlChange,
-  allowCustom = false,
-  disabled = false,
-  className,
-}: {
-  region: TokensRegion
-  onRegionChange: (next: TokensRegion) => void
-  customUrl?: string
-  onCustomUrlChange?: (next: string) => void
-  allowCustom?: boolean
-  disabled?: boolean
-  className?: string
-}) {
-  const { t } = useI18n()
-  const items: readonly { id: TokensRegion; label: string; title: string }[] = allowCustom
-    ? [
-        { id: "cn", label: t("assistant.tokensSiteCn"), title: TOKENS_SITES.cn },
-        { id: "com", label: t("assistant.tokensSiteCom"), title: TOKENS_SITES.com },
-        { id: "custom", label: t("assistant.tokensSiteCustom"), title: t("assistant.tokensSiteCustomPlaceholder") },
-      ]
-    : [
-        { id: "cn", label: t("assistant.tokensSiteCn"), title: TOKENS_SITES.cn },
-        { id: "com", label: t("assistant.tokensSiteCom"), title: TOKENS_SITES.com },
-      ]
-
-  return (
-    <div className={cn("flex flex-col gap-2", className)}>
-      <div
-        role="radiogroup"
-        aria-label={t("assistant.tokensSiteLabel")}
-        className="inline-flex w-fit items-center rounded-full bg-muted/60 p-0.5"
-      >
-        {items.map((item) => {
-          const active = region === item.id
-          return (
-            <button
-              key={item.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              title={item.title}
-              disabled={disabled}
-              onClick={() => onRegionChange(item.id)}
-              className={cn(
-                "rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
-                active
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {item.label}
-            </button>
-          )
-        })}
-      </div>
-      {allowCustom && region === "custom" && (
-        <Input
-          value={customUrl ?? ""}
-          onChange={(e) => onCustomUrlChange?.(e.target.value)}
-          placeholder={t("assistant.tokensSiteCustomPlaceholder")}
-          disabled={disabled}
-          className="h-8 text-xs font-mono"
-        />
-      )}
-    </div>
-  )
-}
+import { useAssistant } from "@/lib/state/assistant-context"
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000))
@@ -126,93 +41,196 @@ function CountdownBadge({ expiresAt }: { expiresAt: number }) {
   )
 }
 
-export function TokensDeviceFlowPanel({
-  flow,
-  onCancel,
-  className,
+/**
+ * Two-step modal for connecting Tokens Anywhere via RFC 8628 Device Flow:
+ *   Step 1: Choose site — Global (`tokens-anywhere.com`, emphasized primary button), China (`tokens-anywhere.cn`),
+ *           or an optional collapsible custom URL.
+ *   Step 2: In-modal verification code + countdown while waiting for browser approval; auto-closes once connected.
+ */
+export function TokensConnectDialog({
+  open,
+  onOpenChange,
 }: {
-  flow: TokensDeviceFlowState
-  onCancel: () => void
-  className?: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
 }) {
   const { t } = useI18n()
-  const [copied, setCopied] = useState(false)
+  const {
+    tokensStatus,
+    tokensDeviceFlow,
+    startTokensDeviceConnect,
+    cancelTokensDeviceConnect,
+  } = useAssistant()
 
-  const siteBadge = formatTokensSiteBadge(flow.tokensUrl, t)
+  const [showCustom, setShowCustom] = useState(false)
+  const [customUrl, setCustomUrl] = useState("")
+  const [copied, setCopied] = useState(false)
+  const wasConnectedRef = useRef(Boolean(tokensStatus?.connected))
+
+  // Auto-close the dialog as soon as device authorization finishes and connects.
+  useEffect(() => {
+    const connected = Boolean(tokensStatus?.connected)
+    if (open && connected && !wasConnectedRef.current) {
+      onOpenChange(false)
+    }
+    wasConnectedRef.current = connected
+  }, [onOpenChange, open, tokensStatus?.connected])
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      cancelTokensDeviceConnect()
+      setShowCustom(false)
+      setCopied(false)
+    }
+    onOpenChange(next)
+  }
+
+  const handleStart = (tokensUrl: string) => {
+    const trimmed = tokensUrl.trim()
+    if (!trimmed) return
+    void startTokensDeviceConnect({ tokensUrl: trimmed })
+  }
 
   const handleCopy = async () => {
-    if (!flow.userCode) return
+    if (!tokensDeviceFlow?.userCode) return
     try {
-      await navigator.clipboard.writeText(flow.userCode)
+      await navigator.clipboard.writeText(tokensDeviceFlow.userCode)
       setCopied(true)
       toast.success(t("assistant.tokensDeviceCopied"))
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
-      // Ignore clipboard permission denials
+      // ignore clipboard errors
     }
   }
 
+  const activeHost = tokensDeviceFlow ? tokensHostLabel(tokensDeviceFlow.tokensUrl) : ""
+
   return (
-    <div className={cn("space-y-3", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <Loader2Icon className="size-3.5 shrink-0 animate-spin text-foreground" />
-          <span className="truncate font-medium text-foreground">
-            {flow.status === "starting"
-              ? t("assistant.tokensDeviceStarting")
-              : flow.status === "exchanging"
-                ? t("assistant.tokensDeviceExchanging")
-                : t("assistant.tokensDeviceWaiting")}
-          </span>
-        </div>
-        {siteBadge && (
-          <span className="shrink-0 rounded-full bg-muted/60 px-2.5 py-0.5 text-[11px] text-muted-foreground">
-            {siteBadge}
-          </span>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{t("assistant.connectTokens")}</DialogTitle>
+          <DialogDescription>
+            {tokensDeviceFlow ? activeHost : t("assistant.tokensDialogDesc")}
+          </DialogDescription>
+        </DialogHeader>
+
+        {!tokensDeviceFlow ? (
+          <div className="space-y-3 pt-1">
+            <div className="space-y-2.5">
+              <Button
+                type="button"
+                variant="default"
+                className="h-12 w-full justify-between rounded-xl px-4"
+                onClick={() => handleStart(TOKENS_SITES.com)}
+              >
+                <span className="font-medium">{t("assistant.tokensSiteComTitle")}</span>
+                <span className="font-mono text-xs opacity-75">tokens-anywhere.com</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-12 w-full justify-between rounded-xl px-4"
+                onClick={() => handleStart(TOKENS_SITES.cn)}
+              >
+                <span className="font-medium">{t("assistant.tokensSiteCnTitle")}</span>
+                <span className="font-mono text-xs text-muted-foreground">tokens-anywhere.cn</span>
+              </Button>
+            </div>
+
+            {!showCustom ? (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCustom(true)}
+                  className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {t("assistant.tokensCustomToggle")}
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  handleStart(customUrl)
+                }}
+                className="flex items-center gap-2 pt-1"
+              >
+                <Input
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  placeholder={t("assistant.tokensSiteCustomPlaceholder")}
+                  className="h-9 flex-1 font-mono text-xs"
+                  autoFocus
+                />
+                <Button type="submit" size="sm" disabled={!customUrl.trim()}>
+                  {t("common.connect")}
+                </Button>
+              </form>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4 pt-1">
+            {tokensDeviceFlow.status === "waiting" && tokensDeviceFlow.userCode ? (
+              <>
+                <div className="flex flex-col items-center gap-2 rounded-2xl bg-muted/45 px-4 py-5 text-center">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-2xl font-semibold tracking-[0.2em] text-foreground tabular-nums">
+                      {tokensDeviceFlow.userCode}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("assistant.tokensDeviceCopyCode")}
+                      onClick={() => void handleCopy()}
+                    >
+                      {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+                    <span>{t("assistant.tokensDeviceWaiting")}</span>
+                    <CountdownBadge key={tokensDeviceFlow.userCode} expiresAt={tokensDeviceFlow.expiresAt} />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={cancelTokensDeviceConnect}
+                  >
+                    <ArrowLeftIcon className="size-3.5" />
+                    {t("assistant.tokensBackToSites")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void launchTokensAuthorize(tokensDeviceFlow.verificationUriComplete)}
+                  >
+                    <ExternalLinkIcon className="size-3.5" />
+                    {t("assistant.tokensDeviceOpenBrowser")}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col items-center gap-3 py-6 text-center">
+                <Loader2Icon className="size-5 animate-spin text-foreground" />
+                <p className="text-sm text-muted-foreground">
+                  {tokensDeviceFlow.status === "exchanging"
+                    ? t("assistant.tokensDeviceExchanging")
+                    : t("assistant.tokensDeviceStarting")}
+                </p>
+                <Button type="button" variant="ghost" size="xs" onClick={cancelTokensDeviceConnect}>
+                  {t("common.cancel")}
+                </Button>
+              </div>
+            )}
+          </div>
         )}
-      </div>
-
-      {flow.status === "waiting" && flow.userCode && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted/40 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <span className="font-mono text-lg font-semibold tracking-[0.18em] text-foreground tabular-nums">
-              {flow.userCode}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("assistant.tokensDeviceCopyCode")}
-              onClick={() => void handleCopy()}
-            >
-              {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-            </Button>
-          </div>
-          <div className="flex items-center gap-2">
-            <CountdownBadge key={flow.userCode} expiresAt={flow.expiresAt} />
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => void launchTokensAuthorize(flow.verificationUriComplete)}
-            >
-              <ExternalLinkIcon className="size-3" />
-              {t("assistant.tokensDeviceOpenBrowser")}
-            </Button>
-            <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
-              {t("common.cancel")}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {flow.status !== "waiting" && (
-        <div className="flex justify-end">
-          <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
-            {t("common.cancel")}
-          </Button>
-        </div>
-      )}
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

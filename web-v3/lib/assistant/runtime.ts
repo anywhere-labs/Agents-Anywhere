@@ -26,7 +26,7 @@ import {
   requiresToolConfirmation,
   type ToolConfirmationInfo,
 } from "@/lib/assistant/mcp-client"
-import { prettyModelName, type ModelFormat } from "@/lib/assistant/tokens"
+import { isReasoningCapableModel, prettyModelName, type ModelFormat } from "@/lib/assistant/tokens"
 import type { AssistantVfsManager } from "@/lib/assistant/vfs"
 import { createDesktopProxyFetch } from "@/lib/platform/desktop"
 import type { AssistantMcpServerConfig, AssistantModelPref } from "@/lib/storage/idb"
@@ -98,9 +98,7 @@ const ANTHROPIC_STRIP_COMPAT = [
 
 function buildModel(choice: AssistantModelChoice): Model<Api> {
   const baseUrl = choice.baseUrl.replace(/\/+$/, "")
-  const reasoning =
-    choice.thinking !== "off" &&
-    /claude|o1|o3|o4|gpt-[56]|deepseek-(r|v4|flash)|gemini-(2\.5|[34])|kimi-k3|glm-5|minimax-m[34]/i.test(choice.model)
+  const reasoning = choice.thinking !== "off" && isReasoningCapableModel(choice.model)
   const compat: Record<string, unknown> = {}
   if (choice.format === "anthropic-messages") {
     for (const k of ANTHROPIC_STRIP_COMPAT) delete compat[k]

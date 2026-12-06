@@ -141,6 +141,11 @@ export interface LocalTokensConnection {
   connectedAt: number
 }
 
+export interface TokensModelConfig {
+  enabled?: boolean
+  thinking?: AssistantModelPref["thinking"]
+}
+
 export interface AssistantModelPref {
   source: "tokens" | "byok"
   format: "anthropic-messages" | "openai-completions" | "openai-responses"
@@ -184,6 +189,7 @@ export interface UserPreferences {
   defaultServerUrl: string
   assistantModel?: AssistantModelPref | null
   assistantByokModels?: SavedByokModel[]
+  assistantTokensModelConfigs?: Record<string, TokensModelConfig>
   assistantApprovalMode?: "ask" | "auto" | "read_only"
   assistantMcpServers: AssistantMcpServerConfig[]
   assistantExperimental: AssistantExperimentalPrefs
@@ -196,6 +202,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   defaultServerUrl: "",
   assistantModel: null,
   assistantByokModels: [],
+  assistantTokensModelConfigs: {},
   assistantApprovalMode: "ask",
   assistantMcpServers: [],
   assistantExperimental: DEFAULT_EXPERIMENTAL_PREFS,

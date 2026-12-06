@@ -49,6 +49,7 @@ import {
 } from "@/lib/assistant/timeline-adapter"
 import {
   DEFAULT_DEVICE_CLIENT_ID,
+  defaultThinkingForModel,
   disconnectAccountTokens,
   fetchManagedTokensKey,
   fetchTokensModels,
@@ -72,6 +73,7 @@ import {
   type OrchesConnection,
   type OrchesConversationSettings,
   type SavedByokModel,
+  type TokensModelConfig,
 } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
@@ -181,6 +183,9 @@ export interface AssistantContextValue {
   tokensStatus: AssistantTokensView | null
   tokensSource: TokensConnectionSource
   tokensModels: TokensModelItem[]
+  enabledTokensModels: TokensModelItem[]
+  tokensModelConfigs: Record<string, TokensModelConfig>
+  updateTokensModelConfig: (modelId: string, patch: Partial<TokensModelConfig>) => Promise<void>
   tokensLoading: boolean
   tokensError: TokensErrorState | null
   tokensDeviceFlow: TokensDeviceFlowState | null
@@ -357,6 +362,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const titleAbortsRef = useRef<Map<string, AbortController>>(new Map())
   const deviceAbortRef = useRef<AbortController | null>(null)
   const assistantModelRef = useRef<AssistantModelPref | null>(preferences.assistantModel ?? null)
+  const tokensModelConfigsRef = useRef<Record<string, TokensModelConfig>>(
+    preferences.assistantTokensModelConfigs ?? {}
+  )
   const dekRef = useRef<Uint8Array<ArrayBuffer> | null>(null)
   const envelopeRef = useRef<AssistantKeyEnvelopeView | null>(null)
   const encryptionEnabledRef = useRef(false)
@@ -365,6 +373,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     assistantModelRef.current = preferences.assistantModel ?? null
   }, [preferences.assistantModel])
+  useEffect(() => {
+    tokensModelConfigsRef.current = preferences.assistantTokensModelConfigs ?? {}
+  }, [preferences.assistantTokensModelConfigs])
 
   useEffect(() => {
     conversationsRef.current = conversations
@@ -430,6 +441,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     return saved
   }, [preferences.assistantByokModels, preferences.assistantModel])
 
+  const tokensModelConfigs = useMemo<Record<string, TokensModelConfig>>(
+    () => preferences.assistantTokensModelConfigs ?? {},
+    [preferences.assistantTokensModelConfigs]
+  )
+
+  const enabledTokensModels = useMemo<TokensModelItem[]>(
+    () => tokensModels.filter((m) => tokensModelConfigs[m.id]?.enabled !== false),
+    [tokensModelConfigs, tokensModels]
+  )
+
   const approvalMode: AssistantApprovalMode = preferences.assistantApprovalMode ?? "ask"
 
   const makeSyncCtx = useCallback((): AssistantSyncContext | null => {
@@ -494,15 +515,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const ensureTokensDefaultModel = useCallback(
     async (models: TokensModelItem[], forceSwitchIfTokens = false) => {
-      if (models.length === 0) return
+      const configs = tokensModelConfigsRef.current
+      const enabled = models.filter((m) => configs[m.id]?.enabled !== false)
+      if (enabled.length === 0) return
       const cur = assistantModelRef.current
       const shouldPick =
         !cur ||
         (forceSwitchIfTokens &&
           cur.source === "tokens" &&
-          !models.some((m) => m.id === cur.model))
+          !enabled.some((m) => m.id === cur.model))
       if (!shouldPick) return
-      const picked = pickDefaultTokensModel(models)
+      const picked = pickDefaultTokensModel(enabled)
       if (!picked) return
       await updatePreferences({
         assistantModel: {
@@ -511,7 +534,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           baseUrl: picked.baseUrl,
           model: picked.id,
           modelName: picked.name,
-          thinking: cur?.thinking ?? "medium",
+          thinking: configs[picked.id]?.thinking ?? defaultThinkingForModel(picked.id),
           webSearch: cur?.webSearch ?? false,
         },
       })
@@ -1810,6 +1833,81 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [updatePreferences]
   )
 
+  const updateTokensModelConfig = useCallback(
+    async (modelId: string, patch: Partial<TokensModelConfig>) => {
+      const prevConfigs = tokensModelConfigsRef.current
+      const nextEntry: TokensModelConfig = {
+        ...(prevConfigs[modelId] ?? {}),
+        ...patch,
+      }
+      const nextConfigs: Record<string, TokensModelConfig> = {
+        ...prevConfigs,
+        [modelId]: nextEntry,
+      }
+      tokensModelConfigsRef.current = nextConfigs
+
+      const cur = assistantModelRef.current
+      let nextActive: AssistantModelPref | null | undefined
+
+      if (patch.enabled === false && cur?.source === "tokens" && cur.model === modelId) {
+        const remaining = tokensModels.filter((m) => nextConfigs[m.id]?.enabled !== false)
+        const fallbackTokens = pickDefaultTokensModel(remaining)
+        if (fallbackTokens) {
+          nextActive = {
+            source: "tokens",
+            format: fallbackTokens.format,
+            baseUrl: fallbackTokens.baseUrl,
+            model: fallbackTokens.id,
+            modelName: fallbackTokens.name,
+            thinking: nextConfigs[fallbackTokens.id]?.thinking ?? defaultThinkingForModel(fallbackTokens.id),
+            webSearch: cur.webSearch,
+          }
+        } else if (byokModels[0]) {
+          const b = byokModels[0]
+          nextActive = {
+            source: "byok",
+            byokId: b.id,
+            format: b.format,
+            baseUrl: b.baseUrl,
+            model: b.model,
+            modelName: b.name,
+            apiKey: b.apiKey,
+            thinking: cur.thinking,
+            webSearch: cur.webSearch,
+          }
+        } else {
+          nextActive = null
+        }
+      } else if (patch.enabled === true && !cur) {
+        const picked = tokensModels.find((m) => m.id === modelId)
+        if (picked) {
+          nextActive = {
+            source: "tokens",
+            format: picked.format,
+            baseUrl: picked.baseUrl,
+            model: picked.id,
+            modelName: picked.name,
+            thinking: nextEntry.thinking ?? defaultThinkingForModel(picked.id),
+            webSearch: false,
+          }
+        }
+      } else if (
+        patch.thinking !== undefined &&
+        cur?.source === "tokens" &&
+        cur.model === modelId &&
+        cur.thinking !== patch.thinking
+      ) {
+        nextActive = { ...cur, thinking: patch.thinking }
+      }
+
+      await updatePreferences({
+        assistantTokensModelConfigs: nextConfigs,
+        ...(nextActive !== undefined ? { assistantModel: nextActive } : {}),
+      })
+    },
+    [byokModels, tokensModels, updatePreferences]
+  )
+
   const saveByokModel = useCallback(
     async (entry: SavedByokModel, activate = true) => {
       const normalized: SavedByokModel = {
@@ -1979,6 +2077,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       tokensStatus,
       tokensSource,
       tokensModels,
+      enabledTokensModels,
+      tokensModelConfigs,
+      updateTokensModelConfig,
       tokensLoading,
       tokensError,
       tokensDeviceFlow,
@@ -2042,6 +2143,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       tokensStatus,
       tokensSource,
       tokensModels,
+      enabledTokensModels,
+      tokensModelConfigs,
+      updateTokensModelConfig,
       tokensLoading,
       tokensError,
       tokensDeviceFlow,
