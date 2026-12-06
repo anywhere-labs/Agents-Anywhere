@@ -1,3 +1,13 @@
 {
-  "defaultControlUrl": "https://web.agents-anywhere.com"
+  "defaultControlUrl": "https://v3.agents-anywhere.com",
+  "updates": {
+    "feedUrl": "https://www.agents-anywhere.com/api/download/v3/update",
+    "prereleaseFeedUrl": "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+    "downloadUrls": {
+      "darwin": "https://www.agents-anywhere.com/api/download/v3/mac/latest?from=update",
+      "win32": "https://www.agents-anywhere.com/api/download/v3/windows/latest?from=update",
+      "linux": "https://www.agents-anywhere.com/api/download/v3/linux/latest?from=update"
+    },
+    "healthTimeoutMs": 10000
+  }
 }

@@ -13,7 +13,8 @@
   "scripts": {
     "contracts:generate": "node scripts/sync-contracts.mjs generate",
     "contracts:check": "node scripts/sync-contracts.mjs check",
-    "build:main": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "build:info": "node scripts/write-build-info.mjs",
+    "build:main": "node scripts/write-build-info.mjs && node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "build:connector": "node scripts/bundle-connector.mjs",
     "build:web": "node scripts/build-web.mjs",
     "build": "yarn build:main && yarn build:web && yarn build:connector",
@@ -23,9 +24,14 @@
     "dev": "node scripts/dev.mjs",
     "start": "yarn build:main && electron .",
     "package": "yarn build && electron-builder --publish never",
-    "package:dir": "yarn build && electron-builder --dir --publish never"
+    "package:dir": "yarn build && electron-builder --dir --publish never",
+    "dist": "node scripts/dist-desktop.mjs",
+    "dist:mac": "node scripts/dist-desktop.mjs mac",
+    "dist:win": "node scripts/dist-desktop.mjs win",
+    "dist:linux": "node scripts/dist-desktop.mjs linux"
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "meshcall": "^0.5.0"
   },
   "devDependencies": {
@@ -47,6 +53,7 @@
       "dist/generated/**",
       "!dist/**/*.map",
       "build/web/**",
+      "build/build-info.json",
       "resources/icon.png",
       "config.json",
       "package.json"
@@ -80,6 +87,7 @@
       "category": "public.app-category.developer-tools",
       "icon": "resources/icon.icns",
       "hardenedRuntime": true,
+      "timestamp": "http://timestamp.apple.com/ts01",
       "entitlements": "resources/entitlements.mac.plist",
       "entitlementsInherit": "resources/entitlements.mac.plist",
       "gatekeeperAssess": false,
@@ -105,6 +113,12 @@
         "deb"
       ]
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://www.agents-anywhere.com/api/download/v3/update"
+      }
+    ],
     "afterPack": "scripts/after-pack.cjs"
   },
   "author": {

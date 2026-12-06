@@ -2,7 +2,7 @@
 
 // Pick a file directly on the work device to attach as an AAP `file_ref` (no file upload/copy needed).
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowUpIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderIcon, ImageIcon, LoaderCircleIcon } from "lucide-react"
+import { ArrowUpIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderIcon, HardDriveIcon, ImageIcon, LoaderCircleIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -12,7 +12,7 @@ import { IMAGE_EXT } from "@/components/workbench/file-browser"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, ListDirsResult } from "@/lib/types/v3"
 import { formatSize } from "@/lib/workbench/time"
-import { tildePath } from "@/lib/workbench/tree"
+import { isWindowsDriveEntry, isWindowsDrivesRoot, isWindowsPath, tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -52,8 +52,9 @@ export function DeviceFilePickerDialog({
         const sorted = res.entries.toSorted(
           (a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name)
         )
-        setListing({ ...res, entries: sorted })
-        setTyped(res.path)
+        const nextListing = { ...res, entries: sorted }
+        setListing(nextListing)
+        setTyped(isWindowsDrivesRoot(nextListing) ? "" : nextListing.path)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       } finally {
@@ -73,6 +74,9 @@ export function DeviceFilePickerDialog({
       alive = false
     }
   }, [load, open, start])
+
+  const atDrivesRoot = isWindowsDrivesRoot(listing)
+  const showDrivesShortcut = isWindowsPath(listing?.path)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -98,11 +102,23 @@ export function DeviceFilePickerDialog({
           >
             <ArrowUpIcon className="size-4" />
           </Button>
+          {showDrivesShortcut && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("panel.drives")}
+              title={t("panel.drives")}
+              onClick={() => void load("/")}
+            >
+              <HardDriveIcon className="size-4" />
+            </Button>
+          )}
           <Input
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
             aria-label={t("newConv.typePath")}
-            placeholder={t("newConv.typePath")}
+            placeholder={atDrivesRoot ? t("panel.thisPcDrives") : t("newConv.typePath")}
             className="font-mono text-xs"
           />
           <Button
@@ -148,7 +164,9 @@ export function DeviceFilePickerDialog({
                   }}
                   className="flex h-8 w-full min-w-0 items-center gap-2 rounded-full px-3 text-left text-sm hover:bg-surface-hover"
                 >
-                  {entry.is_dir ? (
+                  {isWindowsDriveEntry(entry) ? (
+                    <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
+                  ) : entry.is_dir ? (
                     <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                   ) : IMAGE_EXT.test(entry.name) ? (
                     <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -167,8 +185,8 @@ export function DeviceFilePickerDialog({
           </ul>
         </div>
         {listing && (
-          <p className="truncate font-mono text-xs text-muted-foreground" title={listing.path}>
-            {tildePath(listing.path)}
+          <p className="truncate font-mono text-xs text-muted-foreground" title={atDrivesRoot ? t("panel.thisPcDrives") : listing.path}>
+            {atDrivesRoot ? t("panel.thisPcDrives") : tildePath(listing.path)}
           </p>
         )}
       </DialogContent>

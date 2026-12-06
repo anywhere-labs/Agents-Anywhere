@@ -5,13 +5,20 @@ from fastapi.responses import JSONResponse
 
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.engine import check_database_health
+from aa_control.services.admin_service import APP_VERSION
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/healthz")
 async def healthz() -> dict:
-    return {"ok": True, "service": "aa-control-plane", "server_time": utc_now_iso()}
+    return {
+        "ok": True,
+        "status": "ok",
+        "service": "aa-control-plane",
+        "version": APP_VERSION,
+        "server_time": utc_now_iso(),
+    }
 
 
 @router.get("/readyz")

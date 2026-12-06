@@ -11,6 +11,8 @@ import type {
   DesktopLocalConnection,
   DesktopSettings,
   DesktopStateSnapshot,
+  DesktopUpdatePreferences,
+  DesktopUpdateState,
   DeviceMode,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
@@ -80,6 +82,17 @@ const IPC = {
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
   showContextMenu: "aa:ui:context-menu",
+
+  updatesGetState: "aa:updates:get-state",
+  updatesCheck: "aa:updates:check",
+  updatesSyncSession: "aa:updates:sync-session",
+  updatesDownload: "aa:updates:download",
+  updatesInstall: "aa:updates:install",
+  updatesIgnore: "aa:updates:ignore",
+  updatesOpenDialog: "aa:updates:open-dialog",
+  updatesCloseDialog: "aa:updates:close-dialog",
+  updatesSetPreferences: "aa:updates:set-preferences",
+  updatesStateEvent: "aa:updates:state-event",
 
   browserOpen: "aa:browser:open",
   browserGetState: "aa:browser:get-state",
@@ -162,6 +175,20 @@ const bridge: DesktopBridge = {
     get: () => invoke<DesktopSettings>(IPC.settingsGet),
     setControlUrl: (url: string) => invoke<DesktopSettings>(IPC.settingsSetControlUrl, url),
     update: (patch: Partial<DesktopSettings>) => invoke<DesktopSettings>(IPC.settingsUpdate, patch ?? {}),
+  }),
+  updates: Object.freeze({
+    getState: () => invoke<DesktopUpdateState>(IPC.updatesGetState),
+    check: () => invoke<DesktopUpdateState>(IPC.updatesCheck),
+    syncSession: (serverUrl: string | null) => invoke<DesktopUpdateState>(IPC.updatesSyncSession, serverUrl),
+    download: () => invoke<DesktopUpdateState>(IPC.updatesDownload),
+    install: () => invoke<DesktopUpdateState>(IPC.updatesInstall),
+    ignore: () => invoke<DesktopUpdateState>(IPC.updatesIgnore),
+    openDialog: () => invoke<DesktopUpdateState>(IPC.updatesOpenDialog),
+    closeDialog: () => invoke<DesktopUpdateState>(IPC.updatesCloseDialog),
+    setPreferences: (patch: DesktopUpdatePreferences) =>
+      invoke<DesktopUpdateState>(IPC.updatesSetPreferences, patch ?? {}),
+    onState: (listener: (state: DesktopUpdateState) => void) =>
+      subscribe<DesktopUpdateState>(IPC.updatesStateEvent, listener),
   }),
   network: Object.freeze({
     allowRemoteOrigin: (urlOrOrigin: string) => invoke<void>(IPC.netAllowRemoteOrigin, urlOrOrigin),

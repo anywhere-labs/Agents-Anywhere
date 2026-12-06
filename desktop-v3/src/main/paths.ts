@@ -61,6 +61,10 @@ export function resolveConfigPath(appRoot: string): string {
   return path.join(appRoot, "config.json");
 }
 
+export function resolveBuildInfoPath(appRoot: string): string {
+  return path.join(appRoot, "build", "build-info.json");
+}
+
 export function resolveConnectorLogsDir(dataDir: string): string {
   return path.join(dataDir, "logs");
 }

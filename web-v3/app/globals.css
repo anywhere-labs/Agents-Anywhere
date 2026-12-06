@@ -11,8 +11,8 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  /* Conversation text (messages, the composer on wide screens): web-v3/AGENTS.md › 字号与层级. */
-  --text-reading: 0.9375rem;
+  /* Conversation text (messages, the composer): web-v3/AGENTS.md › 字号与层级. */
+  --text-reading: var(--reading-size);
   --text-reading--line-height: 1.7;
   --font-heading: var(--font-display);
   --font-sans: var(--font-sans);
@@ -85,6 +85,8 @@
 
 :root {
   color-scheme: light;
+  /* 15px on desktop & Android; iOS WebKit bumps to 16px below so body and composer match without triggering Safari focus zoom. */
+  --reading-size: 0.9375rem;
   /* Agents Anywhere type stack: CJK-only HarmonyOS Sans SC first (its
      unicode-range omits ASCII/Latin, so English falls straight through to
      SF Pro on Apple / Segoe UI on Windows while Chinese uses HarmonyOS Sans
@@ -285,6 +287,13 @@
   :root {
     --header-width: 1280px;
     --header-gutter: 80px;
+  }
+}
+
+/* iOS WebKit zooms focused inputs smaller than 16px; bump reading scale uniformly so body and composer stay matched. */
+@supports (-webkit-touch-callout: none) {
+  :root {
+    --reading-size: 1rem;
   }
 }
 
@@ -740,6 +749,36 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
   @starting-style {
     .aa-dock-entry {
       translate: none;
+    }
+  }
+}
+
+/* Smooth compositor-only entry motion for the secondary Composer action button when typing mid-turn
+   (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
+.aa-composer-action-in {
+  opacity: 1;
+  scale: 1;
+  transition:
+    opacity 150ms ease-out,
+    scale 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .aa-composer-action-in {
+    opacity: 0;
+    scale: 0.88;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-composer-action-in {
+    scale: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @starting-style {
+    .aa-composer-action-in {
+      scale: none;
     }
   }
 }

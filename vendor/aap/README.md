@@ -13,11 +13,11 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | --- | --- | --- |
 | `anywhere-labs-aap-0.1.0.tgz` | `ad6f2ad0816c4a7982e5ee8f29abba6a148a099a` | `packages/aap-ts` |
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `ad6f2ad0816c4a7982e5ee8f29abba6a148a099a` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `ad6f2ad0816c4a7982e5ee8f29abba6a148a099a` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `eb74c63644325d8123ab429c4ac66d4a5fb5f4e1` | `adapters/agy` |
 | `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `ad6f2ad0816c4a7982e5ee8f29abba6a148a099a` | `adapters/claude` |
 | `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `ad6f2ad0816c4a7982e5ee8f29abba6a148a099a` | `adapters/codex` |
 
-`ad6f2ad` is "refactor(aap+adapters): extract shared adapter primitives, restore AGY per-session model, and fix cross-adapter gaps", on top of `0750633` ("fix(claude): read permissions.defaultMode from Claude settings.json for inspectContext and createSession"), on top of `13a7fab` ("fix(claude): preserve local_command transcript outputs and sync effort selection on /effort"), on top of `12fff37` ("fix(agy): eliminate fs.watch session/list loop and pre-warm primary/secondary backends"), on top of `2b6eae8` ("fix(agy): match Antigravity App Local Permissions presets and sync settings.json") on `agy`, on top of `cf5aafa` ("fix(codex,claude): handle Codex thread resume/eviction & Claude early idle on delayed result" across `codex` and `claude`), on top of `65b1d14` ("feat(adapters): support idle single-session reload via runSessionAction" across `acp`, `agy`, `claude`, and `codex`), on top of `03e572c` ("fix(claude): reject missing cwd before starting a turn and log query failures"), on top of
+`eb74c63` is "fix(agy): steer running turns via concurrent session/prompt instead of unsupported _session/steering", on top of `ad6f2ad` ("refactor(aap+adapters): extract shared adapter primitives, restore AGY per-session model, and fix cross-adapter gaps"), on top of `0750633` ("fix(claude): read permissions.defaultMode from Claude settings.json for inspectContext and createSession"), on top of `13a7fab` ("fix(claude): preserve local_command transcript outputs and sync effort selection on /effort"), on top of `12fff37` ("fix(agy): eliminate fs.watch session/list loop and pre-warm primary/secondary backends"), on top of `2b6eae8` ("fix(agy): match Antigravity App Local Permissions presets and sync settings.json") on `agy`, on top of `cf5aafa` ("fix(codex,claude): handle Codex thread resume/eviction & Claude early idle on delayed result" across `codex` and `claude`), on top of `65b1d14` ("feat(adapters): support idle single-session reload via runSessionAction" across `acp`, `agy`, `claude`, and `codex`), on top of `03e572c` ("fix(claude): reject missing cwd before starting a turn and log query failures"), on top of
 `8839fef` ("fix(claude): model picker on early-listed sessions, context of stored conversations"),
 on top of `3984e23` "feat(claude): name models with their version, from the wire id",
 on top of `937adbb` "fix(claude): keep a compacted conversation whole: full history, summary notice, no duplicate copies",
@@ -39,7 +39,7 @@ SHA-256 of the files:
 ```
 a9324d5ac540107dd817fea82cf825898b45808a2f95937f1f7b86aea4d8bda3  anywhere-labs-aap-0.1.0.tgz
 84f9525cf591f7209ea0f04feb2eefd42dab808a2d62d0dce4219e3e418a09c9  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-58a17f64377a512d8d3812a21fb5020c79a5d5060dcd7d040af577fdf0f921a1  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+f0c34c8a4fcc136948a198ecc5e2e7969b2b92e209d376907df91c625ef8d2f9  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 e6aa0f23f292fe45ccc48d7afaaadd1689a402472830b5ef1f3e749cddf4a444  anywhere-labs-aap-adapter-claude-0.1.0.tgz
 de2fd0bcb206b8c34b8d41ef6526c2ed8712f8be0b2518cc63f3a7b492825122  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
