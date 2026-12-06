@@ -11,6 +11,7 @@ import type {
   DesktopLocalConnection,
   DesktopSettings,
   DesktopStateSnapshot,
+  DesktopWindowMaterial,
   DeviceMode,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
@@ -104,9 +105,17 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
   };
 }
 
+function resolveWindowMaterial(): DesktopWindowMaterial {
+  const arg = process.argv.find((entry) => entry.startsWith("--aa-window-material="));
+  const value = arg?.slice("--aa-window-material=".length);
+  if (value === "transparent" || value === "mica" || value === "opaque") return value;
+  return process.platform === "darwin" ? "transparent" : "opaque";
+}
+
 const bridge: DesktopBridge = {
   version: process.versions.electron ? `electron-${process.versions.electron}` : "unknown",
   platform: process.platform,
+  windowMaterial: resolveWindowMaterial(),
   secureStore: Object.freeze({
     available: () => invoke<boolean>(IPC.secureAvailable),
     get: (key: string) => invoke<string | null>(IPC.secureGet, key),

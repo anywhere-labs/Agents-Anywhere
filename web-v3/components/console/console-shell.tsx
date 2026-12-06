@@ -51,6 +51,10 @@ export function ConsoleShell({
         footer={footer}
       />
       <SidebarInset className="relative min-w-0">
+        <div
+          aria-hidden="true"
+          className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
+        />
         <CollapsedNavBar
           overlay
           brandName={brandName}

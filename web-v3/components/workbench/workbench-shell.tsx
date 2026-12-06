@@ -317,10 +317,14 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     </GlassPillGroup>
                   }
                 />
+                <div
+                  aria-hidden="true"
+                  className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
+                />
                 <SidebarReopen floating />
                 <GlassPillGroup
                   aria-label={orchesEnabled ? t("shell.quickAssistant") : t("wb.search")}
-                  className="desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
+                  className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                 >
                   <Tooltip>
                     <TooltipTrigger

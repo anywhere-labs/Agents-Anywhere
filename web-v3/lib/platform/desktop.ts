@@ -211,9 +211,12 @@ export interface NativeContextMenuPosition {
   usePosition?: boolean
 }
 
+export type DesktopWindowMaterial = "transparent" | "mica" | "opaque"
+
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
+  readonly windowMaterial?: DesktopWindowMaterial
   readonly secureStore: {
     available(): Promise<boolean>
     get(key: string): Promise<string | null>

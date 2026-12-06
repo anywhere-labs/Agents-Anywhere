@@ -24,7 +24,7 @@ export function SidebarReopen({ floating = false }: { floating?: boolean }) {
     <GlassPillGroup
       aria-label={t("shell.openNavigation")}
       className={cn(
-        floating && "desktop-mac-floating-reopen absolute top-[9px] left-3 z-30",
+        floating && "desktop-no-drag desktop-mac-floating-reopen absolute top-[9px] left-3 z-30",
         !isMobile && "animate-in fade-in duration-300 motion-reduce:animate-none"
       )}
     >
