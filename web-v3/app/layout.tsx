@@ -7,7 +7,7 @@ import { Providers } from "@/components/providers"
 import { APP_CONFIG } from "@/lib/config"
 import { LANGUAGE_STORAGE_KEY } from "@/lib/i18n"
 
-const LANG_INIT_SCRIPT = `(function(){try{var l=localStorage.getItem(${JSON.stringify(LANGUAGE_STORAGE_KEY)});if(l==="zh-CN"||l==="en"){document.documentElement.lang=l;}var d=window.aaDesktop;if(d){if(d.platform)document.documentElement.dataset.desktopPlatform=d.platform;document.documentElement.dataset.windowMaterial=d.windowMaterial||(d.platform==="darwin"?"transparent":"opaque");}}catch(e){}})();`
+const LANG_INIT_SCRIPT = `(function(){try{var l=localStorage.getItem(${JSON.stringify(LANGUAGE_STORAGE_KEY)});if(l==="zh-CN"||l==="en"){document.documentElement.lang=l;}var d=window.aaDesktop;if(d&&d.platform){document.documentElement.dataset.desktopPlatform=d.platform;}}catch(e){}})();`
 
 export const metadata: Metadata = {
   title: {

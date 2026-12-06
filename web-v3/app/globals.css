@@ -544,43 +544,6 @@ html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {
   padding-bottom: 0.375rem;
 }
 
-/* Native macOS vibrancy / Windows 11 Mica: let OS glass shine through the sidebar while keeping content surfaces opaque. */
-html:is([data-window-material="transparent"], [data-window-material="mica"]):has([data-slot="sidebar-wrapper"]),
-html:is([data-window-material="transparent"], [data-window-material="mica"]):has([data-slot="sidebar-wrapper"]) body {
-  background: transparent;
-}
-
-html:is([data-window-material="transparent"], [data-window-material="mica"]) [data-slot="sidebar-wrapper"],
-html:is([data-window-material="transparent"], [data-window-material="mica"]) [data-slot="sidebar-inner"] {
-  background: transparent;
-}
-
-html:is([data-window-material="transparent"], [data-window-material="mica"]) [data-slot="sidebar-container"] {
-  --sidebar-accent: color-mix(in oklch, var(--sidebar-foreground) 9%, transparent);
-  --sidebar-border: color-mix(in oklch, var(--sidebar-foreground) 7%, transparent);
-  border-color: color-mix(in oklch, var(--sidebar-foreground) 6%, transparent);
-}
-
-/* Paint the neutral scrim on the container (border-box) so the divider blends over the scrimmed surface instead of darkening raw vibrancy. */
-html[data-desktop-platform="darwin"][data-window-material="transparent"] [data-slot="sidebar-container"] {
-  background: color-mix(in oklch, var(--sidebar) 55%, transparent);
-  background-clip: border-box;
-}
-
-html.dark[data-desktop-platform="darwin"][data-window-material="transparent"] [data-slot="sidebar-container"] {
-  background: color-mix(in oklch, var(--sidebar) 45%, transparent);
-  border-color: color-mix(in oklch, var(--sidebar-foreground) 8%, transparent);
-}
-
-@media (min-resolution: 2dppx) {
-  html:is([data-window-material="transparent"], [data-window-material="mica"]) [data-slot="sidebar-container"][data-side="left"] {
-    border-right-width: 0.5px;
-  }
-  html:is([data-window-material="transparent"], [data-window-material="mica"]) [data-slot="sidebar-container"][data-side="right"] {
-    border-left-width: 0.5px;
-  }
-}
-
 html[data-desktop-platform="darwin"] .desktop-mac-floating-reopen {
   left: 5.75rem;
   top: 0.5625rem;

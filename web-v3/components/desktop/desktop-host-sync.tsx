@@ -20,17 +20,13 @@ export function DesktopHostSync() {
   const { theme } = useTheme()
   const { locale, t } = useI18n()
 
-  // Tag desktop platform & window material immediately so frameless drag regions, traffic-light padding,
-  // and native macOS vibrancy / Windows Mica sidebar translucency apply cleanly.
+  // Tag desktop platform immediately so frameless drag regions & macOS traffic-light padding apply cleanly.
   useEffect(() => {
     const bridge = getDesktopBridge()
     if (!bridge) return
     document.documentElement.dataset.desktopPlatform = bridge.platform
-    document.documentElement.dataset.windowMaterial =
-      bridge.windowMaterial ?? (bridge.platform === "darwin" ? "transparent" : "opaque")
     return () => {
       delete document.documentElement.dataset.desktopPlatform
-      delete document.documentElement.dataset.windowMaterial
     }
   }, [])
 

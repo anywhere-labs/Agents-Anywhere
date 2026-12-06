@@ -52,7 +52,6 @@ import {
   type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
-import { windowMaterial, windowMaterialOptions } from "./window-material.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -250,20 +249,12 @@ function applyTheme(themeMode?: DesktopThemeMode): void {
 
 function syncWindowChromeTheme(): void {
   const { bg, symbolColor } = resolvedCanvasColors();
-  const material = windowMaterial();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
-    // Never overwrite transparent/mica window backgrounds with an opaque canvas color, or OS vibrancy/Mica disappears.
-    if (material === "opaque") {
-      win.setBackgroundColor(bg);
-    }
+    win.setBackgroundColor(bg);
     if (process.platform === "win32") {
       try {
-        win.setTitleBarOverlay({
-          color: material === "mica" ? "#00000000" : bg,
-          symbolColor,
-          height: 56,
-        });
+        win.setTitleBarOverlay({ color: bg, symbolColor, height: 56 });
       } catch {
         // Not supported on older Windows builds
       }
@@ -336,7 +327,6 @@ function broadcast(channel: string, payload: unknown): void {
 
 function createWindow(): BrowserWindow {
   const { bg, symbolColor } = resolvedCanvasColors();
-  const material = windowMaterial();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
@@ -351,7 +341,7 @@ function createWindow(): BrowserWindow {
     minHeight: 600,
     title: APP_NAME,
     show: false,
-    ...windowMaterialOptions(bg),
+    backgroundColor: bg,
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
@@ -362,7 +352,7 @@ function createWindow(): BrowserWindow {
         ? {
             titleBarStyle: "hidden" as const,
             titleBarOverlay: {
-              color: material === "mica" ? "#00000000" : bg,
+              color: bg,
               symbolColor,
               height: 56,
             },
@@ -373,7 +363,6 @@ function createWindow(): BrowserWindow {
           }),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.cjs"),
-      additionalArguments: [`--aa-window-material=${material}`],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
