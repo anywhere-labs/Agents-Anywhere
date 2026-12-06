@@ -18,6 +18,7 @@ import {
   FileIcon,
   FolderSearchIcon,
   ImageIcon,
+  Loader2Icon,
   PlusIcon,
   SlashIcon,
   SquareIcon,
@@ -266,32 +267,33 @@ export function Composer({
     el?.scrollIntoView({ block: "nearest" })
   }, [active, menuOpen])
 
-  const runCommandLine = async (
-    line: string,
-    delivery: Delivery
-  ): Promise<"not_found" | "ran" | "failed"> => {
-    const matched = findMatchingCommand(commands, line)
-    if (!matched) return "not_found"
-    if (hasFiles && !matched.command.allowAttachments) return "not_found"
-    const res = await matched.command.run(matched.args, delivery)
-    return res === false ? "failed" : "ran"
-  }
-
   const submit = async (delivery: Delivery) => {
     if (!canSend) {
       form.current?.querySelector("textarea")?.focus()
       return
     }
+    const matched = findMatchingCommand(commands, text)
+    const isCommand = matched !== null && (!hasFiles || Boolean(matched.command.allowAttachments))
+    const submittedText = text
+    const restoreCommandDraft = () => {
+      setDraft((prev) => {
+        if (prev.key !== draftKey || prev.text) return prev
+        if (draftKey) writeDraft(draftKey, submittedText)
+        return { key: draftKey, text: submittedText }
+      })
+    }
+    if (isCommand) {
+      setText("")
+      unsaved.current = null
+      if (draftKey) writeDraft(draftKey, "")
+    }
     setSending(true)
     try {
-      const cmdStatus = await runCommandLine(text, delivery)
-      if (cmdStatus === "ran") {
-        setText("")
-        unsaved.current = null
-        if (draftKey) writeDraft(draftKey, "")
-        return
-      }
-      if (cmdStatus === "failed") {
+      if (isCommand) {
+        const res = await matched.command.run(matched.args, delivery)
+        if (res === false) {
+          restoreCommandDraft()
+        }
         return
       }
       const raw = onSubmit(text.trim(), delivery)
@@ -301,6 +303,9 @@ export function Composer({
         unsaved.current = null
         if (draftKey) writeDraft(draftKey, "")
       }
+    } catch (err) {
+      if (isCommand) restoreCommandDraft()
+      throw err
     } finally {
       setSending(false)
     }
@@ -316,7 +321,7 @@ export function Composer({
 
   const hasInput = hasText || hasFiles
   const showStopButton = running && Boolean(onStop)
-  const showSendButton = !running || (hasInput && canSendWhileRunning) || !showStopButton
+  const showSendButton = !running || ((hasInput || sending) && canSendWhileRunning) || !showStopButton
   const runningPrimaryLabel = effectiveRunningDelivery === "steer" ? t("composer.steer") : t("composer.queue")
   const runningAltLabel = altRunningDelivery === "steer" ? t("composer.steer") : t("composer.queue")
   const sendAriaLabel = running ? runningPrimaryLabel : t("composer.send")
@@ -581,7 +586,7 @@ export function Composer({
                       />
                     }
                   >
-                    <ArrowUpIcon className="size-[18px]" />
+                    {sending ? <Loader2Icon className="size-4 animate-spin" /> : <ArrowUpIcon className="size-[18px]" />}
                   </TooltipTrigger>
                   <TooltipContent>
                     {drafts?.busy ? (

@@ -1173,6 +1173,12 @@
             "auto"
           ]
         },
+        "compacted_messages": {
+          "type": "number"
+        },
+        "compacted_tokens": {
+          "type": "number"
+        },
         "summary": {
           "type": "string"
         },

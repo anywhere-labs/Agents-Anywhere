@@ -105,3 +105,34 @@ export function findExecutable(
   }
   return undefined;
 }
+
+export interface ResolvedSpawnCommand {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+}
+
+/**
+ * Resolves a program + args for `child_process.spawn` / `execFile`, wrapping `.cmd`/`.bat` scripts
+ * via `cmd.exe /d /s /c` on Windows so Node 22+ does not reject batch launches with `EINVAL`.
+ */
+export function resolveSpawnCommand(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): ResolvedSpawnCommand {
+  if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(command)) {
+    const quotedProgram = `"${command.replace(/"/gu, '""')}"`;
+    const quotedArgs = args.map((arg) =>
+      arg === "" || /[\s"&|<>^()%!]/u.test(arg) ? `"${arg.replace(/"/gu, '""')}"` : arg,
+    );
+    const cmdLine = `"${[quotedProgram, ...quotedArgs].join(" ")}"`;
+    return {
+      file: env.ComSpec || env.COMSPEC || "cmd.exe",
+      args: ["/d", "/s", "/c", cmdLine],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return { file: command, args: [...args], windowsVerbatimArguments: false };
+}

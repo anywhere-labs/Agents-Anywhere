@@ -447,11 +447,35 @@ export function mapAapItemToMessage(
     }
   } else if (item.type === "notice") {
     if (item.kind === "compaction") {
+      const extStatus = item.ext?.["aap/status"]
+      const status =
+        extStatus === "running" || extStatus === "completed" || extStatus === "failed" || extStatus === "cancelled"
+          ? extStatus
+          : done
+            ? "completed"
+            : "running"
+      const rawTrigger = item.ext?.["aap/compaction_trigger"] ?? item.ext?.["dsh/compaction_trigger"]
+      const trigger = rawTrigger === "manual" || rawTrigger === "auto" ? rawTrigger : undefined
+      const positiveFiniteNumber = (v: unknown): number | undefined =>
+        typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined
+      const compactedMessages = positiveFiniteNumber(
+        item.ext?.["aap/compacted_messages"] ?? item.ext?.["dsh/shadowed_count"]
+      )
+      const compactedTokens = positiveFiniteNumber(
+        item.ext?.["aap/compacted_tokens"] ?? item.ext?.["dsh/shadowed_tokens"]
+      )
+      const tokensBefore = positiveFiniteNumber(item.ext?.["aap/tokens_before"])
+      const tokensAfter = positiveFiniteNumber(item.ext?.["aap/tokens_after"])
       part = {
         type: "compaction",
         id: item.id,
-        status: done ? "completed" : "running",
-        summary: item.detail ?? item.title,
+        status,
+        ...(trigger ? { trigger } : {}),
+        ...(compactedMessages !== undefined ? { compacted_messages: compactedMessages } : {}),
+        ...(compactedTokens !== undefined ? { compacted_tokens: compactedTokens } : {}),
+        ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
+        ...(tokensAfter !== undefined ? { tokens_after: tokensAfter } : {}),
+        ...(item.detail ? { summary: item.detail } : {}),
         at: turn.started_at,
         ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),
       }
@@ -473,7 +497,12 @@ export function mapAapItemToMessage(
   const msg: AssistantMessage = {
     id: item.id,
     seq,
-    done: item.type === "tool" ? item.status === "completed" || item.status === "failed" : done,
+    done:
+      item.type === "tool"
+        ? item.status === "completed" || item.status === "failed"
+        : part.type === "compaction"
+          ? part.status !== "running"
+          : done,
     role: "assistant",
     turn_id: turn.id,
     created_at: turn.started_at,

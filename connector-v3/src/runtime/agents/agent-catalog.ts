@@ -15,14 +15,14 @@ import os from "node:os";
 import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutable } from "../../common/executable.js";
+import { findExecutable, resolveSpawnCommand } from "../../common/executable.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -134,6 +134,17 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
       powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
     ],
+  },
+  {
+    id: "dsh",
+    name: "DSH",
+    website: "https://github.com/anywhere-labs/dsh-agent-bridge",
+    protocol: "aap",
+    programs: ["dsh-agent-bridge"],
+    folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
+    native: "dsh",
+    scratchDirs: ["~/.dsh"],
+    install: [],
   },
   {
     id: "pi",
@@ -362,10 +373,8 @@ export function findProgram(
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
     const childEnv = inheritedEnv(env);
-    const isWinBatch = process.platform === "win32" && /\.(?:cmd|bat)$/iu.test(program);
-    const file = isWinBatch ? childEnv.ComSpec || childEnv.COMSPEC || "cmd.exe" : program;
-    const args = isWinBatch ? ["/d", "/s", "/c", `""${program.replace(/"/gu, '""')}" --version"`] : ["--version"];
-    const options = isWinBatch
+    const { file, args, windowsVerbatimArguments } = resolveSpawnCommand(program, ["--version"], childEnv);
+    const options = windowsVerbatimArguments
       ? { timeout: 3000, env: childEnv, windowsHide: true, windowsVerbatimArguments: true }
       : { timeout: 3000, env: childEnv, windowsHide: true };
     try {
@@ -459,7 +468,7 @@ export interface AgentLaunchSpec {
   agentId: string;
   name: string;
   protocol: AgentProtocol;
-  /** Set when a native AAP adapter drives the agent (`protocol` is still `acp`: that is what the agent speaks). */
+  /** Set when a first-party native AAP adapter drives the agent instead of the generic ACP/stdio path. */
   native: NativeAdapterId | null;
   command: string;
   args: string[];
