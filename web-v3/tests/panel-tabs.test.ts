@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { resolvePanelOpen } from "@/hooks/use-panel-open"
 import { resolvePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
-import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
+import { mapAapSession, mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import {
   addBrowserTab,
   addFileTab,
@@ -13,6 +13,7 @@ import {
   DEFAULT_PANEL_TABS,
   fromSessionLayout,
   isUrlLikeQuery,
+  mergeSessionPanelTabs,
   navigatePanelTab,
   normalizePanelTabs,
   setPanelTabBrowserMeta,
@@ -398,5 +399,71 @@ describe("the layout saved with the conversation", () => {
     expect(resolvePanelOpen(null, true)).toBe(true)
     expect(resolvePanelOpen(null, false)).toBe(false)
     expect(resolvePanelOpen(null, null)).toBe(false)
+  })
+
+  it("extracts layout onto Session detail, skips unknown future tab kinds, and merges local Desktop browser tabs without cross-session leakage", () => {
+    const cap = { supported: true, available: true }
+    const rawLayout = {
+      tabs: [
+        { id: "tab:term1", kind: "terminal", terminal_id: "term-abc" },
+        { id: "tab:future", kind: "unknown_future_kind" },
+      ],
+      active: "tab:term1",
+      open: true,
+    }
+    const detail = mapAapSession(
+      {
+        id: "ses-term",
+        agent: { id: "claude", title: "Claude Code" },
+        title: "Terminal persistence",
+        status: "idle",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+        capabilities: {
+          send: cap,
+          steer: cap,
+          queue: cap,
+          interrupt: cap,
+          rename: cap,
+          delete: cap,
+          fork: cap,
+          rewind: cap,
+          set_selections: cap,
+          run_command: cap,
+          input_image: cap,
+          input_audio: cap,
+          input_file: cap,
+        },
+        selections: [],
+        commands: [],
+        actions: [],
+        ext: { "aa/layout": rawLayout },
+      },
+      { id: "dev-1", name: "Mac" }
+    )
+
+    expect(detail.layout).toEqual({
+      tabs: [{ id: "tab:term1", kind: "terminal", terminal_id: "term-abc" }],
+      active: "tab:term1",
+      open: true,
+    })
+
+    const merged = mergeSessionPanelTabs(detail.layout, {
+      tabs: [{ id: "tab:web1", kind: "browser", url: "http://localhost:3000" }],
+      active: "tab:term1",
+    })
+    expect(merged).toEqual({
+      tabs: [
+        { id: "tab:term1", kind: "terminal", terminalId: "term-abc" },
+        { id: "tab:web1", kind: "browser", url: "http://localhost:3000" },
+      ],
+      active: "tab:term1",
+    })
+
+    // Fresh session with neither remote layout nor per-session cache starts clean from DEFAULT_PANEL_TABS.
+    expect(mergeSessionPanelTabs(null, null)).toEqual({
+      tabs: [...DEFAULT_PANEL_TABS],
+      active: DEFAULT_PANEL_TABS[0]!.id,
+    })
   })
 })

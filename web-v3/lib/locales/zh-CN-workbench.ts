@@ -270,6 +270,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "panel.moreChangedFiles": "还有 {count} 个文件",
   "panel.workingTree": "未提交的改动",
   "panel.terminalHint": "在这个对话的目录里打开一个终端。",
+  "panel.startingTerminal": "正在启动终端…",
   "panel.planProgress": "已完成 {done} / {total}",
   "panel.worktreeMissingTitle": "原工作树目录已不存在",
   "panel.cwdMissingTitle": "目录已不存在",

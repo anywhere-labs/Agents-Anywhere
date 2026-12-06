@@ -388,6 +388,17 @@
             "$ref": "#/definitions/CommandDescriptorView"
           }
         },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionLayout"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Side panel layout saved with this conversation on the device (from `aa/layout`)."
+        },
         "forked_from": {
           "type": "object",
           "properties": {
@@ -624,6 +635,68 @@
       "required": [
         "id",
         "name"
+      ]
+    },
+    "SessionLayout": {
+      "type": "object",
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SessionLayoutTab"
+          }
+        },
+        "active": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "tabs",
+        "active"
+      ]
+    },
+    "SessionLayoutTab": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "blank",
+            "files",
+            "diff",
+            "terminal",
+            "file",
+            "subagent"
+          ]
+        },
+        "terminal_id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "subagent_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
       ]
     },
     "Message": {

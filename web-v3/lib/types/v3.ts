@@ -604,6 +604,8 @@ export interface Session {
   config: ConfigOption[]
   capabilities?: SessionCapabilitiesView
   commands?: CommandDescriptorView[]
+  /** Side panel layout saved with this conversation on the device (from `aa/layout`). */
+  layout?: SessionLayout | null
   forked_from?: { session_id: ID; message_id: ID }
 }
 

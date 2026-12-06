@@ -375,6 +375,7 @@ export function SidePanel({
                   sessionId={sessionId}
                   cwd={cwd}
                   tabId={tab.id}
+                  active={active}
                   terminalId={tab.terminalId}
                   onTerminal={(terminalId) => onTerminal(tab.id, terminalId)}
                   onMissingCwd={onMissingCwd}
@@ -971,6 +972,7 @@ function ConversationTerminal({
   sessionId,
   cwd,
   tabId,
+  active,
   terminalId,
   onTerminal,
   onMissingCwd,
@@ -982,6 +984,8 @@ function ConversationTerminal({
   sessionId: string
   cwd?: string
   tabId: string
+  /** True when this terminal tab is the active tab in the panel. */
+  active: boolean
   /** The terminal saved with the conversation's tab on the device, if any. */
   terminalId?: string
   /** Report the terminal this tab now shows (null once it exits), so it can be saved with the tab. */
@@ -997,6 +1001,7 @@ function ConversationTerminal({
   const [created, setCreated] = useState(false)
   const [exited, setExited] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [missingPath, setMissingPath] = useState<string | null>(null)
   const [label] = useState(() => (typeof navigator === "undefined" ? "Web" : clientLabel(navigator.userAgent)))
@@ -1005,61 +1010,112 @@ function ConversationTerminal({
     [device, tunnelManager]
   )
 
-  // Re-attach the terminal this tab used before, if it is still there: the one saved with the conversation on the
-  // device, else the one this browser session remembered (a tab added before tabs existed used the legacy key).
+  const onTerminalRef = useRef(onTerminal)
+  const onMissingCwdRef = useRef(onMissingCwd)
+  const mountedRef = useRef(true)
+  const creatingRef = useRef(false)
+  const autoAttemptedKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    onTerminalRef.current = onTerminal
+    onMissingCwdRef.current = onMissingCwd
+  })
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const create = useCallback(
+    async (targetCwd = cwd) => {
+      if (!tunnelManager || !device || creatingRef.current) return
+      creatingRef.current = true
+      if (mountedRef.current) {
+        setBusy(true)
+        setError(null)
+        setMissingPath(null)
+      }
+      try {
+        const term = await tunnelManager.createTerminal(device, targetCwd ? { cwd: targetCwd } : undefined)
+        window.sessionStorage.setItem(storageKey, term.id)
+        if (mountedRef.current) {
+          setExited(false)
+          setCreated(true)
+          setInfo(term)
+        }
+        onTerminalRef.current(term.id)
+      } catch (err) {
+        if (!mountedRef.current) return
+        if (targetCwd && (isMissingCwdRpcError(err) || isMissingPathRpcError(err))) {
+          setMissingPath(targetCwd)
+          if (targetCwd === cwd) onMissingCwdRef.current?.(targetCwd)
+        } else {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        creatingRef.current = false
+        if (mountedRef.current) setBusy(false)
+      }
+    },
+    [cwd, device, storageKey, tunnelManager]
+  )
+
+  // Re-attach the terminal this tab used before (if still running), else automatically spawn one when active.
   useEffect(() => {
     if (!tunnelManager || !device || device.presence !== "online") return
+    if (info && !exited) return
     let alive = true
     const saved =
       terminalId ??
       window.sessionStorage.getItem(storageKey) ??
       (legacyKey ? window.sessionStorage.getItem(legacyKey) : null)
-    if (!saved) return
+    const attemptKey = `${device.id}:${sessionId}:${tabId}`
+    const maybeAutoCreate = () => {
+      if (!active || exited || creatingRef.current || autoAttemptedKeyRef.current === attemptKey) return
+      autoAttemptedKeyRef.current = attemptKey
+      void create()
+    }
+    if (!saved) {
+      maybeAutoCreate()
+      return
+    }
+    setChecking(true)
     void tunnelManager
       .listTerminals(device)
       .then((res) => {
+        if (!alive) return
         const found = res.terminals.find((x) => x.id === saved && x.running)
-        if (alive && found) {
+        if (found) {
           window.sessionStorage.setItem(storageKey, found.id)
           setInfo(found)
+          if (found.id !== terminalId) onTerminalRef.current(found.id)
+        } else {
+          window.sessionStorage.removeItem(storageKey)
+          if (legacyKey && window.sessionStorage.getItem(legacyKey) === saved) {
+            window.sessionStorage.removeItem(legacyKey)
+          }
+          if (terminalId === saved) onTerminalRef.current(null)
+          maybeAutoCreate()
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!alive) return
+        maybeAutoCreate()
+      })
+      .finally(() => {
+        if (alive) setChecking(false)
+      })
     return () => {
       alive = false
     }
-  }, [device, legacyKey, storageKey, terminalId, tunnelManager])
-
-  const create = async (targetCwd = cwd) => {
-    if (!tunnelManager || !device) return
-    setBusy(true)
-    setError(null)
-    setMissingPath(null)
-    try {
-      const term = await tunnelManager.createTerminal(device, targetCwd ? { cwd: targetCwd } : undefined)
-      window.sessionStorage.setItem(storageKey, term.id)
-      setExited(false)
-      setCreated(true)
-      setInfo(term)
-      onTerminal(term.id)
-    } catch (err) {
-      if (targetCwd && (isMissingCwdRpcError(err) || isMissingPathRpcError(err))) {
-        setMissingPath(targetCwd)
-        if (targetCwd === cwd) onMissingCwd?.(targetCwd)
-      } else {
-        setError(err instanceof Error ? err.message : String(err))
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
+  }, [active, create, device, exited, info, legacyKey, sessionId, storageKey, tabId, terminalId, tunnelManager])
 
   const reopen = async () => {
     if (device) {
       window.sessionStorage.removeItem(storageKey)
       if (legacyKey) window.sessionStorage.removeItem(legacyKey)
     }
-    onTerminal(null)
+    onTerminalRef.current(null)
     setInfo(null)
     setExited(false)
     await create()
@@ -1098,6 +1154,11 @@ function ConversationTerminal({
               </Button>
             )}
           </div>
+        ) : busy || checking ? (
+          <>
+            <LoaderCircleIcon className="size-6 animate-spin stroke-[1.5] text-muted-foreground" />
+            <p className="text-xs text-muted-foreground">{t("panel.startingTerminal")}</p>
+          </>
         ) : (
           <>
             <SquareTerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />

@@ -355,3 +355,60 @@ export function toSessionLayout(
     ...(normalizedWidth !== undefined ? { width: normalizedWidth } : {}),
   }
 }
+
+const SESSION_PANEL_CACHE_PREFIX = "aa.conversation.panel.tabs:"
+
+export interface CachedSessionPanel {
+  tabs: PanelTabSpec[]
+  active: string | null
+}
+
+/** Reads the per-session cached side panel tab strip (including local-only Desktop browser tabs). */
+export function readCachedSessionPanel(sessionKey: string): CachedSessionPanel | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = window.localStorage.getItem(`${SESSION_PANEL_CACHE_PREFIX}${sessionKey}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { tabs?: unknown; active?: unknown }
+    if (!Array.isArray(parsed?.tabs)) return null
+    return normalizePanelTabs(parsed.tabs, undefined, parsed.active)
+  } catch {
+    return null
+  }
+}
+
+/** Saves a session's side panel tab strip locally for instant zero-flash restore across route switches. */
+export function writeCachedSessionPanel(sessionKey: string, panel: CachedSessionPanel): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(`${SESSION_PANEL_CACHE_PREFIX}${sessionKey}`, JSON.stringify(panel))
+  } catch {
+    // storage unavailable
+  }
+}
+
+/**
+ * Merges the authoritative device `SessionLayout` with any Desktop-only local `browser` tabs cached for the same session.
+ */
+export function mergeSessionPanelTabs(
+  remoteLayout: SessionLayout | null | undefined,
+  localCached: CachedSessionPanel | null
+): { tabs: PanelTabSpec[]; active: string | null } {
+  if (remoteLayout) {
+    const remoteTabs = fromSessionLayout(remoteLayout)
+    const localBrowsers = (localCached?.tabs ?? []).filter(
+      (t) => t.kind === "browser" && !remoteTabs.some((r) => r.id === t.id)
+    )
+    const tabs = [...remoteTabs, ...localBrowsers]
+    const preferredActive =
+      localCached?.active && localBrowsers.some((b) => b.id === localCached.active)
+        ? localCached.active
+        : (remoteLayout.active ?? null)
+    const active = preferredActive && tabs.some((t) => t.id === preferredActive) ? preferredActive : (tabs[0]?.id ?? null)
+    return { tabs, active }
+  }
+  if (localCached) {
+    return localCached
+  }
+  return { tabs: [...DEFAULT_PANEL_TABS], active: DEFAULT_PANEL_TABS[0]?.id ?? null }
+}

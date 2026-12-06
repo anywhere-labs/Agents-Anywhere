@@ -117,6 +117,7 @@ export function mapAapSession(
   aap: AapSession,
   device: { id: string; name: string }
 ): Session {
+  const layout = readSessionLayout(aap.ext?.["aa/layout"])
   return {
     id: aap.id,
     title: aap.title,
@@ -130,6 +131,7 @@ export function mapAapSession(
     config: mapAapSelectionsToConfig(aap.selections ?? []),
     ...(aap.capabilities ? { capabilities: aap.capabilities } : {}),
     ...(aap.commands?.length ? { commands: aap.commands } : {}),
+    ...(layout ? { layout } : {}),
     ...(aap.forked_from
       ? {
           forked_from: {
@@ -141,7 +143,7 @@ export function mapAapSession(
   }
 }
 
-/** `aa/layout` as the device saved it; anything malformed is ignored so it never breaks a session list. */
+/** `aa/layout` as the device saved it; unknown or malformed individual tabs are skipped instead of dropping the whole layout. */
 function readSessionLayout(raw: unknown): SessionLayout | null {
   if (!raw || typeof raw !== "object") return null
   const { tabs, active, open: rawOpen, width: rawWidth } = raw as {
@@ -153,7 +155,7 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
   if (!Array.isArray(tabs)) return null
   const parsed: SessionLayoutTab[] = []
   for (const tab of tabs) {
-    if (!tab || typeof tab !== "object") return null
+    if (!tab || typeof tab !== "object") continue
     const { id, kind, terminal_id, path, subagent_id, title } = tab as {
       id?: unknown
       kind?: unknown
@@ -162,14 +164,14 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
       subagent_id?: unknown
       title?: unknown
     }
-    if (typeof id !== "string" || id === "") return null
+    if (typeof id !== "string" || id === "") continue
     if (kind === "file") {
-      if (typeof path !== "string" || path === "") return null
+      if (typeof path !== "string" || path === "") continue
       parsed.push({ id, kind, path })
       continue
     }
     if (kind === "subagent") {
-      if (typeof subagent_id !== "string" || subagent_id === "") return null
+      if (typeof subagent_id !== "string" || subagent_id === "") continue
       parsed.push(
         typeof title === "string" && title !== ""
           ? { id, kind, subagent_id, title }
@@ -177,7 +179,7 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
       )
       continue
     }
-    if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") return null
+    if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") continue
     parsed.push(typeof terminal_id === "string" && terminal_id !== "" ? { id, kind, terminal_id } : { id, kind })
   }
   const open = typeof rawOpen === "boolean" ? rawOpen : undefined

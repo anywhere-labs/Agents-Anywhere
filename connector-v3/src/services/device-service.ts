@@ -551,14 +551,15 @@ export class DeviceService {
   })
   async set_session_layout(session_id: string, layout: SessionLayout, ctx: RpcContext) {
     this.assertWriteAllowed(ctx);
-    // No session-meta broadcast on purpose: tabs change far more often than pins, and every client still gets the
-    // saved layout with the next session list it loads.
     const updated = this.stateDb.updateSessionMeta(session_id, { layout: sanitizeSessionLayout(layout) });
     if (!updated) {
       throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
         retryable: false,
         details: { reason: "session_not_found", session_id },
       });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
     }
     return updated;
   }

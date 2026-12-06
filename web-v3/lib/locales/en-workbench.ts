@@ -270,6 +270,7 @@ export const enWorkbench = {
   "panel.moreChangedFiles": "{count} more files",
   "panel.workingTree": "Uncommitted changes",
   "panel.terminalHint": "Open a terminal in this conversation's directory.",
+  "panel.startingTerminal": "Starting terminal…",
   "panel.planProgress": "{done} of {total} done",
   "panel.worktreeMissingTitle": "Worktree folder no longer exists",
   "panel.cwdMissingTitle": "Folder no longer exists",

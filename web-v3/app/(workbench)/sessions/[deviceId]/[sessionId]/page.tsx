@@ -73,11 +73,13 @@ import {
   addPanelTab,
   addSubagentTab,
   closePanelTab,
-  fromSessionLayout,
+  mergeSessionPanelTabs,
   navigatePanelTab,
+  readCachedSessionPanel,
   setPanelTabBrowserMeta,
   setPanelTabTerminalId,
   toSessionLayout,
+  writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
@@ -626,27 +628,30 @@ export default function SessionWorkspacePage() {
   const [panelWidthDraft, setPanelWidthDraft] = useState<{ key: string; width: number | null } | null>(null)
   const [panelOpenDraft, setPanelOpenDraft] = useState<{ key: string; open: boolean } | null>(null)
   const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
-  const savedPanel = summary?.layout ? fromSessionLayout(summary.layout) : null
+  const remoteLayout = session?.layout ?? summary?.layout ?? null
+  const cachedPanel = useMemo(() => readCachedSessionPanel(panelSessionKey), [panelSessionKey])
+  const mergedSavedPanel = useMemo(
+    () => mergeSessionPanelTabs(remoteLayout, cachedPanel),
+    [cachedPanel, remoteLayout]
+  )
   const savedPanelWidth =
-    panelWidthDraft?.key === panelSessionKey ? panelWidthDraft.width : (summary?.layout?.width ?? null)
+    panelWidthDraft?.key === panelSessionKey ? panelWidthDraft.width : (remoteLayout?.width ?? null)
   const savedPanelOpen =
-    panelOpenDraft?.key === panelSessionKey ? panelOpenDraft.open : (summary?.layout?.open ?? null)
+    panelOpenDraft?.key === panelSessionKey ? panelOpenDraft.open : (remoteLayout?.open ?? null)
   const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey, {
     fallbackOpen: savedPanelOpen,
   })
   const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
-  const panelTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
-  const preferredActive = draft?.active ?? (savedPanel ? (summary?.layout?.active ?? null) : prefs.panel.active)
+  const panelTabs = draft?.tabs ?? mergedSavedPanel.tabs
+  const preferredActive = draft?.active ?? mergedSavedPanel.active
   const panelActiveId =
     preferredActive && panelTabs.some((tab) => tab.id === preferredActive)
       ? preferredActive
       : (panelTabs[0]?.id ?? null)
-  const savePanel = useCallback(
-    (next: { open?: boolean; tabs?: PanelTabSpec[]; active?: string | null }) => {
-      setPrefs((p) => ({ panel: { ...p.panel, ...next } }))
-    },
-    [setPrefs]
-  )
+  useEffect(() => {
+    if (!remoteLayout || draft) return
+    writeCachedSessionPanel(panelSessionKey, mergedSavedPanel)
+  }, [draft, mergedSavedPanel, panelSessionKey, remoteLayout])
   const persistPanel = useCallback(
     (next: { tabs: PanelTabSpec[]; active: string | null; width?: number | null; open?: boolean }) => {
       const tabs = next.tabs
@@ -656,6 +661,7 @@ export default function SessionWorkspacePage() {
         ? savedPanelOpen
         : (next.open !== undefined ? next.open : desktopPanelOpen)
       setPanelDraft({ key: panelSessionKey, tabs, active })
+      writeCachedSessionPanel(panelSessionKey, { tabs, active })
       if (next.width !== undefined) {
         setPanelWidthDraft({ key: panelSessionKey, width: next.width })
       }
@@ -670,7 +676,6 @@ export default function SessionWorkspacePage() {
           setDesktopPanelOpen(next.open)
         }
       }
-      savePanel({ tabs, active })
       if (tunnelManager && tunnelDevice && !offline) {
         void tunnelManager
           .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active, width, layoutOpen))
@@ -682,7 +687,6 @@ export default function SessionWorkspacePage() {
       isMobile,
       offline,
       panelSessionKey,
-      savePanel,
       savedPanelOpen,
       savedPanelWidth,
       sessionId,
@@ -777,9 +781,9 @@ export default function SessionWorkspacePage() {
       const nextTabs = setPanelTabBrowserMeta(panelTabs, tabId, patch)
       if (nextTabs === panelTabs) return
       setPanelDraft({ key: panelSessionKey, tabs: nextTabs, active: panelActiveId })
-      savePanel({ tabs: nextTabs, active: panelActiveId })
+      writeCachedSessionPanel(panelSessionKey, { tabs: nextTabs, active: panelActiveId })
     },
-    [panelActiveId, panelSessionKey, panelTabs, savePanel]
+    [panelActiveId, panelSessionKey, panelTabs]
   )
   const setPanelTabTerminal = useCallback(
     (tabId: string, terminalId: string | null) => {
