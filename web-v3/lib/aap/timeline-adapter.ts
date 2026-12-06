@@ -454,14 +454,27 @@ export function mapAapItemToMessage(
           : done
             ? "completed"
             : "running"
-      const rawTrigger = item.ext?.["dsh/compaction_trigger"]
+      const rawTrigger = item.ext?.["aap/compaction_trigger"] ?? item.ext?.["dsh/compaction_trigger"]
       const trigger = rawTrigger === "manual" || rawTrigger === "auto" ? rawTrigger : undefined
+      const positiveFiniteNumber = (v: unknown): number | undefined =>
+        typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined
+      const compactedMessages = positiveFiniteNumber(
+        item.ext?.["aap/compacted_messages"] ?? item.ext?.["dsh/shadowed_count"]
+      )
+      const compactedTokens = positiveFiniteNumber(
+        item.ext?.["aap/compacted_tokens"] ?? item.ext?.["dsh/shadowed_tokens"]
+      )
+      const tokensBefore = positiveFiniteNumber(item.ext?.["aap/tokens_before"])
+      const tokensAfter = positiveFiniteNumber(item.ext?.["aap/tokens_after"])
       part = {
         type: "compaction",
         id: item.id,
         status,
         ...(trigger ? { trigger } : {}),
-        ...(item.title ? { label: item.title } : {}),
+        ...(compactedMessages !== undefined ? { compacted_messages: compactedMessages } : {}),
+        ...(compactedTokens !== undefined ? { compacted_tokens: compactedTokens } : {}),
+        ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
+        ...(tokensAfter !== undefined ? { tokens_after: tokensAfter } : {}),
         ...(item.detail ? { summary: item.detail } : {}),
         at: turn.started_at,
         ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),

@@ -362,7 +362,7 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     ])
   })
 
-  it("maps compaction notice ext status, label, summary, and running/failed transitions independently of turn status", () => {
+  it("maps compaction notice ext status, structured metadata, and summary independently of turn status while preserving i18n for Claude/Codex", () => {
     const bridge = createAapSessionBridgeState()
     const store = new TimelineStore()
     const dev = { id: "dev_local", name: "MacBook" }
@@ -391,6 +391,13 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
             title: "正在压缩上下文",
             ext: { "aap/status": "running", "dsh/compaction_trigger": "manual" },
           },
+          {
+            id: "cmp_claude",
+            seq: 2,
+            type: "notice",
+            kind: "compaction",
+            title: "Context compacted",
+          },
         ],
       },
     ]
@@ -407,7 +414,16 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       id: "compaction:cmp_1",
       status: "running",
       trigger: "manual",
-      label: "正在压缩上下文",
+      at: "2026-12-01T00:01:00Z",
+      ended_at: "2026-12-01T00:01:10Z",
+    })
+
+    const claudeMsg = store.snapshot().messages.find((m) => m.id === "cmp_claude")
+    expect(claudeMsg?.done).toBe(true)
+    expect(claudeMsg?.role === "assistant" ? claudeMsg.parts[0] : null).toEqual({
+      type: "compaction",
+      id: "cmp_claude",
+      status: "completed",
       at: "2026-12-01T00:01:00Z",
       ended_at: "2026-12-01T00:01:10Z",
     })
@@ -425,7 +441,12 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
           kind: "compaction",
           title: "已压缩 57 条历史记录（约 31632 tokens）",
           detail: "## 摘要\n保留内容",
-          ext: { "aap/status": "completed", "dsh/compaction_trigger": "manual" },
+          ext: {
+            "aap/status": "completed",
+            "dsh/compaction_trigger": "manual",
+            "dsh/shadowed_count": 57,
+            "dsh/shadowed_tokens": 31632,
+          },
         },
       },
       dev
@@ -440,7 +461,8 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       id: "compaction:cmp_1",
       status: "completed",
       trigger: "manual",
-      label: "已压缩 57 条历史记录（约 31632 tokens）",
+      compacted_messages: 57,
+      compacted_tokens: 31632,
       summary: "## 摘要\n保留内容",
       at: "2026-12-01T00:01:00Z",
       ended_at: "2026-12-01T00:01:10Z",
@@ -457,9 +479,15 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
           seq: 1,
           type: "notice",
           kind: "compaction",
-          title: "压缩上下文失败",
+          title: "Compacted",
           detail: "summary error",
-          ext: { "aap/status": "failed", "dsh/compaction_trigger": "manual" },
+          ext: {
+            "aap/status": "failed",
+            "aap/compaction_trigger": "auto",
+            "dsh/compaction_trigger": "manual",
+            "aap/compacted_messages": 12,
+            "aap/compacted_tokens": 4500,
+          },
         },
       },
       dev
@@ -472,7 +500,9 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     expect(failedMsg?.role === "assistant" ? failedMsg.parts[0] : null).toMatchObject({
       type: "compaction",
       status: "failed",
-      label: "压缩上下文失败",
+      trigger: "auto",
+      compacted_messages: 12,
+      compacted_tokens: 4500,
       summary: "summary error",
     })
   })

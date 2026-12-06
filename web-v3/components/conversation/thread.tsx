@@ -522,12 +522,24 @@ function Compaction({ part }: { part: CompactPart }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const running = part.status === 'running'
-  const saved = part.tokens_before && part.tokens_after ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}` : ''
-  const title = part.label || (running ? t('conv.compacting') : part.status === 'failed' ? t('conv.compactFailed') : t('conv.compacted', { saved }))
+  const failed = part.status === 'failed'
+  const saved =
+    part.tokens_before && part.tokens_after
+      ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}`
+      : part.compacted_tokens
+        ? ` · ~${formatTokens(part.compacted_tokens)}`
+        : ''
+  const title = running
+    ? t('conv.compacting')
+    : failed
+      ? t('conv.compactFailed')
+      : part.compacted_messages
+        ? t('conv.compactedMessages', { count: String(part.compacted_messages), saved })
+        : t('conv.compacted', { saved })
   if (running || !part.summary) {
     return (
       <Marker variant="separator">
-        <MarkerContent className={cn(running && 'shimmer')}>
+        <MarkerContent className={cn(running && 'shimmer', failed && 'text-destructive')}>
           {title}
         </MarkerContent>
       </Marker>
@@ -535,19 +547,31 @@ function Compaction({ part }: { part: CompactPart }) {
   }
   // The summary written for the compacted part, folded away until asked for: one line, not a wall of text.
   return (
-    <div className="rounded-card border border-border">
+    <div className={cn('rounded-card border', failed ? 'border-destructive/30' : 'border-border')}>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex min-h-9 w-full items-center gap-2 rounded-card px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-hover"
+        className={cn(
+          'flex min-h-9 w-full items-center gap-2 rounded-card px-3 py-2 text-left text-sm transition-colors hover:bg-surface-hover',
+          failed ? 'text-destructive' : 'text-muted-foreground'
+        )}
       >
         <ChevronRightIcon className={cn('size-4 shrink-0 transition-transform', open && 'rotate-90')} />
         <span className="min-w-0 flex-1 truncate">{title}</span>
-        <span className="shrink-0 text-xs">{t(open ? 'conv.compactionHide' : 'conv.compactionShow')}</span>
+        <span className="shrink-0 text-xs">
+          {failed
+            ? t(open ? 'conv.compactionErrorHide' : 'conv.compactionErrorShow')
+            : t(open ? 'conv.compactionHide' : 'conv.compactionShow')}
+        </span>
       </button>
       {open && (
-        <div className="max-h-80 overflow-y-auto border-t border-border px-3 py-2 text-muted-foreground">
+        <div
+          className={cn(
+            'max-h-80 overflow-y-auto border-t px-3 py-2 text-muted-foreground',
+            failed ? 'border-destructive/20' : 'border-border'
+          )}
+        >
           <Markdown>{part.summary}</Markdown>
         </div>
       )}
