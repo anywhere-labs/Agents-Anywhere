@@ -396,7 +396,7 @@ export const zhCN: Messages = {
   "settings.orchesEnabled": "启用 Orches",
   "settings.orchesEnabledDesc": "开启后在侧栏、顶栏、命令面板与快捷键中显示 Orches。关闭后仅隐藏入口，已有对话与配置会保留。",
   "settings.assistantPrimary": "Orches 模式",
-  "settings.assistantPrimaryDesc": "打开后，首页是 Orches，侧栏先列出 Orches 的对话；设备的对话点进设备查看。",
+  "settings.assistantPrimaryDesc": "打开后，首页是 Orches，侧栏显示工作设备与 Orches 对话；设备的对话点进设备查看。",
   "settings.role": "角色",
   "settings.authMode": "登录方式",
   "settings.authModeLocal": "邮箱和密码",

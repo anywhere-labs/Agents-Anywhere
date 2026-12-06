@@ -395,7 +395,7 @@ export const en = {
   "settings.orchesEnabled": "Enable Orches",
   "settings.orchesEnabledDesc": "Show Orches in the sidebar, top bar, command palette, and shortcuts. Turning it off hides all entry points without deleting your chats or configuration.",
   "settings.assistantPrimary": "Orches mode",
-  "settings.assistantPrimaryDesc": "Home opens Orches and the sidebar lists your Orches chats first; open a device to see its conversations.",
+  "settings.assistantPrimaryDesc": "Home opens Orches and the sidebar shows devices and Orches chats; open a device to see its conversations.",
   "settings.role": "Role",
   "settings.authMode": "Sign-in",
   "settings.authModeLocal": "Email and password",

@@ -2353,11 +2353,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
+      {devicesSection(true)}
       <SidebarGroup>
         <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
         <SidebarGroupContent>{renderOrchesConversationItems()}</SidebarGroupContent>
       </SidebarGroup>
-      {devicesSection(true)}
     </>
   ) : (
     <>
