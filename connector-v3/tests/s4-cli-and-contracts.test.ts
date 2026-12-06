@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -668,4 +668,16 @@ test("Conditional live smoke: real agy ACP v1 probe and enable through Connector
   const liveAgy = aapAgents.agents.find((a) => a.id === "antigravity");
   assert.ok(liveAgy, "aap.v1.Agents/get_agents must include enabled antigravity agent");
   assert.equal(liveAgy.status, "ready");
+});
+
+test("defaultProbeBinary probes Windows .cmd wrappers even when folder path contains spaces", { skip: process.platform !== "win32" }, async (t) => {
+  const root = makeTempDir(t, "aa-probe-cmd-");
+  const dir = path.join(root, "dsh bridge bin");
+  mkdirSync(dir, { recursive: true });
+  const cmdPath = path.join(dir, "dsh-agent-bridge.cmd");
+  writeFileSync(cmdPath, "@echo off\r\nif \"%~1\"==\"--version\" echo 1.0.0\r\n", "utf8");
+
+  const probe = await defaultProbeBinary(["dsh-agent-bridge"], { folders: [dir], env: process.env });
+  assert.equal(probe.path, cmdPath);
+  assert.equal(probe.version, "1.0.0");
 });
