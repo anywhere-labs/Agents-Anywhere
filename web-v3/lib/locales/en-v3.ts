@@ -138,7 +138,9 @@ export const enV3 = {
   "device.tabLogs": "Logs",
 
   // Logs Panel (aa.v3.Logs)
+  "logs.levelLabel": "Log level",
   "logs.sourcePlaceholder": "Filter by source (e.g. host, agents, tunnel)",
+  "logs.clearSource": "Clear source filter",
   "logs.pause": "Pause",
   "logs.follow": "Follow",
   "logs.empty": "No log entries match the current filter.",
