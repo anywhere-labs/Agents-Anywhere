@@ -19,13 +19,13 @@
 - `history.ts`、`tools.ts`：原始事件转换为统一 Timeline。Python 不解释 DSH 原始消息。DSH 0.2.3 回复中的 `action-card` 代码块（操作卡片）按 DSH 读取卡片的规则去掉（`action-cards.ts`），不进入 Timeline。
 - `identity.ts`：沿用共享协议的会话 ID、Timeline ID 和内容哈希算法；握手传入 runtime instance 的 `sessionNamespace`，区分平台归属。
 
-当前开发依赖与自动化检查使用 DSH SDK `0.2.3-alpha.2`，支持范围见[技术说明](TECHNICAL.md)。Host 完整日志通过 `sessionQuery.observeSession(id, { projectionMode: 'none' })` 的不可变 observation 读取；无 Host 的兼容 reader 仍使用 `readSession`，不使用仅代表当前模型上下文的 `readSurface`。不创建新的会话内容数据库。
+当前开发依赖与自动化检查使用 DSH SDK `0.2.3-alpha.4`，支持范围见[技术说明](TECHNICAL.md)。Host 完整日志通过 `sessionQuery.observeSession(id, { projectionMode: 'none' })` 的不可变 observation 读取；无 Host 的兼容 reader 仍使用 `readSession`，不使用仅代表当前模型上下文的 `readSurface`。不创建新的会话内容数据库。
 
 ## 发现与添加
 
-发现文件固定为 `<操作系统用户主目录>/.agents-anywhere/dsh-bridge/endpoint.json`（Node 使用 `os.userInfo().homedir`，Python 使用 `runtime_owner.system_home()`），`DSH_HOME`、`HOME` 和插件 `stateRoot` 都不改变它，Connector 不需要查找 DSH 数据目录。因此同一操作系统用户同时只能有一个 DSH Host 发布端点。同目录下的 `create-intents/` 和 `attachments/` 也随之迁移。
+发现文件固定为 `<操作系统用户主目录>/.agents-anywhere/dsh-bridge/connector.json`（Node 使用 `os.userInfo().homedir`，Python 使用 `runtime_owner.system_home()`），`DSH_HOME`、`HOME` 和插件 `stateRoot` 都不改变它，Connector 不需要查找 DSH 数据目录。因此同一操作系统用户同时只能有一个 DSH Host 接入该端点。同目录下的 `create-intents/` 和 `attachments/` 也随之迁移。
 
-为兼容旧插件，Connector 依次尝试固定位置和旧位置 `<dshHome>/agents-anywhere/bridge/endpoint.json`（`dshHome` 未配置时为 `$DSH_HOME` 或 `~/.dsh`）：固定位置的文件缺失、格式无效、进程已退出或鉴权连接失败时，继续尝试旧位置；两者都不可用时报告固定位置的错误（固定位置缺失时报告旧位置的错误）。每次重连都重新按此顺序尝试。附件暂存目录跟随实际连接的端点所在目录。会话来源键始终使用旧位置的路径字符串，因此升级前后会话 ID 不变。插件把 `dshHome` 传给自己启动的 Connector；外部 Connector 使用相同的 `dshHome` 配置。2.0.3 之前的 Connector 只读取旧位置，所以插件在持有固定位置的锁后，再把同一份端点写到旧位置（目录按旧插件的方式解析：`dshHome`、`$DSH_HOME`，否则 `~/.dsh`），关闭时只删除自己写的那份。旧位置的锁仍被 2.0.3 之前的插件持有时不写，交给那个插件；写入失败只记录警告，不影响启动。这些 Connector 把附件暂存在旧端点旁的 `attachments/staging/`，插件在固定位置找不到某个上传 ID 时会去那里找，固定位置优先。
+MeshCall 2.0 起插件不再向 `$DSH_HOME` 下写入任何文件或镜像端点。为兼容旧连接，Connector 仍依次尝试固定位置与旧位置 `<dshHome>/agents-anywhere/bridge/endpoint.json`（优先 `dshHome`，否则非空白 `$DSH_HOME`，否则 `~/.dsh`）：固定位置的文件缺失、格式无效、进程已退出或鉴权连接失败时，继续尝试旧位置；两者都不可用时报告固定位置的错误（固定位置缺失时报告旧位置的错误）。每次重连都重新按此顺序尝试，附件暂存目录跟随实际连接的端点所在目录；2.0.3 之前的 Connector 把附件暂存在旧端点旁的 `<dshHome>/agents-anywhere/bridge/attachments/staging/`（解析规则同上，并展开开头的 `~`），当前插件只在固定位置找不到上传 ID 时将该目录作为只读兜底，固定位置优先。会话来源键仍沿用旧位置路径字符串，因此升级前后会话 ID 不变；插件把 `dshHome` 传给自己启动的 Connector，外部 Connector 使用相同的 `dshHome` 配置。
 
 文件包含版本、回环地址、端口、进程 ID 和连接 token；在 POSIX 上以 `0600` 发布。进程级 OS 租约保护端点所有权与崩溃后的旧记录回收；卸载只删除自身的记录。另一实例不能覆盖仍有效的端点。
 
@@ -33,7 +33,7 @@ Connector 先验证发现文件、进程与回环地址，再执行限时鉴权�
 
 ## 会话列表与详情
 
-列表通过 `sessionQuery.listSessions()` 合并 live 和 persisted 会话，使用官方顺序，并按官方侧栏规则排除子代理、归档和非当前空会话。按页批量调用 `readTitleSnapshots`，标题读取失败时保留错误标记。详情与分页也校验可见性，不把 live 标记当作正在运行。
+列表通过 `sessionQuery.listSessions()` 合并 live 和 persisted 会话，使用官方顺序，并按官方侧栏规则排除子代理、侧边会话（`origin: 'side'`）、归档和非当前空会话。按页批量调用 `readTitleSnapshots`，标题读取失败时保留错误标记。详情与分页也校验可见性，不把 live 标记当作正在运行。
 
 `session.getState` 返回 sourceState；归档时返回 blocked，不尝试加载 Agent。发送前再次检查来源。明确归档状态通过现有通知同步到 AA，AA 元数据操作不会修改 DSH。插件不推送 DSH 项目名称或分组，后端沿用 CWD 分类和末段命名。
 

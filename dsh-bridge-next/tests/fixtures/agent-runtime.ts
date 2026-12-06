@@ -5,7 +5,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import AgentDefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import Attachments from '@deepseek-ai/dsh-attachment-local'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
@@ -70,8 +70,8 @@ export async function mountAgents(ctx: Context, adapter?: LlmAdapter,
   // The base fixture already provides sessionProjections, which 0.2.3 SessionQuery injects.
   await ctx.plugin(SystemPrompt).await()
   await ctx.plugin(ToolRuntime).await()
-  // 0.2.2 moved tool execution out of the loop; an Agent runs only with an executor in scope.
-  await ctx.plugin(NativeToolExecutor).await()
+  // 0.2.3 replaced tool executors with root tool registries; an Agent runs only with a root in scope.
+  await ctx.plugin(NativeToolRegistry).await()
   await ctx.plugin(AgentRegistry).await()
   await ctx.plugin(AgentLoop, { agents: [] }).await()
   // rc.7 stores defaults in the composition; this fixture has no profile ConfigEditor.
@@ -96,5 +96,5 @@ export async function mountAgents(ctx: Context, adapter?: LlmAdapter,
   new HostConnectionService(ctx, [], {} as ConstructorParameters<typeof HostConnectionService>[2])
   await ctx.plugin(FileUploads).await()
   await ctx.plugin(LocalFileSystem).await()
-  await ctx.plugin(SessionController, { nativeOpen: false }).await()
+  await ctx.plugin(SessionController).await()
 }

@@ -10,7 +10,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { canonicalJson, digest, sessionId, userMessageId } from './identity.js'
 import { BridgeError, CreationNotStartedError, publicError } from './errors.js'
-import { ClientPresence } from './visibility.js'
+import { ClientPresence, isHiddenOrigin } from './visibility.js'
 import { NativeSessionSource } from './sessions/source.js'
 import { record } from './types.js'
 import { UserApprovals } from './approvals.js'
@@ -279,7 +279,7 @@ export class NativeRuntime {
       const exists = live || !create || this.source.records.has(id)
       const log = live ? { session: live.session.header, events: live.session.snapshotEvents() }
         : exists ? await this.source.readLog(id) : undefined
-      if (create && log && (log.session.origin === 'subagent' || this.source.archived.has(id))) throw new BridgeError('SESSION_NOT_FOUND', 'The session is not visible in DSH.')
+      if (create && log && (isHiddenOrigin(log.session.origin) || this.source.archived.has(id))) throw new BridgeError('SESSION_NOT_FOUND', 'The session is not visible in DSH.')
       if (!create && !await this.visible(id)) throw new BridgeError('SESSION_NOT_FOUND', 'The session is not visible in DSH.')
       const messageId = userMessageId(id, requestId)
       const receipt = (await this.attachments.readReceipts(id))[messageId]

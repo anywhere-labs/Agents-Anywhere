@@ -1,5 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
@@ -23,6 +25,7 @@ export async function commandRuntime(home: string) {
   try {
     await ctx.plugin(SessionStore).await()
     await ctx.plugin(Reflect.get(JsonlPersistence, 'default') ?? JsonlPersistence, { root: join(home, 'sessions'), compression: 'none' }).await()
+    await ctx.plugin(PersistedSessionDataService).await()
     // 0.2.3 SessionQuery injects sessionProjections.
     await ctx.plugin(SessionProjection).await()
     await ctx.plugin(SqliteQuery, { path: ':memory:', openAt: 'never' }).await()
