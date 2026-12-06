@@ -5,6 +5,7 @@ import { Composer } from "@/components/conversation/composer"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { QueuedMessage } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
 
 const noop = () => undefined
 const noopSubmit = () => true
@@ -77,6 +78,18 @@ describe("Composer minimal Codex-style running actions", () => {
     expect(html).toContain('aria-label="停止"')
     expect(html).not.toContain('aria-label="排队"')
     expect(html).not.toContain('aria-label="立即引导"')
+  })
+
+  it("matches conversation body text-reading size on all viewports without leaking text-sm or text-base", () => {
+    expect(cn("text-sm pointer-coarse:text-base", "text-reading pointer-coarse:text-reading")).toBe(
+      "text-reading pointer-coarse:text-reading"
+    )
+    const html = renderComposer({ running: false })
+    const textareaTag = html.match(/<textarea[^>]*>/)?.[0] ?? ""
+    expect(textareaTag).toContain("text-reading")
+    expect(textareaTag).toContain("pointer-coarse:text-reading")
+    expect(textareaTag).not.toContain("text-base")
+    expect(textareaTag).not.toContain("text-sm")
   })
 })
 

@@ -415,7 +415,7 @@ export function Composer({
             }}
             placeholder={dragging ? t("composer.dropHere") : shownPlaceholder}
             aria-label={shownPlaceholder ?? t("composer.send")}
-            className="max-h-60 min-h-12 px-4 pt-3.5 pb-1 text-base leading-relaxed md:text-reading"
+            className="max-h-60 min-h-12 px-4 pt-3.5 pb-1 text-reading leading-relaxed pointer-coarse:text-reading"
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
               if (isImeComposing(e)) return
@@ -550,7 +550,7 @@ export function Composer({
                     ) : (
                       <span className="flex items-center gap-2">
                         <span>{t("composer.stop")}</span>
-                        <span className="font-mono text-[11px] opacity-70">Esc</span>
+                        <span className="font-mono text-xs opacity-70">Esc</span>
                       </span>
                     )}
                   </TooltipContent>
@@ -592,12 +592,12 @@ export function Composer({
                       <div className="flex flex-col gap-0.5 py-0.5">
                         <span className="flex items-center justify-between gap-3">
                           <span>{runningPrimaryLabel}</span>
-                          {!phone && <span className="font-mono text-[11px] opacity-70">Enter</span>}
+                          {!phone && <span className="font-mono text-xs opacity-70">Enter</span>}
                         </span>
                         {!phone && altRunningDelivery && (
                           <span className="flex items-center justify-between gap-3 opacity-75">
                             <span>{runningAltLabel}</span>
-                            <span className="font-mono text-[11px]">{mod}+Enter</span>
+                            <span className="font-mono text-xs">{mod}+Enter</span>
                           </span>
                         )}
                       </div>
