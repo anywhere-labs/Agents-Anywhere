@@ -5,9 +5,9 @@
 // "+" (upload image / file — also paste or drop), the model chip, then on the right the permission chip, the context
 // ring and the primary button. Behaviour after AA v2 (web-next session-composer.tsx):
 //   - Enter sends, Shift+Enter is a new line, nothing happens while an IME composes;
-//   - while the agent works, Enter queues the message for after the turn and ⌘/Ctrl+Enter steers it in now (when the
-//     agent takes steering), as the placeholder says; the primary button is Stop while the input is empty and Queue
-//     once there is text, with a menu for Steer now / Stop;
+//   - while the agent works, Enter follows `defaultRunningDelivery` (queue or steer) and ⌘/Ctrl+Enter uses the other
+//     (when supported), as the placeholder says; the right action cluster stays strictly circular (Codex style): Stop
+//     alone when empty, or secondary Stop + solid Send side by side once there is text/attachments (zero dropdowns);
 //   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes);
 //   - the draft is kept per conversation (localStorage) until it is sent;
 //   - sending waits for attachments to finish uploading and refuses ones that cannot go.
@@ -15,15 +15,12 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import type * as React from "react"
 import {
   ArrowUpIcon,
-  ChevronUpIcon,
   FileIcon,
   FolderSearchIcon,
   ImageIcon,
-  ListPlusIcon,
   PlusIcon,
   SlashIcon,
   SquareIcon,
-  ZapIcon,
 } from "lucide-react"
 
 import { DraftChips, type DraftAttachments } from "@/components/conversation/attachments"
@@ -33,7 +30,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
@@ -318,13 +314,12 @@ export function Composer({
     requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
   }
 
-  const primary: "send" | "queue" | "stop" = running
-    ? (hasText || hasFiles) && (canQueue || canSteer)
-      ? "queue"
-      : onStop
-        ? "stop"
-        : "send"
-    : "send"
+  const hasInput = hasText || hasFiles
+  const showStopButton = running && Boolean(onStop)
+  const showSendButton = !running || (hasInput && canSendWhileRunning) || !showStopButton
+  const runningPrimaryLabel = effectiveRunningDelivery === "steer" ? t("composer.steer") : t("composer.queue")
+  const runningAltLabel = altRunningDelivery === "steer" ? t("composer.steer") : t("composer.queue")
+  const sendAriaLabel = running ? runningPrimaryLabel : t("composer.send")
 
   return (
     <div className={cn("relative", className)}>
@@ -532,122 +527,87 @@ export function Composer({
               disabled={disabled || !canSetSelections}
             />
             {context}
-            {primary === "stop" ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <InputGroupButton
-                      type="button"
-                      size="icon-sm"
-                      variant="default"
-                      className="size-8 rounded-full"
-                      aria-label={t("composer.stop")}
-                      onClick={onStop}
-                    />
-                  }
-                >
-                  <SquareIcon className="size-3 fill-current" />
-                </TooltipTrigger>
-                <TooltipContent>{t("composer.stop")}</TooltipContent>
-              </Tooltip>
-            ) : primary === "queue" ? (
-              <div className="flex items-center rounded-full bg-foreground text-background">
-                <InputGroupButton
-                  type="submit"
-                  size="sm"
-                  variant="default"
-                  className={cn("h-8 gap-1 rounded-full rounded-r-none pr-1.5 pl-3", !canSend && "opacity-40")}
-                  aria-disabled={!canSend}
-                >
-                  {effectiveRunningDelivery === "steer" ? (
-                    <>
-                      <ZapIcon className="size-4" />
-                      <span className="text-sm">{t("composer.steerShort")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <ListPlusIcon className="size-4" />
-                      <span className="text-sm">{t("composer.queue")}</span>
-                    </>
-                  )}
-                </InputGroupButton>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
+            <div className="ml-1 flex items-center gap-1.5">
+              {showStopButton && (
+                <Tooltip>
+                  <TooltipTrigger
                     render={
                       <InputGroupButton
                         type="button"
                         size="icon-sm"
-                        variant="default"
-                        className="size-8 rounded-full rounded-l-none"
-                        aria-label={t("conv.more")}
+                        variant={showSendButton ? "secondary" : "default"}
+                        className="size-8 rounded-full"
+                        aria-label={t("composer.stop")}
+                        onClick={onStop}
                       />
                     }
                   >
-                    <ChevronUpIcon className="size-4" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" side="top" className="w-56">
-                    {effectiveRunningDelivery === "steer" ? (
-                      <>
-                        <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
-                          <ZapIcon />
-                          {t("composer.steer")}
-                          <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        {canQueue && (
-                          <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
-                            <ListPlusIcon />
-                            {t("composer.queue")}
-                            <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
-                          </DropdownMenuItem>
-                        )}
-                      </>
+                    <SquareIcon className="size-3 fill-current" />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {phone ? (
+                      t("composer.stop")
                     ) : (
-                      <>
-                        <DropdownMenuItem disabled={!canSend} onClick={() => void submit("queue")}>
-                          <ListPlusIcon />
-                          {t("composer.queue")}
-                          <DropdownMenuShortcut>Enter</DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        {canSteer && (
-                          <DropdownMenuItem disabled={!canSend} onClick={() => void submit("steer")}>
-                            <ZapIcon />
-                            {t("composer.steer")}
-                            <DropdownMenuShortcut>{mod}+Enter</DropdownMenuShortcut>
-                          </DropdownMenuItem>
+                      <span className="flex items-center gap-2">
+                        <span>{t("composer.stop")}</span>
+                        <span className="font-mono text-[11px] opacity-70">Esc</span>
+                      </span>
+                    )}
+                  </TooltipContent>
+                </Tooltip>
+              )}
+              {showSendButton && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <InputGroupButton
+                        type="submit"
+                        size="icon-sm"
+                        variant="default"
+                        className={cn(
+                          "size-8 rounded-full",
+                          running && "aa-composer-action-in",
+                          !canSend && "opacity-40"
                         )}
-                      </>
+                        aria-label={sendAriaLabel}
+                        // Not `disabled`: the input group dims itself when anything inside is disabled.
+                        aria-disabled={!canSend}
+                        onClick={(e) => {
+                          if (running && (e.metaKey || e.ctrlKey) && altRunningDelivery) {
+                            e.preventDefault()
+                            void submit(altRunningDelivery)
+                          }
+                        }}
+                      />
+                    }
+                  >
+                    <ArrowUpIcon className="size-[18px]" />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {drafts?.busy ? (
+                      t("attach.busy")
+                    ) : drafts?.blocked ? (
+                      t("attach.blocked")
+                    ) : running && canSendWhileRunning ? (
+                      <div className="flex flex-col gap-0.5 py-0.5">
+                        <span className="flex items-center justify-between gap-3">
+                          <span>{runningPrimaryLabel}</span>
+                          {!phone && <span className="font-mono text-[11px] opacity-70">Enter</span>}
+                        </span>
+                        {!phone && altRunningDelivery && (
+                          <span className="flex items-center justify-between gap-3 opacity-75">
+                            <span>{runningAltLabel}</span>
+                            <span className="font-mono text-[11px]">{mod}+Enter</span>
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      t("composer.send")
                     )}
-                    {onStop && (
-                      <DropdownMenuItem onClick={onStop}>
-                        <SquareIcon className="fill-current" />
-                        {t("composer.stop")}
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <InputGroupButton
-                      type="submit"
-                      size="icon-sm"
-                      variant="default"
-                      className={cn("size-8 rounded-full", !canSend && "opacity-40")}
-                      aria-label={t("composer.send")}
-                      // Not `disabled`: the input group dims itself when anything inside is disabled.
-                      aria-disabled={!canSend}
-                    />
-                  }
-                >
-                  <ArrowUpIcon className="size-[18px]" />
-                </TooltipTrigger>
-                <TooltipContent>
-                  {drafts?.busy ? t("attach.busy") : drafts?.blocked ? t("attach.blocked") : t("composer.send")}
-                </TooltipContent>
-              </Tooltip>
-            )}
+                  </TooltipContent>
+                </Tooltip>
+              )}
+            </div>
           </InputGroupAddon>
         </InputGroup>
       </form>

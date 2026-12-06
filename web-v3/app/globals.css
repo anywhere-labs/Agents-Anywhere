@@ -743,3 +743,33 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
     }
   }
 }
+
+/* Smooth compositor-only entry motion for the secondary Composer action button when typing mid-turn
+   (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
+.aa-composer-action-in {
+  opacity: 1;
+  scale: 1;
+  transition:
+    opacity 150ms ease-out,
+    scale 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .aa-composer-action-in {
+    opacity: 0;
+    scale: 0.88;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-composer-action-in {
+    scale: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @starting-style {
+    .aa-composer-action-in {
+      scale: none;
+    }
+  }
+}

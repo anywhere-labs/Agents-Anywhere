@@ -129,10 +129,32 @@ export function QueueRows({
                 {q.attachments.length}
               </span>
             ) : null}
-            <span className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-              {canSteer && action(t("conv.queueSteer"), () => onSteer(q), <ZapIcon className="size-3" />)}
-              {action(t("conv.queueEdit"), () => onEdit(q), <PencilIcon className="size-3" />)}
-              {action(t("conv.queueRemove"), () => onRemove(q), <XIcon className="size-3.5" />, "destructive")}
+            <span className="flex shrink-0 items-center gap-1">
+              {canSteer && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        aria-label={t("conv.queueSteer")}
+                        disabled={disabled}
+                        onClick={() => onSteer(q)}
+                        className="h-6 gap-1 rounded-full px-2 text-xs font-medium text-foreground"
+                      />
+                    }
+                  >
+                    <ZapIcon className="size-3" />
+                    <span>{t("composer.steerShort")}</span>
+                  </TooltipTrigger>
+                  <TooltipContent>{t("conv.queueSteer")}</TooltipContent>
+                </Tooltip>
+              )}
+              <span className="flex items-center gap-0.5 opacity-75 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                {action(t("conv.queueEdit"), () => onEdit(q), <PencilIcon className="size-3" />)}
+                {action(t("conv.queueRemove"), () => onRemove(q), <XIcon className="size-3.5" />, "destructive")}
+              </span>
             </span>
           </div>
         ))}
