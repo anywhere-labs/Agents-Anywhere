@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
 
-import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { inheritedEnv } from "../common/child-env.js";
 import { resolveScratchDir } from "../common/paths.js";
 import type { CacheDb } from "../storage/cache-db.js";
 import type { StateDb } from "../storage/state-db.js";
@@ -218,6 +219,7 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs }) =>
     const windows = process.platform === "win32";
     const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
       stdio: ["ignore", "pipe", "pipe"],
+      env: inheritedEnv(),
       windowsHide: true,
     });
     let output = "";
@@ -253,30 +255,6 @@ export interface AgentsServiceOptions {
   usageReader?: (agent: "claude" | "codex") => Promise<SubscriptionUsage>;
   platform?: AgentPlatform;
   now?: () => number;
-}
-
-function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
-  if (ctx.e2e?.peerKey) {
-    return {
-      surface: "remote",
-      kind: "remote_e2e_client",
-      clientId: `e2e:${ctx.e2e.peerKey}`,
-      e2ePeerKey: ctx.e2e.peerKey,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
-    };
-  }
-  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
-  if (principal) {
-    return {
-      surface: ctx.tunnel ? "remote" : "local",
-      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
-      clientId: `principal:${principal}`,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      tokenPrincipal: principal,
-    };
-  }
-  return { surface: "local", kind: "local_client", clientId: "local:default" };
 }
 
 function platformOf(): AgentPlatform {

@@ -1,6 +1,7 @@
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
 import { getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import type { SasPairingManager } from "../security/sas-pairing.js";
 
@@ -186,7 +187,7 @@ export class DeviceAdminService {
   constructor(options: DeviceAdminServiceOptions) {
     this.pairing = options.pairing;
     this.controller = options.controller;
-    this.connectorVersion = options.connectorVersion ?? "3.0.0-alpha.1";
+    this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
     this.now = options.now ?? (() => Date.now());
     this.startedAtMs = options.startedAtMs ?? this.now();
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;

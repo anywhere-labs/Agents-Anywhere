@@ -10,12 +10,12 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
-import path from "node:path";
 
 import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
+import { inheritedEnv } from "../../common/child-env.js";
+import { findExecutable } from "../../common/executable.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 
@@ -351,65 +351,17 @@ function platformOf(): AgentPlatform {
   return "linux";
 }
 
-function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
-  let missing = false;
-  const named = folder.replace(/%([^%]+)%/gu, (_m, name: string) => {
-    const value = env[name];
-    if (!value) missing = true;
-    return value ?? "";
-  });
-  if (missing) return undefined;
-  return named.replace(/^~(?=$|[\\/])/u, () => os.homedir());
-}
-
-function isProgram(file: string): boolean {
-  try {
-    if (!statSync(file).isFile()) return false;
-    if (process.platform !== "win32") accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Finds a program by name on `PATH` and in the agents' own installer folders. */
 export function findProgram(
   names: readonly string[],
-  options: { folders?: readonly string[]; env?: NodeJS.ProcessEnv } = {},
+  options: { folders?: readonly string[]; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
 ): string | undefined {
-  const env = options.env ?? process.env;
-  const pathVar = process.platform === "win32" ? (Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "") : (env.PATH ?? "");
-  const exts =
-    process.platform === "win32" ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()) : [""];
-  const dirs = [
-    ...pathVar.split(path.delimiter).filter(Boolean),
-    ...(options.folders ?? []).map((f) => expandFolder(f, env)).filter((f): f is string => f !== undefined),
-  ];
-  for (const name of names) {
-    if (/[\\/]/u.test(name)) {
-      const direct = name.replace(/^~(?=$|[\\/])/u, () => os.homedir());
-      if (isProgram(direct)) return direct;
-      continue;
-    }
-    for (const dir of dirs) {
-      let entries: Set<string>;
-      try {
-        entries = new Set(readdirSync(dir));
-      } catch {
-        continue;
-      }
-      for (const ext of exts) {
-        const file = `${name}${ext}`;
-        if (entries.has(file) && isProgram(path.join(dir, file))) return path.join(dir, file);
-      }
-    }
-  }
-  return undefined;
+  return findExecutable(names, options);
 }
 
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(program, ["--version"], { timeout: 3000, env, windowsHide: true }, (error, stdout) => {
+    execFile(program, ["--version"], { timeout: 3000, env: inheritedEnv(env), windowsHide: true }, (error, stdout) => {
       if (error) {
         resolve(null);
         return;
@@ -463,7 +415,7 @@ function scanEntryOfCustom(agent: CustomAgentRecord, probe: ProbeResult): AgentS
  */
 export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanEntry[]> {
   const now = options.now ?? Date.now;
-  const env = options.env ?? process.env;
+  const env = inheritedEnv(options.env ?? process.env);
   const probe = options.probeBinary ?? defaultProbeBinary;
   const platform = options.platform ?? platformOf();
   const expectedIds = [...options.catalog.map((a) => a.id), ...options.customAgents.map((a) => a.agentId)];

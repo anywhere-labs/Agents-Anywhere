@@ -54,7 +54,11 @@ function readFrom(shell: string): Promise<NodeJS.ProcessEnv | null> {
 
 /** Merges the login shell's environment with ours (keeping explicit app overrides while adopting shell PATH). */
 export async function loginShellEnv(): Promise<NodeJS.ProcessEnv> {
-  if (process.platform === "win32") return { ...process.env };
+  if (process.platform === "win32") {
+    const winEnv = { ...process.env };
+    delete winEnv.ELECTRON_RUN_AS_NODE;
+    return winEnv;
+  }
   for (const shell of [process.env.SHELL, "/bin/zsh", "/bin/bash"]) {
     if (!shell) continue;
     const env = await readFrom(shell);

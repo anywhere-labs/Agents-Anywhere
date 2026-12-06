@@ -86,7 +86,8 @@ import {
 import { CloudClient, CloudHttpError, isDeviceIdConflict, PresenceLoop, type RouterTokenEntry, type PresenceSnapshot } from "./cloud-client.js";
 import { LocalRouterHost } from "./local-router-host.js";
 
-export const CONNECTOR_VERSION = "3.0.0-alpha.1";
+import { CONNECTOR_VERSION } from "../common/version.js";
+export { CONNECTOR_VERSION };
 
 const ADMIN_TOKEN_TTL_SECONDS = 29 * 24 * 3600;
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;

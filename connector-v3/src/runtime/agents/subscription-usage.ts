@@ -14,6 +14,8 @@ import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { inheritedEnv } from "../../common/child-env.js";
+
 export type UsageAgent = "claude" | "codex";
 
 export function usageAgentOf(agentId: string): UsageAgent | undefined {
@@ -273,7 +275,7 @@ function codexCredits(credits: Record<string, unknown> | undefined): number | un
 function keychain(service: string, account: string | undefined): Promise<string | undefined> {
   const args = ["find-generic-password", "-s", service, ...(account !== undefined ? ["-a", account] : []), "-w"];
   return new Promise((resolve) => {
-    execFile("security", args, { timeout: 5000 }, (error, stdout) => {
+    execFile("security", args, { timeout: 5000, env: inheritedEnv() }, (error, stdout) => {
       if (error) {
         // Not there (exit code 44), or not readable: either way the file is tried next.
         resolve(undefined);

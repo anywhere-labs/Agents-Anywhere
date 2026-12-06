@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 
 import { MeshCallError } from "meshcall";
 
+import { inheritedEnv } from "../../common/child-env.js";
 import { ensureSecureDirSync, writeAtomicFileSync } from "../../common/paths.js";
 
 export type DevicePlatform = "macos" | "linux" | "windows";
@@ -628,7 +629,7 @@ function runGit(cwd: string, args: readonly string[], maxBytes: number): Promise
         timeout: GIT_TIMEOUT_MS,
         windowsHide: true,
         env: {
-          ...process.env,
+          ...inheritedEnv(),
           GIT_OPTIONAL_LOCKS: "0",
           GIT_TERMINAL_PROMPT: "0",
           GIT_PAGER: "cat",

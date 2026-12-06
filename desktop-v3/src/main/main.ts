@@ -905,7 +905,11 @@ if (!app.requestSingleInstanceLock()) {
       path.join(app.getPath("userData"), "secure-store.json"),
       createElectronKeychainCipher(safeStorage),
     );
-    shellEnv = await loginShellEnv().catch(() => ({ ...process.env }));
+    shellEnv = await loginShellEnv().catch(() => {
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      return env;
+    });
 
     supervisor = new ConnectorSupervisor({
       entry: resolveConnectorEntry({

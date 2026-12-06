@@ -9,7 +9,7 @@ import {
   type RpcContext,
 } from "meshcall";
 
-import { getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { assertX25519PublicKey, getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import { localClientPrincipal, resolveLocalClientScopes } from "../host/local-router-host.js";
 import type {
@@ -362,15 +362,8 @@ function failedPrecondition(reason: string, message: string): MeshCallError {
   return new MeshCallError("failed_precondition", message, { retryable: false, details: { reason } });
 }
 
-const CLIENT_PUB_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
-
 function assertClientPubKey(value: string): string {
-  if (!CLIENT_PUB_KEY_RE.test(value) || Buffer.from(value, "base64url").byteLength !== 32) {
-    throw new InvalidArgumentError("client_pub_key must be a base64url-encoded 32-byte X25519 public key", {
-      details: { field: "client_pub_key", reason: "invalid_client_pub_key" },
-    });
-  }
-  return value;
+  return assertX25519PublicKey(value, { field: "client_pub_key", reason: "invalid_client_pub_key" });
 }
 
 /** Single-consumer async queue bridging a push-based subscription to an async generator. */

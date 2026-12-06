@@ -53,9 +53,13 @@ import {
 import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
 import {
   allocateScratchWorkspaceSync,
+  canonicalizePath,
   ensureSecureDirSync,
   isPathWithinDir,
+  isTempCwd,
+  isWorktreeCwd,
   normalizeProjectCwd,
+  resolveCanonicalProjectCwd,
   resolveScratchWorkspacesDir,
 } from "../../common/paths.js";
 import type { SortMode } from "../../contracts/timeline-types.js";
@@ -176,14 +180,21 @@ function coldCapabilities(reason: string): SessionCapabilities {
 }
 
 export function isPermissionSelection(sel: Pick<Selection, "id" | "role">): boolean {
-  return sel.role === "mode" || sel.role === "permission" || sel.id === "mode";
+  return (
+    sel.role === "mode" ||
+    sel.role === "permission" ||
+    sel.role === "sandbox" ||
+    sel.id === "mode" ||
+    sel.id === "permission" ||
+    sel.id === "sandbox"
+  );
 }
 
 function filterRememberedSelections(
   selections: readonly Selection[],
   values: Record<string, unknown>,
 ): Record<string, unknown> {
-  const permIds = new Set<string>(["mode"]);
+  const permIds = new Set<string>(["mode", "permission", "sandbox"]);
   for (const sel of selections) {
     if (isPermissionSelection(sel)) permIds.add(sel.id);
   }
@@ -516,50 +527,26 @@ export class MultiAgentAapHub implements AapHandler {
    * AA scratch workspaces, and agent scratch folders resolve to `null`.
    */
   resolveProjectCwd(agentId: string, cwd: string): string | null {
-    const trimmed = cwd.trim();
-    if (!trimmed) return null;
-    const project = this.projectCwdOf(trimmed);
-    if (!project) return null;
-    const scratchRoot = this.scratchRootDir();
-    if (isPathWithinDir(trimmed, scratchRoot) || isPathWithinDir(project, scratchRoot)) return null;
-    if (this.isTempCwd(trimmed) || this.isTempCwd(project)) return null;
-    const dirs = this.effectiveScratchDirs(agentId);
-    if (dirs.some((dir) => isPathWithinDir(trimmed, dir) || isPathWithinDir(project, dir))) return null;
-    return project;
+    return resolveCanonicalProjectCwd(cwd, {
+      scratchRoot: this.scratchRootDir(),
+      agentScratchDirs: this.effectiveScratchDirs(agentId),
+    });
   }
 
   /** True if `cwd` itself should never be registered as a project (scratch workspace, temp dir, or worktree leaf). */
   isScratchCwd(agentId: string, cwd: string): boolean {
     const trimmed = cwd.trim();
     if (!trimmed) return true;
-    if (this.isWorktreeCwd(trimmed)) return true;
+    if (isWorktreeCwd(trimmed)) return true;
     return this.resolveProjectCwd(agentId, trimmed) === null;
   }
 
-  private projectCwdOf(cwd: string): string {
-    const trimmed = cwd.trim();
-    if (!trimmed) return "";
-    const slash = trimmed.replace(/[\\/]+/g, "/").replace(/\/+$/, "");
-    const match = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i.exec(slash);
-    if (match?.[1]) return match[1];
-    if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed;
-    return trimmed.replace(/[\\/]+$/, "");
-  }
-
-  private isTempCwd(cwd: string): boolean {
-    return isPathWithinDir(cwd, os.tmpdir());
-  }
-
-  private isWorktreeCwd(cwd: string): boolean {
-    return /(?:^|\/)\.[a-z0-9-]+\/worktrees(?:\/|$)/i.test(cwd.replace(/\\/g, "/"));
-  }
-
   /**
-   * Directories that only ever hold throwaway checkouts — the OS temp directory and agent worktrees such as
+   * Directories that only ever hold throwaway checkouts — OS temp directories and agent worktrees such as
    * `<repo>/.claude/worktrees/<name>` — so auto-discovered project rows pointing directly at them are pruned.
    */
   private isThrowawayCwd(cwd: string): boolean {
-    return this.isTempCwd(cwd) || this.isWorktreeCwd(cwd);
+    return isTempCwd(cwd) || isWorktreeCwd(cwd);
   }
 
   /** Prune auto-discovered (`manual = 0`, `pinned = 0`) project rows whose cwd sits inside any scratch directory. */
@@ -587,7 +574,7 @@ export class MultiAgentAapHub implements AapHandler {
     const trimmed = raw?.trim();
     if (!trimmed) return undefined;
     const expanded = trimmed.replace(/^~(?=$|[\\/])/u, () => os.homedir());
-    return normalizeProjectCwd(expanded);
+    return canonicalizePath(expanded);
   }
 
   /** Enabled agents' runtime information (for `aa.v3.Agents/list`). */
@@ -951,7 +938,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   private persistChildSession(agentId: string, s: Session, batch = false): void {
     const composite = this.composite(agentId, s.id);
-    const cwd = normalizeProjectCwd(s.cwd ?? this.defaultCwd());
+    const cwd = canonicalizePath(s.cwd ?? this.defaultCwd());
     const existing = this.stateDb.getSessionMeta(composite);
     const forkedFrom = s.forked_from ? this.composite(agentId, s.forked_from.session_id) : null;
     const sameShape =
@@ -1287,7 +1274,7 @@ export class MultiAgentAapHub implements AapHandler {
       if (!this.stateDb.getSessionMetaByNative(row.agentId, row.nativeSessionId)) this.persistCachedSummary(row);
     }
     const sortMode: SortMode = this.stateDb.getSettings().sortMode;
-    const cwd = filter.cwd ? normalizeProjectCwd(filter.cwd) : undefined;
+    const cwd = filter.cwd ? canonicalizePath(filter.cwd) : undefined;
     const out: Session[] = [];
     for (const meta of this.stateDb.listSessionsMeta({ sortMode, ...(filter.agent ? { agentId: filter.agent } : {}), ...(cwd ? { cwd } : {}) })) {
       if (!this.isEnabled(meta.agent_id)) continue;
@@ -1384,7 +1371,7 @@ export class MultiAgentAapHub implements AapHandler {
       rt.id,
       [...present.values()].map((s) => ({
         nativeSessionId: s.id,
-        cwd: normalizeProjectCwd(s.cwd ?? this.defaultCwd()),
+        cwd: canonicalizePath(s.cwd ?? this.defaultCwd()),
         title: s.title,
         updatedAt: s.updated_at,
       })),
@@ -1641,8 +1628,21 @@ export class MultiAgentAapHub implements AapHandler {
     const explicitCwd = this.resolveExplicitCwd(params.cwd);
     const inspectCwd = explicitCwd ?? this.ensureScratchRootDir();
     const running = await this.ensureRunning(agentId);
+    const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
+    const draft = params.draft_selections ?? {};
+    const rememberedDraft = filterRememberedSelections(cachedData?.selections ?? [], last) as Record<string, SelectionValue>;
+    const mergedDraft: Record<string, SelectionValue> = { ...rememberedDraft, ...draft };
+    const hasDraft = Object.keys(mergedDraft).length > 0;
     const base = await this.needingAuth(running, () =>
-      this.handlerOf(running).inspectContext({ ...params, agent: agentId, cwd: inspectCwd }, ctx),
+      this.handlerOf(running).inspectContext(
+        {
+          ...params,
+          agent: agentId,
+          cwd: inspectCwd,
+          ...(hasDraft ? { draft_selections: mergedDraft } : {}),
+        },
+        ctx,
+      ),
     );
     if (base.selections.length > 0 || base.commands.length > 0) {
       this.persistCaps(running, {
@@ -1653,8 +1653,6 @@ export class MultiAgentAapHub implements AapHandler {
     }
     const selections = base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []);
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
-    const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
-    const draft = params.draft_selections ?? {};
     const applied = selections.map((sel) => {
       // Permission modes always follow the agent's own authoritative settings (e.g. settings.json / config.toml)
       // unless explicitly overridden in `draft_selections`, never a stale remembered value from a previous session.
@@ -1682,11 +1680,11 @@ export class MultiAgentAapHub implements AapHandler {
 
   async *watchSessions(params: { agent?: string; cwd?: string }, ctx: CallOptions): AsyncIterable<SessionsWatchEvent> {
     const passive = !this.touch();
-    const cwd = params.cwd ? normalizeProjectCwd(params.cwd) : undefined;
+    const cwd = params.cwd ? canonicalizePath(params.cwd) : undefined;
     const queue = new AsyncQueue<SessionsWatchEvent>();
     const unsubscribe = this.sessionsBus.subscribe(({ event, agentId, cwd: eventCwd }) => {
       if (params.agent && agentId !== params.agent) return;
-      if (cwd && event.type === "session_upsert" && eventCwd !== cwd) return;
+      if (cwd && event.type === "session_upsert" && (eventCwd ? canonicalizePath(eventCwd) : undefined) !== cwd) return;
       queue.push(event);
     });
     const onAbort = () => queue.close();
@@ -1742,15 +1740,27 @@ export class MultiAgentAapHub implements AapHandler {
     rt.childSessions.set(childId, created.session);
     this.persistChildSession(agentId, created.session);
 
-    // Last config of this agent on this device (model, effort, etc.), best effort:
+    // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
     // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
     let session = created.session;
-    for (const [id, value] of Object.entries(lastConfig)) {
-      if (id in explicit) continue;
+    const rememberedEntries = Object.entries(lastConfig)
+      .filter(([id]) => !(id in explicit))
+      .sort(([aId], [bId]) => {
+        const aSel = session.selections.find((s) => s.id === aId);
+        const bSel = session.selections.find((s) => s.id === bId);
+        const aIsModel = aSel?.role === "model" || aId === "model" ? 0 : 1;
+        const bIsModel = bSel?.role === "model" || bId === "model" ? 0 : 1;
+        return aIsModel - bIsModel;
+      });
+    for (const [id, value] of rememberedEntries) {
       const sel = session.selections.find((s) => s.id === id);
       if (!sel || isPermissionSelection(sel) || !valueFitsSelection(sel, value as SelectionValue)) continue;
       try {
-        await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
+        const updated = await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
+        if (updated?.selections) {
+          session = { ...session, selections: updated.selections };
+          rt.childSessions.set(childId, session);
+        }
       } catch {
         // stale option: the agent has its own default
       }
@@ -2060,11 +2070,12 @@ export class MultiAgentAapHub implements AapHandler {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       const res = await handler.setSelections({ ...params, session_id: childId }, ctx);
       const composite = params.session_id;
-      this.stateDb.updateSessionMeta(composite, { selections: selectionValues(res.selections) });
+      const canonicalValues = selectionValues(res.selections);
+      this.stateDb.updateSessionMeta(composite, { selections: canonicalValues });
       const last = this.stateDb.getLastSessionConfig(rt.id) ?? {};
       this.stateDb.setLastSessionConfig(
         rt.id,
-        filterRememberedSelections(res.selections, { ...last, ...params.values }),
+        filterRememberedSelections(res.selections, { ...last, ...canonicalValues }),
       );
       this.persistCaps(rt, { selections: res.selections });
       return res;

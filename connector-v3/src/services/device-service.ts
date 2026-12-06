@@ -2,8 +2,9 @@ import os from "node:os";
 
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
-import { mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
-import { resolveScratchWorkspacesDir } from "../common/paths.js";
+import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { canonicalizePath, resolveScratchWorkspacesDir } from "../common/paths.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
 import {
   DeviceModeSchema,
   ProjectRecordSchema,
@@ -208,34 +209,6 @@ export interface DeviceServiceOptions {
   fetchImpl?: typeof fetch;
 }
 
-function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
-  if (ctx.e2e?.peerKey) {
-    return {
-      surface: "remote",
-      kind: "remote_e2e_client",
-      clientId: `e2e:${ctx.e2e.peerKey}`,
-      e2ePeerKey: ctx.e2e.peerKey,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
-    };
-  }
-  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
-  if (principal) {
-    return {
-      surface: ctx.tunnel ? "remote" : "local",
-      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
-      clientId: `principal:${principal}`,
-      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
-      tokenPrincipal: principal,
-    };
-  }
-  return {
-    surface: "local",
-    kind: "local_client",
-    clientId: "local:default",
-  };
-}
-
 @service("aa.v3.Device", {
   targeted: true,
   description:
@@ -258,7 +231,7 @@ export class DeviceService {
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
     this.dataDir = options.dataDir;
-    this.connectorVersion = options.connectorVersion ?? "3.0.0-alpha.1";
+    this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
     this.deviceName = options.deviceName;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.onRevokeClient = options.onRevokeClient;
@@ -390,7 +363,7 @@ export class DeviceService {
   async ensure_project(cwd: string, name: string | undefined, ctx: RpcContext) {
     this.assertWriteAllowed(ctx);
     try {
-      const resolved = resolveUserPath(cwd);
+      const resolved = canonicalizePath(resolveUserPath(cwd));
       return this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
     } catch (err) {
       throw toDeviceMeshCallError(err);

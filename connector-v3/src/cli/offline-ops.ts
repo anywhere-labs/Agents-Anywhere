@@ -10,17 +10,26 @@ import os from "node:os";
 
 import { InvalidArgumentError, MeshCallError } from "meshcall";
 
-import { EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
-import { canonicalizeServerUrl, computeProfileId } from "../common/paths.js";
+import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
+import {
+  canonicalizeServerUrl,
+  computeProfileId,
+  isPathWithinDir,
+  isTempCwd,
+  isWorktreeCwd,
+  resolveScratchDir,
+  resolveScratchWorkspacesDir,
+} from "../common/paths.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 import { CloudClient } from "../host/cloud-client.js";
 import {
-  CONNECTOR_VERSION,
   PENDING_LOGIN_KV_KEY,
   type PersistedPendingLogin,
 } from "../host/connector-host.js";
 import {
   AGENT_CATALOG,
+  defaultScratchDirsForAgent,
   findCatalogAgent,
   scanAgents,
   type ProbeBinary,
@@ -83,6 +92,7 @@ export interface OfflineAgentSettingsPatch {
   env_remove?: string[];
   gateway?: string | null;
   provider_id?: string | null;
+  scratch_dirs?: string[] | null;
 }
 
 function failedPrecondition(reason: string, message: string): MeshCallError {
@@ -93,21 +103,7 @@ function failedPrecondition(reason: string, message: string): MeshCallError {
 }
 
 function assertClientPubKey(raw: string): string {
-  const trimmed = raw.trim();
-  let bytes: Buffer;
-  try {
-    bytes = Buffer.from(trimmed, "base64url");
-  } catch {
-    throw new InvalidArgumentError("client_pub_key must be base64url", {
-      details: { field: "client_pub_key", reason: "invalid_pub_key" },
-    });
-  }
-  if (bytes.length !== 32 || bytes.toString("base64url") !== trimmed) {
-    throw new InvalidArgumentError("client_pub_key must be a 32-byte X25519 key in unpadded base64url", {
-      details: { field: "client_pub_key", reason: "invalid_pub_key" },
-    });
-  }
-  return trimmed;
+  return assertX25519PublicKey(raw, { field: "client_pub_key", reason: "invalid_pub_key" });
 }
 
 /** Checks whether `connector.lock` is held by a live but unresponsive Connector process. */
@@ -513,6 +509,8 @@ function agentSettingsView(db: StateDb, agentId: string) {
       env_keys: Object.keys(custom.env).sort(),
       gateway: custom.gateway,
       provider_id: custom.providerId,
+      scratch_dirs: [...custom.scratchDirs],
+      default_scratch_dirs: [] as string[],
       updated_at: custom.updatedAt,
     };
   }
@@ -524,6 +522,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
     });
   }
   const config = db.getAgentConfig(agentId);
+  const defaults = defaultScratchDirsForAgent(AGENT_CATALOG, agentId);
   return {
     agent_id: agentId,
     kind: "builtin" as const,
@@ -535,6 +534,8 @@ function agentSettingsView(db: StateDb, agentId: string) {
     env_keys: Object.keys(config?.env ?? {}).sort(),
     gateway: config?.gateway ?? null,
     provider_id: config?.providerId ?? null,
+    scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
+    default_scratch_dirs: defaults,
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -613,6 +614,28 @@ export async function offlineAgentSettings(
         details: { reason: "provider_unsupported" },
       });
     }
+    let normalizedScratchDirs: string[] | null | undefined = undefined;
+    if (patch.scratch_dirs !== undefined) {
+      if (patch.scratch_dirs === null) {
+        normalizedScratchDirs = null;
+      } else {
+        const deduped: string[] = [];
+        for (const raw of patch.scratch_dirs) {
+          if (!raw.trim()) continue;
+          let resolved: string;
+          try {
+            resolved = resolveScratchDir(raw);
+          } catch (err) {
+            throw new InvalidArgumentError(
+              err instanceof Error ? err.message : "Invalid scratch directory",
+              { details: { reason: "scratch_dir_too_broad" } },
+            );
+          }
+          if (!deduped.includes(resolved)) deduped.push(resolved);
+        }
+        normalizedScratchDirs = deduped;
+      }
+    }
     const touchesEnv = patch.env_set !== undefined || patch.env_remove !== undefined;
     const mergeEnv = (current: Record<string, string> | null | undefined): Record<string, string> => {
       const next = { ...(current ?? {}), ...(patch.env_set ?? {}) };
@@ -634,6 +657,7 @@ export async function offlineAgentSettings(
         env: touchesEnv ? mergeEnv(custom.env) : custom.env,
         gateway: patch.gateway === undefined ? custom.gateway : patch.gateway,
         providerId: patch.provider_id === undefined ? custom.providerId : patch.provider_id,
+        scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
         enabled: custom.enabled,
       });
     } else {
@@ -644,9 +668,40 @@ export async function offlineAgentSettings(
         ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
         ...(patch.gateway !== undefined ? { gateway: patch.gateway } : {}),
         ...(patch.provider_id !== undefined ? { providerId: patch.provider_id } : {}),
+        ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
       });
     }
+    if (normalizedScratchDirs !== undefined) {
+      const scratchRoot = resolveScratchWorkspacesDir(ctx.dataDir);
+      const allScratchDirs = new Set<string>();
+      for (const a of AGENT_CATALOG) {
+        const cfg = db.getAgentConfig(a.id);
+        const dirs = cfg && cfg.scratchDirs !== null ? cfg.scratchDirs : defaultScratchDirsForAgent(AGENT_CATALOG, a.id);
+        for (const dir of dirs) allScratchDirs.add(dir);
+      }
+      for (const c of db.listCustomAgents()) {
+        for (const dir of c.scratchDirs) allScratchDirs.add(dir);
+      }
+      const dirs = [...allScratchDirs];
+      db.pruneAutoProjectsMatching(
+        (cwd) =>
+          isPathWithinDir(cwd, scratchRoot) ||
+          isTempCwd(cwd) ||
+          isWorktreeCwd(cwd) ||
+          dirs.some((dir) => isPathWithinDir(cwd, dir)),
+      );
+    }
+    const launchChanged =
+      patch.command !== undefined ||
+      patch.args !== undefined ||
+      touchesEnv ||
+      patch.gateway !== undefined ||
+      patch.provider_id !== undefined;
     if (patch.provider_id !== undefined) cacheDb.invalidateSubscriptionUsage(agentId);
+    if (launchChanged) {
+      cacheDb.invalidateAgentCaps(agentId);
+      cacheDb.invalidateAgentsScan();
+    }
     return {
       settings: agentSettingsView(db, agentId),
       restart_required: false,

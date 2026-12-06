@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { MeshCallError } from "meshcall";
+import { InvalidArgumentError, MeshCallError, type RpcContext } from "meshcall";
 
 export const EXIT_OK = 0;
 export const EXIT_ERROR = 1;
@@ -39,6 +39,67 @@ export function runWithCaller<T>(caller: CallerIdentity, fn: () => T): T {
 
 export function getCurrentCaller(): CallerIdentity | undefined {
   return callerStorage.getStore();
+}
+
+/**
+ * Default caller resolution shared by Connector v3 business services (`Device`, `Agents`,
+ * `Terminals`, `Logs`, `Previews`) when invoked directly outside the full `DeviceGate` wrapper.
+ */
+export function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
+  const current = getCurrentCaller();
+  if (current) return current;
+  if (ctx.e2e?.peerKey) {
+    return {
+      surface: "remote",
+      kind: "remote_e2e_client",
+      clientId: `e2e:${ctx.e2e.peerKey}`,
+      e2ePeerKey: ctx.e2e.peerKey,
+      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+      ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
+    };
+  }
+  const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
+  if (principal) {
+    return {
+      surface: ctx.tunnel ? "remote" : "local",
+      kind: ctx.tunnel ? "remote_plain_client" : "local_client",
+      clientId: `principal:${principal}`,
+      ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+      tokenPrincipal: principal,
+    };
+  }
+  return {
+    surface: "local",
+    kind: "local_client",
+    clientId: "local:default",
+  };
+}
+
+const X25519_PUB_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Validate a canonical unpadded base64url-encoded 32-byte X25519 public key.
+ * Rejects malformed characters, wrong byte lengths, and non-canonical trailing bits.
+ */
+export function assertX25519PublicKey(
+  raw: string,
+  options: { field?: string; reason?: string } = {},
+): string {
+  const trimmed = raw.trim();
+  const field = options.field ?? "client_pub_key";
+  const reason = options.reason ?? "invalid_client_pub_key";
+  if (!X25519_PUB_KEY_RE.test(trimmed)) {
+    throw new InvalidArgumentError(`${field} must be a canonical 32-byte base64url X25519 public key`, {
+      details: { field, reason },
+    });
+  }
+  const bytes = Buffer.from(trimmed, "base64url");
+  if (bytes.byteLength !== 32 || bytes.toString("base64url") !== trimmed) {
+    throw new InvalidArgumentError(`${field} must be a canonical 32-byte base64url X25519 public key`, {
+      details: { field, reason },
+    });
+  }
+  return trimmed;
 }
 
 export function epochMismatchError(expectedEpoch: string, actualEpoch: string): MeshCallError {
