@@ -133,6 +133,14 @@ export interface SavedByokModel {
   apiKey: string
 }
 
+export interface LocalTokensConnection {
+  tokensUrl: string
+  clientId: string
+  key: string
+  refreshToken: string | null
+  connectedAt: number
+}
+
 export interface AssistantModelPref {
   source: "tokens" | "byok"
   format: "anthropic-messages" | "openai-completions" | "openai-responses"
@@ -322,7 +330,10 @@ const accessTokenSecret = (accountId: string) => `account.${accountId}.access_to
 const assistantDekSecret = (accountId: string) => `assistant.${accountId}.dek`
 const controlledDeviceSecret = (accountId: string) => `controlled_device.${accountId}.secret`
 const ASSISTANT_MODEL_API_KEY_SECRET = "preferences.assistant_model.api_key"
+const byokModelApiKeySecret = (id: string) => `preferences.byok.${id}.api_key`
 const mcpServerTokenSecret = (serverId: string) => `preferences.mcp.${serverId}.token`
+const localTokensKeySecret = (accountId: string) => `assistant.${accountId}.tokens.key`
+const localTokensRefreshSecret = (accountId: string) => `assistant.${accountId}.tokens.refresh`
 
 async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> {
   const privateKey = (await sealSecret(CLIENT_KEY_SECRET, record.privateKey)) ?? record.privateKey
@@ -610,6 +621,42 @@ export const vault = {
     await forgetSecret(controlledDeviceSecret(accountId))
   },
 
+  // ── Local Tokens Anywhere connection (RFC 8628 Device Flow on Desktop / offline mode) ──
+
+  async getLocalTokensConnection(accountId: string): Promise<LocalTokensConnection | null> {
+    const row = await backend.get<LocalTokensConnection>("meta", `local_tokens::${accountId}`)
+    if (!row) return null
+    const [key, refreshToken] = await Promise.all([
+      openSecret(localTokensKeySecret(accountId), row.key).catch(() => null),
+      openSecret(localTokensRefreshSecret(accountId), row.refreshToken).catch(() => null),
+    ])
+    if (!key) return null
+    return { ...row, key, refreshToken }
+  },
+
+  async saveLocalTokensConnection(accountId: string, conn: LocalTokensConnection): Promise<void> {
+    const sealedKey = (await sealSecret(localTokensKeySecret(accountId), conn.key)) ?? conn.key
+    let sealedRefresh: string | null = null
+    if (conn.refreshToken) {
+      sealedRefresh = (await sealSecret(localTokensRefreshSecret(accountId), conn.refreshToken)) ?? conn.refreshToken
+    } else {
+      await forgetSecret(localTokensRefreshSecret(accountId))
+    }
+    await backend.put("meta", `local_tokens::${accountId}`, {
+      ...conn,
+      key: sealedKey,
+      refreshToken: sealedRefresh,
+    })
+  },
+
+  async clearLocalTokensConnection(accountId: string): Promise<void> {
+    await backend.del("meta", `local_tokens::${accountId}`)
+    await Promise.all([
+      forgetSecret(localTokensKeySecret(accountId)),
+      forgetSecret(localTokensRefreshSecret(accountId)),
+    ])
+  },
+
   // ── Preferences ──
 
   async getPreferences(): Promise<UserPreferences> {
@@ -622,6 +669,13 @@ export const vault = {
             undefined,
         }
       : undefined
+    const byokModels = await Promise.all(
+      (saved?.assistantByokModels ?? []).map(async (entry) => ({
+        ...entry,
+        apiKey:
+          (await openSecret(byokModelApiKeySecret(entry.id), entry.apiKey).catch(() => "")) ?? "",
+      }))
+    )
     const servers = await Promise.all(
       (saved?.assistantMcpServers ?? []).map(async (srv) => ({
         ...srv,
@@ -634,6 +688,7 @@ export const vault = {
       ...DEFAULT_PREFERENCES,
       ...saved,
       assistantModel: mergedModel,
+      assistantByokModels: byokModels,
       assistantMcpServers: servers,
       assistantExperimental: { ...DEFAULT_EXPERIMENTAL_PREFS, ...saved?.assistantExperimental },
     }
@@ -644,6 +699,7 @@ export const vault = {
     const next: UserPreferences = {
       ...current,
       ...patch,
+      assistantByokModels: patch.assistantByokModels ?? current.assistantByokModels ?? [],
       assistantMcpServers: patch.assistantMcpServers ?? current.assistantMcpServers,
       assistantExperimental: { ...current.assistantExperimental, ...patch.assistantExperimental },
     }
@@ -653,6 +709,22 @@ export const vault = {
     if (!next.assistantModel?.apiKey) {
       await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
     }
+    const removedByok = (current.assistantByokModels ?? []).filter(
+      (oldEntry) => !(next.assistantByokModels ?? []).some((m) => m.id === oldEntry.id)
+    )
+    await Promise.all(removedByok.map((m) => forgetSecret(byokModelApiKeySecret(m.id))))
+    const sealedByok = await Promise.all(
+      (next.assistantByokModels ?? []).map(async (entry) => {
+        if (!entry.apiKey) {
+          await forgetSecret(byokModelApiKeySecret(entry.id))
+          return entry
+        }
+        return {
+          ...entry,
+          apiKey: (await sealSecret(byokModelApiKeySecret(entry.id), entry.apiKey)) ?? entry.apiKey,
+        }
+      })
+    )
     const removedServers = current.assistantMcpServers.filter(
       (oldSrv) => !next.assistantMcpServers.some((s) => s.id === oldSrv.id)
     )
@@ -672,6 +744,7 @@ export const vault = {
     const toStore: UserPreferences = {
       ...next,
       assistantModel: next.assistantModel ? { ...next.assistantModel, apiKey: sealedApiKey } : undefined,
+      assistantByokModels: sealedByok,
       assistantMcpServers: sealedServers,
     }
     await backend.put("meta", "preferences", toStore)
@@ -683,7 +756,12 @@ export const vault = {
     await forgetSecret(CLIENT_KEY_SECRET)
     await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
     const saved = await backend.get<Partial<UserPreferences>>("meta", "preferences").catch(() => null)
-    await Promise.all((saved?.assistantMcpServers ?? []).map((s) => forgetSecret(mcpServerTokenSecret(s.id))))
+    await Promise.all([
+      ...(saved?.assistantByokModels ?? []).map((m) => forgetSecret(byokModelApiKeySecret(m.id))),
+      ...(saved?.assistantMcpServers ?? []).map((s) => forgetSecret(mcpServerTokenSecret(s.id))),
+      forgetSecret(localTokensKeySecret("local::offline")),
+      forgetSecret(localTokensRefreshSecret("local::offline")),
+    ])
     for (const s of STORES) await backend.clearStore(s)
   },
 

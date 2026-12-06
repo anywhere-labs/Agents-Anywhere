@@ -48,10 +48,17 @@ import {
   type OrchesPendingToolConfirm,
 } from "@/lib/assistant/timeline-adapter"
 import {
+  DEFAULT_DEVICE_CLIENT_ID,
   disconnectAccountTokens,
+  fetchManagedTokensKey,
   fetchTokensModels,
+  launchTokensAuthorize,
   loadAccountTokens,
   pickDefaultTokensModel,
+  pollTokensDeviceOnce,
+  refreshLocalTokensGrant,
+  revokeTokensGrant,
+  startTokensDeviceFlow,
   TokensAuthError,
   type TokensModelItem,
 } from "@/lib/assistant/tokens"
@@ -88,6 +95,18 @@ export interface TokensErrorState {
   message: string
   isAuthError: boolean
 }
+
+export interface TokensDeviceFlowState {
+  tokensUrl: string
+  clientId: string
+  userCode: string
+  verificationUri: string
+  verificationUriComplete: string
+  expiresAt: number
+  status: "starting" | "waiting" | "exchanging"
+}
+
+export type TokensConnectionSource = "server" | "local" | null
 
 export type SendMessageResult =
   | { outcome: "completed"; conversationId: string }
@@ -160,9 +179,14 @@ export interface AssistantContextValue {
   disableEncryption: (confirmWipe: boolean) => Promise<void>
   // Tokens Anywhere, BYOK & Models
   tokensStatus: AssistantTokensView | null
+  tokensSource: TokensConnectionSource
   tokensModels: TokensModelItem[]
   tokensLoading: boolean
   tokensError: TokensErrorState | null
+  tokensDeviceFlow: TokensDeviceFlowState | null
+  canUseDeviceFlow: boolean
+  startTokensDeviceConnect: (options: { tokensUrl: string; clientId?: string }) => Promise<void>
+  cancelTokensDeviceConnect: () => void
   refreshTokens: () => Promise<void>
   disconnectTokens: () => Promise<void>
   activeModel: AssistantModelPref | null
@@ -259,6 +283,40 @@ function readUserMessageText(msg: Record<string, unknown>): string {
     .join("\n")
 }
 
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve(true)
+    }, Math.max(0, ms))
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+function localConnectionToView(conn: {
+  tokensUrl: string
+  clientId: string
+  key: string
+  connectedAt: number
+}): AssistantTokensView {
+  return {
+    connected: true,
+    key: conn.key,
+    prefix: conn.key.slice(0, 11),
+    connected_at: new Date(conn.connectedAt).toISOString(),
+    refreshed_at: null,
+    kept: null,
+    hint: null,
+    tokens_url: conn.tokensUrl,
+    client_id: conn.clientId,
+  }
+}
+
 export function AssistantProvider({ children }: { children: ReactNode }) {
   const {
     activeAccount,
@@ -284,9 +342,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [dekBytes, setDekBytes] = useState<Uint8Array<ArrayBuffer> | null>(null)
 
   const [tokensStatus, setTokensStatus] = useState<AssistantTokensView | null>(null)
+  const [tokensSource, setTokensSource] = useState<TokensConnectionSource>(null)
   const [tokensModels, setTokensModels] = useState<TokensModelItem[]>([])
   const [tokensLoading, setTokensLoading] = useState(false)
   const [tokensError, setTokensError] = useState<TokensErrorState | null>(null)
+  const [tokensDeviceFlow, setTokensDeviceFlow] = useState<TokensDeviceFlowState | null>(null)
 
   const [vfsFiles, setVfsFiles] = useState<VfsFileView[]>([])
   const [vfsSyncing, setVfsSyncing] = useState(false)
@@ -295,10 +355,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const runsRef = useRef<Record<string, ConversationRunState>>({})
   const runAbortsRef = useRef<Map<string, AbortController>>(new Map())
   const titleAbortsRef = useRef<Map<string, AbortController>>(new Map())
+  const deviceAbortRef = useRef<AbortController | null>(null)
+  const assistantModelRef = useRef<AssistantModelPref | null>(preferences.assistantModel ?? null)
   const dekRef = useRef<Uint8Array<ArrayBuffer> | null>(null)
   const envelopeRef = useRef<AssistantKeyEnvelopeView | null>(null)
   const encryptionEnabledRef = useRef(false)
   const activeConvIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    assistantModelRef.current = preferences.assistantModel ?? null
+  }, [preferences.assistantModel])
 
   useEffect(() => {
     conversationsRef.current = conversations
@@ -326,6 +392,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       runAbortsRef.current.clear()
       for (const ctrl of titleAbortsRef.current.values()) ctrl.abort()
       titleAbortsRef.current.clear()
+      deviceAbortRef.current?.abort()
+      deviceAbortRef.current = null
     }
     window.addEventListener("beforeunload", abortAll)
     return () => {
@@ -424,34 +492,57 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [makeSyncCtx]
   )
 
+  const ensureTokensDefaultModel = useCallback(
+    async (models: TokensModelItem[], forceSwitchIfTokens = false) => {
+      if (models.length === 0) return
+      const cur = assistantModelRef.current
+      const shouldPick =
+        !cur ||
+        (forceSwitchIfTokens &&
+          cur.source === "tokens" &&
+          !models.some((m) => m.id === cur.model))
+      if (!shouldPick) return
+      const picked = pickDefaultTokensModel(models)
+      if (!picked) return
+      await updatePreferences({
+        assistantModel: {
+          source: "tokens",
+          format: picked.format,
+          baseUrl: picked.baseUrl,
+          model: picked.id,
+          modelName: picked.name,
+          thinking: cur?.thinking ?? "medium",
+          webSearch: cur?.webSearch ?? false,
+        },
+      })
+    },
+    [updatePreferences]
+  )
+
   const refreshTokens = useCallback(async () => {
-    if (!activeAccount) return
+    if (!effectiveAccountId) return
     setTokensLoading(true)
     try {
-      const tok = await getFreshAccessToken()
-      const status = await loadAccountTokens(activeAccount.serverUrl, tok)
-      setTokensStatus(status)
-      if (status.connected && status.key) {
+      // 1. When signed in to a control plane, prefer its account-shared Tokens connection if connected.
+      let serverStatus: AssistantTokensView | null = null
+      let serverError: string | null = null
+      if (activeAccount) {
         try {
-          const models = await fetchTokensModels(status.tokens_url, status.key)
+          const tok = await getFreshAccessToken()
+          serverStatus = await loadAccountTokens(activeAccount.serverUrl, tok)
+        } catch (err) {
+          serverError = err instanceof Error ? err.message : String(err)
+        }
+      }
+
+      if (serverStatus?.connected && serverStatus.key) {
+        setTokensStatus(serverStatus)
+        setTokensSource("server")
+        try {
+          const models = await fetchTokensModels(serverStatus.tokens_url, serverStatus.key)
           setTokensModels(models)
           setTokensError(null)
-          if (!preferences.assistantModel && models.length > 0) {
-            const picked = pickDefaultTokensModel(models)
-            if (picked) {
-              await updatePreferences({
-                assistantModel: {
-                  source: "tokens",
-                  format: picked.format,
-                  baseUrl: picked.baseUrl,
-                  model: picked.id,
-                  modelName: picked.name,
-                  thinking: "medium",
-                  webSearch: false,
-                },
-              })
-            }
-          }
+          await ensureTokensDefaultModel(models, true)
         } catch (err) {
           setTokensModels([])
           setTokensError({
@@ -459,21 +550,253 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             isAuthError: err instanceof TokensAuthError,
           })
         }
-      } else {
+        return
+      }
+
+      // 2. Local RFC 8628 Device Flow connection (Desktop offline mode or servers without /assistant/tokens).
+      const local = await vault.getLocalTokensConnection(effectiveAccountId)
+      if (local) {
+        let activeLocal = local
+        setTokensStatus(localConnectionToView(activeLocal))
+        setTokensSource("local")
+        try {
+          const models = await fetchTokensModels(activeLocal.tokensUrl, activeLocal.key)
+          setTokensModels(models)
+          setTokensError(null)
+          await ensureTokensDefaultModel(models, true)
+          return
+        } catch (err) {
+          // If the managed key was rotated on Tokens, try one serialized grant refresh to re-fetch it.
+          if (err instanceof TokensAuthError && activeLocal.refreshToken) {
+            try {
+              const refreshed = await refreshLocalTokensGrant(
+                activeLocal.tokensUrl,
+                activeLocal.clientId,
+                activeLocal.refreshToken
+              )
+              activeLocal = {
+                ...activeLocal,
+                refreshToken: refreshed.refreshToken ?? activeLocal.refreshToken,
+              }
+              await vault.saveLocalTokensConnection(effectiveAccountId, activeLocal)
+              const freshKey = await fetchManagedTokensKey(
+                activeLocal.tokensUrl,
+                activeLocal.clientId,
+                refreshed.accessToken
+              )
+              activeLocal = { ...activeLocal, key: freshKey }
+              await vault.saveLocalTokensConnection(effectiveAccountId, activeLocal)
+              setTokensStatus(localConnectionToView(activeLocal))
+              const models = await fetchTokensModels(activeLocal.tokensUrl, freshKey)
+              setTokensModels(models)
+              setTokensError(null)
+              await ensureTokensDefaultModel(models, true)
+              return
+            } catch (refreshErr) {
+              setTokensModels([])
+              setTokensError({
+                message: refreshErr instanceof Error ? refreshErr.message : String(refreshErr),
+                isAuthError: refreshErr instanceof TokensAuthError,
+              })
+              return
+            }
+          }
+          setTokensModels([])
+          setTokensError({
+            message: err instanceof Error ? err.message : String(err),
+            isAuthError: err instanceof TokensAuthError,
+          })
+          return
+        }
+      }
+
+      // 3. Disconnected: surface server Tokens config if available so Web/Desktop PKCE still works when online.
+      if (serverStatus) {
+        setTokensStatus(serverStatus)
+        setTokensSource(null)
         setTokensModels([])
         setTokensError(null)
+      } else {
+        setTokensStatus(null)
+        setTokensSource(null)
+        setTokensModels([])
+        setTokensError(
+          serverError && !desktopMode
+            ? { message: serverError, isAuthError: false }
+            : null
+        )
       }
-    } catch (err) {
-      setTokensStatus(null)
-      setTokensModels([])
-      setTokensError({
-        message: err instanceof Error ? err.message : String(err),
-        isAuthError: false,
-      })
     } finally {
       setTokensLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, preferences.assistantModel, updatePreferences])
+  }, [activeAccount, desktopMode, effectiveAccountId, ensureTokensDefaultModel, getFreshAccessToken])
+
+  const cancelTokensDeviceConnect = useCallback(() => {
+    deviceAbortRef.current?.abort()
+    deviceAbortRef.current = null
+    setTokensDeviceFlow(null)
+  }, [])
+
+  const startTokensDeviceConnect = useCallback(
+    async (options: { tokensUrl: string; clientId?: string }) => {
+      if (!effectiveAccountId) return
+      deviceAbortRef.current?.abort()
+      const ctrl = new AbortController()
+      deviceAbortRef.current = ctrl
+      const targetAccountId = effectiveAccountId
+      const clientId = options.clientId?.trim() || DEFAULT_DEVICE_CLIENT_ID
+
+      setTokensError(null)
+      setTokensDeviceFlow({
+        tokensUrl: options.tokensUrl,
+        clientId,
+        userCode: "",
+        verificationUri: "",
+        verificationUriComplete: "",
+        expiresAt: Date.now() + 600_000,
+        status: "starting",
+      })
+
+      let session
+      try {
+        session = await startTokensDeviceFlow({
+          tokensUrl: options.tokensUrl,
+          clientId,
+          signal: ctrl.signal,
+        })
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          setTokensDeviceFlow(null)
+          toast.error(err instanceof Error ? err.message : String(err))
+        }
+        return
+      }
+
+      if (ctrl.signal.aborted) return
+      setTokensDeviceFlow({
+        tokensUrl: session.tokensUrl,
+        clientId: session.clientId,
+        userCode: session.userCode,
+        verificationUri: session.verificationUri,
+        verificationUriComplete: session.verificationUriComplete,
+        expiresAt: session.expiresAt,
+        status: "waiting",
+      })
+
+      // Open the verification page with user_code prefilled in the OS browser.
+      void launchTokensAuthorize(session.verificationUriComplete).catch(() => undefined)
+
+      // RFC 8628 background polling loop (respects interval, slow_down, abort, and wall-clock expiry).
+      let intervalSec = session.intervalSec
+      try {
+        while (!ctrl.signal.aborted) {
+          const remainingMs = session.expiresAt - Date.now()
+          if (remainingMs <= 0) {
+            setTokensDeviceFlow(null)
+            toast.error(t("assistant.tokensDeviceExpired"))
+            return
+          }
+          const waitMs = Math.min(intervalSec * 1000, remainingMs)
+          const woke = await sleepAbortable(waitMs, ctrl.signal)
+          if (!woke || ctrl.signal.aborted) return
+          if (Date.now() >= session.expiresAt) {
+            setTokensDeviceFlow(null)
+            toast.error(t("assistant.tokensDeviceExpired"))
+            return
+          }
+
+          let pollRes
+          try {
+            pollRes = await pollTokensDeviceOnce({ ...session, intervalSec }, ctrl.signal)
+          } catch (err) {
+            if (ctrl.signal.aborted) return
+            // Tolerate brief transient network blips until code expires, backing off slightly.
+            intervalSec = Math.min(30, intervalSec + 2)
+            if (err instanceof Error && /unauthorized_client|invalid_client/i.test(err.message)) {
+              setTokensDeviceFlow(null)
+              toast.error(err.message)
+              return
+            }
+            continue
+          }
+
+          if (pollRes.status === "pending") {
+            intervalSec = pollRes.intervalSec
+            continue
+          }
+          if (pollRes.status === "denied") {
+            setTokensDeviceFlow(null)
+            toast.message(t("assistant.tokensDeviceDenied"))
+            return
+          }
+          if (pollRes.status === "expired") {
+            setTokensDeviceFlow(null)
+            toast.error(t("assistant.tokensDeviceExpired"))
+            return
+          }
+
+          // Approved! Exchange access_token for managed API key, seal in OS keychain, and fetch models.
+          setTokensDeviceFlow((cur) => (cur ? { ...cur, status: "exchanging" } : null))
+          const secretKey = await fetchManagedTokensKey(
+            session.tokensUrl,
+            session.clientId,
+            pollRes.accessToken,
+            ctrl.signal
+          )
+          if (ctrl.signal.aborted) {
+            if (pollRes.refreshToken) {
+              await revokeTokensGrant(session.tokensUrl, session.clientId, pollRes.refreshToken)
+            }
+            return
+          }
+
+          const previous = await vault.getLocalTokensConnection(targetAccountId).catch(() => null)
+          const savedConn = {
+            tokensUrl: session.tokensUrl,
+            clientId: session.clientId,
+            key: secretKey,
+            refreshToken: pollRes.refreshToken,
+            connectedAt: Date.now(),
+          }
+          await vault.saveLocalTokensConnection(targetAccountId, savedConn)
+
+          // Cleanly revoke any replaced local grant so stale managed keys don't pile up.
+          if (previous?.refreshToken && previous.refreshToken !== pollRes.refreshToken) {
+            void revokeTokensGrant(previous.tokensUrl, previous.clientId, previous.refreshToken)
+          }
+
+          setTokensStatus(localConnectionToView(savedConn))
+          setTokensSource("local")
+          setTokensDeviceFlow(null)
+
+          try {
+            const models = await fetchTokensModels(savedConn.tokensUrl, savedConn.key)
+            setTokensModels(models)
+            setTokensError(null)
+            await ensureTokensDefaultModel(models, true)
+          } catch (err) {
+            setTokensModels([])
+            setTokensError({
+              message: err instanceof Error ? err.message : String(err),
+              isAuthError: err instanceof TokensAuthError,
+            })
+          }
+          toast.success(t("assistant.tokensConnected"))
+          return
+        }
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          setTokensDeviceFlow(null)
+          toast.error(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (deviceAbortRef.current === ctrl) {
+          deviceAbortRef.current = null
+        }
+      }
+    },
+    [effectiveAccountId, ensureTokensDefaultModel, t]
+  )
 
   const syncNow = useCallback(async () => {
     const ctx = makeSyncCtx()
@@ -511,8 +834,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setEncryptionEnabled(false)
         setDekBytes(null)
         setTokensStatus(null)
+        setTokensSource(null)
         setTokensModels([])
         setTokensError(null)
+        setTokensDeviceFlow(null)
         setVfsFiles([])
       })
       return () => {
@@ -540,16 +865,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       const vfs = makeVfs()
       if (vfs) setVfsFiles(await vfs.listFiles())
 
-      // Desktop Local-First offline mode: local conversations, BYOK & local VFS are ready with zero cloud calls.
+      // Desktop Local-First offline mode: local conversations, local Tokens Anywhere, BYOK & VFS work with zero cloud calls.
       if (!acct) {
         setEnvelope(null)
         setEncryptionEnabled(false)
         encryptionEnabledRef.current = false
         setDekBytes(null)
         dekRef.current = null
-        setTokensStatus(null)
-        setTokensModels([])
-        setTokensError(null)
+        await refreshTokens()
         return
       }
 
@@ -829,9 +1152,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       const modelPref = preferences.assistantModel
       const apiKey =
         modelPref?.source === "tokens"
-          ? activeAccount
-            ? (tokensStatus?.key ?? "")
-            : ""
+          ? (tokensStatus?.key ?? "")
           : (modelPref?.apiKey ?? "")
       if (!modelPref || !apiKey) {
         const msg = t("assistant.noModelTitle")
@@ -1452,11 +1773,35 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   )
 
   const disconnectTokens = useCallback(async () => {
-    if (!activeAccount) return
+    if (!effectiveAccountId) return
+    cancelTokensDeviceConnect()
+    if (tokensSource === "local" || !activeAccount) {
+      const local = await vault.getLocalTokensConnection(effectiveAccountId).catch(() => null)
+      if (local?.refreshToken) {
+        await revokeTokensGrant(local.tokensUrl, local.clientId, local.refreshToken)
+      }
+      await vault.clearLocalTokensConnection(effectiveAccountId)
+      if (assistantModelRef.current?.source === "tokens") {
+        await updatePreferences({ assistantModel: null })
+      }
+      await refreshTokens()
+      return
+    }
     const token = await getFreshAccessToken()
     await disconnectAccountTokens(activeAccount.serverUrl, token)
+    if (assistantModelRef.current?.source === "tokens") {
+      await updatePreferences({ assistantModel: null })
+    }
     await refreshTokens()
-  }, [activeAccount, getFreshAccessToken, refreshTokens])
+  }, [
+    activeAccount,
+    cancelTokensDeviceConnect,
+    effectiveAccountId,
+    getFreshAccessToken,
+    refreshTokens,
+    tokensSource,
+    updatePreferences,
+  ])
 
   const setActiveModel = useCallback(
     async (pref: AssistantModelPref | null) => {
@@ -1632,9 +1977,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       resetEncryption,
       disableEncryption,
       tokensStatus,
+      tokensSource,
       tokensModels,
       tokensLoading,
       tokensError,
+      tokensDeviceFlow,
+      canUseDeviceFlow: desktopMode,
+      startTokensDeviceConnect,
+      cancelTokensDeviceConnect,
       refreshTokens,
       disconnectTokens,
       activeModel: preferences.assistantModel ?? null,
@@ -1690,9 +2040,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       resetEncryption,
       disableEncryption,
       tokensStatus,
+      tokensSource,
       tokensModels,
       tokensLoading,
       tokensError,
+      tokensDeviceFlow,
+      desktopMode,
+      startTokensDeviceConnect,
+      cancelTokensDeviceConnect,
       refreshTokens,
       disconnectTokens,
       preferences.assistantModel,

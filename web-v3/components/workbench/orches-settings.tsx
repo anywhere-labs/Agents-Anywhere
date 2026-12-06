@@ -29,6 +29,12 @@ import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import {
+  formatTokensSiteBadge,
+  resolveTokensUrl,
+  TokensDeviceFlowPanel,
+  TokensSiteSelector,
+} from "@/components/orches/tokens-connect-controls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -46,9 +52,11 @@ import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
 import { assessPassphraseStrength } from "@/lib/assistant/crypto"
 import {
+  detectTokensRegion,
   launchTokensAuthorize,
   startTokensConnect,
   type ModelFormat,
+  type TokensRegion,
 } from "@/lib/assistant/tokens"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -70,7 +78,7 @@ const ALL_MCP_SCOPES: { scope: McpScope; defaultChecked: boolean }[] = [
 ]
 
 export function OrchesSettings({ onClose }: { onClose: () => void }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const {
     activeAccount,
     devices,
@@ -89,9 +97,14 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
     resetEncryption,
     disableEncryption,
     tokensStatus,
+    tokensSource,
     tokensModels,
     tokensLoading,
     tokensError,
+    tokensDeviceFlow,
+    canUseDeviceFlow,
+    startTokensDeviceConnect,
+    cancelTokensDeviceConnect,
     refreshTokens,
     disconnectTokens,
     activeModel,
@@ -101,14 +114,22 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
     deleteByokModel,
   } = useAssistant()
 
-  // BYOK add form
-  const [byokFormOpen, setByokFormOpen] = useState(byokModels.length === 0)
+  // BYOK add form (collapsed by default since Tokens Anywhere one-click is primary above)
+  const [byokFormOpen, setByokFormOpen] = useState(false)
   const [byokName, setByokName] = useState("")
   const [byokFormat, setByokFormat] = useState<ModelFormat>("openai-completions")
   const [byokBaseUrl, setByokBaseUrl] = useState("")
   const [byokModel, setByokModel] = useState("")
   const [byokApiKey, setByokApiKey] = useState("")
   const [disconnectTokensOpen, setDisconnectTokensOpen] = useState(false)
+  const [tokensRegion, setTokensRegion] = useState<TokensRegion>(() =>
+    tokensStatus?.tokens_url ? detectTokensRegion(tokensStatus.tokens_url) : locale === "en" ? "com" : "cn"
+  )
+  const [customTokensUrl, setCustomTokensUrl] = useState(() =>
+    tokensStatus?.tokens_url && detectTokensRegion(tokensStatus.tokens_url) === "custom"
+      ? tokensStatus.tokens_url
+      : ""
+  )
 
   // MCP Mount Dialog & External MCP
   const normalDevices = useMemo(() => devices.filter((d) => d.mode_hint !== "encrypted"), [devices])
@@ -134,7 +155,16 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
     [e2eePassword, newE2eePassword]
   )
 
-  const handleConnectTokens = async () => {
+  const handleConnectTokens = async (overrideUrl?: string) => {
+    if (canUseDeviceFlow) {
+      const targetUrl = overrideUrl ?? resolveTokensUrl(tokensRegion, customTokensUrl)
+      if (!targetUrl) {
+        toast.error(t("assistant.tokensSiteCustomPlaceholder"))
+        return
+      }
+      await startTokensDeviceConnect({ tokensUrl: targetUrl })
+      return
+    }
     if (!tokensStatus?.tokens_url || !tokensStatus?.client_id) {
       toast.error(t("assistant.tokensNotConfigured"))
       return
@@ -265,10 +295,14 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
       )}
 
       {/* 1. Model Sources: Tokens Anywhere + Saved Custom BYOK Profiles */}
-      {activeAccount && (
+      {(canUseDeviceFlow || activeAccount) && (
         <Group
           title="Tokens Anywhere"
-          description={t("assistant.tokensSharedNote")}
+          description={
+            tokensSource === "local" || (!activeAccount && canUseDeviceFlow)
+              ? t("assistant.tokensLocalNote")
+              : t("assistant.tokensSharedNote")
+          }
           action={
             tokensStatus?.connected ? (
               <div className="flex items-center gap-1.5">
@@ -285,7 +319,7 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
                   {t("common.disconnect")}
                 </Button>
               </div>
-            ) : (
+            ) : !canUseDeviceFlow ? (
               <Button
                 size="sm"
                 disabled={!tokensStatus?.tokens_url || !tokensStatus?.client_id}
@@ -294,23 +328,55 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
                 <KeyRoundIcon className="size-3.5" />
                 {t("assistant.connectTokens")}
               </Button>
-            )
+            ) : null
           }
         >
-          {(tokensStatus?.connected || tokensError) && (
+          {(tokensStatus?.connected || tokensError || tokensDeviceFlow || canUseDeviceFlow) && (
             <Card>
+              {tokensDeviceFlow && (
+                <div className="py-3.5">
+                  <TokensDeviceFlowPanel
+                    flow={tokensDeviceFlow}
+                    onCancel={cancelTokensDeviceConnect}
+                  />
+                </div>
+              )}
+              {!tokensDeviceFlow && !tokensStatus?.connected && canUseDeviceFlow && (
+                <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                  <TokensSiteSelector
+                    allowCustom
+                    region={tokensRegion}
+                    onRegionChange={setTokensRegion}
+                    customUrl={customTokensUrl}
+                    onCustomUrlChange={setCustomTokensUrl}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={tokensRegion === "custom" && !customTokensUrl.trim()}
+                    onClick={() => void handleConnectTokens()}
+                  >
+                    <KeyRoundIcon className="size-3.5" />
+                    {t("assistant.connectTokens")}
+                  </Button>
+                </div>
+              )}
               {tokensStatus?.connected && (
                 <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-muted-foreground">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="default">{t("assistant.tokensConnected")}</Badge>
+                    {tokensStatus.tokens_url && (
+                      <Badge variant="secondary">
+                        {formatTokensSiteBadge(tokensStatus.tokens_url, t)}
+                      </Badge>
+                    )}
                     {tokensStatus.prefix && <span className="font-mono">{tokensStatus.prefix}…</span>}
                   </div>
                   <span className="tabular-nums">
-                    {tokensModels.length} {t("assistant.model")}
+                    {t("assistant.tokensModelCount", { count: tokensModels.length })}
                   </span>
                 </div>
               )}
-              {tokensError && (
+              {tokensError && !tokensDeviceFlow && (
                 <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
                   <div className="flex min-w-0 items-center gap-2 text-destructive">
                     <AlertCircleIcon className="size-4 shrink-0" />
@@ -318,8 +384,11 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
                       {t("assistant.tokensErrorBanner", { message: tokensError.message })}
                     </span>
                   </div>
-                  {tokensError.isAuthError && tokensStatus?.tokens_url && tokensStatus?.client_id ? (
-                    <Button size="xs" onClick={() => void handleConnectTokens()}>
+                  {tokensError.isAuthError && (canUseDeviceFlow || (tokensStatus?.tokens_url && tokensStatus?.client_id)) ? (
+                    <Button
+                      size="xs"
+                      onClick={() => void handleConnectTokens(tokensStatus?.tokens_url || undefined)}
+                    >
                       {t("assistant.tokensReconnect")}
                     </Button>
                   ) : (
@@ -339,7 +408,7 @@ export function OrchesSettings({ onClose }: { onClose: () => void }) {
         description={t("assistant.byokDesc")}
         action={
           <Button variant="outline" size="sm" onClick={() => setByokFormOpen((v) => !v)}>
-            <PlusIcon className="size-3.5" />
+            {!byokFormOpen && <PlusIcon className="size-3.5" />}
             {byokFormOpen ? t("assistant.quickSetupCancel") : t("assistant.byokAddTitle")}
           </Button>
         }

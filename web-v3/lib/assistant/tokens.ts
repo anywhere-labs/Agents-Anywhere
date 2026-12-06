@@ -1,5 +1,7 @@
-// Tokens Anywhere OAuth 2.0 PKCE S256 client + single-account managed Key reuse.
-// Matches `anywhere-tokenhub/docs/oauth-web-apps.md` and `server-v3 /assistant/tokens`.
+// Tokens Anywhere OAuth 2.0 client:
+//   - RFC 8628 Device Authorization Grant (`aa-desktop`) for Desktop / offline local connection
+//   - OAuth 2.0 PKCE S256 + single-account managed Key reuse via `server-v3 /assistant/tokens`
+// Matches `anywhere-tokenhub/docs/oauth-provider-design.md` & `oauth-web-apps.md`.
 
 import {
   deleteAssistantTokens,
@@ -10,6 +12,66 @@ import { controlFetchUrl, desktopBridge, ensureDesktopAllowedOrigin, isDesktopAp
 import type { AssistantModelPref } from "@/lib/storage/idb"
 
 export type ModelFormat = AssistantModelPref["format"]
+
+export type TokensRegion = "cn" | "com" | "custom"
+
+export const TOKENS_SITES = {
+  cn: "https://tokens-anywhere.cn",
+  com: "https://tokens-anywhere.com",
+} as const
+
+export const DEFAULT_DEVICE_CLIENT_ID = "aa-desktop"
+export const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
+
+export function normalizeTokensOrigin(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error("Tokens Anywhere URL is required")
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  let parsed: URL
+  try {
+    parsed = new URL(withScheme)
+  } catch {
+    throw new Error("Invalid Tokens Anywhere URL")
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Tokens Anywhere URL must use http or https")
+  }
+  return parsed.origin
+}
+
+export function detectTokensRegion(tokensUrl: string | null | undefined): TokensRegion {
+  if (!tokensUrl) return "cn"
+  const clean = tokensUrl.trim().replace(/\/+$/, "").toLowerCase()
+  if (clean === TOKENS_SITES.cn) return "cn"
+  if (clean === TOKENS_SITES.com) return "com"
+  return "custom"
+}
+
+export function tokensHostLabel(tokensUrl: string | null | undefined): string {
+  if (!tokensUrl) return ""
+  try {
+    return new URL(tokensUrl).host
+  } catch {
+    return tokensUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
+  }
+}
+
+export interface TokensDeviceSession {
+  tokensUrl: string
+  clientId: string
+  deviceCode: string
+  userCode: string
+  verificationUri: string
+  verificationUriComplete: string
+  expiresAt: number
+  intervalSec: number
+}
+
+export type TokensDevicePollResult =
+  | { status: "pending"; intervalSec: number }
+  | { status: "approved"; accessToken: string; refreshToken: string | null; expiresIn: number }
+  | { status: "denied" }
+  | { status: "expired" }
 
 export interface TokensModelItem {
   id: string
@@ -151,9 +213,10 @@ export async function launchTokensAuthorize(url: string): Promise<void> {
   window.location.assign(url)
 }
 
-async function revokeAtTokens(tokensUrl: string, clientId: string, token: string): Promise<void> {
+export async function revokeTokensGrant(tokensUrl: string, clientId: string, token: string): Promise<void> {
   try {
-    const url = `${tokensUrl}/api/v1/oauth/revoke`
+    const base = tokensUrl.replace(/\/+$/, "")
+    const url = `${base}/api/v1/oauth/revoke`
     await ensureDesktopAllowedOrigin(url)
     await fetch(controlFetchUrl(url), {
       method: "POST",
@@ -161,6 +224,210 @@ async function revokeAtTokens(tokensUrl: string, clientId: string, token: string
     })
   } catch {
     // RFC 7009 best-effort revocation
+  }
+}
+
+/**
+ * Start an RFC 8628 Device Authorization Grant against a Tokens Anywhere site (`.cn`, `.com`, or custom).
+ * Used directly by Desktop v3 via the `/api/remote` proxy (works offline from AA cloud).
+ */
+export async function startTokensDeviceFlow(options: {
+  tokensUrl: string
+  clientId?: string
+  signal?: AbortSignal
+}): Promise<TokensDeviceSession> {
+  const tokensUrl = normalizeTokensOrigin(options.tokensUrl)
+  const clientId = (options.clientId ?? DEFAULT_DEVICE_CLIENT_ID).trim() || DEFAULT_DEVICE_CLIENT_ID
+  const url = `${tokensUrl}/api/v1/oauth/device`
+  await ensureDesktopAllowedOrigin(url)
+  const res = await fetch(controlFetchUrl(url), {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id: clientId,
+      scope: "user",
+    }),
+    signal: options.signal,
+  })
+  const data = (await res.json().catch(() => ({}))) as {
+    device_code?: string
+    user_code?: string
+    verification_uri?: string
+    verification_uri_complete?: string
+    expires_in?: number
+    interval?: number
+    error?: string
+    error_description?: string
+  }
+  if (!res.ok || !data.device_code || !data.user_code || !data.verification_uri) {
+    throw new Error(
+      data.error_description ?? data.error ?? `Failed to start Tokens device authorization (${res.status})`
+    )
+  }
+  const expiresIn = typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : 600
+  const intervalSec = typeof data.interval === "number" && data.interval >= 1 ? data.interval : 3
+  return {
+    tokensUrl,
+    clientId,
+    deviceCode: data.device_code,
+    userCode: data.user_code,
+    verificationUri: data.verification_uri,
+    verificationUriComplete:
+      data.verification_uri_complete || `${data.verification_uri}?user_code=${encodeURIComponent(data.user_code)}`,
+    expiresAt: Date.now() + expiresIn * 1000,
+    intervalSec,
+  }
+}
+
+/** Perform one RFC 8628 poll against `/api/v1/oauth/token`. */
+export async function pollTokensDeviceOnce(
+  session: TokensDeviceSession,
+  signal?: AbortSignal
+): Promise<TokensDevicePollResult> {
+  if (Date.now() >= session.expiresAt) {
+    return { status: "expired" }
+  }
+  const url = `${session.tokensUrl}/api/v1/oauth/token`
+  await ensureDesktopAllowedOrigin(url)
+  const res = await fetch(controlFetchUrl(url), {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: DEVICE_CODE_GRANT_TYPE,
+      client_id: session.clientId,
+      device_code: session.deviceCode,
+    }),
+    signal,
+  })
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string
+    refresh_token?: string
+    expires_in?: number
+    error?: string
+    error_description?: string
+  }
+  if (res.ok && data.access_token) {
+    return {
+      status: "approved",
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? null,
+      expiresIn: typeof data.expires_in === "number" ? data.expires_in : 3600,
+    }
+  }
+  switch (data.error) {
+    case "authorization_pending":
+      return { status: "pending", intervalSec: session.intervalSec }
+    case "slow_down":
+      return { status: "pending", intervalSec: Math.min(60, session.intervalSec + 5) }
+    case "access_denied":
+      return { status: "denied" }
+    case "expired_token":
+    case "invalid_grant":
+      return { status: "expired" }
+    default:
+      throw new Error(
+        data.error_description ?? data.error ?? `Tokens device authorization poll failed (${res.status})`
+      )
+  }
+}
+
+/** Fetch (or create idempotently) the OAuth grant's managed API key from Tokens Anywhere. */
+export async function fetchManagedTokensKey(
+  tokensUrl: string,
+  clientId: string,
+  accessToken: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const base = tokensUrl.replace(/\/+$/, "")
+  const keyUrl = `${base}/api/v1/keys/managed`
+  await ensureDesktopAllowedOrigin(keyUrl)
+  const keyRes = await fetch(controlFetchUrl(keyUrl), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ app: clientId }),
+    signal,
+  })
+  const keyData = (await keyRes.json().catch(() => ({}))) as {
+    secret?: string
+    message?: string
+    error?: string
+  }
+  if (keyRes.status === 401 || keyRes.status === 403) {
+    throw new TokensAuthError(
+      keyData.message ?? keyData.error ?? `Tokens access token rejected (${keyRes.status})`,
+      keyRes.status
+    )
+  }
+  if (keyRes.status === 409) {
+    throw new Error("Tokens managed key limit (50) reached; remove unused keys in Tokens")
+  }
+  if (!keyRes.ok || !keyData.secret) {
+    throw new Error(keyData.message ?? `Failed to fetch managed key from Tokens (${keyRes.status})`)
+  }
+  return keyData.secret
+}
+
+const inflightRefreshes = new Map<
+  string,
+  Promise<{ accessToken: string; refreshToken: string | null }>
+>()
+
+/**
+ * Serialized single-flight refresh token rotation (RFC 9700 / oauth-web-apps §7).
+ * Concurrent calls for the same site + client share one refresh request so rotation never triggers reuse revocation.
+ */
+export async function refreshLocalTokensGrant(
+  tokensUrl: string,
+  clientId: string,
+  refreshToken: string
+): Promise<{ accessToken: string; refreshToken: string | null }> {
+  const base = tokensUrl.replace(/\/+$/, "")
+  const flightKey = `${base}::${clientId}`
+  const existing = inflightRefreshes.get(flightKey)
+  if (existing) return existing
+
+  const promise = (async () => {
+    const url = `${base}/api/v1/oauth/token`
+    await ensureDesktopAllowedOrigin(url)
+    const res = await fetch(controlFetchUrl(url), {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: refreshToken,
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string
+      refresh_token?: string
+      error?: string
+      error_description?: string
+    }
+    if (res.status === 401 || data.error === "invalid_grant" || data.error === "invalid_client") {
+      throw new TokensAuthError(
+        data.error_description ?? data.error ?? `Tokens grant expired or revoked (${res.status})`,
+        res.status
+      )
+    }
+    if (!res.ok || !data.access_token) {
+      throw new Error(
+        data.error_description ?? data.error ?? `Failed to refresh Tokens grant (${res.status})`
+      )
+    }
+    return {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? null,
+    }
+  })()
+
+  inflightRefreshes.set(flightKey, promise)
+  try {
+    return await promise
+  } finally {
+    if (inflightRefreshes.get(flightKey) === promise) {
+      inflightRefreshes.delete(flightKey)
+    }
   }
 }
 
@@ -209,42 +476,30 @@ export async function completeTokensCallback(params: {
     )
   }
 
-  const keyUrl = `${pending.tokensUrl}/api/v1/keys/managed`
-  await ensureDesktopAllowedOrigin(keyUrl)
-  const keyRes = await fetch(controlFetchUrl(keyUrl), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${tokData.access_token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ app: pending.clientId }),
-  })
-  const keyData = (await keyRes.json().catch(() => ({}))) as { secret?: string }
-  if (keyRes.status === 409) {
-    if (tokData.refresh_token) await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
-    throw new Error("Tokens managed key limit (50) reached; remove unused keys in Tokens")
-  }
-  if (!keyRes.ok || !keyData.secret) {
-    if (tokData.refresh_token) await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
-    throw new Error(`Failed to fetch managed key from Tokens (${keyRes.status})`)
+  let secretKey: string
+  try {
+    secretKey = await fetchManagedTokensKey(pending.tokensUrl, pending.clientId, tokData.access_token)
+  } catch (err) {
+    if (tokData.refresh_token) await revokeTokensGrant(pending.tokensUrl, pending.clientId, tokData.refresh_token)
+    throw err
   }
 
   let saved
   try {
     saved = await putAssistantTokens(params.serverUrl, params.userAccessToken, {
-      key: keyData.secret,
+      key: secretKey,
       refresh: tokData.refresh_token ?? null,
     })
   } catch (err) {
-    if (tokData.refresh_token) await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
+    if (tokData.refresh_token) await revokeTokensGrant(pending.tokensUrl, pending.clientId, tokData.refresh_token)
     throw err
   }
   if (saved.kept && tokData.refresh_token) {
     // Another browser connected first; revoke the duplicate grant we just created.
-    await revokeAtTokens(pending.tokensUrl, pending.clientId, tokData.refresh_token)
+    await revokeTokensGrant(pending.tokensUrl, pending.clientId, tokData.refresh_token)
   }
   return {
-    key: saved.key ?? keyData.secret,
+    key: saved.key ?? secretKey,
     tokensUrl: pending.tokensUrl,
     kept: Boolean(saved.kept),
     returnTo: pending.returnTo,
@@ -379,5 +634,11 @@ export function pickDefaultTokensModel(models: TokensModelItem[]): TokensModelIt
     models
       .filter((m) => re.test(m.id))
       .sort((a, b) => b.id.localeCompare(a.id, "en", { numeric: true }))[0]
-  return match(/^claude-sonnet-\d/) ?? match(/^claude-/) ?? models[0]
+  return (
+    match(/^claude-fable-/) ??
+    match(/^claude-sonnet-\d/) ??
+    match(/^claude-/) ??
+    match(/^deepseek-/) ??
+    models[0]
+  )
 }

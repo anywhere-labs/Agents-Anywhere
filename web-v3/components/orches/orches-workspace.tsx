@@ -40,6 +40,11 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { OrchesSidePanel, type OrchesPanelTab } from "@/components/orches/orches-side-panel"
+import {
+  resolveTokensUrl,
+  TokensDeviceFlowPanel,
+  TokensSiteSelector,
+} from "@/components/orches/tokens-connect-controls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -78,6 +83,7 @@ import {
   launchTokensAuthorize,
   startTokensConnect,
   type ModelFormat,
+  type TokensRegion,
 } from "@/lib/assistant/tokens"
 import { driveRefHref } from "@/lib/drive/refs"
 import { getDesktopBridge } from "@/lib/platform/desktop"
@@ -130,7 +136,7 @@ export function OrchesWorkspace({
   mode?: "draft" | "conversation"
   conversationId?: string
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const router = useRouter()
   const isMobile = useIsMobile()
   const { state: sidebarState } = useSidebar()
@@ -161,6 +167,10 @@ export function OrchesWorkspace({
     tokensStatus,
     tokensModels,
     tokensError,
+    tokensDeviceFlow,
+    canUseDeviceFlow,
+    startTokensDeviceConnect,
+    cancelTokensDeviceConnect,
     refreshTokens,
     activeModel,
     setActiveModel,
@@ -373,7 +383,19 @@ export function OrchesWorkspace({
     toast.success(t("common.saved"))
   }
 
-  const handleConnectTokens = async () => {
+  const [tokensRegion, setTokensRegion] = useState<TokensRegion>(() => (locale === "en" ? "com" : "cn"))
+
+  const hasServerTokensConfig = Boolean(activeAccount && tokensStatus?.tokens_url && tokensStatus?.client_id)
+  const canConnectTokens = canUseDeviceFlow || hasServerTokensConfig
+
+  const handleConnectTokens = async (overrideUrl?: string) => {
+    if (canUseDeviceFlow) {
+      setShowQuickByok(false)
+      await startTokensDeviceConnect({
+        tokensUrl: overrideUrl ?? resolveTokensUrl(tokensRegion, ""),
+      })
+      return
+    }
     if (!tokensStatus?.tokens_url || !tokensStatus?.client_id) {
       toast.error(t("assistant.tokensNotConfigured"))
       return
@@ -392,9 +414,7 @@ export function OrchesWorkspace({
 
   const hasModel =
     Boolean(activeModel) &&
-    Boolean(activeModel?.source === "tokens" ? activeAccount && tokensStatus?.key : activeModel?.apiKey)
-
-  const canConnectTokens = Boolean(activeAccount && tokensStatus?.tokens_url && tokensStatus?.client_id)
+    Boolean(activeModel?.source === "tokens" ? tokensStatus?.key : activeModel?.apiKey)
 
   // Map Orches model + thinking effort + web search + approval mode into standard `ConfigOption[]` for `<Composer>`!
   const orchesConfig = useMemo<ConfigOption[]>(() => {
@@ -1016,7 +1036,7 @@ export function OrchesWorkspace({
                 </div>
 
                 {/* Tokens auth error banner (never swallowed!) */}
-                {tokensError && activeAccount && (
+                {tokensError && !tokensDeviceFlow && (
                   <div
                     role="alert"
                     className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-4 py-3 text-xs"
@@ -1029,7 +1049,10 @@ export function OrchesWorkspace({
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {tokensError.isAuthError && canConnectTokens ? (
-                        <Button size="xs" onClick={() => void handleConnectTokens()}>
+                        <Button
+                          size="xs"
+                          onClick={() => void handleConnectTokens(tokensStatus?.tokens_url || undefined)}
+                        >
                           {t("assistant.tokensReconnect")}
                         </Button>
                       ) : (
@@ -1044,29 +1067,46 @@ export function OrchesWorkspace({
                 {/* Inline quick-connect card when no model is configured yet */}
                 {!hasModel && (
                   <div className="space-y-4 rounded-card bg-card p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-medium text-foreground">{t("assistant.noModelTitle")}</p>
-                        <p className="text-xs leading-relaxed text-muted-foreground">
-                          {offlineLocal ? t("assistant.byokDesc") : t("assistant.noModelDesc")}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {canConnectTokens && (
-                          <Button size="sm" onClick={() => void handleConnectTokens()}>
-                            <KeyRoundIcon className="size-3.5" />
-                            {t("assistant.connectTokens")}
-                          </Button>
-                        )}
-                        <Button
-                          variant={showQuickByok ? "ghost" : canConnectTokens ? "outline" : "default"}
-                          size="sm"
-                          onClick={() => setShowQuickByok((v) => !v)}
-                        >
-                          {showQuickByok ? t("assistant.quickSetupCancel") : t("assistant.quickSetupByok")}
-                        </Button>
-                      </div>
-                    </div>
+                    {tokensDeviceFlow ? (
+                      <TokensDeviceFlowPanel
+                        flow={tokensDeviceFlow}
+                        onCancel={cancelTokensDeviceConnect}
+                      />
+                    ) : (
+                      <>
+                        <div className="space-y-0.5">
+                          <p className="text-sm font-medium text-foreground">{t("assistant.noModelTitle")}</p>
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {canConnectTokens ? t("assistant.noModelDesc") : t("assistant.byokDesc")}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          {canUseDeviceFlow ? (
+                            <TokensSiteSelector
+                              region={tokensRegion}
+                              onRegionChange={setTokensRegion}
+                            />
+                          ) : (
+                            <div />
+                          )}
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {canConnectTokens && (
+                              <Button size="sm" onClick={() => void handleConnectTokens()}>
+                                <KeyRoundIcon className="size-3.5" />
+                                {t("assistant.connectTokens")}
+                              </Button>
+                            )}
+                            <Button
+                              variant={showQuickByok ? "ghost" : canConnectTokens ? "outline" : "default"}
+                              size="sm"
+                              onClick={() => setShowQuickByok((v) => !v)}
+                            >
+                              {showQuickByok ? t("assistant.quickSetupCancel") : t("assistant.quickSetupByok")}
+                            </Button>
+                          </div>
+                        </div>
+                      </>
+                    )}
 
                     {showQuickByok && (
                       <form onSubmit={handleQuickSaveByok} className="space-y-3 border-t border-border/60 pt-4">
