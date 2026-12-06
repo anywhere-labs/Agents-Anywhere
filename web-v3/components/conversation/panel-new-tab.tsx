@@ -281,7 +281,7 @@ export function PanelNewTab({
                   <li key={tab.id} className="group/row">
                     <div
                       data-active={tab.id === activeTabId || undefined}
-                      className="flex h-8 items-center rounded-lg transition-colors hover:bg-secondary/50 data-active:bg-secondary/30"
+                      className="flex h-9 items-center transition-colors hover:bg-surface-hover/60 data-active:bg-secondary/30"
                     >
                       <button
                         type="button"
@@ -418,7 +418,7 @@ export function PanelNewTab({
               </li>
             ))}
             {edits.length > 6 && (
-              <li className="px-3.5 py-1.5 text-[11px] text-muted-foreground">
+              <li className="px-1 py-2 text-[11px] text-muted-foreground">
                 {t("panel.moreChangedFiles", { count: edits.length - 6 })}
               </li>
             )}
@@ -527,10 +527,10 @@ function SessionOverview({
       {background.length > 0 && (
         <section className="space-y-1.5">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
-          <ul className="space-y-1.5">
+          <ul className="flex flex-col divide-y divide-border/60">
             {background.map((b) => (
-              <li key={b.id} className="space-y-1 border-b border-border/60 px-1 py-2 last:border-0">
-                <div className="flex items-center gap-2 text-xs">
+              <li key={b.id} className="space-y-1.5 px-1 py-2">
+                <div className="flex items-center gap-2 text-[13px]">
                   {b.status === "running" ? (
                     <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
                   ) : (
@@ -542,7 +542,7 @@ function SessionOverview({
                   )}
                 </div>
                 {b.output_tail && (
-                  <pre className="max-h-32 overflow-auto rounded-xl bg-background p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                  <pre className="max-h-32 overflow-auto rounded-xl bg-card p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
                     {b.output_tail}
                   </pre>
                 )}
@@ -598,20 +598,30 @@ function SlotCard({
   }, [device, sessionId, slot.id, tunnelManager])
 
   if (!snap) {
+    if (slot.kind === "checklist") {
+      return (
+        <div className="flex h-9 items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
+          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
+          <span className="min-w-0 truncate">{slot.title}</span>
+        </div>
+      )
+    }
     return (
-      <section className="space-y-1.5">
-        <p className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
-          <LoaderCircleIcon className="size-3.5 animate-spin" />
-          {slot.title}
-        </p>
-      </section>
+      <li>
+        <div className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-[13px] text-muted-foreground">
+          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
+          <span className={cn("min-w-0 flex-1 truncate", slot.kind === "log" && "font-mono")}>
+            {slot.title || (slot.kind === "log" ? t("aap.slotLogs") : t("aap.planDocument"))}
+          </span>
+        </div>
+      </li>
     )
   }
 
   if (snap.kind === "checklist") {
     const doneCount = snap.entries.filter((e) => e.status === "completed").length
     return (
-      <section className="space-y-1.5">
+      <div className="space-y-1.5">
         <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
           {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
         </p>
@@ -636,59 +646,63 @@ function SlotCard({
             </li>
           ))}
         </ul>
-      </section>
+      </div>
     )
   }
 
   if (snap.kind === "document") {
     return (
-      <section className="space-y-1.5">
+      <li>
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-[13px] transition-colors hover:bg-surface-hover/60"
+          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
         >
           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
+          {slot.summary && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>}
           <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         </button>
         {open && (
-          <div className="rounded-lg bg-card/60 px-2.5 py-2 text-xs">
-            <Markdown size="compact">{snap.content}</Markdown>
+          <div className="pb-2">
+            <div className="rounded-xl bg-card/60 px-2.5 py-2 text-xs">
+              <Markdown size="compact">{snap.content}</Markdown>
+            </div>
           </div>
         )}
-      </section>
+      </li>
     )
   }
 
   if (snap.kind === "log") {
     return (
-      <section className="space-y-1.5">
+      <li>
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-[13px] transition-colors hover:bg-surface-hover/60"
+          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
         >
           {slot.status === "running" ? (
             <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
           ) : (
             <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           )}
-          <span className="min-w-0 flex-1 truncate font-mono text-xs">{slot.title || t("aap.slotLogs")}</span>
+          <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
           {snap.exit_code != null && (
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {snap.exit_code}</span>
           )}
           <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         </button>
         {open && (
-          <pre className="max-h-56 overflow-auto rounded-xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-            {snap.text}
-          </pre>
+          <div className="pb-2">
+            <pre className="max-h-56 overflow-auto rounded-xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+              {snap.text}
+            </pre>
+          </div>
         )}
-      </section>
+      </li>
     )
   }
 
@@ -709,15 +723,26 @@ function SlotGroup({
   sessionId: string
 }) {
   if (slots.length === 0) return null
+  const isChecklist = slots[0]?.kind === "checklist"
   return (
     <section className="space-y-1.5">
       <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
         {title}
         <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
       </p>
-      {slots.map((slot) => (
-        <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
-      ))}
+      {isChecklist ? (
+        <div className="space-y-3">
+          {slots.map((slot) => (
+            <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+          ))}
+        </div>
+      ) : (
+        <ul className="flex flex-col divide-y divide-border/60">
+          {slots.map((slot) => (
+            <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
