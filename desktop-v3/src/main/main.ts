@@ -773,6 +773,8 @@ function installIpc(): void {
   handleIpc(IPC.authGoOffline, () => supervisor.goOffline());
   handleIpc(IPC.authSwitchMode, (mode) => supervisor.switchMode(mode as DeviceMode));
   handleIpc(IPC.authSetMcp, (allow) => supervisor.setMcp(Boolean(allow)));
+  handleIpc(IPC.authGetLocalMcp, () => supervisor.getLocalMcp());
+  handleIpc(IPC.authRotateLocalMcpToken, () => supervisor.rotateLocalMcpToken());
 
   // Cross-device SAS pairings & paired clients
   handleIpc(IPC.pairingsList, (includeTerminal) =>

@@ -193,6 +193,8 @@ export interface UserPreferences {
   assistantByokModels?: SavedByokModel[]
   assistantTokensModelConfigs?: Record<string, TokensModelConfig>
   assistantApprovalMode?: "ask" | "auto" | "read_only"
+  /** Whether Orches attaches this Desktop machine's built-in local MCP server (undefined = default on when available and no cloud AA /mcp is enabled). */
+  assistantLocalMcpEnabled?: boolean
   assistantMcpServers: AssistantMcpServerConfig[]
   assistantExperimental: AssistantExperimentalPrefs
   /** User-chosen semantic dot color id per device_id (empty = deterministic palette fallback). */

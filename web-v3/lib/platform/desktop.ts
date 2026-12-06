@@ -10,6 +10,7 @@
 import type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
@@ -27,6 +28,7 @@ import type { DeviceMode, TrustTier } from "@/lib/types/v3"
 export type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
@@ -245,6 +247,8 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>
+    getLocalMcp?: () => Promise<LocalAdminLocalMcpConfig>
+    rotateLocalMcpToken?: () => Promise<LocalAdminLocalMcpConfig>
   }
   readonly pairings: {
     list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>

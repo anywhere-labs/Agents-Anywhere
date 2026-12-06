@@ -9,6 +9,7 @@
 import type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
@@ -25,6 +26,7 @@ import type {
 export type {
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
@@ -66,6 +68,8 @@ export const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authGetLocalMcp: "aa:auth:get-local-mcp",
+  authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
   // Cross-device SAS pairing approvals & paired clients (delegated to LocalAdmin)
   pairingsList: "aa:pairings:list",
@@ -260,6 +264,8 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>;
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>;
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>;
+    getLocalMcp(): Promise<LocalAdminLocalMcpConfig>;
+    rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig>;
   };
   readonly pairings: {
     list(includeTerminal?: boolean): Promise<LocalAdminPairing[]>;

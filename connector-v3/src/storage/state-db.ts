@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
@@ -37,6 +37,8 @@ export interface GlobalSettings {
   sortMode: SortMode;
   defaultCwd: string | null;
   deviceName: string | null;
+  /** Local/default MCP access preference (default `true`; forced `false` in `encrypted` mode). */
+  allowMcp: boolean;
 }
 
 export interface AgentConfigRecord {
@@ -419,7 +421,31 @@ export class StateDb {
       sortMode: saved.sortMode === "manual" ? "manual" : "recent",
       defaultCwd: saved.defaultCwd ?? null,
       deviceName: typeof saved.deviceName === "string" && saved.deviceName.trim().length > 0 ? saved.deviceName.trim() : null,
+      allowMcp: typeof saved.allowMcp === "boolean" ? saved.allowMcp : true,
     };
+  }
+
+  /** Effective MCP policy across offline (`binding == null`), normal, and encrypted modes. */
+  getEffectiveAllowMcp(binding?: ProfileBindingData | null): boolean {
+    if (binding) {
+      if (binding.mode === "encrypted") return false;
+      return binding.allowMcp;
+    }
+    return this.getSettings().allowMcp;
+  }
+
+  getOrCreateLocalMcpToken(): string {
+    const existing = this.getKv<string>("local_mcp_token");
+    if (typeof existing === "string" && existing.startsWith("aamcp_local_") && existing.length >= 24) {
+      return existing;
+    }
+    return this.rotateLocalMcpToken();
+  }
+
+  rotateLocalMcpToken(): string {
+    const token = `aamcp_local_${randomBytes(32).toString("base64url")}`;
+    this.setKv("local_mcp_token", token);
+    return token;
   }
 
   updateSettings(patch: Partial<GlobalSettings>): GlobalSettings {
@@ -436,6 +462,7 @@ export class StateDb {
       sortMode: patch.sortMode ?? current.sortMode,
       defaultCwd: patch.defaultCwd === undefined ? current.defaultCwd : patch.defaultCwd,
       deviceName: normalizedName,
+      allowMcp: typeof patch.allowMcp === "boolean" ? patch.allowMcp : current.allowMcp,
     };
     this.setKv("settings", next);
     if (patch.deviceName !== undefined && normalizedName !== null) {

@@ -30,6 +30,7 @@ import {
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -476,6 +477,19 @@ export function DesktopThisComputer({
           </Card>
         </Group>
 
+        {status && mode !== "encrypted" && (
+          <Group title={t("assistant.mcpTitle")}>
+            <Card>
+              <LocalMcpRows
+                bridge={bridge}
+                allowMcp={Boolean(status.allow_mcp)}
+                disabled={busy !== null}
+                onToggle={(checked) => runAction("mcp", () => bridge.auth.setMcp(checked), t("common.saved"))}
+              />
+            </Card>
+          </Group>
+        )}
+
         {showEnroll && (
           <Group title={t("desktop.enrollTitle")} description={t("desktop.enrollDesc")}>
             <Card>
@@ -502,19 +516,6 @@ export function DesktopThisComputer({
                     }
                   />
                 </Row>
-
-                {mode === "normal" && (
-                  <Row label={t("devices.allowMcp")} hint={t("devices.allowMcpDesc")}>
-                    <Switch
-                      checked={Boolean(status?.allow_mcp)}
-                      disabled={busy !== null}
-                      aria-label={t("devices.allowMcp")}
-                      onCheckedChange={(checked) =>
-                        void runAction("mcp", () => bridge.auth.setMcp(Boolean(checked)), t("common.saved"))
-                      }
-                    />
-                  </Row>
-                )}
 
                 <Row
                   label={t("devices.mode")}

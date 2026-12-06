@@ -199,7 +199,7 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.equal(initialInfo.device_name, "TestMac");
   assert.equal(initialInfo.connector_version, "3.0.0-test");
   assert.equal(initialInfo.mode, null);
-  assert.equal(initialInfo.allow_mcp, false);
+  assert.equal(initialInfo.allow_mcp, true);
   assert.equal(initialInfo.settings.sort_mode, "recent");
   assert.equal(initialInfo.settings.idle_sleep_seconds, 1800);
 

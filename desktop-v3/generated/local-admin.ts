@@ -30,6 +30,7 @@ export interface LocalAdminStatus {
   device_id: string | null;
   device_name: string | null;
   allow_mcp: boolean;
+  mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline" | "connecting" | "online" | "error";
   last_error: string | null;
@@ -130,6 +131,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "mcp_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "e2e_public_key": {
       "type": [
         "string",
@@ -171,6 +178,7 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "device_id",
     "device_name",
     "allow_mcp",
+    "mcp_url",
     "e2e_public_key",
     "connection",
     "last_error"
@@ -743,6 +751,7 @@ export interface LocalAdminServiceSetMcpRequest {
 
 export interface LocalAdminMcpResponse {
   allow_mcp: boolean;
+  mcp_url: string | null;
 }
 
 export const LocalAdminMcpResponseSchema: JsonSchema = {
@@ -750,12 +759,102 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   "properties": {
     "allow_mcp": {
       "type": "boolean"
+    },
+    "mcp_url": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
-    "allow_mcp"
+    "allow_mcp",
+    "mcp_url"
   ]
 };
+
+export interface LocalAdminServiceGetLocalMcpRequest {
+}
+
+export interface LocalAdminLocalMcpConfig {
+  allow_mcp: boolean;
+  mode: "encrypted" | "normal" | null;
+  url: string | null;
+  token: string | null;
+  data_dir: string;
+  stdio_command: string;
+  stdio_args: Array<string>;
+  stdio_env: Record<string, string>;
+}
+
+export const LocalAdminLocalMcpConfigSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "allow_mcp": {
+      "type": "boolean"
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "encrypted",
+            "normal"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "data_dir": {
+      "type": "string"
+    },
+    "stdio_command": {
+      "type": "string"
+    },
+    "stdio_args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "stdio_env": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "allow_mcp",
+    "mode",
+    "url",
+    "token",
+    "data_dir",
+    "stdio_command",
+    "stdio_args",
+    "stdio_env"
+  ]
+};
+
+export interface LocalAdminServiceRotateLocalMcpTokenRequest {
+}
 
 export interface LocalAdminServiceOpenLocalTunnelRequest {
   scopes?: Array<string>;
@@ -1676,7 +1775,7 @@ export class LocalAdminClient {
   }
 
   /**
-   * Allow or deny MCP / control-plane direct access to this device (normal mode only).
+   * Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).
    */
   public set_mcp(
     allow: boolean,
@@ -1689,6 +1788,34 @@ export class LocalAdminClient {
         allow: allow,
       },
       { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
+    );
+  }
+
+  /**
+   * Return the local MCP Streamable HTTP endpoint, Bearer token, and stdio command configuration for external clients and Orches.
+   */
+  public get_local_mcp(
+    options?: CallOptions,
+  ): Promise<LocalAdminLocalMcpConfig> {
+    return this.rpc.unary<LocalAdminServiceGetLocalMcpRequest, LocalAdminLocalMcpConfig>(
+      "aa.v3.LocalAdmin",
+      "get_local_mcp",
+      {},
+      { idempotent: true, ...options, responseSchema: LocalAdminLocalMcpConfigSchema },
+    );
+  }
+
+  /**
+   * Rotate the local MCP Bearer token and return the updated local MCP configuration.
+   */
+  public rotate_local_mcp_token(
+    options?: CallOptions,
+  ): Promise<LocalAdminLocalMcpConfig> {
+    return this.rpc.unary<LocalAdminServiceRotateLocalMcpTokenRequest, LocalAdminLocalMcpConfig>(
+      "aa.v3.LocalAdmin",
+      "rotate_local_mcp_token",
+      {},
+      { ...options, responseSchema: LocalAdminLocalMcpConfigSchema },
     );
   }
 

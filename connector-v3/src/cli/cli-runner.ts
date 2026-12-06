@@ -38,6 +38,7 @@ import {
   type ConnectorHostOptions,
 } from "../host/connector-host.js";
 import type { ProbeBinary } from "../runtime/agents/agent-catalog.js";
+import { runStdioMcpBridge } from "../runtime/mcp/local-mcp-server.js";
 import type { LocalAdminAccessLevel } from "../services/local-admin-service.js";
 import {
   ConnectorLockError,
@@ -114,6 +115,7 @@ const VALUE_FLAGS = new Set([
   "data-dir",
   "host",
   "port",
+  "mcp-port",
   "server",
   "device-name",
   "reason",
@@ -159,6 +161,7 @@ const BOOLEAN_FLAGS = new Set([
   "wait",
   "tunnel",
   "restart",
+  "rotate",
   "clear-command",
   "clear-args",
   "clear-gateway",
@@ -324,7 +327,7 @@ function usageText(): string {
     "  -h, --help              Show this help",
     "",
     "Commands:",
-    "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H] [--port P]",
+    "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H] [--port P] [--mcp-port P]",
     "  stop [--reason R] [--wait-ms N]",
     "  status [--watch]",
     "  login [start|poll|status] [--server URL] [--access-level device|full] [--wait]",
@@ -332,7 +335,7 @@ function usageText(): string {
     "  online [--mode encrypted|normal]",
     "  offline",
     "  mode [encrypted|normal]",
-    "  mcp [on|off|true|false]",
+    "  mcp [on|off|true|false|config [--rotate]|serve]",
     "  agents [list [--refresh] | enable <id> | disable <id> | restart <id> | settings <id> ...]",
     "  logs [--lines N] [--follow] [--level debug|info|warn|error] [--source S]",
     "  pair [list [--all] | watch | approve <id> [--code XXXX-XXXX] | reject <id>]",
@@ -480,6 +483,8 @@ async function runServe(
   const hostOpt = lastVal(parsed, "host");
   const portRaw = lastVal(parsed, "port");
   const portOpt = portRaw !== undefined ? parsePositiveInt(portRaw, "--port", 0, 65535) : undefined;
+  const mcpPortRaw = lastVal(parsed, "mcp-port");
+  const mcpPortOpt = mcpPortRaw !== undefined ? parsePositiveInt(mcpPortRaw, "--mcp-port", 0, 65535) : undefined;
   const serverOpt = lastVal(parsed, "server");
   const deviceNameOpt = lastVal(parsed, "device-name");
 
@@ -508,6 +513,7 @@ async function runServe(
     mode: isRpc ? "rpc" : "cli",
     ...(hostOpt !== undefined ? { host: hostOpt } : {}),
     ...(portOpt !== undefined ? { port: portOpt } : {}),
+    ...(mcpPortOpt !== undefined ? { mcpPort: mcpPortOpt } : {}),
     ...(serverOpt !== undefined ? { defaultServerUrl: serverOpt } : {}),
     ...(deviceNameOpt !== undefined ? { deviceName: deviceNameOpt } : {}),
     ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}),
@@ -614,6 +620,18 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
 
   if (command === "serve") {
     return runServe(parsed, dataDir, { ...rawIo, stdout, stderr, stdin, env });
+  }
+
+  if (command === "mcp" && rest[0] === "serve") {
+    await runStdioMcpBridge({
+      dataDir,
+      connectorVersion: CONNECTOR_VERSION,
+      stdin,
+      stdout,
+      stderr,
+      ...(rawIo.fetchImpl ? { fetchImpl: rawIo.fetchImpl } : {}),
+    });
+    return EXIT_OK;
   }
 
   const offlineCtx: OfflineContext = {
@@ -790,10 +808,18 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         if (arg === undefined) {
           if (live) {
             const st = await live.localAdmin.status();
-            emitResult({ allow_mcp: st.allow_mcp, mode: st.mode });
+            emitResult({ allow_mcp: st.allow_mcp, mode: st.mode, mcp_url: st.mcp_url });
           } else {
             emitResult(await offlineMcp(offlineCtx));
           }
+          return EXIT_OK;
+        }
+        if (arg === "config") {
+          if (!live) throw new CliNotRunningError(dataDir, "mcp config");
+          const cfg = parsed.booleans.has("rotate")
+            ? await live.localAdmin.rotate_local_mcp_token()
+            : await live.localAdmin.get_local_mcp();
+          emitResult(cfg);
           return EXIT_OK;
         }
         const allow = parseBoolArg(arg);

@@ -11,11 +11,11 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyableValue } from "@/components/console/copyable-value"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
+import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
@@ -325,22 +325,20 @@ export function DeviceSettingsDialog({
             <Group>
               <Card>
                 {isLocal && bridge ? (
-                  <Row label={t("devices.allowMcp")} hint={t("devices.allowMcpDesc")}>
-                    <Switch
-                      checked={settings.allow_mcp}
-                      disabled={!online}
-                      aria-label={t("devices.allowMcp")}
-                      onCheckedChange={(checked) =>
-                        void call(async () => {
-                          await bridge.auth.setMcp(Boolean(checked))
-                          await refreshDesktopState()
-                          if (tunnelManager && device) {
-                            onSettings(await tunnelManager.getDeviceSettings(device))
-                          }
-                        }, t("common.saved"))
+                  <LocalMcpRows
+                    bridge={bridge}
+                    allowMcp={settings.allow_mcp}
+                    disabled={!online}
+                    defaultDetailsOpen
+                    onToggle={async (checked) => {
+                      await bridge.auth.setMcp(checked)
+                      await refreshDesktopState()
+                      if (tunnelManager && device) {
+                        onSettings(await tunnelManager.getDeviceSettings(device))
                       }
-                    />
-                  </Row>
+                      toast.success(t("common.saved"))
+                    }}
+                  />
                 ) : (
                   <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
                     <span className="text-sm text-muted-foreground">

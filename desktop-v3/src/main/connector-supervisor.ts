@@ -26,6 +26,7 @@ import {
   LocalAdminClient,
   type LocalAdminAccessToken,
   type LocalAdminAuthStatus,
+  type LocalAdminLocalMcpConfig,
   type LocalAdminLoginCancelResponse,
   type LocalAdminLoginStart,
   type LocalAdminLoginState,
@@ -1063,6 +1064,16 @@ export class ConnectorSupervisor extends EventEmitter {
     this.#status = await admin.status();
     this.#emitState();
     return res;
+  }
+
+  async getLocalMcp(): Promise<LocalAdminLocalMcpConfig> {
+    const admin = this.#requireAdmin();
+    return admin.get_local_mcp();
+  }
+
+  async rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> {
+    const admin = this.#requireAdmin();
+    return admin.rotate_local_mcp_token();
   }
 
   async listPairings(includeTerminal = false): Promise<LocalAdminPairing[]> {

@@ -271,7 +271,7 @@ export class DeviceService {
       max_rpc_file_bytes: MAX_FS_READ_BYTES,
       connector_version: this.connectorVersion,
       mode: binding?.mode ?? null,
-      allow_mcp: binding?.allowMcp ?? false,
+      allow_mcp: this.stateDb.getEffectiveAllowMcp(binding),
       scratch_root: resolveScratchWorkspacesDir(this.dataDir),
       settings: {
         idle_sleep_seconds: settings.idleSleepSeconds,

@@ -63,6 +63,8 @@ export const LocalAdminStatusSchema = z
     device_id: z.string().nullable(),
     device_name: z.string().nullable(),
     allow_mcp: z.boolean(),
+    /** Loopback Streamable HTTP MCP URL (`http://127.0.0.1:<port>/mcp`) while local MCP is active, else `null`. */
+    mcp_url: z.string().nullable(),
     e2e_public_key: z.string().nullable(),
     connection: LocalAdminConnectionSchema,
     last_error: z.string().nullable(),
@@ -148,8 +150,22 @@ export const LocalAdminShutdownResponseSchema = z
 export const LocalAdminMcpResponseSchema = z
   .object({
     allow_mcp: z.boolean(),
+    mcp_url: z.string().nullable(),
   })
   .meta({ id: "LocalAdminMcpResponse" });
+
+export const LocalAdminLocalMcpConfigSchema = z
+  .object({
+    allow_mcp: z.boolean(),
+    mode: DeviceModeSchema.nullable(),
+    url: z.string().nullable(),
+    token: z.string().nullable(),
+    data_dir: z.string(),
+    stdio_command: z.string(),
+    stdio_args: z.array(z.string()),
+    stdio_env: z.record(z.string(), z.string()),
+  })
+  .meta({ id: "LocalAdminLocalMcpConfig" });
 
 export const LocalAdminLocalTunnelSchema = z
   .object({
@@ -252,6 +268,7 @@ export type LocalAdminLoginCancelResponse = z.infer<typeof LocalAdminLoginCancel
 export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
 export type LocalAdminLocalTunnel = z.infer<typeof LocalAdminLocalTunnelSchema>;
 export type LocalAdminLocalToken = z.infer<typeof LocalAdminLocalTokenSchema>;
+export type LocalAdminLocalMcpConfig = z.infer<typeof LocalAdminLocalMcpConfigSchema>;
 export type LocalAdminAccessLevel = z.infer<typeof LocalAdminAccessLevelSchema>;
 
 // ── controller ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -296,8 +313,12 @@ export interface LocalAdminController {
   goOnline(input: { mode?: DeviceMode }): Promise<void>;
   goOffline(): Promise<void>;
   switchMode(mode: DeviceMode): Promise<void>;
-  /** Returns the new `allow_mcp`. Only called for an enrolled profile (never `true` in encrypted mode). */
+  /** Returns the new `allow_mcp`. Works offline (`mode === null`) and in normal mode; never `true` in encrypted mode. */
   setMcp(allow: boolean): Promise<boolean>;
+  /** Local MCP endpoint + Bearer token + stdio launcher configuration (admin-only). */
+  getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
+  /** Rotate the local MCP Bearer token and return the updated local MCP configuration. */
+  rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
 
   // local access
   openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
@@ -700,7 +721,8 @@ export class LocalAdminService {
   }
 
   @mutates({
-    description: "Allow or deny MCP / control-plane direct access to this device (normal mode only).",
+    description:
+      "Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).",
     idempotent: true,
     input: {
       allow: z.boolean(),
@@ -710,11 +732,32 @@ export class LocalAdminService {
   async set_mcp(allow: boolean, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
     const status = await this.controller.getStatus();
-    if (status.mode === null) throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; use online");
     if (allow && status.mode === "encrypted") {
       throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
     }
-    return { allow_mcp: await this.controller.setMcp(allow) };
+    const next = await this.controller.setMcp(allow);
+    const updated = await this.controller.getStatus();
+    return { allow_mcp: next, mcp_url: updated.mcp_url };
+  }
+
+  @query({
+    description:
+      "Return the local MCP Streamable HTTP endpoint, Bearer token, and stdio command configuration for external clients and Orches.",
+    output: LocalAdminLocalMcpConfigSchema,
+  })
+  async get_local_mcp(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.getLocalMcpConfig();
+  }
+
+  @mutates({
+    description: "Rotate the local MCP Bearer token and return the updated local MCP configuration.",
+    idempotent: false,
+    output: LocalAdminLocalMcpConfigSchema,
+  })
+  async rotate_local_mcp_token(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.rotateLocalMcpToken();
   }
 
   // ── local access ───────────────────────────────────────────────────────────────────────────────────────────────

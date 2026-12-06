@@ -64,7 +64,8 @@ function baseStatus(): LocalAdminStatus {
     user: null,
     device_id: null,
     device_name: null,
-    allow_mcp: false,
+    allow_mcp: true,
+    mcp_url: "http://127.0.0.1:18940/mcp",
     e2e_public_key: null,
     connection: "offline",
     last_error: null,
@@ -185,12 +186,35 @@ class FakeController implements LocalAdminController {
   }
   async switchMode(mode: "encrypted" | "normal") {
     this.calls.push(`switchMode:${mode}`);
-    this.setStatus({ mode, allow_mcp: mode === "encrypted" ? false : this.status.allow_mcp });
+    this.setStatus({
+      mode,
+      allow_mcp: mode === "encrypted" ? false : this.status.allow_mcp,
+      mcp_url: mode === "encrypted" ? null : (this.status.allow_mcp ? "http://127.0.0.1:18940/mcp" : null),
+    });
   }
   async setMcp(allow: boolean) {
     this.calls.push(`setMcp:${allow}`);
-    this.setStatus({ allow_mcp: allow });
+    this.setStatus({ allow_mcp: allow, mcp_url: allow ? "http://127.0.0.1:18940/mcp" : null });
     return allow;
+  }
+  localMcpToken = "aamcp_local_fake_token_1";
+  async getLocalMcpConfig() {
+    this.calls.push("getLocalMcpConfig");
+    return {
+      allow_mcp: this.status.allow_mcp,
+      mode: this.status.mode,
+      url: this.status.allow_mcp ? this.status.mcp_url : null,
+      token: this.status.allow_mcp ? this.localMcpToken : null,
+      data_dir: this.status.data_dir,
+      stdio_command: "aa-connector",
+      stdio_args: ["mcp", "serve"],
+      stdio_env: {},
+    };
+  }
+  async rotateLocalMcpToken() {
+    this.calls.push("rotateLocalMcpToken");
+    this.localMcpToken = "aamcp_local_fake_token_2";
+    return this.getLocalMcpConfig();
   }
 
   async openLocalTunnel(input: { scopes: string[]; ttlSeconds?: number; principal?: string }) {
@@ -308,6 +332,8 @@ test("LocalAdmin: strict contract, lifecycle, account, mode rules, local access,
     "offline",
     "switch_mode",
     "set_mcp",
+    "get_local_mcp",
+    "rotate_local_mcp_token",
     "open_local_tunnel",
     "issue_local_token",
     "list_pairings",

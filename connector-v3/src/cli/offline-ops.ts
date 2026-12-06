@@ -77,6 +77,7 @@ export interface OfflineStatusResult {
   device_id: string | null;
   device_name: string | null;
   allow_mcp: boolean;
+  mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline";
   last_error: string | null;
@@ -226,8 +227,9 @@ export async function offlineStatus(ctx: OfflineContext): Promise<OfflineStatusR
           }
         : null,
       device_id: binding?.deviceId ?? null,
-      device_name: binding?.deviceName ?? null,
-      allow_mcp: binding?.allowMcp ?? false,
+      device_name: db.getSettings().deviceName ?? binding?.deviceName ?? null,
+      allow_mcp: db.getEffectiveAllowMcp(binding),
+      mcp_url: null,
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: "offline",
       last_error: wedged ? `Connector process ${wedged.pid} holds lock but LocalAdmin is unresponsive` : null,
@@ -377,7 +379,7 @@ export async function offlineMode(
     if (nextMode === undefined) {
       return {
         mode: profile?.binding?.mode ?? null,
-        allow_mcp: profile?.binding?.allowMcp ?? false,
+        allow_mcp: db.getEffectiveAllowMcp(profile?.binding ?? null),
         device_id: profile?.binding?.deviceId ?? null,
       };
     }
@@ -397,6 +399,9 @@ export async function offlineMode(
         mode: nextMode,
         allowMcp,
       });
+      if (nextMode === "normal") {
+        db.updateSettings({ allowMcp });
+      }
       if (profile.auth) {
         const cloud = createCloud(ctx);
         await cloud
@@ -414,28 +419,32 @@ export async function offlineMode(
 export async function offlineMcp(
   ctx: OfflineContext,
   allow?: boolean,
-): Promise<{ allow_mcp: boolean; mode: DeviceMode | null }> {
+): Promise<{ allow_mcp: boolean; mode: DeviceMode | null; mcp_url: string | null }> {
   if (allow !== undefined) await assertNotWedged(ctx);
   return withStateDb(ctx.dataDir, (db) => {
     const profile = activeProfileOf(db);
+    const binding = profile?.binding ?? null;
     if (allow === undefined) {
       return {
-        allow_mcp: profile?.binding?.allowMcp ?? false,
-        mode: profile?.binding?.mode ?? null,
+        allow_mcp: db.getEffectiveAllowMcp(binding),
+        mode: binding?.mode ?? null,
+        mcp_url: null,
       };
     }
-    if (!profile?.binding) {
-      throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll first");
+    if (binding?.mode === "encrypted") {
+      if (allow) {
+        throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
+      }
+      return { allow_mcp: false, mode: "encrypted", mcp_url: null };
     }
-    if (allow && profile.binding.mode === "encrypted") {
-      throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
+    if (profile && binding) {
+      db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+        ...binding,
+        allowMcp: allow,
+      });
     }
-    const next = profile.binding.mode === "encrypted" ? false : allow;
-    db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
-      ...profile.binding,
-      allowMcp: next,
-    });
-    return { allow_mcp: next, mode: profile.binding.mode };
+    db.updateSettings({ allowMcp: allow });
+    return { allow_mcp: allow, mode: binding?.mode ?? null, mcp_url: null };
   });
 }
 

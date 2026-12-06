@@ -64,7 +64,8 @@ import {
   type TokensModelItem,
 } from "@/lib/assistant/tokens"
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { isOrchesLocalMcpEnabled, resolveOrchesLocalMcpServer } from "@/lib/assistant/local-mcp"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
   vault,
@@ -327,6 +328,7 @@ function localConnectionToView(conn: {
 export function AssistantProvider({ children }: { children: ReactNode }) {
   const {
     activeAccount,
+    desktopState,
     preferences,
     getFreshAccessToken,
     updatePreferences,
@@ -1306,12 +1308,20 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         // Dynamically lazy-load Pi Lite runtime only when actually chatting!
         const { createPiLiteAgent } = await import("@/lib/assistant/runtime")
         const vfs = makeVfs() ?? undefined
+        const effectiveMcpServers = [...preferences.assistantMcpServers]
+        if (isOrchesLocalMcpEnabled(preferences, desktopState?.status)) {
+          const localName = desktopState?.status?.device_name || t("desktop.thisComputer")
+          const localSrv = await resolveOrchesLocalMcpServer(getDesktopBridge(), localName)
+          if (localSrv) {
+            effectiveMcpServers.unshift(localSrv)
+          }
+        }
         const { agent, mcpErrors } = await createPiLiteAgent({
           choice,
           systemPrompt: DEFAULT_SYSTEM_PROMPT,
           messages: priorMessages as never,
           vfs,
-          mcpServers: preferences.assistantMcpServers,
+          mcpServers: effectiveMcpServers,
           approvalMode,
           experimental: { jsExecution: preferences.assistantExperimental.jsExecution },
           onWorkspaceChanged: () => void refreshVfs(),
@@ -1541,10 +1551,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [
       activeAccount,
       approvalMode,
+      desktopState?.status,
       effectiveAccountId,
       makeVfs,
       maybeGenerateAutoTitle,
+      preferences,
       preferences.assistantExperimental.jsExecution,
+      preferences.assistantLocalMcpEnabled,
       preferences.assistantMcpServers,
       preferences.assistantModel,
       pushNonBlocking,

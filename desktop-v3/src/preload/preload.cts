@@ -14,6 +14,7 @@ import type {
   DeviceMode,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginStart,
   LocalAdminLoginState,
@@ -60,6 +61,8 @@ const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authGetLocalMcp: "aa:auth:get-local-mcp",
+  authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
   pairingsList: "aa:pairings:list",
   pairingsResolve: "aa:pairings:resolve",
@@ -141,6 +144,8 @@ const bridge: DesktopBridge = {
     goOffline: () => invoke<LocalAdminStatus>(IPC.authGoOffline),
     switchMode: (mode: DeviceMode) => invoke<LocalAdminStatus>(IPC.authSwitchMode, mode),
     setMcp: (allow: boolean) => invoke<LocalAdminMcpResponse>(IPC.authSetMcp, allow),
+    getLocalMcp: () => invoke<LocalAdminLocalMcpConfig>(IPC.authGetLocalMcp),
+    rotateLocalMcpToken: () => invoke<LocalAdminLocalMcpConfig>(IPC.authRotateLocalMcpToken),
   }),
   pairings: Object.freeze({
     list: (includeTerminal?: boolean) =>

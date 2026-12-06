@@ -50,6 +50,8 @@ import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
 import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
 import { assessPassphraseStrength } from "@/lib/assistant/crypto"
+import { isLocalMcpAvailable, isOrchesLocalMcpEnabled } from "@/lib/assistant/local-mcp"
+import { resetMcpSessions } from "@/lib/assistant/mcp-client"
 import {
   defaultThinkingForModel,
   launchTokensAuthorize,
@@ -57,7 +59,7 @@ import {
   tokensHostLabel,
   type ModelFormat,
 } from "@/lib/assistant/tokens"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AssistantMcpServerConfig, AssistantModelPref, SavedByokModel } from "@/lib/storage/idb"
@@ -87,14 +89,40 @@ export function OrchesSettings({
   const { t } = useI18n()
   const {
     activeAccount,
+    desktopState,
     devices,
     deviceTrusts,
     preferences,
     getFreshAccessToken,
+    refreshDesktopState,
     setOrchesEnabled,
     setAssistantPrimary,
     updatePreferences,
   } = useWorkbench()
+  const desktopBridge = getDesktopBridge()
+  const desktopStatus = desktopState?.status ?? null
+  const showLocalMcpRow = Boolean(desktopBridge && desktopStatus && desktopStatus.mode !== "encrypted")
+  const localMcpDeviceEnabled = isLocalMcpAvailable(desktopStatus)
+  const localMcpOrchesEnabled = isOrchesLocalMcpEnabled(preferences, desktopStatus)
+  const localMcpDeviceName = desktopStatus?.device_name || t("desktop.thisComputer")
+  const [localMcpBusy, setLocalMcpBusy] = useState(false)
+
+  const toggleLocalMcpInOrches = async (checked: boolean) => {
+    if (!desktopBridge) return
+    setLocalMcpBusy(true)
+    try {
+      if (checked && !localMcpDeviceEnabled) {
+        await desktopBridge.auth.setMcp(true)
+        await refreshDesktopState()
+      }
+      await updatePreferences({ assistantLocalMcpEnabled: checked })
+      resetMcpSessions()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLocalMcpBusy(false)
+    }
+  }
   const orchesEnabled = preferences.orchesEnabled !== false
   const experimental = preferences.assistantExperimental
   const setExperimental = (patch: Partial<typeof experimental>) =>
@@ -654,6 +682,29 @@ export function OrchesSettings({
         }
       >
         <Card>
+          {showLocalMcpRow && (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <p className="text-sm font-medium text-foreground">{localMcpDeviceName}</p>
+                  <Badge variant="secondary">{t("assistant.localMcpBadge")}</Badge>
+                </div>
+                <p className="truncate font-mono text-xs text-muted-foreground">
+                  {localMcpDeviceEnabled && desktopStatus?.mcp_url
+                    ? desktopStatus.mcp_url
+                    : t("assistant.localMcpDeviceDisabled")}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <Switch
+                  checked={localMcpOrchesEnabled}
+                  disabled={localMcpBusy}
+                  aria-label={localMcpDeviceName}
+                  onCheckedChange={(checked) => void toggleLocalMcpInOrches(Boolean(checked))}
+                />
+              </div>
+            </div>
+          )}
           {preferences.assistantMcpServers.map((srv) => (
             <div key={srv.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
               <div className="min-w-0">

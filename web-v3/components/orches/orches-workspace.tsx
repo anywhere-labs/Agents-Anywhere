@@ -87,6 +87,8 @@ import {
   startTokensConnect,
   type ModelFormat,
 } from "@/lib/assistant/tokens"
+import { isLocalMcpAvailable, isOrchesLocalMcpEnabled } from "@/lib/assistant/local-mcp"
+import { resetMcpSessions } from "@/lib/assistant/mcp-client"
 import { driveRefHref } from "@/lib/drive/refs"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge } from "@/lib/platform/desktop"
@@ -142,7 +144,7 @@ export function OrchesWorkspace({
   const isMobile = useIsMobile()
   const { state: sidebarState } = useSidebar()
   const { openSettings } = useWorkbenchUi()
-  const { activeAccount, preferences, updatePreferences } = useWorkbench()
+  const { activeAccount, desktopState, preferences, refreshDesktopState, updatePreferences } = useWorkbench()
   const [prefs] = useLocalPrefs(activeAccount?.accountId)
 
   const {
@@ -815,9 +817,33 @@ export function OrchesWorkspace({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }, [conversation])
 
+  const desktopBridge = getDesktopBridge()
+  const desktopStatus = desktopState?.status ?? null
+  const showLocalMcpRow = Boolean(desktopBridge && desktopStatus && desktopStatus.mode !== "encrypted")
+  const localMcpDeviceEnabled = isLocalMcpAvailable(desktopStatus)
+  const localMcpOrchesEnabled = isOrchesLocalMcpEnabled(preferences, desktopStatus)
+  const localMcpDeviceName = desktopStatus?.device_name || t("desktop.thisComputer")
+
   const enabledMcps = useMemo(
     () => preferences.assistantMcpServers.filter((s) => s.enabled),
     [preferences.assistantMcpServers]
+  )
+  const enabledMcpCount = enabledMcps.length + (localMcpOrchesEnabled ? 1 : 0)
+
+  const toggleLocalMcp = useCallback(
+    async (enabled: boolean) => {
+      try {
+        if (enabled && desktopBridge && !localMcpDeviceEnabled) {
+          await desktopBridge.auth.setMcp(true)
+          await refreshDesktopState()
+        }
+        await updatePreferences({ assistantLocalMcpEnabled: enabled })
+        resetMcpSessions()
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [desktopBridge, localMcpDeviceEnabled, refreshDesktopState, updatePreferences]
   )
 
   const toggleMcp = useCallback(
@@ -1159,8 +1185,8 @@ export function OrchesWorkspace({
                     <PopoverTrigger render={<Button variant="outline" className={CHIP} />}>
                       <PlugIcon className="size-4 shrink-0 text-muted-foreground" />
                       <span className="truncate">
-                        {enabledMcps.length > 0
-                          ? t("assistant.toolsChipCount", { count: enabledMcps.length })
+                        {enabledMcpCount > 0
+                          ? t("assistant.toolsChipCount", { count: enabledMcpCount })
                           : t("assistant.toolsChipNone")}
                       </span>
                       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
@@ -1176,12 +1202,33 @@ export function OrchesWorkspace({
                           {t("assistant.toolsManage")}
                         </button>
                       </div>
-                      {preferences.assistantMcpServers.length === 0 ? (
+                      {!showLocalMcpRow && preferences.assistantMcpServers.length === 0 ? (
                         <p className="py-2 text-xs leading-relaxed text-muted-foreground">
                           {t("assistant.mcpDesc")}
                         </p>
                       ) : (
                         <ul className="divide-y divide-border/60">
+                          {showLocalMcpRow && (
+                            <li className="flex items-center justify-between gap-2 py-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate text-sm text-foreground">{localMcpDeviceName}</p>
+                                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                    {t("assistant.localMcpBadge")}
+                                  </span>
+                                </div>
+                                <p className="truncate font-mono text-xs text-muted-foreground">
+                                  {localMcpDeviceEnabled && desktopStatus?.mcp_url
+                                    ? desktopStatus.mcp_url
+                                    : t("assistant.localMcpDeviceDisabled")}
+                                </p>
+                              </div>
+                              <Switch
+                                checked={localMcpOrchesEnabled}
+                                onCheckedChange={(checked) => void toggleLocalMcp(Boolean(checked))}
+                              />
+                            </li>
+                          )}
                           {preferences.assistantMcpServers.map((srv) => (
                             <li key={srv.id} className="flex items-center justify-between gap-2 py-2">
                               <div className="min-w-0">
