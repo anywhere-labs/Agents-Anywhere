@@ -50,6 +50,7 @@ interface ManagedView {
   tabId: string;
   view: WebContentsView;
   attached: boolean;
+  navSeq: number;
   state: SideBrowserTabState;
 }
 
@@ -92,11 +93,15 @@ export class SideBrowserManager extends EventEmitter {
 
   private snapshotState(entry: ManagedView): SideBrowserTabState {
     const wc = entry.view.webContents;
-    if (!wc.isDestroyed()) {
+    if (wc && !wc.isDestroyed()) {
       const currentUrl = wc.getURL();
+      const useCurrentUrl =
+        Boolean(currentUrl) &&
+        !currentUrl.startsWith("chrome-error://") &&
+        entry.state.url !== "about:blank";
       entry.state = {
         ...entry.state,
-        url: currentUrl || entry.state.url,
+        url: useCurrentUrl ? currentUrl : entry.state.url,
         canGoBack: wc.navigationHistory.canGoBack(),
         canGoForward: wc.navigationHistory.canGoForward(),
         devToolsOpen: wc.isDevToolsOpened(),
@@ -106,6 +111,7 @@ export class SideBrowserManager extends EventEmitter {
   }
 
   private emitState(entry: ManagedView): void {
+    if (this.views.get(entry.tabId) !== entry) return;
     this.onEvent({ type: "state", state: this.snapshotState(entry) });
   }
 
@@ -162,6 +168,7 @@ export class SideBrowserManager extends EventEmitter {
       tabId: cleanId,
       view,
       attached: false,
+      navSeq: 0,
       state: {
         tabId: cleanId,
         url: "",
@@ -222,9 +229,11 @@ export class SideBrowserManager extends EventEmitter {
       this.emitState(entry);
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      if (!isMainFrame || errorCode === -3) return; // -3 = ERR_ABORTED (navigation superseded)
+      if (!isMainFrame || errorCode === -3 || entry.state.url === "about:blank") return; // -3 = ERR_ABORTED
       entry.state.loading = false;
-      entry.state.url = validatedURL || entry.state.url;
+      if (validatedURL && !validatedURL.startsWith("chrome-error://")) {
+        entry.state.url = validatedURL;
+      }
       entry.state.lastError = `${errorDescription || "Load failed"} (${errorCode})`;
       this.emitState(entry);
     });
@@ -375,21 +384,41 @@ export class SideBrowserManager extends EventEmitter {
     return entry;
   }
 
+  private startLoad(entry: ManagedView, url: string): void {
+    const seq = ++entry.navSeq;
+    entry.state.url = url;
+    entry.state.lastError = null;
+    entry.state.loading = true;
+    this.emitState(entry);
+    void entry.view.webContents.loadURL(url).catch((err: unknown) => {
+      if (this.views.get(entry.tabId) !== entry || entry.navSeq !== seq) return;
+      const code = (err as { errno?: number; code?: string })?.code;
+      if (code === "ERR_ABORTED") return;
+      entry.state.loading = false;
+      if (!entry.state.lastError) {
+        entry.state.lastError = err instanceof Error ? err.message : String(err);
+      }
+      this.emitState(entry);
+    });
+  }
+
   async openOrNavigate(tabId: string, rawUrl?: string): Promise<SideBrowserTabState> {
     const entry = this.getOrCreate(tabId);
     if (rawUrl && rawUrl.trim() !== "") {
       const normalized = normalizeSideBrowserUrl(rawUrl);
-      entry.state.url = normalized;
-      entry.state.lastError = null;
-      this.emitState(entry);
-      if (normalized !== "about:blank") {
-        void entry.view.webContents.loadURL(normalized).catch((err: unknown) => {
-          const code = (err as { errno?: number; code?: string })?.code;
-          if (code === "ERR_ABORTED") return;
-          entry.state.loading = false;
-          entry.state.lastError = err instanceof Error ? err.message : String(err);
-          this.emitState(entry);
-        });
+      if (normalized === "about:blank") {
+        entry.navSeq += 1;
+        if (entry.view.webContents && !entry.view.webContents.isDestroyed()) {
+          entry.view.webContents.stop();
+        }
+        entry.state.url = "about:blank";
+        entry.state.title = "";
+        entry.state.loading = false;
+        entry.state.lastError = null;
+        this.detachEntry(entry);
+        this.emitState(entry);
+      } else {
+        this.startLoad(entry, normalized);
       }
     }
     return this.snapshotState(entry);
@@ -470,8 +499,19 @@ export class SideBrowserManager extends EventEmitter {
   reload(tabId: string, ignoreCache = false): SideBrowserTabState | null {
     const entry = this.views.get(tabId);
     if (!entry || entry.view.webContents.isDestroyed()) return null;
-    if (ignoreCache) entry.view.webContents.reloadIgnoringCache();
-    else entry.view.webContents.reload();
+    const wc = entry.view.webContents;
+    const currentWcUrl = wc.getURL();
+    const needsFreshLoad =
+      Boolean(entry.state.lastError) ||
+      !currentWcUrl ||
+      currentWcUrl === "about:blank" ||
+      currentWcUrl.startsWith("chrome-error://");
+    if (needsFreshLoad && entry.state.url && isAllowedSideBrowserNavigation(entry.state.url) && entry.state.url !== "about:blank") {
+      this.startLoad(entry, entry.state.url);
+      return this.snapshotState(entry);
+    }
+    if (ignoreCache) wc.reloadIgnoringCache();
+    else wc.reload();
     return this.snapshotState(entry);
   }
 

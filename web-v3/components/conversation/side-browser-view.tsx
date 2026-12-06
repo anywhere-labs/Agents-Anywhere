@@ -15,16 +15,21 @@ import {
   AlertCircleIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
+  ClockIcon,
   Code2Icon,
   ExternalLinkIcon,
   GlobeIcon,
+  HomeIcon,
   LoaderCircleIcon,
   LockIcon,
   MonitorIcon,
+  PlugZapIcon,
   RotateCwIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
   SmartphoneIcon,
   TabletIcon,
+  WifiOffIcon,
   XIcon,
 } from "lucide-react"
 
@@ -39,6 +44,7 @@ import {
 } from "@/lib/platform/desktop"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { classifyBrowserError } from "@/lib/workbench/browser-errors"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -131,6 +137,7 @@ export function SideBrowserView({
   const [activePreviews, setActivePreviews] = useState<PreviewInfo[]>([])
 
   const hasLoadedPage = Boolean(state.url && state.url !== "about:blank")
+  const hasLoadError = Boolean(hasLoadedPage && state.lastError && !state.loading)
 
   // Load current device active FRP previews for the empty-state quick launcher.
   useEffect(() => {
@@ -200,7 +207,7 @@ export function SideBrowserView({
 
   // Detect any modal / menu / sheet / resize drag overlaying the window and freeze the native WebContentsView.
   useEffect(() => {
-    if (!browserApi || !hasLoadedPage) return
+    if (!browserApi || !hasLoadedPage || hasLoadError) return
     let alive = true
     let lastOccluded = false
     let freezeSeq = 0
@@ -237,14 +244,14 @@ export function SideBrowserView({
       alive = false
       observer.disconnect()
     }
-  }, [browserApi, hasLoadedPage, tabId])
+  }, [browserApi, hasLoadError, hasLoadedPage, tabId])
 
   // Synchronize placeholder bounding rectangle -> Electron main WebContentsView.
   useEffect(() => {
     if (!browserApi) return
     const el = viewportRef.current
 
-    if (!hasLoadedPage || occluded) {
+    if (!hasLoadedPage || occluded || hasLoadError) {
       if (!occluded) {
         void browserApi.syncLayout({ activeTabId: null, bounds: null, visible: false })
       }
@@ -280,7 +287,7 @@ export function SideBrowserView({
       window.removeEventListener("scroll", schedule, true)
       void browserApi.syncLayout({ activeTabId: null, bounds: null, visible: false })
     }
-  }, [browserApi, hasLoadedPage, occluded, tabId, viewportPreset])
+  }, [browserApi, hasLoadError, hasLoadedPage, occluded, tabId, viewportPreset])
 
   const navigateTo = useCallback(
     async (raw: string) => {
@@ -291,8 +298,11 @@ export function SideBrowserView({
       try {
         const next = await browserApi.open(tabId, trimmed)
         setState(next)
-        setAddressInput(next.url === "about:blank" ? "" : next.url)
-        onMetaRef.current?.({ url: next.url, ...(next.title ? { title: next.title } : {}) })
+        const isBlank = next.url === "about:blank"
+        setAddressInput(isBlank ? "" : next.url)
+        onMetaRef.current?.(
+          isBlank ? { url: "", title: "" } : { url: next.url, ...(next.title ? { title: next.title } : {}) }
+        )
       } catch (err) {
         setInputError(err instanceof Error ? err.message : String(err))
       }
@@ -457,26 +467,21 @@ export function SideBrowserView({
         </Button>
       </div>
 
-      {/* Inline URL validation or page load error banner */}
-      {(inputError || state.lastError) && (
-        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
+      {/* Subtle address-bar syntax hint (only for rejected URL input; network errors render in-page below) */}
+      {inputError && (
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-card px-3 py-1.5 text-xs text-muted-foreground">
           <div className="flex min-w-0 items-center gap-2">
             <AlertCircleIcon className="size-3.5 shrink-0" />
-            <span className="truncate">
-              {inputError || t("panel.browserLoadFailed", { error: state.lastError ?? "" })}
-            </span>
+            <span className="truncate">{inputError}</span>
           </div>
-          {state.lastError && hasLoadedPage && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="h-6 shrink-0 px-2 text-xs text-destructive hover:text-destructive"
-              onClick={() => void browserApi.reload(tabId, true)}
-            >
-              {t("panel.browserRetry")}
-            </Button>
-          )}
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            onClick={() => setInputError(null)}
+            className="shrink-0 rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <XIcon className="size-3" />
+          </button>
         </div>
       )}
 
@@ -493,7 +498,18 @@ export function SideBrowserView({
         )}
 
         {hasLoadedPage ? (
-          occluded && frozenSnapshot ? (
+          hasLoadError && state.lastError ? (
+            <BrowserErrorPage
+              rawError={state.lastError}
+              url={state.url}
+              onReload={() => void browserApi.reload(tabId, true)}
+              onBackHome={() => {
+                setInputError(null)
+                void navigateTo("about:blank")
+              }}
+              onNavigate={(nextUrl) => void navigateTo(nextUrl)}
+            />
+          ) : occluded && frozenSnapshot ? (
             // Static frame captured right before detaching WebContentsView so overlays render cleanly on top.
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -569,6 +585,137 @@ export function SideBrowserView({
             <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground/80">
               <ShieldCheckIcon className="size-3.5 text-success" />
               <span>{t("panel.browserIsolatedNote")}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function BrowserErrorPage({
+  rawError,
+  url,
+  onReload,
+  onBackHome,
+  onNavigate,
+}: {
+  rawError: string
+  url: string
+  onReload: () => void
+  onBackHome: () => void
+  onNavigate: (nextUrl: string) => void
+}) {
+  const { t } = useI18n()
+  const parsed = classifyBrowserError(rawError, url)
+
+  const Icon =
+    parsed.kind === "local_port_refused" || parsed.kind === "connection_refused"
+      ? PlugZapIcon
+      : parsed.kind === "offline"
+        ? WifiOffIcon
+        : parsed.kind === "timed_out"
+          ? ClockIcon
+          : parsed.kind === "cert_error"
+            ? ShieldAlertIcon
+            : GlobeIcon
+
+  const title =
+    parsed.kind === "local_port_refused"
+      ? t("panel.browserErrLocalPortTitle")
+      : parsed.kind === "connection_refused"
+        ? t("panel.browserErrRefusedTitle")
+        : parsed.kind === "name_not_resolved"
+          ? t("panel.browserErrDnsTitle")
+          : parsed.kind === "timed_out"
+            ? t("panel.browserErrTimeoutTitle")
+            : parsed.kind === "offline"
+              ? t("panel.browserErrOfflineTitle")
+              : parsed.kind === "cert_error"
+                ? t("panel.browserErrCertTitle")
+                : t("panel.browserErrGenericTitle")
+
+  const description =
+    parsed.kind === "local_port_refused"
+      ? t("panel.browserErrLocalPortDesc", { host: parsed.host })
+      : parsed.kind === "connection_refused"
+        ? t("panel.browserErrRefusedDesc", { host: parsed.host })
+        : parsed.kind === "name_not_resolved"
+          ? t("panel.browserErrDnsDesc", { host: parsed.host })
+          : parsed.kind === "timed_out"
+            ? t("panel.browserErrTimeoutDesc", { host: parsed.host })
+            : parsed.kind === "offline"
+              ? t("panel.browserErrOfflineDesc")
+              : parsed.kind === "cert_error"
+                ? t("panel.browserErrCertDesc", { host: parsed.host })
+                : t("panel.browserErrGenericDesc", { host: parsed.host })
+
+  const tips =
+    parsed.kind === "local_port_refused"
+      ? [
+          t("panel.browserErrLocalPortTip1", { port: parsed.port ?? "3000" }),
+          t("panel.browserErrLocalPortTip2"),
+        ]
+      : parsed.kind === "name_not_resolved"
+        ? [t("panel.browserErrTipCheckUrl"), t("panel.browserErrTipCheckNet")]
+        : [t("panel.browserErrTipCheckNet"), t("panel.browserErrTipCheckUrl")]
+
+  const alternatePorts =
+    parsed.kind === "local_port_refused"
+      ? QUICK_PORTS.filter((p) => String(p) !== parsed.port)
+      : []
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+      <div className="w-full max-w-sm space-y-5">
+        <div className="space-y-3">
+          <div className="flex size-11 items-center justify-center rounded-2xl bg-background text-muted-foreground">
+            <Icon className="size-5 stroke-[1.6]" aria-hidden />
+          </div>
+          <div className="space-y-1.5">
+            <h3 className="text-base font-medium tracking-tight text-foreground">{title}</h3>
+            <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+          </div>
+        </div>
+
+        <div className="space-y-1.5 text-xs text-muted-foreground">
+          <p className="font-medium text-foreground/80">{t("panel.browserErrTryHeading")}</p>
+          <ul className="list-disc space-y-1 pl-4 leading-relaxed">
+            {tips.map((tip) => (
+              <li key={tip}>{tip}</li>
+            ))}
+          </ul>
+        </div>
+
+        {parsed.code && (
+          <p className="font-mono text-[11px] tracking-wide text-muted-foreground/70">{parsed.code}</p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button type="button" size="sm" onClick={onReload}>
+            <RotateCwIcon className="size-3.5" />
+            {t("panel.browserReload")}
+          </Button>
+          <Button type="button" size="sm" variant="outline" onClick={onBackHome}>
+            <HomeIcon className="size-3.5" />
+            {t("panel.browserErrBackHome")}
+          </Button>
+        </div>
+
+        {alternatePorts.length > 0 && (
+          <div className="space-y-2 border-t border-border/60 pt-4">
+            <p className="text-[11px] font-medium text-muted-foreground">{t("panel.browserErrSwitchPort")}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {alternatePorts.map((port) => (
+                <button
+                  key={port}
+                  type="button"
+                  onClick={() => onNavigate(`http://127.0.0.1:${port}`)}
+                  className="rounded-full bg-background px-3 py-1 font-mono text-xs text-foreground transition-colors hover:bg-surface-hover"
+                >
+                  :{port}
+                </button>
+              ))}
             </div>
           </div>
         )}
