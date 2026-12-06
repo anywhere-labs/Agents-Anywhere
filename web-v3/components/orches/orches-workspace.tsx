@@ -72,7 +72,8 @@ import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useIsMobile } from "@/hooks/use-mobile"
-import type { PanelWidthSpec } from "@/hooks/use-panel-width"
+import { readStoredPanelOpen, usePanelOpen, writeStoredPanelOpen } from "@/hooks/use-panel-open"
+import { readStoredPanelWidth, writeStoredPanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import type { SelectionValue } from "@/lib/aap/web-client"
 import type { AssistantApprovalMode } from "@/lib/assistant/runtime"
 import {
@@ -106,7 +107,7 @@ const PANEL_WIDTH: PanelWidthSpec = {
   max: () => 820,
 }
 const MIN_THREAD = 500
-const PANEL_OPEN_KEY = "aa.orches.panel.open"
+const PANEL_OPEN_KEY_PREFIX = "aa.orches.panel.open"
 
 const FORMAT_OPTIONS: readonly { value: ModelFormat; label: string }[] = [
   { value: "anthropic-messages", label: "Anthropic Messages" },
@@ -121,15 +122,6 @@ const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
     {children}
   </MessageScrollerItem>
 )
-
-function storedPanelOpen(): boolean {
-  if (typeof window === "undefined") return false
-  try {
-    return window.localStorage.getItem(PANEL_OPEN_KEY) === "true"
-  } catch {
-    return false
-  }
-}
 
 export function OrchesWorkspace({
   mode = "draft",
@@ -210,21 +202,22 @@ export function OrchesWorkspace({
   const isDraftActiveRun = mode === "draft" && isRunning
   const showThread = mode === "conversation" ? Boolean(conversation) : isDraftActiveRun
 
-  // Side panel state (tabs, responsive dock width, empty-tabs support)
-  const [panelOpen, setPanelOpenState] = useState(storedPanelOpen)
+  // Side panel state (per-conversation open state & width, tabs, responsive dock width, empty-tabs support)
+  const panelOpenKey = effectiveId ? `${PANEL_OPEN_KEY_PREFIX}:${effectiveId}` : PANEL_OPEN_KEY_PREFIX
+  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey)
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
+  const panelOpen = isMobile ? mobilePanelOpen : desktopPanelOpen
+  const setPanelOpen = useCallback(
+    (next: boolean) => {
+      if (isMobile) setMobilePanelOpen(next)
+      else setDesktopPanelOpen(next)
+    },
+    [isMobile, setDesktopPanelOpen]
+  )
   const [panelTabs, setPanelTabs] = useState<OrchesPanelTab[]>(() => [{ id: "otab:init", kind: "blank" }])
   const [panelActiveId, setPanelActiveId] = useState<string | null>("otab:init")
   const rowRef = useRef<HTMLDivElement | null>(null)
   const [rowWidth, setRowWidth] = useState(0)
-
-  const setPanelOpen = useCallback((next: boolean) => {
-    setPanelOpenState(next)
-    try {
-      window.localStorage.setItem(PANEL_OPEN_KEY, String(next))
-    } catch {
-      // ignore
-    }
-  }, [])
 
   useEffect(() => {
     const el = rowRef.current
@@ -625,6 +618,17 @@ export function OrchesWorkspace({
           writeDraft(currentDraftKey, "")
         },
         onPromoted: (promotedId) => {
+          // Carry any panel open/width adjustments made on the new draft over to the promoted conversation.
+          const draftOpen = readStoredPanelOpen(PANEL_OPEN_KEY_PREFIX)
+          if (draftOpen !== null) {
+            writeStoredPanelOpen(`${PANEL_OPEN_KEY_PREFIX}:${promotedId}`, draftOpen)
+            writeStoredPanelOpen(PANEL_OPEN_KEY_PREFIX, null)
+          }
+          const draftWidth = readStoredPanelWidth(PANEL_WIDTH_KEY_PREFIX)
+          if (draftWidth !== null) {
+            writeStoredPanelWidth(`${PANEL_WIDTH_KEY_PREFIX}:${promotedId}`, draftWidth)
+            writeStoredPanelWidth(PANEL_WIDTH_KEY_PREFIX, null)
+          }
           const href = `/orches/${encodeURIComponent(promotedId)}`
           if (isSheet) {
             onClose?.()

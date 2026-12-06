@@ -8140,6 +8140,9 @@
                         "null"
                       ]
                     },
+                    "open": {
+                      "type": "boolean"
+                    },
                     "width": {
                       "type": "integer",
                       "minimum": 200,
@@ -8342,6 +8345,9 @@
                         "null"
                       ]
                     },
+                    "open": {
+                      "type": "boolean"
+                    },
                     "width": {
                       "type": "integer",
                       "minimum": 200,
@@ -8524,6 +8530,9 @@
                         "null"
                       ]
                     },
+                    "open": {
+                      "type": "boolean"
+                    },
                     "width": {
                       "type": "integer",
                       "minimum": 200,
@@ -8629,6 +8638,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "open": {
+                      "type": "boolean"
                     },
                     "width": {
                       "type": "integer",
@@ -8774,6 +8786,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "open": {
+                      "type": "boolean"
                     },
                     "width": {
                       "type": "integer",

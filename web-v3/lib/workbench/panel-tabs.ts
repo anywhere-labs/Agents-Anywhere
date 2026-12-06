@@ -332,7 +332,8 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
 export function toSessionLayout(
   tabs: readonly PanelTabSpec[],
   active: string | null,
-  width?: number | null
+  width?: number | null,
+  open?: boolean | null
 ): SessionLayout {
   const synced = tabs.filter((tab) => tab.kind !== "browser")
   const normalizedWidth =
@@ -350,6 +351,7 @@ export function toSessionLayout(
             : { id: tab.id, kind: tab.kind as "blank" | "files" | "diff" | "terminal" }
     ),
     active: active && synced.some((t) => t.id === active) ? active : (synced[0]?.id ?? null),
+    ...(typeof open === "boolean" ? { open } : {}),
     ...(normalizedWidth !== undefined ? { width: normalizedWidth } : {}),
   }
 }

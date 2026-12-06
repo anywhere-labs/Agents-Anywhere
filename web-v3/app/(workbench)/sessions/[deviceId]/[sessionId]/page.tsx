@@ -52,6 +52,7 @@ import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
+import { usePanelOpen } from "@/hooks/use-panel-open"
 import type { PanelWidthSpec } from "@/hooks/use-panel-width"
 import { AapClientError, type SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
@@ -93,7 +94,8 @@ const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/** The side panel's width bounds; stored per session so each conversation keeps its own right-panel width. */
+/** The side panel's storage prefixes & bounds; both open state and width are remembered per session. */
+const PANEL_OPEN_KEY_PREFIX = "aa.conversation.panel.open"
 const PANEL_WIDTH_KEY_PREFIX = "aa.conversation.panel.width"
 const PANEL_WIDTH_INITIAL = 480
 const PANEL_WIDTH_MIN = 320
@@ -587,12 +589,11 @@ export default function SessionWorkspacePage() {
   const [rowRef, rowWidth] = useElementWidth<HTMLDivElement>()
   const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH_MIN
   const panelCap = panelDocked ? rowWidth - MIN_THREAD : Math.round(rowWidth * 0.88)
-  // Wide screens remember whether the panel is open; on phones it is a sheet opened on demand only.
+  // The tab set, open state and panel width are saved with the conversation on the device (plus per-session
+  // localStorage for instant zero-flash restore on refresh). On phones the panel is an on-demand bottom sheet.
   const [sheetOpen, setSheetOpen] = useState(false)
-  const panelOpen = isMobile ? sheetOpen : prefs.panel.open
-  // The tab set and panel width are saved with the conversation on the device (plus per-session localStorage for
-  // instant zero-flash restore on refresh). A local draft covers the moment between a change and its save.
   const panelSessionKey = `${deviceId}:${sessionId}`
+  const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${panelSessionKey}`
   const panelWidthSpec = useMemo<PanelWidthSpec>(
     () => ({
       key: `${PANEL_WIDTH_KEY_PREFIX}:${panelSessionKey}`,
@@ -610,10 +611,17 @@ export default function SessionWorkspacePage() {
     null
   )
   const [panelWidthDraft, setPanelWidthDraft] = useState<{ key: string; width: number | null } | null>(null)
+  const [panelOpenDraft, setPanelOpenDraft] = useState<{ key: string; open: boolean } | null>(null)
   const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
   const savedPanel = summary?.layout ? fromSessionLayout(summary.layout) : null
   const savedPanelWidth =
     panelWidthDraft?.key === panelSessionKey ? panelWidthDraft.width : (summary?.layout?.width ?? null)
+  const savedPanelOpen =
+    panelOpenDraft?.key === panelSessionKey ? panelOpenDraft.open : (summary?.layout?.open ?? null)
+  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey, {
+    fallbackOpen: savedPanelOpen,
+  })
+  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
   const panelTabs = draft?.tabs ?? savedPanel ?? prefs.panel.tabs
   const preferredActive = draft?.active ?? (savedPanel ? (summary?.layout?.active ?? null) : prefs.panel.active)
   const panelActiveId =
@@ -627,22 +635,48 @@ export default function SessionWorkspacePage() {
     [setPrefs]
   )
   const persistPanel = useCallback(
-    (next: { tabs: PanelTabSpec[]; active: string | null; width?: number | null }) => {
+    (next: { tabs: PanelTabSpec[]; active: string | null; width?: number | null; open?: boolean }) => {
       const tabs = next.tabs
       const active = next.active && tabs.some((tab) => tab.id === next.active) ? next.active : (tabs[0]?.id ?? null)
       const width = next.width !== undefined ? next.width : savedPanelWidth
+      const layoutOpen = isMobile
+        ? savedPanelOpen
+        : (next.open !== undefined ? next.open : desktopPanelOpen)
       setPanelDraft({ key: panelSessionKey, tabs, active })
       if (next.width !== undefined) {
         setPanelWidthDraft({ key: panelSessionKey, width: next.width })
       }
+      if (next.open !== undefined) {
+        if (!next.open) {
+          void getDesktopBridge()?.browser?.hideAll()
+        }
+        if (isMobile) {
+          setSheetOpen(next.open)
+        } else {
+          setPanelOpenDraft({ key: panelSessionKey, open: next.open })
+          setDesktopPanelOpen(next.open)
+        }
+      }
       savePanel({ tabs, active })
       if (tunnelManager && tunnelDevice && !offline) {
         void tunnelManager
-          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active, width))
+          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active, width, layoutOpen))
           .catch(() => undefined)
       }
     },
-    [offline, panelSessionKey, savePanel, savedPanelWidth, sessionId, tunnelDevice, tunnelManager]
+    [
+      desktopPanelOpen,
+      isMobile,
+      offline,
+      panelSessionKey,
+      savePanel,
+      savedPanelOpen,
+      savedPanelWidth,
+      sessionId,
+      setDesktopPanelOpen,
+      tunnelDevice,
+      tunnelManager,
+    ]
   )
   const handlePanelWidthCommit = useCallback(
     (nextWidth: number) => {
@@ -653,16 +687,19 @@ export default function SessionWorkspacePage() {
   const handlePanelWidthReset = useCallback(() => {
     persistPanel({ tabs: panelTabs, active: panelActiveId, width: null })
   }, [panelActiveId, panelTabs, persistPanel])
-  /** Open or close the panel (on phones, its sheet). */
+  /** Open or close the panel (on phones, its sheet; on desktop, remembered per conversation). */
   const setPanel = useCallback(
     (open: boolean) => {
       if (!open) {
         void getDesktopBridge()?.browser?.hideAll()
       }
-      if (isMobile) setSheetOpen(open)
-      else savePanel({ open })
+      if (isMobile) {
+        setSheetOpen(open)
+        return
+      }
+      persistPanel({ tabs: panelTabs, active: panelActiveId, open })
     },
-    [isMobile, savePanel]
+    [isMobile, panelActiveId, panelTabs, persistPanel]
   )
   /** Open a view from a new-tab page: navigate the active blank tab, else focus or open that view's tab. */
   const openPanelView = useCallback(
@@ -718,10 +755,9 @@ export default function SessionWorkspacePage() {
   const openBrowserUrlInPanel = useCallback(
     (url: string) => {
       const next = addBrowserTab(panelTabs, panelActiveId, url, undefined, newPanelTabId)
-      persistPanel({ tabs: next.tabs, active: next.active })
-      setPanel(true)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
     },
-    [panelActiveId, panelTabs, persistPanel, setPanel]
+    [panelActiveId, panelTabs, persistPanel]
   )
   const setPanelTabBrowser = useCallback(
     (tabId: string, patch: { url?: string; title?: string }) => {
@@ -748,19 +784,17 @@ export default function SessionWorkspacePage() {
       }
       pushRecentFile(deviceId, sessionId, resolved)
       const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId)
-      persistPanel({ tabs: next.tabs, active: next.active })
-      setPanel(true)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
     },
-    [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId, setPanel]
+    [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId]
   )
   /** Open a subagent timeline in a new side-panel tab, or focus the tab already showing it. */
   const openSubagentInPanel = useCallback(
     (subagentId: string, title?: string) => {
       const next = addSubagentTab(panelTabs, panelActiveId, subagentId, title, newPanelTabId)
-      persistPanel({ tabs: next.tabs, active: next.active })
-      setPanel(true)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
     },
-    [panelActiveId, panelTabs, persistPanel, setPanel]
+    [panelActiveId, panelTabs, persistPanel]
   )
   // Keep stable refs for ThreadEnv callbacks so opening files/subagents from the thread always reads fresh tabs
   // without forcing the entire thread to re-memoize whenever panel tabs change.
@@ -972,8 +1006,7 @@ export default function SessionWorkspacePage() {
       tabs={panelTabs}
       activeId={panelActiveId}
       onActivate={(id) => {
-        savePanel({ open: true })
-        persistPanel({ tabs: panelTabs, active: id })
+        persistPanel({ tabs: panelTabs, active: id, open: true })
       }}
       onCloseTab={closePanelTabFor}
       onCloseTabs={closePanelTabsFor}

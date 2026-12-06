@@ -59,6 +59,8 @@ export const SessionLayoutSchema = z
   .object({
     tabs: z.array(SessionLayoutTabSchema),
     active: z.string().nullable(),
+    /** Optional right side-panel open state remembered per session. */
+    open: z.boolean().optional(),
     /** Optional right side-panel width in px remembered per session. */
     width: z.number().int().min(SESSION_LAYOUT_WIDTH_MIN).max(SESSION_LAYOUT_WIDTH_MAX).optional(),
   })
@@ -99,11 +101,17 @@ export function sanitizeSessionLayout(layout: SessionLayout): SessionLayout {
   }
   const active =
     layout.active && tabs.some((t) => t.id === layout.active) ? layout.active : (tabs[0]?.id ?? null);
+  const open = typeof layout.open === "boolean" ? layout.open : undefined;
   const width =
     typeof layout.width === "number" && Number.isFinite(layout.width)
       ? Math.round(Math.min(SESSION_LAYOUT_WIDTH_MAX, Math.max(SESSION_LAYOUT_WIDTH_MIN, layout.width)))
       : undefined;
-  return width !== undefined ? { tabs, active, width } : { tabs, active };
+  return {
+    tabs,
+    active,
+    ...(open !== undefined ? { open } : {}),
+    ...(width !== undefined ? { width } : {}),
+  };
 }
 
 /**

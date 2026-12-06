@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 
+import { resolvePanelOpen } from "@/hooks/use-panel-open"
 import { resolvePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import {
@@ -328,26 +329,28 @@ describe("the layout saved with the conversation", () => {
     expect(isUrlLikeQuery("search term")).toBe(false)
   })
 
-  it("persists and parses per-session panel width in SessionLayout and resolves width priority", () => {
+  it("persists and parses per-session panel open state and width in SessionLayout", () => {
     const tabs: PanelTabSpec[] = [
       { id: "blank:home", kind: "blank" },
       { id: "tab:s", kind: "subagent", subagentId: "slot-1", title: "Worker" },
     ]
-    const withWidth = toSessionLayout(tabs, "tab:s", 640.4)
-    expect(withWidth).toEqual({
+    const withState = toSessionLayout(tabs, "tab:s", 640.4, true)
+    expect(withState).toEqual({
       tabs: [
         { id: "blank:home", kind: "blank" },
         { id: "tab:s", kind: "subagent", subagent_id: "slot-1", title: "Worker" },
       ],
       active: "tab:s",
+      open: true,
       width: 640,
     })
 
-    // Clearing width omits the optional field cleanly.
-    const cleared = toSessionLayout(tabs, "tab:s", null)
+    // Clearing width omits width while preserving open state.
+    const cleared = toSessionLayout(tabs, "tab:s", null, false)
     expect("width" in cleared).toBe(false)
+    expect(cleared.open).toBe(false)
 
-    // mapAapSessionSummary parses subagent tabs and width from aa/layout.
+    // mapAapSessionSummary parses subagent tabs, open state, and width from aa/layout.
     const cap = { supported: true, available: true }
     const summary = mapAapSessionSummary(
       {
@@ -375,11 +378,11 @@ describe("the layout saved with the conversation", () => {
         selections: [],
         commands: [],
         actions: [],
-        ext: { "aa/layout": withWidth },
+        ext: { "aa/layout": withState },
       },
       "dev-1"
     )
-    expect(summary.layout).toEqual(withWidth)
+    expect(summary.layout).toEqual(withState)
 
     // Width resolution priority: local stored > session layout fallback > default initial.
     const spec: PanelWidthSpec = { key: "aa.conversation.panel.width:dev-1:ses-1", initial: 480, min: 320, max: () => 900 }
@@ -388,5 +391,12 @@ describe("the layout saved with the conversation", () => {
     expect(resolvePanelWidth(spec, null, null)).toBe(480)
     expect(resolvePanelWidth(spec, 120, null)).toBe(320)
     expect(resolvePanelWidth(spec, 1200, null)).toBe(900)
+
+    // Open-state resolution priority: local stored > session layout fallback > default false.
+    expect(resolvePanelOpen(false, true)).toBe(false)
+    expect(resolvePanelOpen(true, false)).toBe(true)
+    expect(resolvePanelOpen(null, true)).toBe(true)
+    expect(resolvePanelOpen(null, false)).toBe(false)
+    expect(resolvePanelOpen(null, null)).toBe(false)
   })
 })

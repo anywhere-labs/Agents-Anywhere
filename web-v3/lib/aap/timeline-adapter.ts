@@ -143,7 +143,12 @@ export function mapAapSession(
 /** `aa/layout` as the device saved it; anything malformed is ignored so it never breaks a session list. */
 function readSessionLayout(raw: unknown): SessionLayout | null {
   if (!raw || typeof raw !== "object") return null
-  const { tabs, active, width: rawWidth } = raw as { tabs?: unknown; active?: unknown; width?: unknown }
+  const { tabs, active, open: rawOpen, width: rawWidth } = raw as {
+    tabs?: unknown
+    active?: unknown
+    open?: unknown
+    width?: unknown
+  }
   if (!Array.isArray(tabs)) return null
   const parsed: SessionLayoutTab[] = []
   for (const tab of tabs) {
@@ -174,6 +179,7 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
     if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") return null
     parsed.push(typeof terminal_id === "string" && terminal_id !== "" ? { id, kind, terminal_id } : { id, kind })
   }
+  const open = typeof rawOpen === "boolean" ? rawOpen : undefined
   const width =
     typeof rawWidth === "number" && Number.isFinite(rawWidth) && rawWidth >= 200 && rawWidth <= 2000
       ? Math.round(rawWidth)
@@ -181,6 +187,7 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
   return {
     tabs: parsed,
     active: typeof active === "string" ? active : null,
+    ...(open !== undefined ? { open } : {}),
     ...(width !== undefined ? { width } : {}),
   }
 }
