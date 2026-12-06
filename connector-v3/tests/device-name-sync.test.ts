@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { LocalRouter, Mesh } from "meshcall";
+
+import {
+  isPlaceholderDeviceName,
+  resolveOnlineDeviceName,
+  resolveSystemDeviceName,
+} from "../src/common/device-name.js";
+import { computeProfileId } from "../src/common/paths.js";
+import { ConnectorHost } from "../src/host/connector-host.js";
+
+const SERVER = "https://aa.example.test";
+
+function makeTempDir(t: test.TestContext, prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeFakeCloudFetch(
+  cloudRouterUrl: string,
+  recorded: { registerNames: string[]; patchNames: string[] },
+): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : {};
+
+    if (method === "POST" && url.endsWith("/devices/register")) {
+      recorded.registerNames.push(String(body.name ?? ""));
+      return new Response(
+        JSON.stringify({
+          device: {
+            id: body.device_id,
+            name: body.name,
+            platform: body.platform,
+            connector_version: body.connector_version,
+            mode_hint: body.mode_hint,
+          },
+          device_secret: "devsec_test_123",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (method === "POST" && url.endsWith("/devices/router-token")) {
+      return new Response(
+        JSON.stringify({
+          device_id: body.device_id,
+          principal: "device",
+          tokens: [
+            {
+              router_id: "r1",
+              router_url: cloudRouterUrl,
+              token: "mt_unused",
+              token_id: "tok-1",
+              expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (method === "PATCH" && url.includes("/devices/")) {
+      recorded.patchNames.push(String(body.name ?? ""));
+      return new Response(JSON.stringify({ device: { id: url.split("/").pop(), name: body.name } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+}
+
+function seedLoggedInProfile(host: ConnectorHost): void {
+  const profileId = computeProfileId(SERVER, "usr_1");
+  host.stateDb.upsertProfileAuth(profileId, SERVER, "usr_1", {
+    accessToken: "tok_test",
+    refreshToken: "ref_test",
+    accessLevel: "full",
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    user: { id: "usr_1", email: "alice@example.test", name: "Alice" },
+  });
+  host.stateDb.setActiveProfileId(profileId);
+}
+
+test("device-name helpers classify placeholders and resolve OS device name cleanly", () => {
+  assert.equal(isPlaceholderDeviceName(null), true);
+  assert.equal(isPlaceholderDeviceName("   "), true);
+  assert.equal(isPlaceholderDeviceName("This Computer"), true);
+  assert.equal(isPlaceholderDeviceName("this computer"), true);
+  assert.equal(isPlaceholderDeviceName("这台电脑"), true);
+  assert.equal(isPlaceholderDeviceName("此电脑"), true);
+  assert.equal(isPlaceholderDeviceName("mac"), false);
+
+  assert.equal(
+    resolveSystemDeviceName({
+      platform: "darwin",
+      hostname: "Alice-MBP.local",
+      readMacComputerName: () => "Alice's MacBook Pro",
+    }),
+    "Alice's MacBook Pro",
+  );
+  assert.equal(
+    resolveSystemDeviceName({
+      platform: "darwin",
+      hostname: "Alice-MBP.local",
+      readMacComputerName: () => null,
+    }),
+    "Alice-MBP",
+  );
+  assert.equal(
+    resolveSystemDeviceName({
+      platform: "linux",
+      hostname: "dev-box.local",
+    }),
+    "dev-box",
+  );
+
+  assert.equal(
+    resolveOnlineDeviceName({
+      localDeviceName: "  mac  ",
+      optionDeviceName: "OptName",
+      systemDeviceName: "System Name",
+    }),
+    "mac",
+  );
+  assert.equal(
+    resolveOnlineDeviceName({
+      localDeviceName: "This Computer",
+      systemDeviceName: "HUAWEI MateBook Pro",
+    }),
+    "HUAWEI MateBook Pro",
+  );
+  assert.equal(
+    resolveOnlineDeviceName({
+      localDeviceName: "这台电脑",
+      systemDeviceName: "HUAWEI MateBook Pro",
+    }),
+    "HUAWEI MateBook Pro",
+  );
+});
+
+test("ConnectorHost.goOnline syncs locally configured deviceName on first enrollment and re-online", { timeout: 30_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-devname-custom-");
+  const cloudRouter = new LocalRouter();
+  await cloudRouter.start();
+  t.after(() => cloudRouter.stop());
+  const recorded = { registerNames: [] as string[], patchNames: [] as string[] };
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    skipLock: true,
+    enablePresence: false,
+    fetchImpl: makeFakeCloudFetch(cloudRouter.url, recorded),
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+    hubOptions: { tickIntervalMs: 0 },
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop();
+  });
+
+  seedLoggedInProfile(host);
+  host.stateDb.updateSettings({ deviceName: "mac" });
+
+  await host.goOnline({ mode: "encrypted" });
+  assert.deepEqual(recorded.registerNames, ["mac"]);
+  assert.equal(host.getStatus().device_name, "mac");
+
+  // Go offline, rename locally, then go back online -> remote PATCH syncs the new name.
+  await host.goOffline();
+  host.stateDb.updateSettings({ deviceName: "Studio Mac" });
+  await host.goOnline({});
+  assert.deepEqual(recorded.patchNames, ["Studio Mac"]);
+  assert.equal(host.getStatus().device_name, "Studio Mac");
+});
+
+test("ConnectorHost.goOnline replaces default 'This Computer' placeholder with OS device name", { timeout: 30_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-devname-default-");
+  const cloudRouter = new LocalRouter();
+  await cloudRouter.start();
+  t.after(() => cloudRouter.stop());
+  const recorded = { registerNames: [] as string[], patchNames: [] as string[] };
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    skipLock: true,
+    enablePresence: false,
+    fetchImpl: makeFakeCloudFetch(cloudRouter.url, recorded),
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+    hubOptions: { tickIntervalMs: 0 },
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop();
+  });
+
+  seedLoggedInProfile(host);
+  host.stateDb.updateSettings({ deviceName: "This Computer" });
+
+  await host.goOnline({ mode: "normal" });
+  const expectedSystemName = resolveSystemDeviceName();
+  assert.deepEqual(recorded.registerNames, [expectedSystemName]);
+  assert.equal(host.stateDb.getSettings().deviceName, null);
+  assert.equal(host.getStatus().device_name, expectedSystemName);
+});

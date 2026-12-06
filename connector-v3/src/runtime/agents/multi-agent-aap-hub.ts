@@ -63,6 +63,12 @@ import {
   resolveScratchWorkspacesDir,
 } from "../../common/paths.js";
 import type { SortMode } from "../../contracts/timeline-types.js";
+import {
+  HISTORY_PAGE_TAIL_BUDGET,
+  INITIAL_SNAPSHOT_DEFAULT_TURNS,
+  SNAPSHOT_TAIL_BUDGET,
+  trimTurnsTailByBudget,
+} from "./timeline-budget.js";
 import type { CacheDb, CachedSessionSummary } from "../../storage/cache-db.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentConfigRecord, CustomAgentRecord, StateDb } from "../../storage/state-db.js";
@@ -1582,7 +1588,13 @@ export class MultiAgentAapHub implements AapHandler {
 
   private mapSnapshot(agentId: string, composite: string, snap: Snapshot): Snapshot {
     this.indexInteractions(composite, snap.interactions);
-    return { ...snap, session: this.mapSession(agentId, snap.session), turns: snap.turns.map((t) => this.mapTurn(composite, t)) };
+    const trimmed = trimTurnsTailByBudget(snap.turns, snap.has_more, SNAPSHOT_TAIL_BUDGET);
+    return {
+      ...snap,
+      session: this.mapSession(agentId, snap.session),
+      turns: trimmed.turns.map((t) => this.mapTurn(composite, t)),
+      has_more: trimmed.has_more,
+    };
   }
 
   private mapWatchEvent(agentId: string, composite: string, ev: WatchEvent): WatchEvent {
@@ -1606,7 +1618,14 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   private mapSlotSnapshot(composite: string, snap: SlotSnapshot): SlotSnapshot {
-    if (snap.kind === "timeline") return { ...snap, turns: snap.turns.map((t) => this.mapTurn(composite, t)) };
+    if (snap.kind === "timeline") {
+      const trimmed = trimTurnsTailByBudget(snap.turns, snap.has_more, SNAPSHOT_TAIL_BUDGET);
+      return {
+        ...snap,
+        turns: trimmed.turns.map((t) => this.mapTurn(composite, t)),
+        has_more: trimmed.has_more,
+      };
+    }
     return snap;
   }
 
@@ -2055,7 +2074,10 @@ export class MultiAgentAapHub implements AapHandler {
 
   async getSnapshot(params: { session_id: ID; max_turns?: number }, ctx: CallOptions): Promise<Snapshot> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
-      const snap = await handler.getSnapshot({ ...params, session_id: childId }, ctx);
+      const snap = await handler.getSnapshot(
+        { ...params, session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
+        ctx,
+      );
       this.rememberObservedCaps(rt, snap.session);
       return this.mapSnapshot(rt.id, params.session_id, snap);
     });
@@ -2067,7 +2089,12 @@ export class MultiAgentAapHub implements AapHandler {
   ): Promise<TimelineSlice> {
     return this.scoped(params.session_id, async (handler, childId) => {
       const slice = await handler.getTimeline({ ...params, session_id: childId }, ctx);
-      return { ...slice, turns: slice.turns.map((t) => this.mapTurn(params.session_id, t)) };
+      const trimmed = trimTurnsTailByBudget(slice.turns, slice.has_more, HISTORY_PAGE_TAIL_BUDGET);
+      return {
+        ...slice,
+        turns: trimmed.turns.map((t) => this.mapTurn(params.session_id, t)),
+        has_more: trimmed.has_more,
+      };
     });
   }
 
@@ -2103,7 +2130,10 @@ export class MultiAgentAapHub implements AapHandler {
     }
     void (async () => {
       try {
-        for await (const ev of handler.watchSession({ session_id: childId, ...(params.max_turns !== undefined ? { max_turns: params.max_turns } : {}) }, { signal: inner.signal })) {
+        for await (const ev of handler.watchSession(
+          { session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
+          { signal: inner.signal },
+        )) {
           if (ev.type === "snapshot") this.rememberObservedCaps(rt, ev.snapshot.session);
           else if (ev.type === "session_upsert") this.rememberObservedCaps(rt, ev.session);
           queue.push(this.mapWatchEvent(agentId, composite, ev));
@@ -2221,7 +2251,10 @@ export class MultiAgentAapHub implements AapHandler {
 
   async getSlot(params: { session_id: ID; slot_id: ID; max_turns?: number }, ctx: CallOptions): Promise<SlotSnapshot> {
     return this.scoped(params.session_id, async (handler, childId) => {
-      const snap = await handler.getSlot({ ...params, session_id: childId }, ctx);
+      const snap = await handler.getSlot(
+        { ...params, session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
+        ctx,
+      );
       return this.mapSlotSnapshot(params.session_id, snap);
     });
   }
@@ -2234,7 +2267,10 @@ export class MultiAgentAapHub implements AapHandler {
     const handler = this.handlerOf(rt);
     if (!passive) this.activeWatchers++;
     try {
-      for await (const ev of handler.watchSlot({ ...params, session_id: childId }, ctx)) {
+      for await (const ev of handler.watchSlot(
+        { ...params, session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
+        ctx,
+      )) {
         yield this.mapSlotEvent(params.session_id, ev);
       }
     } finally {

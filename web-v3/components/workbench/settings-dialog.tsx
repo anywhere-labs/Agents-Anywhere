@@ -413,7 +413,7 @@ function SettingsBody({
         </Group>
       )}
 
-      {section === "local" && <DesktopThisComputer variant="settings" />}
+      {section === "local" && <DesktopThisComputer />}
 
       {section === "orches" && <OrchesSettings onClose={onClose} driveEnabled={driveEnabled} />}
 

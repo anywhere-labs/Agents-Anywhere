@@ -230,7 +230,7 @@ export default function SessionWorkspacePage() {
       const page = await tunnelManager.listMessages(tunnelDevice, {
         id: sessionId,
         before_seq: s.messages[0]?.seq,
-        limit: 100,
+        limit: 10,
       })
       store.prependOlder(page.messages, page.has_more)
     } catch (err) {
@@ -1233,11 +1233,23 @@ export default function SessionWorkspacePage() {
                   <MessageScroller className="min-h-0 flex-1">
                     <MessageScrollerViewport ref={viewportRef} className="scroll-pt-18 px-4 pt-18 sm:px-6">
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
-                        {timeline.loadingOlder && (
+                        {timeline.loadingOlder ? (
                           <div className="flex justify-center py-2">
                             <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
                           </div>
-                        )}
+                        ) : timeline.has_more && !noMessages ? (
+                          <div className="flex justify-center pb-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="text-muted-foreground hover:text-foreground"
+                              onClick={() => void loadOlder()}
+                            >
+                              {t("sessions.loadOlder")}
+                            </Button>
+                          </div>
+                        ) : null}
                         {connecting && noMessages ? (
                           <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
                             <LoaderCircleIcon className="size-4 animate-spin" />

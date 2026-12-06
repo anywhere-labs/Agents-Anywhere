@@ -3,6 +3,7 @@ import os from "node:os";
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { resolveOnlineDeviceName } from "../common/device-name.js";
 import { canonicalizePath, resolveScratchWorkspacesDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import {
@@ -277,7 +278,11 @@ export class DeviceService {
 
     return {
       device_id: binding?.deviceId ?? this.stateDb.getMachineId(),
-      device_name: settings.deviceName ?? binding?.deviceName ?? this.deviceName ?? os.hostname(),
+      device_name: resolveOnlineDeviceName({
+        localDeviceName: settings.deviceName,
+        bindingDeviceName: binding?.deviceName,
+        optionDeviceName: this.deviceName,
+      }),
       platform: devicePlatform(),
       arch: process.arch,
       hostname: os.hostname(),

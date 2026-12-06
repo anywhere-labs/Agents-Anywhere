@@ -13,6 +13,7 @@ import { SearchIcon } from "lucide-react"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
+import { DeviceEnrollmentDialog } from "@/components/desktop/device-enrollment-dialog"
 import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provider"
 import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
 import { useI18n } from "@/components/i18n-provider"
@@ -422,6 +423,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
             }
           }}
         />
+
+        {/* Global Desktop Post-Login Remote Access Enrollment & Lock-Conflict Modals */}
+        {desktopMode && (
+          <DeviceEnrollmentDialog suppressed={onboardingOpen || signInOpen || settingsOpen} />
+        )}
 
         {/* Global Desktop SAS Pairing Approval Modal */}
         {desktopMode && <SasApprovalDialog />}
