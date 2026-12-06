@@ -98,6 +98,7 @@ import com.agentsanywhere.app.feature.files.windowsDriveRoot
 import com.agentsanywhere.app.feature.terminal.RemoteTerminalController
 import com.agentsanywhere.app.feature.terminal.RemoteTerminalStatus
 import com.agentsanywhere.app.feature.terminal.TerminalShortcut
+import com.agentsanywhere.app.feature.terminal.applyTerminalTheme
 import com.agentsanywhere.app.model.AgentDevice
 import com.agentsanywhere.app.model.AgentSession
 import com.agentsanywhere.app.ui.designsystem.AuthErrorNotice
@@ -120,7 +121,6 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.Trash2
-import com.termux.terminal.TextStyle as TermuxTextStyle
 import com.termux.view.RemoteTerminalView
 import com.termux.view.RemoteTerminalViewClient
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
@@ -856,10 +856,7 @@ private fun TerminalClearButton(
 }
 
 private fun applyTerminalColors(controller: RemoteTerminalController, darkMode: Boolean) {
-    val colors = controller.emulator.mColors.mCurrentColors
-    colors[TermuxTextStyle.COLOR_INDEX_BACKGROUND] = if (darkMode) 0xFF09090B.toInt() else 0xFFFEFDFB.toInt()
-    colors[TermuxTextStyle.COLOR_INDEX_FOREGROUND] = if (darkMode) 0xFFFAFAFA.toInt() else 0xFF20211E.toInt()
-    colors[TermuxTextStyle.COLOR_INDEX_CURSOR] = if (darkMode) 0xFFFAFAFA.toInt() else 0xFF20211E.toInt()
+    applyTerminalTheme(controller.emulator, darkMode)
 }
 
 private fun remoteTerminalViewClient(
