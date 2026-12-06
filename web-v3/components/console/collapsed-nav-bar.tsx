@@ -43,8 +43,8 @@ export function CollapsedNavBar({
       )}
     >
       {overlay && <ProgressiveBlur direction="top" />}
-      <div className="pointer-events-auto relative flex h-14 items-center gap-2 px-3">
-        <GlassPillGroup aria-label={openLabel}>
+      <div className="desktop-drag desktop-mac-collapsed-clearance desktop-win-header-end pointer-events-auto relative flex h-14 items-center gap-2 px-3">
+        <GlassPillGroup aria-label={openLabel} className="desktop-no-drag">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -58,7 +58,7 @@ export function CollapsedNavBar({
         <div className="min-w-0 flex-1 pl-0.5">
           {brand ?? <BrandWordmark size="sm" name={brandName} />}
         </div>
-        {actions}
+        {actions && <div className="desktop-no-drag shrink-0">{actions}</div>}
       </div>
     </header>
   )

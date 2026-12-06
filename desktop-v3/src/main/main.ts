@@ -325,6 +325,13 @@ function broadcast(channel: string, payload: unknown): void {
 
 // ── Window ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
+function appIconPath(): string {
+  return resolveIconPath(app.getAppPath(), {
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+  });
+}
+
 function createWindow(): BrowserWindow {
   const { bg, symbolColor } = resolvedCanvasColors();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
@@ -356,10 +363,10 @@ function createWindow(): BrowserWindow {
               symbolColor,
               height: 56,
             },
-            icon: resolveIconPath(app.getAppPath()),
+            icon: appIconPath(),
           }
         : {
-            icon: resolveIconPath(app.getAppPath()),
+            icon: appIconPath(),
           }),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.cjs"),
@@ -606,7 +613,11 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
 }
 
 function createTray(): void {
-  const image = nativeImage.createFromPath(resolveIconPath(app.getAppPath())).resize({ width: 18, height: 18 });
+  const iconPath = appIconPath();
+  const image =
+    process.platform === "win32"
+      ? iconPath
+      : nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
   tray = new Tray(image);
   tray.on("click", () => {
     if (process.platform !== "darwin") showWindow();
@@ -941,6 +952,9 @@ if (!app.requestSingleInstanceLock()) {
       onEvent: (event) => broadcast(IPC.browserEvent, event),
     });
 
+    if (process.platform === "darwin" && app.dock) {
+      app.dock.setIcon(appIconPath());
+    }
     installProtocol();
     installIpc();
     createMenu();

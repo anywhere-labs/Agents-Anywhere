@@ -558,11 +558,11 @@ html[data-desktop-platform="darwin"] .desktop-mac-collapsed-clearance {
 }
 
 html[data-desktop-platform="win32"] .desktop-win-header-end {
-  padding-right: 8.5rem;
+  padding-right: 10rem;
 }
 
 html[data-desktop-platform="win32"] .desktop-win-floating-end {
-  right: 8.5rem;
+  right: 10rem;
 }
 
 /* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
