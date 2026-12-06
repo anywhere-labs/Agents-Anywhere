@@ -160,14 +160,18 @@ export function CommandPalette({
         haystack: `${t("shortcuts.title")} keyboard shortcuts keys hotkeys`,
         run: onShortcuts,
       },
-      {
-        key: "act:onboarding",
-        group: gActions,
-        icon: <SparklesIcon />,
-        label: t("onboarding.replayTitle"),
-        haystack: `${t("onboarding.replayTitle")} onboarding welcome tour guide 引导`,
-        run: () => openOnboarding(),
-      }
+      ...(isDesktopApp()
+        ? [
+            {
+              key: "act:onboarding",
+              group: gActions,
+              icon: <SparklesIcon />,
+              label: t("onboarding.replayTitle"),
+              haystack: `${t("onboarding.replayTitle")} onboarding welcome tour guide 引导`,
+              run: () => openOnboarding(),
+            },
+          ]
+        : [])
     )
 
     const explicitManualByDevice = new Map<string, Set<string>>()

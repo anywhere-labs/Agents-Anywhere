@@ -394,19 +394,21 @@ function SettingsBody({
                 ))}
               </div>
             </Row>
-            <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  onClose()
-                  openOnboarding()
-                }}
-              >
-                {t("onboarding.replayAction")}
-              </Button>
-            </Row>
+            {isDesktopApp() && (
+              <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    onClose()
+                    openOnboarding()
+                  }}
+                >
+                  {t("onboarding.replayAction")}
+                </Button>
+              </Row>
+            )}
           </Card>
         </Group>
       )}

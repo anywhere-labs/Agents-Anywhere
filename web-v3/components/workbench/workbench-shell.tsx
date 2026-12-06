@@ -191,16 +191,16 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
   }, [pathname])
 
-  // Auto-open the welcome onboarding modal once on first launch when no other primary dialog is open.
+  // Auto-open the welcome onboarding flow once on first Desktop launch (never on Web).
   useEffect(() => {
-    if (!canRenderWorkbench || onboardingAutoCheckedRef.current) return
+    if (!desktopMode || !canRenderWorkbench || onboardingAutoCheckedRef.current) return
     onboardingAutoCheckedRef.current = true
     if (hasSeenOnboarding()) return
     if (signInOpen || settingsOpen || paletteOpen) return
     queueMicrotask(() => {
       setOnboardingOpen(true)
     })
-  }, [canRenderWorkbench, paletteOpen, settingsOpen, signInOpen])
+  }, [canRenderWorkbench, desktopMode, paletteOpen, settingsOpen, signInOpen])
 
   const [sidebarOpen, setSidebarOpenState] = useState(storedSidebarOpen)
   const setSidebarOpen = useCallback((open: boolean) => {
