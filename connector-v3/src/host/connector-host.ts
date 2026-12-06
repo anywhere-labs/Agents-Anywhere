@@ -947,7 +947,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           deviceSecret: registered.device_secret,
           e2ePublicKey: keys.publicKey,
           e2ePrivateKey: keys.privateKey,
-          allowMcp: false,
+          allowMcp: input.mode === "normal",
           deviceName,
         });
         await this.#syncLocalInstance();
@@ -988,7 +988,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,
         mode,
-        allowMcp: mode === "encrypted" ? false : binding.allowMcp,
+        allowMcp: mode === "normal",
       });
       if (profile.auth) {
         const fresh = await this.#freshAuth(profile).catch(() => profile);

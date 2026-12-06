@@ -389,7 +389,12 @@ export async function offlineMode(
       throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll via 'aa-connector online --mode <encrypted|normal>'");
     }
     const binding = profile.binding;
-    const allowMcp = nextMode === "encrypted" ? false : binding.allowMcp;
+    const allowMcp =
+      nextMode === "encrypted"
+        ? false
+        : binding.mode === "encrypted"
+          ? true
+          : binding.allowMcp;
     if (binding.mode !== nextMode || binding.allowMcp !== allowMcp) {
       db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,

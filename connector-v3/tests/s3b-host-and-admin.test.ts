@@ -278,7 +278,7 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const approved = await la<{ status: string; auth: { logged_in: boolean } | null }>("login_poll");
   assert.equal(approved.status, "approved");
   assert.equal(approved.auth?.logged_in, true);
-  let status = await la<{ logged_in: boolean; online: boolean; needs_enrollment_choice: boolean; mode: string | null; device_id: string | null }>("status");
+  let status = await la<{ logged_in: boolean; online: boolean; needs_enrollment_choice: boolean; mode: string | null; allow_mcp: boolean; device_id: string | null }>("status");
   assert.equal(status.logged_in, true);
   assert.equal(status.online, false);
   assert.equal(status.needs_enrollment_choice, true);
@@ -297,6 +297,7 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   status = await la("status");
   assert.equal(status.online, true);
   assert.equal(status.mode, "encrypted");
+  assert.equal(status.allow_mcp, false, "encrypted enrollment keeps allow_mcp disabled");
   assert.ok(status.device_id && status.device_id !== machineId, "device id is per profile, never the machine id");
   const register = requests.find((r) => r.path === "/devices/register");
   assert.equal(register?.body?.mode_hint, "encrypted");
@@ -418,16 +419,20 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const afterRevoke = await la<{ clients: unknown[] }>("list_clients");
   assert.equal(afterRevoke.clients.length, 0);
 
-  // 8. Mode switch to normal (plain tunnels accepted), MCP toggle.
+  // 8. Mode switch to normal (plain tunnels accepted), MCP defaults to true and remains toggleable.
   await la("switch_mode", { mode: "normal" });
   status = await la("status");
   assert.equal(status.mode, "normal");
+  assert.equal(status.allow_mcp, true, "switching encrypted -> normal defaults allow_mcp to true");
   assert.equal(status.online, true);
   assert.ok(requests.some((r) => r.method === "PATCH" && r.body?.mode_hint === "normal"));
   const plain = await control.tunnels.open({ instance: deviceId, scopes: ["aa.v3.Device"], principal: "web-user" });
   await using plainClient = await Mesh.connect(cloudRouter, { tunnel: plain.credential, retry: false });
-  const plainInfo = await plainClient.unary<Record<string, never>, { device_id: string; mode: string }>("aa.v3.Device", "info", {}, { instance: deviceId });
+  const plainInfo = await plainClient.unary<Record<string, never>, { device_id: string; mode: string; allow_mcp: boolean }>("aa.v3.Device", "info", {}, { instance: deviceId });
   assert.equal(plainInfo.mode, "normal");
+  assert.equal(plainInfo.allow_mcp, true);
+  const mcpOff = await la<{ allow_mcp: boolean }>("set_mcp", { allow: false });
+  assert.equal(mcpOff.allow_mcp, false);
   const mcp = await la<{ allow_mcp: boolean }>("set_mcp", { allow: true });
   assert.equal(mcp.allow_mcp, true);
 
