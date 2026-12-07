@@ -154,7 +154,7 @@ async def device_auth_poll(
                 "status": "pending",
                 "error": "authorization_pending",
                 "code": "authorization_pending",
-                "interval": result.interval or 5,
+                "interval": result.interval or 1,
             },
             headers=_NO_STORE_HEADERS,
         )
@@ -165,7 +165,7 @@ async def device_auth_poll(
                 "status": "slow_down",
                 "error": "slow_down",
                 "code": "slow_down",
-                "interval": result.interval or 7,
+                "interval": result.interval or 3,
             },
             headers=_NO_STORE_HEADERS,
         )

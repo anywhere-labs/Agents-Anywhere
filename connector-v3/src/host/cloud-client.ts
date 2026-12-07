@@ -344,7 +344,7 @@ export class CloudClient {
         ? rec.interval
         : typeof rec.interval_seconds === "number" && rec.interval_seconds > 0
           ? rec.interval_seconds
-          : 5;
+          : 1;
     return {
       deviceCode: requireString(body, "device_code", "/auth/device/start"),
       userCode: requireString(body, "user_code", "/auth/device/start"),

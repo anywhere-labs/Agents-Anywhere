@@ -755,7 +755,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
           if (state.status === "denied" || state.status === "expired" || state.status === "none") {
             return EXIT_ERROR;
           }
-          await delay((state.interval_seconds ?? 5) * 1000);
+          await delay((state.interval_seconds ?? 1) * 1000);
         }
       }
 

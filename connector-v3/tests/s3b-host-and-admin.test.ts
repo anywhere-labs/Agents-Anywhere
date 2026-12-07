@@ -621,3 +621,163 @@ test("ConnectorHost goOnline, switchMode, goOffline, logout, and stop complete p
   const stopMs = performance.now() - tStop;
   assert.ok(stopMs < 3_000, `host.stop took ${Math.round(stopMs)}ms (expected < 3000ms even with watch_status open)`);
 });
+
+test("ConnectorHost recovers from revoked/deleted server device binding on auto-connect and goOnline", { timeout: 20_000 }, async (t) => {
+  enableStrictMode(t);
+  const dataDir = makeTempDir(t, "aa-revoked-recovery-");
+  await using cloudRouter = await LocalRouter.start({ port: 0, host: "127.0.0.1" });
+  const probe: ProbeBinary = async () => ({ path: undefined, version: null });
+
+  const SERVER = "https://revoked-recovery.test";
+  const activeDeviceIds = new Set<string>();
+  const requestOrder: string[] = [];
+  let registerCalls = 0;
+  let forceRouterToken503 = false;
+
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" && init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const json = (status: number, payload?: unknown) =>
+      new Response(payload === undefined ? null : JSON.stringify(payload), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    if (method === "POST" && url.pathname === "/auth/device/start") {
+      return json(200, {
+        device_code: "dc-revoked",
+        user_code: "ABCD-EFGH",
+        verification_uri: `${SERVER}/claim`,
+        access_level: "full",
+        expires_in: 600,
+        interval: 1,
+      });
+    }
+    if (method === "POST" && url.pathname === "/auth/device/poll") {
+      return json(200, {
+        access_token: "at-revoked",
+        refresh_token: "rt-revoked",
+        access_level: "full",
+        expires_in: 3600,
+        user: { id: "u-revoked", email: "revoked@example.test", name: "Revoked" },
+      });
+    }
+    if (method === "POST" && url.pathname === "/auth/logout") {
+      requestOrder.push("auth/logout");
+      return json(204);
+    }
+    if (method === "DELETE" && url.pathname.startsWith("/devices/")) {
+      requestOrder.push("devices/delete");
+      const id = url.pathname.slice("/devices/".length);
+      activeDeviceIds.delete(id);
+      return json(204);
+    }
+    if (method === "POST" && url.pathname === "/devices/register") {
+      registerCalls += 1;
+      const id = String(body.device_id);
+      activeDeviceIds.add(id);
+      return json(201, {
+        device: { id, name: body.name ?? "mac", platform: "macos", mode_hint: body.mode_hint ?? "encrypted" },
+        device_secret: `sec-${registerCalls}`,
+      });
+    }
+    if (method === "PATCH" && url.pathname.startsWith("/devices/")) {
+      const id = url.pathname.slice("/devices/".length);
+      if (!activeDeviceIds.has(id)) {
+        return json(404, { detail: `device ${id} not found` });
+      }
+      return json(200, { device: { id } });
+    }
+    if (method === "POST" && url.pathname === "/devices/router-token") {
+      if (forceRouterToken503) {
+        return json(503, { detail: "control plane temporarily unavailable" });
+      }
+      const id = String(body.device_id);
+      if (!activeDeviceIds.has(id)) {
+        return json(401, { detail: "unknown or revoked device credentials" });
+      }
+      return json(200, {
+        tokens: [{ router_url: cloudRouter.url, token: "rt", expires_at: new Date(Date.now() + 3600_000).toISOString() }],
+      });
+    }
+    return json(404, { detail: "no route" });
+  }) as typeof fetch;
+
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    ccSwitchDir: path.join(dataDir, ".cc-switch"),
+    hubOptions: { probeBinary: probe, tickIntervalMs: 0, turnEndRefreshDelayMs: 3_600_000 },
+    fetchImpl,
+    defaultServerUrl: SERVER,
+    enablePresence: false,
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+  });
+  const ready = await host.start();
+  t.after(async () => {
+    await host.stop().catch(() => undefined);
+  });
+
+  await using admin = await Mesh.connect(new Router(ready.router_url), { token: ready.admin_token, retry: false });
+  const la = <T>(method: string, params: Record<string, unknown> = {}) =>
+    admin.unary<Record<string, unknown>, T>(LOCAL_ADMIN, method, params);
+
+  // 1. Initial login + enroll in encrypted mode.
+  await la("login_start", { server_url: SERVER, access_level: "full" });
+  assert.equal((await la<{ status: string }>("login_poll")).status, "approved");
+  await la("online", { mode: "encrypted" });
+  const firstStatus = await la<{ online: boolean; device_id: string | null; mode: string | null }>("status");
+  assert.equal(firstStatus.online, true);
+  assert.equal(firstStatus.mode, "encrypted");
+  const firstDeviceId = firstStatus.device_id!;
+  assert.ok(firstDeviceId);
+
+  // 2. Simulate device being deleted on the server while offline, then explicit goOnline() must re-register seamlessly.
+  await la("offline");
+  activeDeviceIds.clear();
+  await la("online");
+  const recoveredStatus = await la<{ online: boolean; device_id: string | null; mode: string | null }>("status");
+  assert.equal(recoveredStatus.online, true);
+  assert.equal(recoveredStatus.mode, "encrypted");
+  assert.ok(recoveredStatus.device_id && recoveredStatus.device_id !== firstDeviceId, "must re-register a new device_id");
+
+  // 3. Simulate logout, server revokes device, then user logs back in: background auto-connect must clear stale binding
+  //    so `needs_enrollment_choice` becomes true and Desktop shows the post-login enrollment dialog.
+  await la("logout", { unbind: false });
+  activeDeviceIds.clear();
+  await la("login_start", { server_url: SERVER, access_level: "full" });
+  assert.equal((await la<{ status: string }>("login_poll")).status, "approved");
+  let clearedStatus = await la<{ logged_in: boolean; online: boolean; mode: string | null; needs_enrollment_choice: boolean }>("status");
+  const deadline = Date.now() + 5_000;
+  while (clearedStatus.mode !== null && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+    clearedStatus = await la<{ logged_in: boolean; online: boolean; mode: string | null; needs_enrollment_choice: boolean }>("status");
+  }
+  assert.equal(clearedStatus.logged_in, true);
+  assert.equal(clearedStatus.online, false);
+  assert.equal(clearedStatus.mode, null);
+  assert.equal(clearedStatus.needs_enrollment_choice, true);
+
+  // 4. Non-revocation cloud 503 error on goOnline must surface as UnavailableError (not opaque InternalError).
+  forceRouterToken503 = true;
+  await assert.rejects(
+    () => la("online", { mode: "normal" }),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.ok(!msg.includes("Internal service error"), `expected classified error, got: ${msg}`);
+      assert.ok(msg.includes("temporarily unavailable"), `expected cloud message, got: ${msg}`);
+      return true;
+    },
+  );
+
+  // 5. Logout with unbind=true must delete the server device BEFORE revoking the auth token.
+  forceRouterToken503 = false;
+  await la("online", { mode: "normal" });
+  requestOrder.length = 0;
+  const logoutRes = await la<{ logged_out: boolean; unbound: boolean }>("logout", { unbind: true });
+  assert.equal(logoutRes.logged_out, true);
+  assert.equal(logoutRes.unbound, true);
+  assert.deepEqual(requestOrder, ["devices/delete", "auth/logout"]);
+  assert.equal(activeDeviceIds.size, 0);
+});

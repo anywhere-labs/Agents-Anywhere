@@ -1369,16 +1369,29 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (isDesktopSsoMatch) {
         const bridge = getDesktopBridge()
         if (bridge) {
+          const profileIdToClear = desktopState?.status?.active_profile_id ?? null
           // Close open local business streams first so even an older attached Connector drains immediately.
           const localId = localConnRef.current?.deviceId
           if (localId) {
             await tunnelsRef.current?.closeDevice(localId).catch(() => undefined)
           }
           try {
-            await bridge.auth.logout({ unbind: false })
+            await bridge.auth.logout({ unbind: true })
           } catch (err) {
             await refreshDesktopState()
             throw err
+          }
+          if (profileIdToClear && bridge.settings?.get && bridge.settings?.update) {
+            try {
+              const s = await bridge.settings.get()
+              if (Array.isArray(s.localOnlyProfiles) && s.localOnlyProfiles.includes(profileIdToClear)) {
+                await bridge.settings.update({
+                  localOnlyProfiles: s.localOnlyProfiles.filter((pid) => pid !== profileIdToClear),
+                })
+              }
+            } catch {
+              // Non-fatal: sign-out already succeeded.
+            }
           }
           await refreshDesktopState()
         }
@@ -1396,21 +1409,34 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setActiveAccountId(rest[0]?.accountId ?? null)
       }
     },
-    [accounts, allAccounts, desktopSsoAccount, refreshDesktopState]
+    [accounts, allAccounts, desktopSsoAccount, desktopState?.status?.active_profile_id, refreshDesktopState]
   )
 
   const signOutAllAccounts = useCallback(async () => {
     const bridge = getDesktopBridge()
     if (bridge && desktopState?.status?.logged_in) {
+      const profileIdToClear = desktopState?.status?.active_profile_id ?? null
       const localId = localConnRef.current?.deviceId
       if (localId) {
         await tunnelsRef.current?.closeDevice(localId).catch(() => undefined)
       }
       try {
-        await bridge.auth.logout({ unbind: false })
+        await bridge.auth.logout({ unbind: true })
       } catch (err) {
         await refreshDesktopState()
         throw err
+      }
+      if (profileIdToClear && bridge.settings?.get && bridge.settings?.update) {
+        try {
+          const s = await bridge.settings.get()
+          if (Array.isArray(s.localOnlyProfiles) && s.localOnlyProfiles.includes(profileIdToClear)) {
+            await bridge.settings.update({
+              localOnlyProfiles: s.localOnlyProfiles.filter((pid) => pid !== profileIdToClear),
+            })
+          }
+        } catch {
+          // Non-fatal: sign-out already succeeded.
+        }
       }
       await refreshDesktopState()
       setDesktopSsoUser(null)
@@ -1423,7 +1449,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     await vault.clearAllAccountSessions()
     setAccounts([])
     setActiveAccountId(null)
-  }, [accounts, desktopState?.status?.logged_in, refreshDesktopState])
+  }, [accounts, desktopState?.status?.active_profile_id, desktopState?.status?.logged_in, refreshDesktopState])
 
   const startSasPairing = useCallback(
     async (deviceId: string, clientLabel?: string): Promise<SasPairingRequest> => {

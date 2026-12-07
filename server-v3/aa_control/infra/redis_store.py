@@ -735,7 +735,7 @@ def _decode_device_flow(raw: Any) -> DeviceFlowRecord | None:
             status=str(data.get("status") or "pending"),
             expires_at_unix=int(data["expires_at_unix"]),
             expires_at_iso=str(data["expires_at_iso"]),
-            interval=int(data.get("interval") or 5),
+            interval=int(data.get("interval") or 1),
             last_poll_at_unix=float(data.get("last_poll_at_unix") or 0.0),
             user_id=str(data["user_id"]) if data.get("user_id") else None,
             entitlements=data.get("entitlements") if isinstance(data.get("entitlements"), dict) else None,

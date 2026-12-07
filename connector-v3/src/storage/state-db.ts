@@ -1390,6 +1390,20 @@ export class StateDb {
     return Number(res.changes) > 0;
   }
 
+  /**
+   * Clears a stale or server-revoked device binding while preserving user auth so the device can
+   * re-enroll cleanly without signing out. Also removes paired clients bound to the revoked keys.
+   */
+  clearProfileBinding(profileId: string): boolean {
+    return this.transaction(() => {
+      this.db.prepare("DELETE FROM paired_clients WHERE profile_id = ?").run(profileId);
+      const res = this.db
+        .prepare("UPDATE profiles SET binding_json = NULL, updated_at = ? WHERE profile_id = ?")
+        .run(nowIso(), profileId);
+      return Number(res.changes) > 0;
+    });
+  }
+
   upsertProfileBinding(
     profileId: string,
     serverUrl: string,
