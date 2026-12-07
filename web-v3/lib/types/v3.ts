@@ -454,6 +454,8 @@ export interface AgentEntry {
   cc_switch?: { available: boolean; provider?: { id: string; name?: string } }
   /** Its subscription's usage can be read (`subscription_usage`). */
   usage?: boolean
+  /** Its sessions take side questions (`side_question`, the `/btw` command). */
+  side_question?: boolean
   /** v3 lifecycle state from `aa.v3.Agents/list`. */
   status?: "disabled" | "starting" | "running" | "error"
   sleeping?: boolean

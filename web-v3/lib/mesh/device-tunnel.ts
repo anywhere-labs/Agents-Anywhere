@@ -260,6 +260,7 @@ function mapGeneratedAgentToEntry(
         }
       : {}),
     ...(supportsUsage ? { usage: true } : {}),
+    ...(info.side_question ? { side_question: true } : {}),
     status: info.status,
     sleeping: info.sleeping,
     restart_required: info.restart_required,
