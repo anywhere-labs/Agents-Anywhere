@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { generateE2EKey, LocalRouter, Mesh, Router } from "meshcall";
 
@@ -213,6 +213,65 @@ async function spawnExternalConnector(
 }
 
 // ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("ConnectorSupervisor cleans up and retries failed handshakes after ready", { timeout: 45_000 }, async (t) => {
+  await using routerWithoutAdmin = await LocalRouter.start({ port: 0 });
+  for (const [stage, routerUrl] of [
+    ["Router connection", "ws://127.0.0.1:0"],
+    ["LocalAdmin status", routerWithoutAdmin.url],
+  ]) {
+    await t.test(stage, async (t) => {
+      const dataDir = makeTempDir(t, "aa-dsk-handshake-");
+      const pidFile = path.join(dataDir, "first-pid");
+      const entry = path.join(dataDir, "connector.mjs");
+      writeFileSync(entry, [
+        'import { existsSync, writeFileSync } from "node:fs";',
+        'import { runCli } from ' + JSON.stringify(pathToFileURL(CONNECTOR_CLI).href) + ';',
+        'const firstPid = ' + JSON.stringify(pidFile) + ';',
+        'if (existsSync(firstPid)) process.exit(await runCli(process.argv.slice(2)));',
+        'writeFileSync(firstPid, String(process.pid));',
+        'console.log(JSON.stringify({ v: 1, event: "ready", router_url: ' + JSON.stringify(routerUrl) + ' }));',
+        'process.stdin.resume();',
+        'process.stdin.once("end", () => process.exit(0));',
+        'setTimeout(() => process.exit(1), 15000).unref();',
+      ].join("\n"));
+      const supervisor = new ConnectorSupervisor({ dataDir, entry, execPath: process.execPath, env: () => process.env });
+      await using _stopSupervisor = { [Symbol.asyncDispose]: () => supervisor.stopForQuit() };
+      const failed = await supervisor.start();
+      assert.equal(failed.ownership, "error");
+      assert.ok(failed.lastError);
+      assert.equal(failed.localConnection, null);
+      const firstPid = Number(readFileSync(pidFile, "utf8"));
+      assert.throws(() => process.kill(firstPid, 0), { code: "ESRCH" });
+      const recovered = await waitFor(() => {
+        const state = supervisor.getState();
+        return state.ownership === "managed" ? state : null;
+      }, "automatic recovery after failed handshake");
+      assert.ok(recovered.localConnection);
+      assert.notEqual(recovered.status?.pid, firstPid);
+    });
+  }
+});
+
+test("ConnectorSupervisor retries an attach handshake without stopping the external Connector", { timeout: 30_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-dsk-attach-retry-");
+  const { proc, ready } = await spawnExternalConnector(t, dataDir);
+  t.mock.method(LocalAdminClient.prototype, "open_local_tunnel", async () => {
+    throw new Error("Local tunnel unavailable during attach");
+  }, { times: 1 });
+  const supervisor = new ConnectorSupervisor({ dataDir, entry: CONNECTOR_CLI, execPath: process.execPath, env: () => process.env });
+  await using _stopSupervisor = { [Symbol.asyncDispose]: () => supervisor.stopForQuit() };
+  const failed = await supervisor.start();
+  assert.equal(failed.ownership, "error");
+  assert.equal(failed.lastError, "Local tunnel unavailable during attach");
+  assert.equal(proc.exitCode, null);
+  const recovered = await waitFor(() => {
+    const state = supervisor.getState();
+    return state.ownership === "attached" ? state : null;
+  }, "automatic reattach after failed local tunnel");
+  assert.ok(recovered.localConnection);
+  assert.equal(recovered.status?.pid, ready.pid);
+});
 
 test("ConnectorSupervisor managed mode: serve --rpc, local tunnel, SSO login, enrollment tunnel refresh, SAS pairing notification, graceful quit", { timeout: 90_000 }, async (t) => {
   const dataDir = makeTempDir(t, "aa-dsk-managed-");

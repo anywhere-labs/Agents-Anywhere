@@ -427,6 +427,18 @@ describe("Phase 3 Spec §7 project hierarchy & manual/recent sorting", () => {
     ]
     expect(sortDeviceSessions(withPin, "manual").map((s) => s.id)).toEqual(["s2", "s1"])
   })
+
+  it("groups Windows sessions under one project across drive case and separator spellings", () => {
+    const cwd = "D:\\anywhere-labs"
+    const groups = buildProjectGroups("dev_1", [
+      { ...sessions[0], cwd },
+      { ...sessions[1], cwd: "d:/anywhere-labs/" },
+      { ...sessions[0], id: "s3", cwd: "d:\\anywhere-labs\\.claude\\worktrees\\topic" },
+    ], [{ ...records[0], cwd, name: "Anywhere Labs", pinned: true }])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({ cwd, id: "p1", name: "Anywhere Labs", pinned: true })
+    expect(groups[0].sessions.map((s) => s.id).sort()).toEqual(["s1", "s2", "s3"])
+  })
 })
 
 describe("DeviceTunnelManager.attachTerminal UTF-8 <-> base64 transcoding", () => {

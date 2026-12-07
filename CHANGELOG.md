@@ -46,6 +46,7 @@
 
 ### Desktop
 
+- 修复桌面端连接本机 Connector 失败后一直显示「启动中」的问题，现在会显示错误并自动重试。（[5380aab7](https://github.com/anywhere-labs/Agents-Anywhere/commit/5380aab7c93c9683f65c649a5c20b17f78c862cd)）
 - Desktop 登录后改为弹出居中的远程访问设置窗口，直接选择是否允许其他设备控制本机以及是否开启端到端加密，首页与设备概览页不再展示底层进程信息；开启上线时自动同步本机已设置的设备名称到远端（未自定义时采用系统设备名）。
 - Desktop 的 macOS 状态栏托盘图标改为与 AA v2 一致的单色 `>_` 模板图标（支持 Retina 及明暗状态栏自适应），同时设置页与系统托盘不再提供「停止 Connector」入口，改为仅允许重启或重连本机 Connector，避免意外断开本地连接。
 - 桌面端对话右侧面板新增内置「浏览器」标签页：支持多网页标签保活、地址栏输入网址或 `:3000` 这类本机端口快捷直达、一键打开常用本机端口与当前设备的活跃预览、前进/后退/刷新、自适应/平板/手机视口切换、独立开发者工具以及右键检查元素，并采用独立隔离会话与弹窗自动截图替身防遮挡。（[d73f2fa6](https://github.com/anywhere-labs/Agents-Anywhere/commit/d73f2fa692077d6aa007487218d7f801472d8b71)）
@@ -61,6 +62,8 @@
 
 ### Web 与 Desktop 界面
 
+- 修复回溯或重连期间加载更早消息时，已经移除的消息可能重新出现在时间线的问题。（[fcdeebea](https://github.com/anywhere-labs/Agents-Anywhere/commit/fcdeebea40f56a38c4e48a0ef4f0d76c535f4ee8)）
+- 修复 Windows 设备上同一目录因盘符大小写或斜杠写法不同而重复出现在侧边栏的问题，旧项目记录会合并并保留置顶和自定义名称。（[27aaccb9](https://github.com/anywhere-labs/Agents-Anywhere/commit/27aaccb961224edde17e7d7b7730b41a6242cdf8)）
 - 支持解析并渲染 Codex 桌面端内置的 Markdown DSL 组件：将 `:codex-file-citation`（独立输出文件卡片与行内引用徽章）、`:codex-followup`（可点击填入输入框的后续建议）、`::code-comment`（带优先级与文件定位的代码评审卡片）、`::created-thread`、`::artifact-template`、`::browser-complete`、`::codex-inline-vis` 及 `codex://review` 链接渲染为原生交互组件，不再暴露原始指令文本。
 - 优化无设备与侧边栏项目空态：侧边栏「项目」空态补充说明加密设备的对话不会在此显示；没有已连接设备时首页仍正常展示新对话界面（设备、Agent 与目录选择器置灰不可选），统一文案为「没有已连接的设备」，并附带可点击的下载桌面客户端与 CLI 登录指引。
 - 支持从上游 OIDC（如 `account.agents-anywhere.com`）自动同步用户头像与昵称：Web 端与桌面端通过 `/auth/me` 按 5 秒节流拉取上游 `/oauth/userinfo` 或状态同步接口，清除上游头像后自动回退为首字母圆标，并在侧边栏、账号菜单、`/claim` 授权页、「设置 › 账号」、首次引导与管理后台用户列表中统一展示；切换回页面时自动刷新最新头像与资料。

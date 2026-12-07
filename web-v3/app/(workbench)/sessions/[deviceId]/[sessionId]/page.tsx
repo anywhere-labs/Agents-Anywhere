@@ -170,7 +170,7 @@ export default function SessionWorkspacePage() {
   // A new conversation starts empty; the device going offline or coming back keeps what is shown (a re-watch is
   // snapshot-then-replace anyway).
   useEffect(() => {
-    store.reset()
+    return () => store.reset()
   }, [sessionId, store])
 
   useEffect(() => {
@@ -231,18 +231,14 @@ export default function SessionWorkspacePage() {
   }, [retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
   const loadOlder = useCallback(async () => {
-    const s = store.get()
-    if (!tunnelManager || !tunnelDevice || s.loadingOlder || !s.has_more) return
-    store.setLoadingOlder(true)
+    if (!tunnelManager || !tunnelDevice) return
     try {
-      const page = await tunnelManager.listMessages(tunnelDevice, {
+      await store.loadOlder((beforeSeq) => tunnelManager.listMessages(tunnelDevice, {
         id: sessionId,
-        before_seq: s.messages[0]?.seq,
+        before_seq: beforeSeq,
         limit: 10,
-      })
-      store.prependOlder(page.messages, page.has_more)
+      }))
     } catch (err) {
-      store.setLoadingOlder(false)
       toast.error(errorText(err))
     }
   }, [sessionId, store, tunnelDevice, tunnelManager])
