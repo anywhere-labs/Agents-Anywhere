@@ -1211,7 +1211,7 @@ export function fetchAssistantTokens(
 export function putAssistantTokens(
   serverUrl: string,
   token: string,
-  payload: { key: string; refresh?: string | null }
+  payload: { key: string; refresh?: string | null; tokens_url?: string | null }
 ): Promise<AssistantTokensView> {
   return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens", {
     method: "PUT",

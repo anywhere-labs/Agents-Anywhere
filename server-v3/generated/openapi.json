@@ -2175,6 +2175,13 @@
       },
       "AssistantTokensView": {
         "properties": {
+          "available_sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Sites",
+            "type": "array"
+          },
           "client_id": {
             "title": "Client Id",
             "type": "string"
@@ -4657,6 +4664,18 @@
               }
             ],
             "title": "Refresh"
+          },
+          "tokens_url": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Url"
           }
         },
         "required": [

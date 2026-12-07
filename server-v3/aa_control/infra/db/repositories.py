@@ -275,6 +275,7 @@ class AssistantTokensConnectionRow:
     refreshed_at: int
     created_at: str
     updated_at: str
+    tokens_url: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -2298,6 +2299,7 @@ class ControlRepository:
         key_prefix: str,
         refresh_enc: str | None,
         refreshed_at: int,
+        tokens_url: str | None = None,
     ) -> tuple[AssistantTokensConnectionRow, bool]:
         tbl = schema.assistant_tokens_connections
         now = utc_now_iso()
@@ -2311,6 +2313,7 @@ class ControlRepository:
                             key_hash=key_hash,
                             key_prefix=key_prefix,
                             refresh_enc=refresh_enc,
+                            tokens_url=tokens_url,
                             refreshed_at=refreshed_at,
                             created_at=now,
                             updated_at=now,
@@ -2333,6 +2336,7 @@ class ControlRepository:
         key_prefix: str,
         refresh_enc: str | None,
         refreshed_at: int,
+        tokens_url: str | None = None,
     ) -> AssistantTokensConnectionRow:
         tbl = schema.assistant_tokens_connections
         now = utc_now_iso()
@@ -2345,6 +2349,7 @@ class ControlRepository:
                     key_hash=key_hash,
                     key_prefix=key_prefix,
                     refresh_enc=refresh_enc,
+                    tokens_url=tokens_url,
                     refreshed_at=refreshed_at,
                     created_at=now,
                     updated_at=now,
@@ -2358,6 +2363,7 @@ class ControlRepository:
                         key_hash=key_hash,
                         key_prefix=key_prefix,
                         refresh_enc=refresh_enc,
+                        tokens_url=tokens_url,
                         refreshed_at=refreshed_at,
                         created_at=now,
                         updated_at=now,
@@ -2935,4 +2941,5 @@ def _to_assistant_tokens(row: Any) -> AssistantTokensConnectionRow:
         refreshed_at=int(row["refreshed_at"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        tokens_url=row["tokens_url"],
     )

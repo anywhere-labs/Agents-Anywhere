@@ -56,6 +56,22 @@ export function tokensHostLabel(tokensUrl: string | null | undefined): string {
   }
 }
 
+/** Return the deduplicated list of Tokens Anywhere site origins advertised by the control plane. */
+export function resolveAvailableTokensSites(
+  status: { tokens_url?: string | null; available_sites?: string[] | null } | null | undefined
+): string[] {
+  const out: string[] = []
+  const add = (raw: string | null | undefined) => {
+    if (!raw) return
+    const clean = raw.trim().replace(/\/+$/, "")
+    if (!clean) return
+    if (!out.includes(clean)) out.push(clean)
+  }
+  for (const s of status?.available_sites ?? []) add(s)
+  if (out.length === 0) add(status?.tokens_url)
+  return out
+}
+
 export interface TokensDeviceSession {
   tokensUrl: string
   clientId: string
@@ -489,6 +505,7 @@ export async function completeTokensCallback(params: {
     saved = await putAssistantTokens(params.serverUrl, params.userAccessToken, {
       key: secretKey,
       refresh: tokData.refresh_token ?? null,
+      tokens_url: pending.tokensUrl,
     })
   } catch (err) {
     if (tokData.refresh_token) await revokeTokensGrant(pending.tokensUrl, pending.clientId, tokData.refresh_token)

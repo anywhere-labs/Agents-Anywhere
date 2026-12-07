@@ -16,9 +16,19 @@ class TokensRefreshResult:
 
 
 class TokensAnywhereClientPort(Protocol):
-    async def refresh_token(self, *, refresh_token: str) -> TokensRefreshResult: ...
+    async def refresh_token(
+        self,
+        *,
+        refresh_token: str,
+        base_url: str | None = None,
+    ) -> TokensRefreshResult: ...
 
-    async def revoke_token(self, *, token: str) -> bool: ...
+    async def revoke_token(
+        self,
+        *,
+        token: str,
+        base_url: str | None = None,
+    ) -> bool: ...
 
     async def close(self) -> None: ...
 
@@ -46,7 +56,13 @@ class HttpTokensAnywhereClient:
             form["client_secret"] = self._cfg.client_secret
         return form
 
-    async def refresh_token(self, *, refresh_token: str) -> TokensRefreshResult:
+    async def refresh_token(
+        self,
+        *,
+        refresh_token: str,
+        base_url: str | None = None,
+    ) -> TokensRefreshResult:
+        target = (base_url or self._cfg.base_url).strip().rstrip("/")
         form = {
             **self._base_form(),
             "grant_type": "refresh_token",
@@ -54,7 +70,7 @@ class HttpTokensAnywhereClient:
         }
         try:
             resp = await self._http.post(
-                f"{self._cfg.base_url}/api/v1/oauth/token",
+                f"{target}/api/v1/oauth/token",
                 data=form,
                 headers={"Accept": "application/json"},
             )
@@ -82,15 +98,21 @@ class HttpTokensAnywhereClient:
 
         return TokensRefreshResult(status="transient_error")
 
-    async def revoke_token(self, *, token: str) -> bool:
+    async def revoke_token(
+        self,
+        *,
+        token: str,
+        base_url: str | None = None,
+    ) -> bool:
         """Best-effort RFC 7009 revocation; withdrawing the grant deletes its managed Key on Tokens."""
+        target = (base_url or self._cfg.base_url).strip().rstrip("/")
         form = {
             **self._base_form(),
             "token": token,
         }
         try:
             resp = await self._http.post(
-                f"{self._cfg.base_url}/api/v1/oauth/revoke",
+                f"{target}/api/v1/oauth/revoke",
                 data=form,
                 headers={"Accept": "application/json"},
             )

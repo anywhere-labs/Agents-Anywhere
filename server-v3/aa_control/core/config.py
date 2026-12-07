@@ -236,6 +236,7 @@ class TokensAnywhereConfig:
     """Tokens Anywhere managed API key reuse & auto-refresh configuration."""
 
     base_url: str = DEFAULT_TOKENS_URL
+    allowed_urls: tuple[str, ...] = ()
     client_id: str = DEFAULT_TOKENS_CLIENT_ID
     client_secret: str | None = field(default=None, repr=False)
     refresh_interval_seconds: int = DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS
@@ -245,9 +246,21 @@ class TokensAnywhereConfig:
 
     def __post_init__(self) -> None:
         cleaned_url = self.base_url.strip().rstrip("/")
-        if not cleaned_url:
-            raise ValueError("Tokens Anywhere base_url must be non-empty")
+        if not cleaned_url or not (cleaned_url.startswith("https://") or cleaned_url.startswith("http://")):
+            raise ValueError("Tokens Anywhere base_url must be a valid http(s) URL")
         object.__setattr__(self, "base_url", cleaned_url)
+        normalized_allowed: list[str] = []
+        for raw in self.allowed_urls:
+            candidate = raw.strip().rstrip("/")
+            if not candidate:
+                continue
+            if not (candidate.startswith("https://") or candidate.startswith("http://")):
+                raise ValueError(f"Tokens Anywhere allowed_urls entry must be a valid http(s) URL: {raw!r}")
+            if candidate not in normalized_allowed:
+                normalized_allowed.append(candidate)
+        if cleaned_url not in normalized_allowed:
+            normalized_allowed.insert(0, cleaned_url)
+        object.__setattr__(self, "allowed_urls", tuple(normalized_allowed))
         cleaned_client = self.client_id.strip()
         if not cleaned_client:
             raise ValueError("Tokens Anywhere client_id must be non-empty")
@@ -639,8 +652,12 @@ def _parse_drive_env() -> DriveConfig:
 
 def _parse_assistant_env() -> AssistantConfig:
     refresh_days = int(os.environ.get("AA_CONTROL_TOKENS_REFRESH_INTERVAL_DAYS", "30"))
+    allowed_urls = _env_csv("AA_CONTROL_TOKENS_URLS")
+    explicit_url = os.environ.get("AA_CONTROL_TOKENS_URL", "").strip()
+    base_url = explicit_url or (allowed_urls[0] if allowed_urls else DEFAULT_TOKENS_URL)
     tokens = TokensAnywhereConfig(
-        base_url=os.environ.get("AA_CONTROL_TOKENS_URL", DEFAULT_TOKENS_URL),
+        base_url=base_url,
+        allowed_urls=allowed_urls,
         client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID),
         client_secret=os.environ.get("AA_CONTROL_TOKENS_CLIENT_SECRET") or None,
         refresh_interval_seconds=max(60, refresh_days * DAY_SECONDS),

@@ -780,3 +780,108 @@ async def test_mcp_files_drive_shell_and_terminals(settings, db_engine, redis_cl
         assert tr["mode"] == "delta" and tr["resumed"] is True
         tc = (await call_tool("close_terminal", {"device_id": dev["id"], "terminal_id": "term_1"}))["structuredContent"]
         assert tc["closed"] is True
+
+
+async def test_assistant_tokens_multisite_and_revoke_target(
+    settings, db_engine, redis_client, router_pool, push_provider
+) -> None:
+    from dataclasses import replace
+
+    import httpx
+
+    from aa_control.app import create_app
+    from aa_control.core.config import TokensAnywhereConfig
+    from aa_control.infra.tokens_client import TokensRefreshResult
+
+    calls: list[tuple[str, str | None]] = []
+
+    class RecordingTokensClient:
+        async def refresh_token(
+            self, *, refresh_token: str, base_url: str | None = None
+        ) -> TokensRefreshResult:
+            calls.append(("refresh", base_url))
+            return TokensRefreshResult(status="refreshed", refresh_token="ta_rt_new_1")
+
+        async def revoke_token(self, *, token: str, base_url: str | None = None) -> bool:
+            calls.append(("revoke", base_url))
+            return True
+
+        async def close(self) -> None:
+            return None
+
+    multi_cfg = replace(
+        settings,
+        assistant=replace(
+            settings.assistant,
+            tokens=TokensAnywhereConfig(
+                base_url="https://tokens-anywhere.com",
+                allowed_urls=("https://tokens-anywhere.com", "https://tokens-anywhere.cn"),
+                client_id="aa-web",
+            ),
+        ),
+    )
+    app = create_app(
+        settings=multi_cfg,
+        engine=db_engine,
+        redis_client=redis_client,
+        router_pool=router_pool,
+        push_provider=push_provider,
+        tokens_client=RecordingTokensClient(),
+        start_push_worker=False,
+        start_drive_cleanup_worker=False,
+        start_oidc_sync_worker=False,
+        start_analytics_prewarm_worker=False,
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        reg = (
+            await client.post(
+                "/auth/register",
+                json={"email": "multi@example.com", "password": "password-1234", "display_name": "Multi"},
+            )
+        ).json()
+        hdr = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        initial = (await client.get("/assistant/tokens", headers=hdr)).json()
+        assert initial["connected"] is False
+        assert initial["client_id"] == "aa-web"
+        assert initial["tokens_url"] == "https://tokens-anywhere.com"
+        assert initial["available_sites"] == [
+            "https://tokens-anywhere.com",
+            "https://tokens-anywhere.cn",
+        ]
+
+        # Reject arbitrary unlisted URLs (SSRF guard).
+        bad = await client.put(
+            "/assistant/tokens",
+            json={"key": "sk-test-1234567890", "tokens_url": "https://evil.example.com"},
+            headers=hdr,
+        )
+        assert bad.status_code == 422
+
+        # Connect specifically to China site (.cn) and confirm persisted tokens_url + revoke routing.
+        saved = await client.put(
+            "/assistant/tokens",
+            json={
+                "key": "sk-cn-1234567890abcdef",
+                "refresh": "ta_rt_cn_initial",
+                "tokens_url": "https://tokens-anywhere.cn/",
+            },
+            headers=hdr,
+        )
+        assert saved.status_code == 200
+        body = saved.json()
+        assert body["connected"] is True
+        assert body["tokens_url"] == "https://tokens-anywhere.cn"
+        assert body["available_sites"] == [
+            "https://tokens-anywhere.com",
+            "https://tokens-anywhere.cn",
+        ]
+
+        fetched = (await client.get("/assistant/tokens", headers=hdr)).json()
+        assert fetched["tokens_url"] == "https://tokens-anywhere.cn"
+
+        deleted = await client.delete("/assistant/tokens", headers=hdr)
+        assert deleted.status_code == 200
+        assert deleted.json()["removed"] is True
+        assert ("revoke", "https://tokens-anywhere.cn") in calls

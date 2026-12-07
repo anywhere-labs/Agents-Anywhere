@@ -1150,4 +1150,5 @@ export interface AssistantTokensView {
   hint: string | null
   tokens_url: string
   client_id: string
+  available_sites?: string[]
 }

@@ -63,6 +63,7 @@
 
 ### Web 与 Desktop 界面
 
+- Web 端 Orches「连接 Tokens Anywhere」支持选择国际站（`tokens-anywhere.com`）与中国站（`tokens-anywhere.cn`），并在服务端按用户所选站点持久化与自动续期/撤销授权。（[#921](https://github.com/anywhere-labs/Agents-Anywhere/pull/921)）
 - 修复回溯或重连期间加载更早消息时，已经移除的消息可能重新出现在时间线的问题。（[fcdeebea](https://github.com/anywhere-labs/Agents-Anywhere/commit/fcdeebea40f56a38c4e48a0ef4f0d76c535f4ee8)）
 - 修复 Windows 设备上同一目录因盘符大小写或斜杠写法不同而重复出现在侧边栏的问题，旧项目记录会合并并保留置顶和自定义名称。（[27aaccb9](https://github.com/anywhere-labs/Agents-Anywhere/commit/27aaccb961224edde17e7d7b7730b41a6242cdf8)）
 - 支持解析并渲染 Codex 桌面端内置的 Markdown DSL 组件：将 `:codex-file-citation`（独立输出文件卡片与行内引用徽章）、`:codex-followup`（可点击填入输入框的后续建议）、`::code-comment`（带优先级与文件定位的代码评审卡片）、`::created-thread`、`::artifact-template`、`::browser-complete`、`::codex-inline-vis` 及 `codex://review` 链接渲染为原生交互组件，不再暴露原始指令文本。
