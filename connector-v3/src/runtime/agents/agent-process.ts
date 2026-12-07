@@ -385,18 +385,26 @@ export class AgentProcess {
           signal: startAbort.signal,
         });
         let timer: NodeJS.Timeout | undefined;
+        let onAbort: (() => void) | undefined;
         const timeout = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             timedOut = true;
-            startAbort.abort();
             reject(new Error(`${this.title} did not finish starting in ${Math.round(effectiveTimeoutMs / 1000)}s`));
+            startAbort.abort();
           }, effectiveTimeoutMs);
-          timer.unref?.();
+          onAbort = () => {
+            clearTimeout(timer);
+            if (!timedOut) {
+              reject(new AapError("cancelled", `agent ${this.agentId} was stopped while starting`));
+            }
+          };
+          startAbort.signal.addEventListener("abort", onAbort, { once: true });
         });
         try {
           handle = await Promise.race([started, timeout]);
         } finally {
           clearTimeout(timer);
+          if (onAbort) startAbort.signal.removeEventListener("abort", onAbort);
           if (timedOut) void started.then((late) => late.close()).catch(() => undefined);
         }
       } catch (err) {

@@ -64,12 +64,24 @@
 
 	# Bundled Cloud Drive S3 (RustFS, path-style) under /<bucket>/* — preserves URI & Host for SigV4.
 	# Sandboxed CSP + nosniff prevents same-origin script execution on uploaded files.
+	# Explicit CORS headers allow Desktop (`app://aa`), mobile WebViews, and Web clients to upload/read
+	# presigned SigV4 URLs directly (no cookies or credentials are ever used on S3 URLs).
 	handle /{$AA_S3_BUCKET:aa-drive}/* {
+		@s3_preflight method OPTIONS
+		handle @s3_preflight {
+			header Access-Control-Allow-Origin "*"
+			header Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+			header Access-Control-Allow-Headers "Content-Type, Content-MD5, Content-Disposition, Content-Length, Authorization, X-Amz-Content-Sha256, X-Amz-Date, X-Amz-Security-Token, X-Amz-User-Agent"
+			header Access-Control-Max-Age "86400"
+			respond 204
+		}
 		request_body {
 			max_size 1GB
 		}
 		header Content-Security-Policy "default-src 'none'; sandbox"
 		header X-Content-Type-Options "nosniff"
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Expose-Headers "ETag, Content-Length, Content-Type"
 		reverse_proxy s3:9000
 	}
 
