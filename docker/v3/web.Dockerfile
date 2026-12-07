@@ -3,14 +3,24 @@ WORKDIR /repo
 RUN corepack enable
 
 ARG NEXT_PUBLIC_AA_CONTROL_URL=/api/control
+ARG YARN_NPM_REGISTRY_SERVER=https://registry.npmjs.org
+ARG COREPACK_NPM_REGISTRY=https://registry.npmjs.org
 ENV NEXT_PUBLIC_AA_CONTROL_URL=$NEXT_PUBLIC_AA_CONTROL_URL
+ENV YARN_NPM_REGISTRY_SERVER=$YARN_NPM_REGISTRY_SERVER
+ENV COREPACK_NPM_REGISTRY=$COREPACK_NPM_REGISTRY
 ENV NEXT_TELEMETRY_DISABLED=1
 
 COPY vendor/aap ./vendor/aap
-COPY web-v3 ./web-v3
+COPY web-v3/package.json web-v3/.yarnrc.yml ./web-v3/
 
 WORKDIR /repo/web-v3
-RUN yarn install --no-immutable
+RUN --mount=type=cache,target=/root/.yarn/berry/cache \
+    --mount=type=cache,target=/root/.cache/node/corepack \
+    yarn install --no-immutable
+
+WORKDIR /repo
+COPY web-v3 ./web-v3
+WORKDIR /repo/web-v3
 RUN yarn build
 
 FROM node:22-alpine AS runner

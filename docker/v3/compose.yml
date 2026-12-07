@@ -115,6 +115,8 @@ services:
       dockerfile: docker/v3/web.Dockerfile
       args:
         NEXT_PUBLIC_AA_CONTROL_URL: /api/control
+        YARN_NPM_REGISTRY_SERVER: ${YARN_NPM_REGISTRY_SERVER:-https://registry.npmjs.org}
+        COREPACK_NPM_REGISTRY: ${COREPACK_NPM_REGISTRY:-https://registry.npmjs.org}
     restart: unless-stopped
     depends_on: [control]
 
