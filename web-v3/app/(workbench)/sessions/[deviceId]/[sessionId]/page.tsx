@@ -27,6 +27,7 @@ import { Composer, type ComposerCommand, type Delivery } from "@/components/conv
 import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
+import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
@@ -55,10 +56,16 @@ import { useElementWidth } from "@/hooks/use-element-width"
 import { usePanelOpen } from "@/hooks/use-panel-open"
 import type { PanelWidthSpec } from "@/hooks/use-panel-width"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
+import {
+  isLockedByOtherWriterError,
+  isSessionLockedByOtherWriter,
+  LOCKED_SESSION_POLL_INTERVAL_MS,
+} from "@/lib/aap/session-lock"
 import { AapClientError, type CommandInvocation, type SelectionValue } from "@/lib/aap/web-client"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
+import { fileRefOfUrl } from "@/lib/file-refs"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -81,6 +88,7 @@ import {
   toSessionLayout,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
+import { isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceHref, isWorktreePath, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
@@ -258,7 +266,9 @@ export default function SessionWorkspacePage() {
   const title = session?.title || summary?.title || t("wb.untitled")
   const running = control?.state === "running"
   const offline = device?.presence === "offline"
-  const readOnly = !device || offline || Boolean(connectError)
+  const transportReadOnly = !device || offline || Boolean(connectError)
+  const lockedByOtherWriter = isSessionLockedByOtherWriter(session?.capabilities)
+  const readOnly = transportReadOnly || lockedByOtherWriter
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
 
   // Mark unread sessions as read on Connector once opened while online.
@@ -323,6 +333,10 @@ export default function SessionWorkspacePage() {
   // there, refuses new turns: say so, with the way to the device page where it is turned on or installed again.
   const showError = useCallback(
     (err: unknown) => {
+      if (isLockedByOtherWriterError(err)) {
+        toast.error(t("conv.lockedByOtherError", { agent: agentName || "Agent" }))
+        return
+      }
       const infoErr = inspectRpcError(err)
       if (isMissingCwdRpcError(err)) {
         const target =
@@ -528,17 +542,112 @@ export default function SessionWorkspacePage() {
   )
   const canCompact = Boolean(control?.capabilities?.compact)
 
+  const takeoverInflightRef = useRef<Promise<void> | null>(null)
+  const [retryingTakeoverSessionId, setRetryingTakeoverSessionId] = useState<string | null>(null)
+  const retryingTakeover = retryingTakeoverSessionId === sessionId
+
+  const pollLockedSession = useCallback(
+    async (manual: boolean) => {
+      if (!tunnelManager || !tunnelDevice || transportReadOnly) return
+      if (takeoverInflightRef.current) {
+        if (manual) await takeoverInflightRef.current
+        return
+      }
+      const targetSessionId = sessionId
+      if (manual) setRetryingTakeoverSessionId(targetSessionId)
+      const task = (async () => {
+        try {
+          const res = await tunnelManager.reloadSession(tunnelDevice, targetSessionId, { silent: true })
+          if (activeSessionRef.current !== targetSessionId) return
+          if (res.session) {
+            store.apply({ type: "session", session: res.session })
+          }
+          const stillLocked = res.session ? isSessionLockedByOtherWriter(res.session.capabilities) : true
+          if (!stillLocked) {
+            void refreshSessions()
+            toast.success(t("conv.takeoverSucceeded"))
+          } else if (manual) {
+            toast.message(t("conv.takeoverStillLocked", { agent: agentName || "Agent" }))
+          }
+        } catch (err) {
+          if (activeSessionRef.current !== targetSessionId) return
+          if (manual) showError(err)
+        } finally {
+          if (manual) {
+            setRetryingTakeoverSessionId((prev) => (prev === targetSessionId ? null : prev))
+          }
+        }
+      })()
+      takeoverInflightRef.current = task
+      try {
+        await task
+      } finally {
+        if (takeoverInflightRef.current === task) takeoverInflightRef.current = null
+      }
+    },
+    [agentName, refreshSessions, sessionId, showError, store, t, transportReadOnly, tunnelDevice, tunnelManager]
+  )
+
+  useEffect(() => {
+    if (!lockedByOtherWriter || transportReadOnly || !tunnelManager || !tunnelDevice) return
+    let cancelled = false
+    let timer: number | null = null
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+    }
+
+    const schedule = () => {
+      clearTimer()
+      if (cancelled || document.visibilityState !== "visible") return
+      timer = window.setTimeout(() => {
+        timer = null
+        if (cancelled || document.visibilityState !== "visible") return
+        void pollLockedSession(false).finally(() => {
+          if (!cancelled) schedule()
+        })
+      }, LOCKED_SESSION_POLL_INTERVAL_MS)
+    }
+
+    const onVisibilityChange = () => {
+      if (cancelled) return
+      if (document.visibilityState === "visible") {
+        clearTimer()
+        void pollLockedSession(false).finally(() => {
+          if (!cancelled) schedule()
+        })
+      } else {
+        clearTimer()
+      }
+    }
+
+    schedule()
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      cancelled = true
+      clearTimer()
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
+  }, [lockedByOtherWriter, pollLockedSession, transportReadOnly, tunnelDevice, tunnelManager])
+
   const reload = useCallback(async () => {
     const effectiveState =
       liveBlockingCount > 0 ? "waiting" : (control?.state ?? summary?.state)
     if (
       !tunnelManager ||
       !tunnelDevice ||
-      readOnly ||
+      transportReadOnly ||
       reloading ||
       effectiveState === "running" ||
       effectiveState === "waiting"
     ) {
+      return
+    }
+    if (lockedByOtherWriter) {
+      await pollLockedSession(true)
       return
     }
     const targetSessionId = sessionId
@@ -568,7 +677,8 @@ export default function SessionWorkspacePage() {
   }, [
     control?.state,
     liveBlockingCount,
-    readOnly,
+    lockedByOtherWriter,
+    pollLockedSession,
     refreshSessions,
     reloading,
     sessionId,
@@ -576,6 +686,7 @@ export default function SessionWorkspacePage() {
     store,
     summary?.state,
     t,
+    transportReadOnly,
     tunnelDevice,
     tunnelManager,
   ])
@@ -832,10 +943,8 @@ export default function SessionWorkspacePage() {
   /** Open a path from the new-tab page's search in the Files view (relative paths resolve against the conversation). */
   const openPathInPanel = useCallback(
     (path: string) => {
-      let resolved = path
-      if (!resolved.startsWith("/") && !resolved.startsWith("~") && cwd) {
-        resolved = `${cwd}/${resolved.replace(/^\.\//, "")}`
-      }
+      const resolved = resolveDevicePath(path, cwd)
+      if (!resolved) return
       pushRecentFile(deviceId, sessionId, resolved)
       const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId)
       persistPanel({ tabs: next.tabs, active: next.active, open: true })
@@ -912,29 +1021,37 @@ export default function SessionWorkspacePage() {
         let path: string
         if (target.kind === "url") {
           const url = target.url
-          if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith("file:")) {
-            openExternalUrl(url)
-            return
+          const fileRef = fileRefOfUrl(url)
+          if (fileRef) {
+            path = resolveDevicePath(fileRef.path, cwd)
+          } else {
+            let decodedUrl = url
+            try {
+              decodedUrl = decodeURIComponent(url)
+            } catch {
+              // Keep literal "%" in path as written.
+            }
+            const beforeHash = decodedUrl.split("#")[0] ?? ""
+            const isWinLocal = isWindowsPath(beforeHash) || (beforeHash.startsWith("\\\\") && isUncPath(beforeHash))
+            if (!isWinLocal && /^[a-z][a-z0-9+.-]*:/i.test(url)) {
+              openExternalUrl(url)
+              return
+            }
+            path = resolveDevicePath(beforeHash, cwd)
           }
-          let local = url.replace(/^file:\/\//, "")
-          try {
-            local = decodeURIComponent(local)
-          } catch {
-            // A literal "%" in the path: keep it as written.
-          }
-          local = local.split("#")[0]
-          path = local.startsWith("/") || local.startsWith("~") || !cwd ? local : `${cwd}/${local.replace(/^\.\//, "")}`
         } else {
-          path = target.path
+          path = resolveDevicePath(target.path, cwd)
         }
         panelOpenRef.current.openPath(path)
       },
       openSubagent: (subagentId, title) => {
         panelOpenRef.current.openSubagent(subagentId, title)
       },
-      sendFollowup: (prompt) => {
-        setInject({ text: prompt, nonce: Date.now() })
-      },
+      sendFollowup: lockedByOtherWriter
+        ? undefined
+        : (prompt) => {
+            setInject({ text: prompt, nonce: Date.now() })
+          },
       openThread: (threadId) => {
         router.push(sessionHref(deviceId, threadId))
       },
@@ -974,7 +1091,7 @@ export default function SessionWorkspacePage() {
         ? { id: session.id, agent: session.agent, cwd: session.cwd, title: session.title }
         : undefined,
     }),
-    [call, canFork, canRewind, copy, cwd, deviceId, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
   )
 
   const commands = useMemo<ComposerCommand[]>(() => {
@@ -1095,7 +1212,7 @@ export default function SessionWorkspacePage() {
   const loadError = control?.load?.error
   // Nothing said yet: the greeting and the composer sit in the middle; the first message moves the composer down.
   const centered =
-    !connecting && noMessages && loadState === "ready" && !offline && !connectError && !timeline.has_more
+    !connecting && noMessages && loadState === "ready" && !offline && !connectError && !lockedByOtherWriter && !timeline.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
   if (!device && workbenchReady) {
@@ -1146,9 +1263,10 @@ export default function SessionWorkspacePage() {
             canCompact={canCompact}
             canRename={canRename}
             canDelete={canDelete}
-            reloading={reloading}
+            reloading={reloading || retryingTakeover}
             pendingCount={blockingPendingCount}
             readOnly={readOnly}
+            canReload={!transportReadOnly}
             actions={{
               rename,
               togglePin: handleTogglePin,
@@ -1268,7 +1386,11 @@ export default function SessionWorkspacePage() {
                           </div>
                         ) : noMessages ? (
                           <p className="py-24 text-center text-sm text-muted-foreground">
-                            {offline ? t("conv.offlineEmpty") : t("common.loading")}
+                            {offline
+                              ? t("conv.offlineEmpty")
+                              : lockedByOtherWriter
+                                ? t("conv.lockedEmpty")
+                                : t("common.loading")}
                           </p>
                         ) : (
                           <Thread state={timeline} Item={WebThreadItem} showQueued={false} detail={prefs.detail ?? "normal"} />
@@ -1311,6 +1433,16 @@ export default function SessionWorkspacePage() {
                     </div>
                   )}
                   {(() => {
+                    if (lockedByOtherWriter) {
+                      return (
+                        <LockedSessionBar
+                          agent={agentName || "Agent"}
+                          checking={retryingTakeover}
+                          disabled={transportReadOnly}
+                          onRetry={() => void pollLockedSession(true)}
+                        />
+                      )
+                    }
                     const hasBlockingApproval = pending.some((p) => p.blocking !== false)
                     const queueTray = (
                       <QueueRows

@@ -124,6 +124,94 @@ export function isWindowsPath(path: string | null | undefined): boolean {
   return Boolean(path && /^[A-Za-z]:(?:[\\/]|$)/.test(path.trim()))
 }
 
+/** True when `path` is a Windows UNC share path (`\\server\share\...` or `//server/share/...`). */
+export function isUncPath(path: string | null | undefined): boolean {
+  return Boolean(path && /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(path.trim()))
+}
+
+/**
+ * Strip a single RFC 8089 URI leading slash/backslash before a Windows drive letter
+ * (`/D:/foo` -> `D:/foo`, `\d:\foo` -> `d:\foo`), leaving POSIX paths and UNC shares untouched.
+ */
+export function stripWindowsUriLeadingSlash(path: string): string {
+  const match = /^[\\/]([A-Za-z]:(?:[\\/]|$).*)$/.exec(path)
+  return match ? match[1]! : path
+}
+
+/** True when `path` is absolute on either POSIX (`/…`, `~…`) or Windows (`D:\…`, `D:/…`, `\\server\share\…`). */
+export function isAbsoluteDevicePath(path: string | null | undefined): boolean {
+  if (!path) return false
+  const trimmed = path.trim()
+  if (!trimmed) return false
+  return (
+    trimmed.startsWith("/") ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    isWindowsPath(trimmed) ||
+    isUncPath(trimmed)
+  )
+}
+
+/**
+ * Resolve a device file path against an optional conversation `cwd` across POSIX and Windows:
+ * - repairs URI-prefixed Windows drive paths (`/D:/…` -> `D:/…`)
+ * - preserves absolute POSIX, home (`~`), Windows drive, and UNC paths without prefixing `cwd`
+ * - joins relative paths using `cwd`'s native separator (`\` vs `/`).
+ */
+export function resolveDevicePath(rawPath: string, cwd?: string | null): string {
+  const trimmed = stripWindowsUriLeadingSlash(rawPath.trim())
+  if (!trimmed) return ""
+  if (isAbsoluteDevicePath(trimmed)) return trimmed
+  const base = cwd ? stripWindowsUriLeadingSlash(cwd.trim()) : ""
+  if (!base) return trimmed
+  const rel = trimmed.replace(/^\.[\\/]/, "")
+  const useBackslash = (isWindowsPath(base) || isUncPath(base)) && !base.includes("/")
+  const sep = useBackslash ? "\\" : "/"
+  const cleanRel = useBackslash ? rel.replace(/\//g, "\\") : rel
+  if (base.endsWith("/") || base.endsWith("\\")) {
+    return `${base}${cleanRel}`
+  }
+  return `${base}${sep}${cleanRel}`
+}
+
+/** File or folder basename across both `/` and `\` separators. */
+export function devicePathBaseName(path: string): string {
+  const normalized = stripWindowsUriLeadingSlash(path.trim())
+  if (!normalized) return ""
+  if (normalized === "/" || /^[A-Za-z]:[\\/]?$/.test(normalized)) return normalized
+  const stripped = normalized.replace(/[\\/]+$/, "")
+  const idx = Math.max(stripped.lastIndexOf("/"), stripped.lastIndexOf("\\"))
+  return idx >= 0 ? stripped.slice(idx + 1) || stripped : stripped
+}
+
+/** Parent directory portion across both `/` and `\` separators (empty string when no separator exists). */
+export function devicePathDirName(path: string): string {
+  const normalized = stripWindowsUriLeadingSlash(path.trim())
+  if (!normalized) return ""
+  const stripped = normalized.length > 1 ? normalized.replace(/[\\/]+$/, "") : normalized
+  const idx = Math.max(stripped.lastIndexOf("/"), stripped.lastIndexOf("\\"))
+  if (idx < 0) return ""
+  if (idx === 0) return stripped[0]!
+  const head = stripped.slice(0, idx)
+  if (/^[A-Za-z]:$/.test(head)) return `${head}${stripped[idx]!}`
+  return head
+}
+
+/** Canonical comparison key for deduplicating file tabs & recent files across `/`, `\`, `/D:/…`, and drive case. */
+export function canonicalFileTabPathKey(path: string): string {
+  const repaired = stripWindowsUriLeadingSlash(path.trim())
+  if (!repaired) return ""
+  if (isUncPath(repaired)) {
+    const rest = repaired.slice(2).replace(/[\\/]+/g, "/").replace(/\/+$/, "")
+    return `//${rest}`.toLowerCase()
+  }
+  const slash = repaired.replace(/[\\/]+/g, "/")
+  const trimmed =
+    slash.length > 1 && !/^[A-Za-z]:\/$/.test(slash) ? slash.replace(/\/+$/, "") : slash
+  return /^[A-Za-z]:(?:\/|$)/.test(trimmed) ? trimmed.toLowerCase() : trimmed
+}
+
 /** True when a directory entry represents a Windows drive root (`C:\`, `D:\`). */
 export function isWindowsDriveEntry(entry: { path: string; is_dir: boolean }): boolean {
   return entry.is_dir && /^[A-Za-z]:[\\/]?$/.test(entry.path.trim())

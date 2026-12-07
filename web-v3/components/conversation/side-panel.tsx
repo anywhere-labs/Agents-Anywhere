@@ -57,7 +57,7 @@ import { getDesktopBridge } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { cn } from "@/lib/utils"
 import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
-import { isWorktreePath, projectCwdOf, projectName, tildePath } from "@/lib/workbench/tree"
+import { devicePathBaseName, isWorktreePath, projectCwdOf, projectName, resolveDevicePath, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -146,7 +146,7 @@ export function SidePanel({
       return ordinal > 1 ? `${t("panel.browser")} ${ordinal}` : t("panel.browser")
     }
     if (tab.kind === "blank") return t("panel.newTab")
-    if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "file") return tab.path ? (devicePathBaseName(tab.path) || tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
@@ -303,7 +303,7 @@ export function SidePanel({
                             label: t("panel.copyName"),
                             icon: "file" as const,
                             onSelect: () => {
-                              if (tab.path) copyText(tab.path.split(/[\\/]/).pop() ?? tab.path)
+                              if (tab.path) copyText(devicePathBaseName(tab.path) || tab.path)
                             },
                           },
                           { type: "separator" as const },
@@ -544,13 +544,8 @@ function FileRow({
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [open, setOpen] = useState(Boolean(defaultOpen))
-  const fullPath =
-    file.path.startsWith("/") || file.path.startsWith("~") || !cwd
-      ? file.path
-      : cwd.endsWith("/") || cwd.endsWith("\\")
-        ? `${cwd}${file.path}`
-        : `${cwd}/${file.path}`
-  const fileName = file.path.split(/[\\/]/).pop() ?? file.path
+  const fullPath = resolveDevicePath(file.path, cwd)
+  const fileName = devicePathBaseName(file.path) || file.path
   const copyVal = (val: string) =>
     void navigator.clipboard
       ?.writeText(val)

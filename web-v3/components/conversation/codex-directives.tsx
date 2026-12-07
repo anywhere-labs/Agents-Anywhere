@@ -22,6 +22,7 @@ import {
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import { isAbsoluteDevicePath } from "@/lib/workbench/tree"
 import {
   citationDisplayName,
   formatCitationLocator,
@@ -89,7 +90,7 @@ function CodexFileCitationCard({ citation }: { citation: CodexFileCitationDirect
   const Icon = fileKindIcon(citation.path, citation.artifactKind)
   const name = citationDisplayName(citation)
   const isExternal = /^https?:\/\//i.test(citation.path)
-  const isLiveRef = citation.mode === "live" && !isExternal && !citation.path.startsWith("/") && !citation.path.startsWith("~")
+  const isLiveRef = citation.mode === "live" && !isExternal && !isAbsoluteDevicePath(citation.path)
   const locator = formatCitationLocator(citation, locale === "zh-CN")
   const parent = isLiveRef ? null : parentDirectoryLabel(citation.path)
   const subtitle = [locator, parent].filter(Boolean).join(" · ")
@@ -363,7 +364,7 @@ export function CodexFileCitationInline({ href }: { href: string }) {
   const name = citationDisplayName(citation)
   const locator = formatCitationLocator(citation, locale === "zh-CN")
   const isExternal = /^https?:\/\//i.test(citation.path)
-  const isLiveRef = citation.mode === "live" && !isExternal && !citation.path.startsWith("/") && !citation.path.startsWith("~")
+  const isLiveRef = citation.mode === "live" && !isExternal && !isAbsoluteDevicePath(citation.path)
 
   return (
     <button

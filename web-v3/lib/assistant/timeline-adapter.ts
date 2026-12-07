@@ -68,21 +68,32 @@ const INTERNAL_HIDDEN_TOOLS = new Set(["set_conversation_title"])
 
 function inferToolKind(name: string): ToolKind {
   const n = name.toLowerCase()
-  if (n.includes("read") || n === "vfs_ls" || n.includes("list_")) return "read"
+  const bare = n.includes("__") ? n.slice(n.indexOf("__") + 2) : n
+  if (bare === "vfs_read" || bare === "vfs_ls") return "read"
+  if (bare === "vfs_grep") return "search"
+  if (bare === "vfs_write" || bare === "vfs_edit") return "edit"
+  if (bare === "vfs_delete") return "delete"
+  if (bare === "js_run") return "execute"
+  if (
+    bare === "list_devices" ||
+    bare === "list_agents" ||
+    bare === "list_projects" ||
+    bare === "list_sessions" ||
+    bare === "read_session" ||
+    bare === "wait_session" ||
+    bare === "create_session" ||
+    bare === "send_message" ||
+    bare === "stop_session" ||
+    bare === "answer_approval"
+  ) {
+    return "other"
+  }
+  if (n.includes("read") || n.includes("list_")) return "read"
   if (n.includes("grep") || n.includes("search") || n.includes("find")) return "search"
   if (n.includes("write") || n.includes("edit") || n.includes("patch")) return "edit"
   if (n.includes("delete") || n.includes("remove") || n.includes("rm")) return "delete"
   if (n.includes("fetch") || n.includes("http")) return "fetch"
-  if (
-    n === "js_run" ||
-    n.includes("exec") ||
-    n.includes("run") ||
-    n.includes("session") ||
-    n.includes("send_message") ||
-    n.includes("approval")
-  ) {
-    return "execute"
-  }
+  if (n.includes("exec") || n.includes("run")) return "execute"
   return "other"
 }
 

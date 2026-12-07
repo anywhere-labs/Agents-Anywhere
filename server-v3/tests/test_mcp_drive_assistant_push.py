@@ -247,6 +247,198 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert len(timeline_calls) == 1
     assert timeline_calls[0].payload["before_turn_seq"] == 11
 
+    # Verify initialize returns instructions and tools/list exposes list_agents, list_projects, wait_session with annotations.
+    init_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}},
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert init_res["protocolVersion"] == "2025-06-18"
+    assert isinstance(init_res.get("instructions"), str) and "list_projects" in init_res["instructions"]
+
+    tools_res = (
+        await http_client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {}},
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["tools"]
+    tools_by_name = {t["name"]: t for t in tools_res}
+    for expected_name in ("list_devices", "list_agents", "list_projects", "list_sessions", "read_session", "wait_session", "create_session", "send_message", "stop_session"):
+        assert expected_name in tools_by_name
+    assert tools_by_name["wait_session"]["annotations"]["readOnlyHint"] is True
+    assert tools_by_name["create_session"]["annotations"]["readOnlyHint"] is False
+    assert "answer_approval" not in tools_by_name  # not granted approvals:answer
+
+    # Test list_agents, list_projects, create_session with prompt + selections, read_only surface, and wait_session.
+    wait_polls = {"count": 0}
+
+    def _extended_handler(svc, method, payload, meta):
+        if svc == "aap.v1.Agents" and method == "get_agents":
+            return {
+                "agents": [
+                    {
+                        "id": "codex",
+                        "title": "Codex",
+                        "status": "ready",
+                        "auth": {"status": "authenticated"},
+                        "capabilities": {"create_session": {"supported": True, "available": True}},
+                    }
+                ]
+            }
+        if svc == "aa.v3.Device" and method == "list_projects":
+            return {
+                "projects": [
+                    {"id": "p1", "name": "Agents-Anywhere", "cwd": "/repo/Agents-Anywhere", "pinned": True, "archived": False},
+                    {"id": "p2", "name": "Archived", "cwd": "/repo/old", "pinned": False, "archived": True},
+                ]
+            }
+        if svc == "aa.v3.Device" and method == "info":
+            return {"settings": {"default_cwd": "/repo/Agents-Anywhere"}}
+        if svc == "aap.v1.Sessions" and method == "create":
+            assert payload["initial_send"]["parts"][0]["text"] == "Run tests"
+            assert payload["selections"] == {"model": "gpt-5"}
+            assert "cwd" not in payload
+            return {
+                "session": {
+                    "id": "codex:new1",
+                    "title": "Test Run",
+                    "agent": {"id": "codex"},
+                    "cwd": "/tmp/scratch",
+                    "status": "running",
+                },
+                "send_result": {"outcome": "started"},
+            }
+        if svc == "aap.v1.Sessions" and method == "get_snapshot":
+            if payload.get("session_id") == "codex:locked":
+                return {
+                    "session": {
+                        "id": "codex:locked",
+                        "title": "Locked thread",
+                        "agent": {"id": "codex"},
+                        "cwd": "/repo/app",
+                        "status": "idle",
+                        "capabilities": {
+                            "send": {"supported": True, "available": False, "reason": "locked_by_other_writer"}
+                        },
+                    },
+                    "turns": [],
+                    "has_more": False,
+                }
+            wait_polls["count"] += 1
+            if wait_polls["count"] == 1:
+                return {
+                    "session": {"id": "codex:new1", "title": "Test Run", "agent": {"id": "codex"}, "cwd": "/tmp/scratch", "status": "running"},
+                    "turns": [{"seq": 1, "id": "t1", "status": "running", "items": [{"type": "user", "parts": [{"type": "text", "text": "Run tests"}]}]}],
+                    "has_more": False,
+                }
+            return {
+                "session": {"id": "codex:new1", "title": "Test Run", "agent": {"id": "codex"}, "cwd": "/tmp/scratch", "status": "idle"},
+                "turns": [
+                    {
+                        "seq": 1,
+                        "id": "t1",
+                        "status": "completed",
+                        "items": [
+                            {"type": "user", "parts": [{"type": "text", "text": "Run tests"}]},
+                            {"type": "message", "parts": [{"type": "text", "text": "All green"}]},
+                        ],
+                    }
+                ],
+                "has_more": False,
+            }
+        return {}
+
+    router_pool.rpc_handlers[norm["id"]] = _extended_handler
+
+    agents_res = (
+        await http_client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "list_agents", "arguments": {"device_id": norm["id"]}}},
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert agents_res["agents"][0]["id"] == "codex"
+    assert agents_res["agents"][0]["can_create_session"] is True
+
+    proj_res = (
+        await http_client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "list_projects", "arguments": {"device_id": norm["id"]}}},
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert proj_res["default_cwd"] == "/repo/Agents-Anywhere"
+    assert [p["name"] for p in proj_res["projects"]] == ["Agents-Anywhere"]
+
+    create_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_session",
+                    "arguments": {
+                        "device_id": norm["id"],
+                        "agent": "codex",
+                        "title": "Test Run",
+                        "prompt": "Run tests",
+                        "selections": {"model": "gpt-5"},
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert create_res["session_id"] == "codex:new1"
+    assert create_res["send_result"]["outcome"] == "started"
+
+    wait_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "wait_session",
+                    "arguments": {"device_id": norm["id"], "session_id": "codex:new1", "after_turn_seq": 0, "timeout_seconds": 5},
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert wait_res["settled"] is True
+    assert wait_res["timed_out"] is False
+    assert wait_res["status"] == "idle"
+    assert wait_res["latest_turn_seq"] == 1
+    assert wait_polls["count"] == 2
+
+    locked_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "read_session", "arguments": {"device_id": norm["id"], "session_id": "codex:locked"}},
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert locked_res["session"]["read_only"] is True
+    assert locked_res["session"]["read_only_reason"] == "locked_by_other_writer"
+    assert "locked by another active writer" in locked_res["hint"]
+
 
 async def test_assistant_sync_tokens_no_store_and_encrypted_push_redline(app, http_client, push_provider) -> None:
     u = (
@@ -363,3 +555,228 @@ async def test_s3_ensure_bucket_creates_missing_bucket() -> None:
         assert [m for m, _, _ in seen] == ["HEAD", "PUT", "HEAD"]
     finally:
         await client.aclose()
+
+
+async def test_mcp_files_drive_shell_and_terminals(settings, db_engine, redis_client, router_pool, push_provider) -> None:
+    import base64
+    import hashlib
+    from datetime import UTC, datetime, timedelta
+
+    import httpx
+
+    from aa_control.app import create_app
+    from aa_control.core.models import PresignedHttpTarget
+    from aa_control.infra.object_store import StoredObjectMeta
+
+    class FakeObjectStore:
+        def __init__(self) -> None:
+            self.objects: dict[str, bytes] = {}
+            self.url_to_key: dict[str, str] = {}
+
+        def build_object_key(self, *, user_id: str, purpose: str, file_id: str) -> str:
+            return f"u/{user_id}/{purpose}/{file_id}"
+
+        async def presign_upload(self, *, object_key: str, size_bytes: int, content_type: str | None, expires_seconds: int) -> PresignedHttpTarget:
+            url = f"https://s3.test/{object_key}"
+            self.url_to_key[url] = object_key
+            exp = (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat().replace("+00:00", "Z")
+            headers = {"Content-Length": str(size_bytes)}
+            if content_type:
+                headers["Content-Type"] = content_type
+            return PresignedHttpTarget(method="PUT", url=url, headers=headers, expires_at=exp)
+
+        async def presign_download(self, *, object_key: str, filename: str | None, content_type: str | None, expires_seconds: int) -> PresignedHttpTarget:
+            exp = (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat().replace("+00:00", "Z")
+            return PresignedHttpTarget(method="GET", url=f"https://s3.test/{object_key}", headers={}, expires_at=exp)
+
+        async def head_object(self, object_key: str) -> StoredObjectMeta | None:
+            raw = self.objects.get(object_key)
+            if raw is None:
+                return None
+            return StoredObjectMeta(size_bytes=len(raw), etag="etag-test")
+
+        async def delete_object(self, object_key: str) -> bool:
+            self.objects.pop(object_key, None)
+            return True
+
+        async def close(self) -> None:
+            return None
+
+    fake_store = FakeObjectStore()
+    test_app = create_app(
+        settings=settings,
+        engine=db_engine,
+        redis_client=redis_client,
+        router_pool=router_pool,
+        push_provider=push_provider,
+        object_store=fake_store,
+        start_push_worker=False,
+        start_drive_cleanup_worker=False,
+        start_oidc_sync_worker=False,
+        start_analytics_prewarm_worker=False,
+    )
+    transport = httpx.ASGITransport(app=test_app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://api.v3.example.test") as client:
+        u = (
+            await client.post(
+                "/auth/register",
+                json={"email": "mcp-ext@example.test", "password": "password-1234", "display_name": "Ext"},
+            )
+        ).json()
+        hdr = {"Authorization": f"Bearer {u['access_token']}"}
+        dev = (
+            await client.post(
+                "/devices/register",
+                json={"name": "Dev Box", "platform": "linux", "mode_hint": "normal"},
+                headers=hdr,
+            )
+        ).json()["device"]
+        await test_app.state.device_service.handle_presence_report(
+            authenticated_device_id=dev["id"],
+            report=PresenceReport(
+                device_id=dev["id"],
+                platform="linux",
+                connector_version="3.0.0-beta.1",
+                mode_hint="normal",
+                sent_at=utc_now_iso(),
+            ),
+        )
+
+        # Grant MCP token with default scopes (devices:read, sessions:read, sessions:write).
+        reg = (
+            await client.post(
+                "/oauth/register",
+                json={"client_name": "ExtClient", "redirect_uris": ["http://localhost:9999/cb"]},
+            )
+        ).json()
+        verifier = "z" * 48
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        approve = (
+            await client.post(
+                "/oauth/authorize",
+                json={
+                    "client_id": reg["client_id"],
+                    "redirect_uri": "http://localhost:9999/cb",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scopes": ["devices:read", "sessions:read", "sessions:write"],
+                    "device_ids": [dev["id"]],
+                },
+                headers=hdr,
+            )
+        ).json()
+        tok = (
+            await client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": approve["code"],
+                    "client_id": reg["client_id"],
+                    "redirect_uri": "http://localhost:9999/cb",
+                    "code_verifier": verifier,
+                },
+            )
+        ).json()["access_token"]
+        mcp_hdr = {"Authorization": f"Bearer {tok}"}
+
+        file_bytes = b"report-line-1\nreport-line-2\n"
+        push_should_fail = {"fail": False}
+
+        def _rpc_handler(svc, method, payload, meta):
+            if svc == "aa.v3.Device" and method == "fs_list":
+                return {"path": "/repo", "parent": "/", "entries": [{"name": "report.txt", "path": "/repo/report.txt", "kind": "file", "is_dir": False, "is_symlink": False, "size_bytes": len(file_bytes), "mtime": "2026-12-07T00:00:00Z"}], "truncated": False}
+            if svc == "aa.v3.Device" and method == "fs_search":
+                return {"root": "/repo", "entries": [{"name": "report.txt", "path": "/repo/report.txt", "kind": "file", "is_dir": False, "is_symlink": False, "size_bytes": len(file_bytes), "mtime": "2026-12-07T00:00:00Z"}], "truncated": False}
+            if svc == "aa.v3.Device" and method == "fs_read":
+                if payload["file_path"] == "/repo/bin.dat":
+                    return {"path": "/repo/bin.dat", "encoding": "base64", "content": base64.b64encode(b"\x00\x01\xff").decode(), "size_bytes": 3, "offset_bytes": 0, "bytes_read": 3, "truncated": False, "eof": True, "mtime": "2026-12-07T00:00:00Z"}
+                if payload.get("offset_bytes", 0) > 0:
+                    tail = file_bytes[payload["offset_bytes"] :]
+                    return {"path": "/repo/report.txt", "encoding": "base64", "content": base64.b64encode(tail).decode(), "size_bytes": len(file_bytes), "offset_bytes": payload["offset_bytes"], "bytes_read": len(tail), "truncated": False, "eof": True, "mtime": "2026-12-07T00:00:00Z"}
+                return {"path": "/repo/report.txt", "encoding": "utf8", "content": file_bytes.decode(), "size_bytes": len(file_bytes), "offset_bytes": 0, "bytes_read": len(file_bytes), "truncated": False, "eof": True, "mtime": "2026-12-07T00:00:00Z"}
+            if svc == "aa.v3.Device" and method == "fs_write":
+                return {"path": payload["file_path"], "size_bytes": len(payload["content"].encode()), "mtime": "2026-12-07T00:00:00Z", "sha256": hashlib.sha256(payload["content"].encode()).hexdigest()}
+            if svc == "aa.v3.Device" and method == "fs_stat":
+                assert payload.get("include_sha256") is True
+                return {
+                    "path": "/repo/report.txt",
+                    "name": "report.txt",
+                    "kind": "file",
+                    "is_dir": False,
+                    "is_file": True,
+                    "size_bytes": len(file_bytes),
+                    "mtime": "2026-12-07T00:00:00Z",
+                    "sha256": hashlib.sha256(file_bytes).hexdigest(),
+                }
+            if svc == "aa.v3.Device" and method == "push_drive_file":
+                if push_should_fail["fail"]:
+                    raise RuntimeError("simulated upload error")
+                key = fake_store.url_to_key[payload["upload_url"]]
+                fake_store.objects[key] = file_bytes
+                return {"path": payload["file_path"], "size_bytes": len(file_bytes), "sha256": hashlib.sha256(file_bytes).hexdigest(), "etag": "etag-test"}
+            if svc == "aa.v3.Terminals" and method == "exec_command":
+                return {"command": payload["command"], "cwd": "/repo", "exit_code": 0, "signal": None, "timed_out": False, "stdout": "ok\n", "stderr": "", "truncated": False, "duration_ms": 12}
+            if svc == "aa.v3.Terminals" and method == "create":
+                return {"id": "term_1", "title": payload.get("title", "bash"), "cwd": "/repo", "shell": "/bin/bash", "cols": 120, "rows": 36, "created_at": "2026-12-07T00:00:00Z", "running": True, "exit_code": None, "signal": None, "exited_at": None, "pid": 1234, "mode": "pty", "owner": "user", "controller_id": None, "controller_label": None, "controller_connected": False, "generation": 0, "viewers": 0}
+            if svc == "aa.v3.Terminals" and method == "list":
+                return {"terminals": [{"id": "term_1", "title": "Dev", "cwd": "/repo", "running": True}]}
+            if svc == "aa.v3.Terminals" and method == "write_input":
+                return {"terminal_id": payload["terminal_id"], "written_bytes": len(payload["data"]), "running": True, "exit_code": None, "signal": None, "text": "$ ls\nreport.txt", "delta_text": "report.txt\n", "next_seq": 5, "truncated": False}
+            if svc == "aa.v3.Terminals" and method == "read_output":
+                return {"terminal_id": payload["terminal_id"], "running": True, "exit_code": None, "signal": None, "mode": payload.get("mode", "screen"), "resumed": True, "text": "$ ls\nreport.txt", "next_seq": 5, "truncated": False, "cols": 120, "rows": 36, "cursor": {"x": 0, "y": 1}, "alt_screen": False}
+            if svc == "aa.v3.Terminals" and method == "close":
+                return {"terminal_id": payload["terminal_id"], "closed": True}
+            return {}
+
+        router_pool.rpc_handlers[dev["id"]] = _rpc_handler
+
+        async def call_tool(name: str, arguments: dict):
+            resp = await client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+                headers=mcp_hdr,
+            )
+            assert resp.status_code == 200
+            return resp.json()["result"]
+
+        # Verify files: list, search, read text, read offset chunk decoded from base64, read binary guard, write.
+        assert (await call_tool("list_files", {"device_id": dev["id"], "path": "/repo"}))["structuredContent"]["total"] == 1
+        assert len((await call_tool("search_files", {"device_id": dev["id"], "cwd": "/repo", "query": "report"}))["structuredContent"]["entries"]) == 1
+        r_txt = (await call_tool("read_file", {"device_id": dev["id"], "path": "/repo/report.txt"}))["structuredContent"]
+        assert r_txt["is_binary"] is False and "report-line-1" in r_txt["content"]
+        r_off = (await call_tool("read_file", {"device_id": dev["id"], "path": "/repo/report.txt", "offset_bytes": 14}))["structuredContent"]
+        assert r_off["is_binary"] is False and r_off["content"] == "report-line-2\n"
+        r_bin = (await call_tool("read_file", {"device_id": dev["id"], "path": "/repo/bin.dat"}))["structuredContent"]
+        assert r_bin["is_binary"] is True and r_bin["content"] == ""
+        w_res = (await call_tool("write_file", {"device_id": dev["id"], "path": "/repo/out.txt", "content": "hi"}))["structuredContent"]
+        assert w_res["size_bytes"] == 2
+
+        # Verify Drive transfer end-to-end (save_to_drive -> list_drive_files) + rollback on failure.
+        saved = (await call_tool("save_to_drive", {"device_id": dev["id"], "file_path": "/repo/report.txt", "drive_folder": "/Exports"}))["structuredContent"]
+        assert saved["file"]["ref"] == "drive:/Exports/report.txt"
+        assert saved["file"]["size_bytes"] == len(file_bytes)
+        listed_drive = (await call_tool("list_drive_files", {"folder": "/Exports"}))["structuredContent"]
+        assert len(listed_drive["files"]) == 1
+        assert listed_drive["files"][0]["ref"] == "drive:/Exports/report.txt"
+
+        push_should_fail["fail"] = True
+        failed_save = await call_tool("save_to_drive", {"device_id": dev["id"], "file_path": "/repo/report.txt", "drive_folder": "/Exports"})
+        assert failed_save["isError"] is True
+        push_should_fail["fail"] = False
+        # Rollback deleted the pending reservation so quota reserved_bytes stays 0.
+        listed_after_fail = (await call_tool("list_drive_files", {"folder": "/Exports"}))["structuredContent"]
+        assert len(listed_after_fail["files"]) == 1
+
+        # Verify one-shot shell + persistent terminal lifecycle.
+        sh = (await call_tool("run_shell", {"device_id": dev["id"], "command": "echo ok", "cwd": "/repo"}))["structuredContent"]
+        assert sh["exit_code"] == 0 and sh["stdout"] == "ok\n"
+        opened = (await call_tool("open_terminal", {"device_id": dev["id"], "cwd": "/repo", "command": "ls", "title": "Dev"}))["structuredContent"]
+        assert opened["terminal_id"] == "term_1"
+        assert "report.txt" in opened["initial_output"]["text"]
+        assert len((await call_tool("list_terminals", {"device_id": dev["id"]}))["structuredContent"]["terminals"]) == 1
+        tw = (await call_tool("terminal_write", {"device_id": dev["id"], "terminal_id": "term_1", "data": "pwd", "press_enter": True}))["structuredContent"]
+        assert tw["next_seq"] == 5
+        tr = (await call_tool("terminal_read", {"device_id": dev["id"], "terminal_id": "term_1", "mode": "delta", "after_seq": 3}))["structuredContent"]
+        assert tr["mode"] == "delta" and tr["resumed"] is True
+        tc = (await call_tool("close_terminal", {"device_id": dev["id"], "terminal_id": "term_1"}))["structuredContent"]
+        assert tc["closed"] is True

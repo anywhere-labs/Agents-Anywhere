@@ -42,6 +42,7 @@ import {
   type PanelViewKind,
 } from "@/lib/workbench/panel-tabs"
 import { readRecentFiles, type RecentFile } from "@/lib/workbench/recent-files"
+import { devicePathBaseName, devicePathDirName, isAbsoluteDevicePath } from "@/lib/workbench/tree"
 import type { DiffFile } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -91,7 +92,9 @@ export function PanelNewTab({
   const q = query.trim()
   const urlLike = isUrlLikeQuery(q)
   const pathLike =
-    !urlLike && q !== "" && (q.startsWith("/") || q.startsWith("~") || q.startsWith("./") || q.includes("/"))
+    !urlLike &&
+    q !== "" &&
+    (isAbsoluteDevicePath(q) || q.startsWith("./") || q.startsWith(".\\") || q.includes("/") || q.includes("\\"))
   const entries = [
     { kind: "files" as const, label: t("panel.files"), Icon: FilesIcon },
     { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
@@ -113,7 +116,7 @@ export function PanelNewTab({
                 ? BotIcon
                 : FileTextIcon
   const tabLabel = (tab: PanelTabSpec): string => {
-    if (tab.kind === "file") return tab.path ? (tab.path.split("/").pop() ?? tab.path) : t("panel.files")
+    if (tab.kind === "file") return tab.path ? (devicePathBaseName(tab.path) || tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
     if (tab.kind === "browser") {
       if (tab.title) return tab.title
@@ -293,7 +296,7 @@ export function PanelNewTab({
           </p>
           <ul className="divide-y divide-border/60">
             {hits?.entries.map((hit) => {
-              const dir = hit.path.slice(0, Math.max(0, hit.path.lastIndexOf("/"))) || hit.path
+              const dir = devicePathDirName(hit.path) || hit.path
               return (
                 <li
                   key={hit.path}
@@ -456,8 +459,8 @@ export function PanelNewTab({
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.recentFiles")}</p>
           <ul className="flex flex-col divide-y divide-border/60">
             {recent.slice(0, 6).map((f) => {
-              const name = f.path.split("/").pop() ?? f.path
-              const dir = f.path.slice(0, Math.max(0, f.path.lastIndexOf("/"))) || f.path
+              const name = devicePathBaseName(f.path) || f.path
+              const dir = devicePathDirName(f.path) || f.path
               return (
                 <li
                   key={f.path}

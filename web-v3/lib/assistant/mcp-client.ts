@@ -211,7 +211,20 @@ export interface ToolConfirmationInfo {
 }
 
 const VFS_READ_ONLY = new Set(["vfs_ls", "vfs_read", "vfs_grep"])
-const AA_READ_ONLY = new Set(["list_devices", "list_agents", "list_sessions", "read_session"])
+const AA_READ_ONLY = new Set([
+  "list_devices",
+  "list_agents",
+  "list_projects",
+  "list_sessions",
+  "read_session",
+  "wait_session",
+  "list_files",
+  "search_files",
+  "read_file",
+  "list_drive_files",
+  "list_terminals",
+  "terminal_read",
+])
 
 /**
  * Whether a tool call needs explicit user confirmation (`beforeToolCall`, docs/v3/assistant-and-files-proposal.md §3).

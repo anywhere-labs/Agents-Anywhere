@@ -787,6 +787,72 @@ export const FsSearchResponseSchema: JsonSchema = {
   }
 };
 
+export interface DeviceServiceFsStatRequest {
+  file_path: string;
+  include_sha256?: boolean;
+}
+
+export interface FsStatResponse {
+  path: string;
+  name: string;
+  kind: "dir" | "file" | "symlink" | "other";
+  is_dir: boolean;
+  is_file: boolean;
+  size_bytes: number;
+  mtime: string;
+  sha256: string | null;
+}
+
+export const FsStatResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "dir",
+        "file",
+        "symlink",
+        "other"
+      ]
+    },
+    "is_dir": {
+      "type": "boolean"
+    },
+    "is_file": {
+      "type": "boolean"
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "mtime": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "path",
+    "name",
+    "kind",
+    "is_dir",
+    "is_file",
+    "size_bytes",
+    "mtime",
+    "sha256"
+  ]
+};
+
 export interface DeviceServiceFsReadRequest {
   file_path: string;
   max_bytes?: number;
@@ -1128,6 +1194,47 @@ export interface DeviceServiceFetchDriveFileRequest {
   iv_base64url?: string;
   aad?: string;
 }
+
+export interface DeviceServicePushDriveFileRequest {
+  file_path: string;
+  upload_url: string;
+  headers?: Record<string, string>;
+}
+
+export interface PushedDriveFileResponse {
+  path: string;
+  size_bytes: number;
+  sha256: string;
+  etag: string | null;
+}
+
+export const PushedDriveFileResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "etag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "path",
+    "size_bytes",
+    "sha256",
+    "etag"
+  ]
+};
 
 export interface DeviceServiceListPairedClientsRequest {
 }
@@ -1538,6 +1645,25 @@ export class DeviceClient {
   }
 
   /**
+   * Inspect basic metadata (type, size, mtime, and optional streaming SHA-256) for a path on this device without returning its contents.
+   */
+  public fs_stat(
+    file_path: string,
+    include_sha256?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<FsStatResponse> {
+    return this.rpc.unary<DeviceServiceFsStatRequest, FsStatResponse>(
+      "aa.v3.Device",
+      "fs_stat",
+      {
+        file_path: file_path,
+        include_sha256: include_sha256,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: FsStatResponseSchema },
+    );
+  }
+
+  /**
    * Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.
    */
   public fs_read(
@@ -1664,6 +1790,27 @@ export class DeviceClient {
         aad: aad,
       },
       { ...options, instance: this.#instance, responseSchema: SavedFileResponseSchema },
+    );
+  }
+
+  /**
+   * Upload a local regular file directly to a presigned cloud drive PUT URL and return its size, SHA-256, and ETag.
+   */
+  public push_drive_file(
+    file_path: string,
+    upload_url: string,
+    headers?: Record<string, string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<PushedDriveFileResponse> {
+    return this.rpc.unary<DeviceServicePushDriveFileRequest, PushedDriveFileResponse>(
+      "aa.v3.Device",
+      "push_drive_file",
+      {
+        file_path: file_path,
+        upload_url: upload_url,
+        headers: headers,
+      },
+      { ...options, instance: this.#instance, responseSchema: PushedDriveFileResponseSchema },
     );
   }
 

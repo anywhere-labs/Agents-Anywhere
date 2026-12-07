@@ -1052,11 +1052,15 @@ export class MultiAgentAapHub implements AapHandler {
             return sel;
           })
         : (previous?.selections ?? []);
-    const nextCommands = observed.commands.length > 0 ? [...observed.commands] : (previous?.commands ?? []);
+    const lockedReadOnly =
+      observed.capabilities?.send?.available === false &&
+      observed.capabilities.send.reason === "locked_by_other_writer";
+    const nextCommands =
+      !lockedReadOnly && observed.commands.length > 0 ? [...observed.commands] : (previous?.commands ?? []);
     const digest = JSON.stringify({ selections: nextSelections, commands: nextCommands });
     if (this.lastCapsJson.get(rt.id) === digest) return;
     this.persistCaps(rt, {
-      ...(observed.capabilities ? { session_capabilities: observed.capabilities } : {}),
+      ...(!lockedReadOnly && observed.capabilities ? { session_capabilities: observed.capabilities } : {}),
       selections: nextSelections,
       commands: nextCommands,
     });

@@ -67,4 +67,49 @@ describe("file:// references in replies", () => {
     expect(link.children).toEqual([{ type: "text", value: "b.ts" }])
     expect(other.url).toBe("https://example.com")
   })
+
+  it("handles Windows file:// URIs, encoded colons, UNC links, and bare Windows paths", () => {
+    expect(fileRefOfUrl("file:///D:/qwq/DSHPLU/probe_results.json")).toEqual({
+      path: "D:/qwq/DSHPLU/probe_results.json",
+    })
+    expect(fileRefOfUrl("file://localhost/D:/qwq/a.ts#L12-L18")).toEqual({
+      path: "D:/qwq/a.ts",
+      line: 12,
+    })
+    expect(fileRefOfUrl("file:///D%3A/qwq/My%20File.md#L3")).toEqual({
+      path: "D:/qwq/My File.md",
+      line: 3,
+    })
+    expect(fileRefOfUrl("file://D:/qwq/a.json")).toEqual({
+      path: "D:/qwq/a.json",
+    })
+    expect(fileRefOfUrl("file://fileserver/share/report.pdf")).toEqual({
+      path: "//fileserver/share/report.pdf",
+    })
+    expect(fileRefOfHref("/file?path=%2FD%3A%2Fqwq%2Fprobe_results.json&line=4")).toEqual({
+      path: "D:/qwq/probe_results.json",
+      line: 4,
+    })
+
+    const tree: any = {
+      type: "root",
+      children: [
+        { type: "link", url: "file:///D:/qwq/DSHPLU/probe_results.json", children: [{ type: "text", value: "a" }] },
+        { type: "link", url: "D:/qwq/a.ts#L5", children: [{ type: "text", value: "b" }] },
+        { type: "link", url: "D:\\qwq\\b.ts", children: [{ type: "text", value: "c" }] },
+        { type: "link", url: ".\\rel\\c.ts", children: [{ type: "text", value: "d" }] },
+        { type: "link", url: "\\\\server\\share\\d.txt", children: [{ type: "text", value: "e" }] },
+        { type: "link", url: "//example.com/cdn.js", children: [{ type: "text", value: "f" }] },
+      ],
+    }
+    remarkFileRefs()(tree)
+    expect(tree.children.map((n: any) => n.url)).toEqual([
+      "/file?path=D%3A%2Fqwq%2FDSHPLU%2Fprobe_results.json",
+      "/file?path=D%3A%2Fqwq%2Fa.ts&line=5",
+      "/file?path=D%3A%5Cqwq%5Cb.ts",
+      "/file?path=rel%5Cc.ts",
+      "/file?path=%5C%5Cserver%5Cshare%5Cd.txt",
+      "//example.com/cdn.js",
+    ])
+  })
 })

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { StringDecoder } from "node:string_decoder";
 
 import serializeModule from "@xterm/addon-serialize";
@@ -10,6 +11,7 @@ import headlessModule from "@xterm/headless";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable } from "../../common/executable.js";
+import { resolveUserPath } from "../device/device-ops.js";
 
 const HeadlessTerminalCtor =
   (headlessModule as unknown as { Terminal?: typeof headlessModule.Terminal }).Terminal ??
@@ -26,6 +28,63 @@ export type TerminalOwner = "user" | "agent";
 export type AttachMode = "view" | "control";
 export type RejectReason = "not_controller" | "stale_generation" | "agent_owned";
 export type MouseTrackingMode = "none" | "x10" | "vt200" | "drag" | "any";
+export type TerminalReadMode = "screen" | "delta";
+
+export interface ReadTerminalOutputOptions {
+  mode?: TerminalReadMode;
+  afterSeq?: number;
+  maxChars?: number;
+  waitMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface ReadTerminalOutputResult {
+  terminal_id: string;
+  running: boolean;
+  exit_code: number | null;
+  signal: string | null;
+  mode: TerminalReadMode;
+  resumed: boolean;
+  text: string;
+  next_seq: number;
+  truncated: boolean;
+  cols: number;
+  rows: number;
+  cursor: TerminalCursor;
+  alt_screen: boolean;
+}
+
+export interface WriteTerminalInputOptions {
+  data: string;
+  pressEnter?: boolean;
+  waitMs?: number;
+  maxChars?: number;
+  signal?: AbortSignal;
+}
+
+export interface WriteTerminalInputResult {
+  terminal_id: string;
+  written_bytes: number;
+  running: boolean;
+  exit_code: number | null;
+  signal: string | null;
+  text: string;
+  delta_text: string;
+  next_seq: number;
+  truncated: boolean;
+}
+
+const ANSI_ESCAPE_RE =
+  // eslint-disable-next-line no-control-regex
+  /\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+
+/** Strip ANSI/OSC/CSI terminal escape sequences and normalize CRLF to LF for readable LLM output. */
+export function stripAnsi(text: string): string {
+  return text
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
 
 export interface TerminalCursor {
   x: number;
@@ -577,6 +636,7 @@ interface ManagedTerminal {
   serializer: SerializeAddonInstance;
   parsedSeq: number;
   subscribers: Set<TerminalSubscription>;
+  activityListeners: Set<() => void>;
   controller: ControllerState | null;
   controlStream: TerminalSubscription | undefined;
   generation: number;
@@ -792,6 +852,7 @@ export class TerminalManager {
       serializer,
       parsedSeq: 0,
       subscribers: new Set(),
+      activityListeners: new Set(),
       controller: null,
       controlStream: undefined,
       generation: 0,
@@ -832,6 +893,267 @@ export class TerminalManager {
       throw new TerminalError("terminal_not_running", `terminal ${id} is not running`);
     }
     await terminal.proc.write(data);
+  }
+
+  /**
+   * Read clean plain-text terminal output (headless rendered screen or seq-based delta),
+   * optionally waiting briefly for new output or process exit.
+   */
+  async readOutput(
+    id: string,
+    opts: ReadTerminalOutputOptions = {},
+  ): Promise<ReadTerminalOutputResult> {
+    const terminal = this.requireTerminal(id);
+    const mode: TerminalReadMode = opts.mode === "delta" ? "delta" : "screen";
+    const maxChars = clampPositiveInt(opts.maxChars, 16_000, 512, 64_000);
+    const waitMs = clampNonNegativeInt(opts.waitMs, 0, 0, 15_000);
+
+    if (
+      opts.afterSeq !== undefined &&
+      (!Number.isInteger(opts.afterSeq) || opts.afterSeq < 0)
+    ) {
+      throw new TerminalError("invalid_argument", "after_seq must be a non-negative integer");
+    }
+
+    if (waitMs > 0 && terminal.running) {
+      const targetSeq = opts.afterSeq ?? terminal.log.lastSeq;
+      await this.waitForActivity(terminal, {
+        afterSeq: targetSeq,
+        waitMs,
+        quietMs: 250,
+        signal: opts.signal,
+      });
+    }
+
+    await this.flushScreen(terminal);
+
+    const active = terminal.screen.buffer.active;
+    const nextSeq = terminal.log.lastSeq;
+    let text = "";
+    let truncated = false;
+    let resumed = mode === "screen";
+
+    if (mode === "delta") {
+      const since = opts.afterSeq ?? 0;
+      if (terminal.log.canResumeFrom(since)) {
+        resumed = true;
+        const joined = terminal.log
+          .after(since)
+          .map((c) => c.data)
+          .join("");
+        const clean = stripAnsi(joined);
+        if (clean.length > maxChars) {
+          text = clean.slice(clean.length - maxChars);
+          truncated = true;
+        } else {
+          text = clean;
+        }
+      } else {
+        resumed = false;
+        const rendered = this.extractPlainScreenText(terminal, maxChars);
+        text = rendered.text;
+        truncated = rendered.truncated;
+      }
+    } else {
+      const rendered = this.extractPlainScreenText(terminal, maxChars);
+      text = rendered.text;
+      truncated = rendered.truncated;
+    }
+
+    return {
+      terminal_id: terminal.id,
+      running: terminal.running,
+      exit_code: terminal.exitCode,
+      signal: terminal.signal,
+      mode,
+      resumed,
+      text,
+      next_seq: nextSeq,
+      truncated,
+      cols: terminal.screen.cols,
+      rows: terminal.screen.rows,
+      cursor: { x: active.cursorX, y: active.cursorY },
+      alt_screen: active.type === "alternate",
+    };
+  }
+
+  /**
+   * Send keystrokes or command text to a persistent terminal and optionally wait briefly
+   * for output to settle, returning both the updated plain-text screen and delta output.
+   */
+  async writeInput(
+    id: string,
+    opts: WriteTerminalInputOptions,
+  ): Promise<WriteTerminalInputResult> {
+    const terminal = this.requireTerminal(id);
+    if (!terminal.running) {
+      throw new TerminalError("terminal_not_running", `terminal ${id} is not running`);
+    }
+    if (typeof opts.data !== "string") {
+      throw new TerminalError("invalid_argument", "data must be a string");
+    }
+
+    const maxChars = clampPositiveInt(opts.maxChars, 16_000, 512, 64_000);
+    const waitMs = clampNonNegativeInt(opts.waitMs, 600, 0, 15_000);
+    const payload =
+      opts.pressEnter && !opts.data.endsWith("\r")
+        ? `${opts.data}\r`
+        : opts.data;
+
+    const beforeSeq = terminal.log.lastSeq;
+    if (payload.length > 0) {
+      await terminal.proc.write(payload);
+    }
+
+    if (waitMs > 0 && terminal.running) {
+      await this.waitForActivity(terminal, {
+        afterSeq: beforeSeq,
+        waitMs,
+        quietMs: 250,
+        signal: opts.signal,
+      });
+    }
+
+    await this.flushScreen(terminal);
+
+    const rendered = this.extractPlainScreenText(terminal, maxChars);
+    const rawDelta = terminal.log.canResumeFrom(beforeSeq)
+      ? terminal.log
+          .after(beforeSeq)
+          .map((c) => c.data)
+          .join("")
+      : "";
+    let deltaText = stripAnsi(rawDelta);
+    let truncated = rendered.truncated;
+    if (deltaText.length > maxChars) {
+      deltaText = deltaText.slice(deltaText.length - maxChars);
+      truncated = true;
+    }
+
+    return {
+      terminal_id: terminal.id,
+      written_bytes: Buffer.byteLength(payload, "utf8"),
+      running: terminal.running,
+      exit_code: terminal.exitCode,
+      signal: terminal.signal,
+      text: rendered.text,
+      delta_text: deltaText,
+      next_seq: terminal.log.lastSeq,
+      truncated,
+    };
+  }
+
+  private flushScreen(terminal: ManagedTerminal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      try {
+        terminal.screen.write("", () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  private extractPlainScreenText(
+    terminal: ManagedTerminal,
+    maxChars: number,
+  ): { text: string; truncated: boolean } {
+    const buf = terminal.screen.buffer.active;
+    const logicalLines: string[] = [];
+    for (let i = 0; i < buf.length; i += 1) {
+      const line = buf.getLine(i);
+      if (!line) continue;
+      const chunk = line.translateToString(true);
+      if (line.isWrapped && logicalLines.length > 0) {
+        logicalLines[logicalLines.length - 1] += chunk;
+      } else {
+        logicalLines.push(chunk);
+      }
+    }
+    while (logicalLines.length > 0 && logicalLines[logicalLines.length - 1] === "") {
+      logicalLines.pop();
+    }
+    const joined = logicalLines.join("\n");
+    if (joined.length > maxChars) {
+      return {
+        text: joined.slice(joined.length - maxChars),
+        truncated: true,
+      };
+    }
+    return { text: joined, truncated: false };
+  }
+
+  private waitForActivity(
+    terminal: ManagedTerminal,
+    opts: { afterSeq: number; waitMs: number; quietMs: number; signal?: AbortSignal },
+  ): Promise<void> {
+    if (!terminal.running || opts.waitMs <= 0 || opts.signal?.aborted) {
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+      const hardDeadline = performance.now() + opts.waitMs;
+      let sawOutput = terminal.log.lastSeq > opts.afterSeq;
+      let hardTimer: NodeJS.Timeout | undefined;
+      let quietTimer: NodeJS.Timeout | undefined;
+      let done = false;
+
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (hardTimer) clearTimeout(hardTimer);
+        if (quietTimer) clearTimeout(quietTimer);
+        terminal.activityListeners.delete(onActivity);
+        opts.signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+
+      const scheduleHard = () => {
+        if (done) return;
+        const remaining = hardDeadline - performance.now();
+        if (remaining <= 0) {
+          finish();
+          return;
+        }
+        hardTimer = setTimeout(scheduleHard, Math.ceil(remaining));
+        hardTimer.unref?.();
+      };
+
+      const armQuiet = () => {
+        if (done) return;
+        if (quietTimer) clearTimeout(quietTimer);
+        const quietDeadline = Math.min(hardDeadline, performance.now() + opts.quietMs);
+        const scheduleQuiet = () => {
+          if (done) return;
+          const remaining = quietDeadline - performance.now();
+          if (remaining <= 0) {
+            finish();
+            return;
+          }
+          quietTimer = setTimeout(scheduleQuiet, Math.ceil(remaining));
+          quietTimer.unref?.();
+        };
+        scheduleQuiet();
+      };
+
+      const onActivity = () => {
+        if (done) return;
+        if (!terminal.running) {
+          finish();
+          return;
+        }
+        if (terminal.log.lastSeq > opts.afterSeq) {
+          sawOutput = true;
+          armQuiet();
+        }
+      };
+
+      terminal.activityListeners.add(onActivity);
+      opts.signal?.addEventListener("abort", finish, { once: true });
+      scheduleHard();
+      if (sawOutput) {
+        armQuiet();
+      }
+    });
   }
 
   /** Unary resize: checks caller identity against active controller (including grace window). */
@@ -1193,6 +1515,15 @@ export class TerminalManager {
       }
       terminal.log.trim(terminal.parsedSeq);
     });
+    if (terminal.activityListeners.size > 0) {
+      for (const listener of [...terminal.activityListeners]) {
+        try {
+          listener();
+        } catch {
+          // isolate waiter errors
+        }
+      }
+    }
     if (terminal.subscribers.size === 0) return;
     const event: TerminalOutputEvent = {
       type: "output",
@@ -1246,6 +1577,16 @@ export class TerminalManager {
     for (const sub of subs) {
       sub.push(exitEvt);
       sub.end();
+    }
+    if (terminal.activityListeners.size > 0) {
+      for (const listener of [...terminal.activityListeners]) {
+        try {
+          listener();
+        } catch {
+          // isolate waiter errors
+        }
+      }
+      terminal.activityListeners.clear();
     }
     resolve();
   }
@@ -1379,12 +1720,17 @@ function resolveCwd(input: string | undefined): string {
   if (input !== undefined && (typeof input !== "string" || input.includes("\0"))) {
     throw new TerminalError("invalid_argument", "cwd must be a string without NUL bytes");
   }
-  let expanded = input ?? "";
-  if (expanded === "~") expanded = os.homedir();
-  else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-    expanded = path.join(os.homedir(), expanded.slice(2));
+  const trimmed = input?.trim() ?? "";
+  let cwd: string;
+  if (trimmed === "") {
+    cwd = os.homedir();
+  } else {
+    try {
+      cwd = resolveUserPath(trimmed);
+    } catch (err) {
+      throw new TerminalError("invalid_argument", (err as Error).message, { cause: err });
+    }
   }
-  const cwd = expanded === "" ? os.homedir() : path.resolve(os.homedir(), expanded);
   let stat: fs.Stats;
   try {
     stat = fs.statSync(cwd);
@@ -1395,6 +1741,16 @@ function resolveCwd(input: string | undefined): string {
     throw new TerminalError("invalid_argument", `cwd is not a directory: ${cwd}`);
   }
   return cwd;
+}
+
+function clampPositiveInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+function clampNonNegativeInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
 }
 
 function validateDimension(value: number, name: string): number {

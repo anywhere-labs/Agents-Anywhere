@@ -384,6 +384,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         connectorVersion: this.connectorVersion,
         stateDb: this.#stateDb,
         hub: this.#hub,
+        terminals: this.#terminals,
         getDeviceId: () => this.#activeInstanceId(),
         getDeviceName: () => this.#activeDeviceName(),
         getMode: () => this.#activeProfile()?.binding?.mode ?? null,

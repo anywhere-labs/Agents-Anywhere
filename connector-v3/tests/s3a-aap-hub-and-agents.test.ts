@@ -1698,3 +1698,75 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(afterPassive.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 0);
 });
+
+test("S3a: locked_by_other_writer read-only session never pollutes cached agent session_capabilities or commands", async (t) => {
+  const h = makeHarness(t);
+  const { hub } = h;
+  await hub.enableAgent("codex");
+  const rt = (hub as unknown as { runtimes: Map<string, unknown> }).runtimes.get("codex");
+  assert.ok(rt);
+
+  const lockedCap = { supported: true, available: false, reason: "locked_by_other_writer" };
+  const readyCap = { supported: true, available: true };
+  // First learn normal unlocked capabilities.
+  (hub as unknown as { rememberObservedCaps: (r: unknown, obs: unknown) => void }).rememberObservedCaps(rt, {
+    capabilities: {
+      send: readyCap,
+      steer: readyCap,
+      queue: readyCap,
+      interrupt: readyCap,
+      rename: readyCap,
+      delete: readyCap,
+      fork: readyCap,
+      rewind: { supported: false, available: false },
+      set_selections: readyCap,
+      run_command: readyCap,
+      input_image: readyCap,
+      input_audio: { supported: false, available: false },
+      input_file: readyCap,
+    },
+    selections: [{ id: "model", kind: "single", role: "model", label: "Model", value: "m1", options: [{ value: "m1", label: "M1" }] }],
+    commands: [{ id: "compact", name: "compact", execution: "action" }],
+  });
+
+  // Now observe a locked read-only session with a new model option and disabled commands.
+  (hub as unknown as { rememberObservedCaps: (r: unknown, obs: unknown) => void }).rememberObservedCaps(rt, {
+    capabilities: {
+      send: lockedCap,
+      steer: lockedCap,
+      queue: lockedCap,
+      interrupt: { supported: true, available: false, reason: "no_active_turn" },
+      rename: lockedCap,
+      delete: lockedCap,
+      fork: lockedCap,
+      rewind: { supported: false, available: false },
+      set_selections: lockedCap,
+      run_command: lockedCap,
+      input_image: lockedCap,
+      input_audio: { supported: false, available: false },
+      input_file: lockedCap,
+    },
+    selections: [
+      {
+        id: "model",
+        kind: "single",
+        role: "model",
+        label: "Model",
+        value: "m2",
+        options: [{ value: "m1", label: "M1" }, { value: "m2", label: "M2" }],
+      },
+    ],
+    commands: [{ id: "compact", name: "compact", execution: "action", disabled: true, disabled_reason: "locked_by_other_writer" }],
+  });
+
+  const cached = h.cacheDb.getAgentCaps<{
+    session_capabilities?: { send?: { available?: boolean; reason?: string } };
+    commands: Array<{ id: string; disabled?: boolean }>;
+    selections: Array<{ id: string; options?: unknown[] }>;
+  }>("codex")?.data;
+  assert.ok(cached);
+  assert.equal(cached.session_capabilities?.send?.available, true);
+  assert.equal(cached.session_capabilities?.send?.reason, undefined);
+  assert.equal(cached.commands.find((c) => c.id === "compact")?.disabled, undefined);
+  assert.equal(cached.selections.find((s) => s.id === "model")?.options?.length, 2);
+});

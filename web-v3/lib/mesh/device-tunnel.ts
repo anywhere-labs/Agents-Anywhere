@@ -1111,12 +1111,17 @@ export class DeviceTunnelManager {
 
   async reloadSession(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    id: string
+    id: string,
+    options?: { silent?: boolean }
   ): Promise<{ session?: Session; notice?: string }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
-        { session_id: id, action_id: "reload" },
-        { timeoutMs: 60_000 }
+        {
+          session_id: id,
+          action_id: "reload",
+          ...(options?.silent ? { input: "poll" } : {}),
+        },
+        { timeoutMs: options?.silent ? 15_000 : 60_000 }
       )
       return {
         ...(res.session

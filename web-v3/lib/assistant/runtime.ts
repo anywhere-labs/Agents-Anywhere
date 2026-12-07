@@ -382,8 +382,11 @@ function extractAaSessionHit(
     (typeof args.session_id === "string" && args.session_id) ||
     ""
   if (!deviceId || !sessionId) return null
+  const sessionObj =
+    parsed?.session && typeof parsed.session === "object" ? (parsed.session as Record<string, unknown>) : null
   const title =
     (typeof parsed?.title === "string" && parsed.title.trim()) ||
+    (typeof sessionObj?.title === "string" && sessionObj.title.trim()) ||
     (typeof args.title === "string" && args.title.trim()) ||
     undefined
   return { deviceId, sessionId, title, method: toolName }

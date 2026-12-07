@@ -2,8 +2,8 @@
  * Local MCP Server (Streamable HTTP on 127.0.0.1 + stdio bridge for external MCP clients).
  *
  * Exposes the same Agents Anywhere device-orchestration tool surface as cloud `/mcp`
- * (`list_devices`, `list_agents`, `list_sessions`, `read_session`, `create_session`,
- * `send_message`, `stop_session`, `answer_approval`) directly from the local `ConnectorHost`,
+ * (`list_devices`, `list_agents`, `list_projects`, `list_sessions`, `read_session`, `wait_session`,
+ * `create_session`, `send_message`, `stop_session`, `answer_approval`) directly from the local `ConnectorHost`,
  * allowing both Orches (offline or online) and external MCP clients (Claude Desktop, Cursor,
  * Codex, etc.) to orchestrate this machine's agents without requiring cloud enrollment.
  *
@@ -20,31 +20,72 @@ import { readFileSync, unlinkSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import readline from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
+import type { SelectionValue } from "@anywhere-labs/aap";
 import { writeAtomicFileSync } from "../../common/paths.js";
 import type { DeviceMode } from "../../contracts/timeline-types.js";
-import { devicePlatform } from "../device/device-ops.js";
+import {
+  devicePlatform,
+  fsList,
+  fsRead,
+  fsSearch,
+  fsWrite,
+  type FsReadResult,
+} from "../device/device-ops.js";
 import type { MultiAgentAapHub } from "../agents/multi-agent-aap-hub.js";
+import { execCommand } from "../terminal/exec-command.js";
+import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { StateDb } from "../../storage/state-db.js";
 
 export const LOCAL_MCP_DISCOVERY_FILE = "local-mcp.json";
 export const DEFAULT_LOCAL_MCP_PORT = 18940;
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 
+export const LOCAL_MCP_SERVER_INSTRUCTIONS =
+  "Agents Anywhere Local MCP orchestrates coding agents (Claude Code, Codex, DSH, etc.), files, shell commands, and persistent interactive terminals on this machine.\n" +
+  "Workflow:\n" +
+  "1. Discover first: call list_devices, list_agents, and list_projects before creating sessions or running commands—never guess agent ids or working directories.\n" +
+  "2. Read bounded history: use list_sessions (filter by agent/cwd/query/state; paginate with offset/limit) and read_session (defaults to 6 recent turns within 24k chars; paginate older turns with before_turn_seq; keep include_tool_details=false unless deeper debugging is needed).\n" +
+  "3. Run tasks end-to-end: create_session accepts an optional prompt to create and start the first turn in one call; after create_session or send_message, call wait_session (pass after_turn_seq when continuing an existing session) to wait for completion or pending interactions instead of tight polling loops.\n" +
+  "4. Respect locks & approvals: if session.read_only is true (for example read_only_reason='locked_by_other_writer'), do not call send_message—report the read-only state or start a separate session. When pending_interactions is present, inspect its actions and respond via answer_approval (using action_id and optional answers/reason).\n" +
+  "5. Files & Shell: use list_files/search_files/read_file/write_file for direct file inspection or edits. Prefer run_shell for one-shot non-interactive commands (builds, tests, git, probes); use open_terminal + terminal_write + terminal_read + close_terminal when you need a persistent interactive PTY (dev servers, REPLs, SSH, TUI). Cloud Drive tools (list_drive_files/save_to_drive) require online Cloud MCP.";
+
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
 
 const DEFAULT_DEVICES_LIMIT = 50;
 const MAX_DEVICES_LIMIT = 200;
+const DEFAULT_PROJECTS_LIMIT = 50;
+const MAX_PROJECTS_LIMIT = 200;
 const DEFAULT_SESSIONS_LIMIT = 20;
 const MAX_SESSIONS_LIMIT = 100;
+const DEFAULT_FILES_LIMIT = 100;
+const MAX_FILES_LIMIT = 500;
+const DEFAULT_SEARCH_FILES_LIMIT = 50;
+const MAX_SEARCH_FILES_LIMIT = 200;
+const DEFAULT_READ_FILE_BYTES = 32_768;
+const MIN_READ_FILE_BYTES = 1_024;
+const MAX_READ_FILE_BYTES = 262_144;
+const DEFAULT_SHELL_TIMEOUT_SECONDS = 30;
+const MAX_SHELL_TIMEOUT_SECONDS = 120;
+const DEFAULT_SHELL_MAX_OUTPUT_CHARS = 16_000;
+const MIN_SHELL_MAX_OUTPUT_CHARS = 512;
+const MAX_SHELL_MAX_OUTPUT_CHARS = 128_000;
+const DEFAULT_TERMINAL_MAX_CHARS = 16_000;
+const MIN_TERMINAL_MAX_CHARS = 512;
+const MAX_TERMINAL_MAX_CHARS = 64_000;
+const DEFAULT_TERMINAL_WAIT_MS = 600;
+const MAX_TERMINAL_WAIT_MS = 15_000;
 const DEFAULT_READ_SESSION_TURNS = 6;
 const MAX_READ_SESSION_TURNS = 50;
 const DEFAULT_READ_SESSION_MAX_CHARS = 24_000;
 const MIN_READ_SESSION_MAX_CHARS = 2_000;
 const MAX_READ_SESSION_MAX_CHARS = 120_000;
+const DEFAULT_WAIT_TIMEOUT_SECONDS = 25;
+const MAX_WAIT_TIMEOUT_SECONDS = 90;
 const SUMMARY_TOOL_PREVIEW_CHARS = 320;
 const DETAIL_TOOL_PREVIEW_CHARS = 4_000;
 const MAX_TEXT_ITEM_CHARS = 12_000;
@@ -85,9 +126,33 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
   },
   {
     name: "list_agents",
-    description: "List coding agents available on this local device (installed, enabled, and running state).",
+    description:
+      "List enabled coding agents on this local device, including ready/auth status and whether new sessions can be created.",
     annotations: { readOnlyHint: true },
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        device_id: { type: "string", description: "Optional local device id." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_projects",
+    description:
+      "List registered project directories and default_cwd on this local device. Call this before create_session to choose a valid cwd without guessing.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        device_id: { type: "string", description: "Optional local device id." },
+        query: { type: "string", description: "Optional case-insensitive substring matching project name or cwd." },
+        include_archived: { type: "boolean", description: "Include archived projects (default false)." },
+        limit: { type: "integer", minimum: 1, maximum: MAX_PROJECTS_LIMIT, description: "Max projects to return (default 50)." },
+        offset: { type: "integer", minimum: 0, description: "Zero-based pagination offset (default 0)." },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: "list_sessions",
@@ -117,12 +182,6 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
           description: "Page size (default 20, max 100).",
         },
         offset: { type: "integer", minimum: 0, description: "Zero-based offset for pagination (default 0)." },
-        limit_per_device: {
-          type: "integer",
-          minimum: 1,
-          maximum: MAX_SESSIONS_LIMIT,
-          description: "Deprecated alias for limit.",
-        },
       },
       additionalProperties: false,
     },
@@ -130,7 +189,7 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
   {
     name: "read_session",
     description:
-      "Read a bounded, context-safe slice of a session's recent turns (default 6 turns, <=24k chars, thinking & raw tool payloads summarized). Pass before_turn_seq to paginate older turns, or include_tool_details/include_thinking when deeper inspection is needed.",
+      "Read a bounded, context-safe slice of a session's recent turns (default 6 turns, <=24k chars, thinking & raw tool payloads summarized). Surfaces session.read_only / read_only_reason and pending_interactions. Pass before_turn_seq to paginate older turns.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -143,12 +202,6 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
           minimum: 1,
           maximum: MAX_READ_SESSION_TURNS,
           description: "Number of turns to return (default 6, max 50).",
-        },
-        limit: {
-          type: "integer",
-          minimum: 1,
-          maximum: MAX_READ_SESSION_TURNS,
-          description: "Alias for max_turns.",
         },
         before_turn_seq: {
           type: "integer",
@@ -179,24 +232,72 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
     },
   },
   {
+    name: "wait_session",
+    description:
+      "Wait (bounded, up to 90s) for a running session turn to settle into idle, waiting (pending interaction), error, or read_only, then return the latest turns and pending interactions. Pass after_turn_seq when waiting right after send_message on an existing session.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["session_id"],
+      properties: {
+        device_id: { type: "string" },
+        session_id: { type: "string" },
+        timeout_seconds: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_WAIT_TIMEOUT_SECONDS,
+          description: `Maximum seconds to wait before returning current progress (default ${DEFAULT_WAIT_TIMEOUT_SECONDS}, max ${MAX_WAIT_TIMEOUT_SECONDS}).`,
+        },
+        after_turn_seq: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Optional previous turn seq; wait until a turn with seq > after_turn_seq completes (or a pending interaction/error occurs).",
+        },
+        include_thinking: {
+          type: "boolean",
+          description: "Include assistant thinking traces in returned turns (default false).",
+        },
+        include_tool_details: {
+          type: "boolean",
+          description: "Include fuller tool inputs/outputs in returned turns (default false).",
+        },
+        max_chars: {
+          type: "integer",
+          minimum: MIN_READ_SESSION_MAX_CHARS,
+          maximum: MAX_READ_SESSION_MAX_CHARS,
+          description: "Hard character budget for returned turn content (default 24000).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "create_session",
-    description: "Create a new agent session on this local device.",
+    description:
+      "Create a new agent session on this local device. Optionally pass prompt to start the first turn immediately, and selections (e.g. model/mode). Omit cwd to use default_cwd or a temporary scratch workspace.",
     annotations: { readOnlyHint: false },
     inputSchema: {
       type: "object",
       required: ["agent"],
       properties: {
         device_id: { type: "string" },
-        agent: { type: "string" },
-        cwd: { type: "string" },
-        title: { type: "string" },
+        agent: { type: "string", description: "Agent id from list_agents (e.g. claude, codex, dsh)." },
+        cwd: { type: "string", description: "Optional project directory from list_projects; omit to use default_cwd or a temporary scratch directory." },
+        title: { type: "string", description: "Optional concise session title." },
+        prompt: { type: "string", description: "Optional first user message to start the session immediately in one call." },
+        selections: {
+          type: "object",
+          description: 'Optional agent selection overrides (e.g. {"model": "..."}).',
+        },
       },
       additionalProperties: false,
     },
   },
   {
     name: "send_message",
-    description: "Send a user message to an agent session on this local device.",
+    description:
+      "Send a user message to an agent session on this local device. Fails if the session is read-only (e.g. locked_by_other_writer).",
     annotations: { readOnlyHint: false },
     inputSchema: {
       type: "object",
@@ -226,18 +327,287 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
   },
   {
     name: "answer_approval",
-    description: "Respond to a pending interaction/approval in an agent session on this local device.",
+    description:
+      "Respond to a pending interaction/approval in an agent session on this local device. Pass action_id matching pending_interactions[].actions[].id (or decision alias), plus answers for form questions or reason for text feedback.",
     annotations: { readOnlyHint: false },
     inputSchema: {
       type: "object",
-      required: ["session_id", "approval_id", "decision"],
+      required: ["session_id", "approval_id"],
       properties: {
         device_id: { type: "string" },
         session_id: { type: "string" },
-        approval_id: { type: "string" },
-        decision: { type: "string" },
-        action_id: { type: "string" },
-        reason: { type: "string" },
+        approval_id: { type: "string", description: "Pending interaction id from read_session or wait_session." },
+        action_id: { type: "string", description: "Exact action id from pending_interactions[].actions[].id (recommended)." },
+        decision: { type: "string", description: "Alias for action_id (e.g. allow_once, reject_once)." },
+        answers: {
+          type: "object",
+          description: "Structured key-value answers when replying to a form/question interaction.",
+        },
+        reason: { type: "string", description: "Optional text input or explanation." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_files",
+    description:
+      "List files and subdirectories in a directory on this local device, with optional filtering and pagination.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        device_id: { type: "string" },
+        path: {
+          type: "string",
+          description: "Directory path on this device (supports ~, absolute POSIX/Windows paths, and / for Windows drives root).",
+        },
+        show_hidden: { type: "boolean", description: "Include dotfiles/hidden entries (default false)." },
+        query: { type: "string", description: "Optional case-insensitive substring matching entry name." },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_FILES_LIMIT,
+          description: `Max entries to return (default ${DEFAULT_FILES_LIMIT}, max ${MAX_FILES_LIMIT}).`,
+        },
+        offset: { type: "integer", minimum: 0, description: "Zero-based pagination offset (default 0)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_files",
+    description:
+      "Search for files and folders by name substring under a directory on this local device (skips node_modules and .git).",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["cwd", "query"],
+      properties: {
+        device_id: { type: "string" },
+        cwd: { type: "string", description: "Root directory to search under." },
+        query: { type: "string", description: "Case-insensitive filename substring to match." },
+        max_results: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_SEARCH_FILES_LIMIT,
+          description: `Max matches to return (default ${DEFAULT_SEARCH_FILES_LIMIT}, max ${MAX_SEARCH_FILES_LIMIT}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_file",
+    description:
+      "Read a bounded UTF-8 text slice of a file on this local device (default 32 KiB, max 256 KiB; paginate with offset_bytes). Binary files return metadata only.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        device_id: { type: "string" },
+        path: { type: "string", description: "File path on this device." },
+        offset_bytes: {
+          type: "integer",
+          minimum: 0,
+          description: "Byte offset to start reading from (default 0; use next_offset_bytes to paginate).",
+        },
+        max_bytes: {
+          type: "integer",
+          minimum: MIN_READ_FILE_BYTES,
+          maximum: MAX_READ_FILE_BYTES,
+          description: `Max bytes to read (default ${DEFAULT_READ_FILE_BYTES}, max ${MAX_READ_FILE_BYTES}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "write_file",
+    description:
+      "Atomically write UTF-8 text (or base64 bytes) to a file path on this local device, creating parent directories if needed.",
+    annotations: { readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["path", "content"],
+      properties: {
+        device_id: { type: "string" },
+        path: { type: "string", description: "Target file path on this device." },
+        content: { type: "string", description: "Full file content to write." },
+        encoding: { type: "string", enum: ["utf8", "base64"], description: "Content encoding (default utf8)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_drive_files",
+    description:
+      "List folders and files in Cloud Drive (requires online Cloud MCP; offline Local MCP returns an explicit unavailable error).",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        folder: { type: "string", description: "Drive folder path (default '/')." },
+        query: { type: "string", description: "Optional case-insensitive substring matching folder or file name." },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        offset: { type: "integer", minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "save_to_drive",
+    description:
+      "Transfer a file from a device into Cloud Drive (requires online Cloud MCP; offline Local MCP returns an explicit unavailable error).",
+    annotations: { readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["file_path"],
+      properties: {
+        device_id: { type: "string" },
+        file_path: { type: "string", description: "Source file path on the device." },
+        drive_folder: { type: "string", description: "Optional destination folder in Cloud Drive." },
+        filename: { type: "string", description: "Optional destination filename in Cloud Drive." },
+        on_conflict: { type: "string", enum: ["rename", "replace", "fail"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "run_shell",
+    description:
+      "Execute a one-shot non-interactive shell command on this local device and return stdout, stderr, exit_code, and duration_ms. Use this for builds, tests, git, probes, or short scripts; use open_terminal for interactive or long-running processes.",
+    annotations: { readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["command"],
+      properties: {
+        device_id: { type: "string" },
+        command: { type: "string", description: "Shell command line to run non-interactively." },
+        cwd: { type: "string", description: "Optional working directory (defaults to home directory)." },
+        timeout_seconds: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_SHELL_TIMEOUT_SECONDS,
+          description: `Timeout before killing the process tree (default ${DEFAULT_SHELL_TIMEOUT_SECONDS}, max ${MAX_SHELL_TIMEOUT_SECONDS}).`,
+        },
+        max_output_chars: {
+          type: "integer",
+          minimum: MIN_SHELL_MAX_OUTPUT_CHARS,
+          maximum: MAX_SHELL_MAX_OUTPUT_CHARS,
+          description: `Hard cap for combined stdout+stderr (default ${DEFAULT_SHELL_MAX_OUTPUT_CHARS}, max ${MAX_SHELL_MAX_OUTPUT_CHARS}).`,
+        },
+        shell: { type: "string", description: "Optional shell executable override." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_terminals",
+    description: "List active and recently exited persistent terminals on this local device.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        device_id: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "open_terminal",
+    description:
+      "Create a persistent interactive PTY terminal on this local device (also visible in the Desktop Workbench). Optionally pass command to run immediately.",
+    annotations: { readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        device_id: { type: "string" },
+        cwd: { type: "string", description: "Optional starting working directory." },
+        command: { type: "string", description: "Optional initial command to run right after opening." },
+        title: { type: "string", description: "Optional short label shown in the Workbench terminal tab." },
+        cols: { type: "integer", minimum: 20, maximum: 400, description: "Terminal width in columns (default 120)." },
+        rows: { type: "integer", minimum: 10, maximum: 200, description: "Terminal height in rows (default 36)." },
+        shell: { type: "string", description: "Optional shell program override." },
+        wait_ms: {
+          type: "integer",
+          minimum: 0,
+          maximum: MAX_TERMINAL_WAIT_MS,
+          description: `Milliseconds to wait for initial prompt/output (default ${DEFAULT_TERMINAL_WAIT_MS}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_read",
+    description:
+      "Read clean plain-text output from a persistent terminal on this local device (rendered headless screen or ANSI-stripped delta since after_seq).",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["terminal_id"],
+      properties: {
+        device_id: { type: "string" },
+        terminal_id: { type: "string", description: "Terminal id from open_terminal or list_terminals." },
+        mode: { type: "string", enum: ["screen", "delta"], description: "Return rendered plain-text screen (default) or new output since after_seq." },
+        after_seq: { type: "integer", minimum: 0, description: "Sequence cursor from previous terminal_read/terminal_write." },
+        max_chars: {
+          type: "integer",
+          minimum: MIN_TERMINAL_MAX_CHARS,
+          maximum: MAX_TERMINAL_MAX_CHARS,
+          description: `Max output characters to return (default ${DEFAULT_TERMINAL_MAX_CHARS}).`,
+        },
+        wait_ms: {
+          type: "integer",
+          minimum: 0,
+          maximum: MAX_TERMINAL_WAIT_MS,
+          description: "Optional milliseconds to wait for new output or process exit (default 0, max 15000).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "terminal_write",
+    description:
+      "Send text or control keystrokes (such as '\\u0003' for Ctrl-C) to a running persistent terminal, optionally pressing Enter and waiting briefly to return updated screen and delta output.",
+    annotations: { readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["terminal_id", "data"],
+      properties: {
+        device_id: { type: "string" },
+        terminal_id: { type: "string" },
+        data: { type: "string", description: "Characters or escape/control bytes to send." },
+        press_enter: { type: "boolean", description: "Append Enter ('\\r') after data (default false)." },
+        wait_ms: {
+          type: "integer",
+          minimum: 0,
+          maximum: MAX_TERMINAL_WAIT_MS,
+          description: `Milliseconds to wait for output to settle before returning (default ${DEFAULT_TERMINAL_WAIT_MS}, max ${MAX_TERMINAL_WAIT_MS}).`,
+        },
+        max_chars: {
+          type: "integer",
+          minimum: MIN_TERMINAL_MAX_CHARS,
+          maximum: MAX_TERMINAL_MAX_CHARS,
+          description: `Max characters for returned screen/delta (default ${DEFAULT_TERMINAL_MAX_CHARS}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "close_terminal",
+    description: "Terminate a persistent terminal and its process tree on this local device.",
+    annotations: { readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["terminal_id"],
+      properties: {
+        device_id: { type: "string" },
+        terminal_id: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -249,6 +619,7 @@ export interface LocalMcpContext {
   connectorVersion: string;
   stateDb: StateDb;
   hub: MultiAgentAapHub;
+  terminals?: TerminalManager;
   getDeviceId: () => string;
   getDeviceName: () => string;
   getMode: () => DeviceMode | null;
@@ -367,6 +738,7 @@ export async function handleLocalMcpJsonRpc(
         name: "agents-anywhere-local",
         version: ctx.connectorVersion,
       },
+      instructions: LOCAL_MCP_SERVER_INSTRUCTIONS,
     });
   }
 
@@ -483,6 +855,27 @@ function compactSessionHeader(session: Record<string, unknown> | undefined, devi
   const agent = session.agent && typeof session.agent === "object"
     ? (session.agent as Record<string, unknown>).id ?? session.agent
     : session.agent;
+  const caps = session.capabilities && typeof session.capabilities === "object"
+    ? (session.capabilities as Record<string, unknown>)
+    : null;
+  const sendCap = caps?.send && typeof caps.send === "object" ? (caps.send as Record<string, unknown>) : null;
+  const readOnly = sendCap?.available === false;
+  const readOnlyReason =
+    readOnly && typeof sendCap?.reason === "string" && sendCap.reason.length > 0 ? sendCap.reason : undefined;
+
+  let compactSelections: Record<string, unknown> | undefined;
+  if (Array.isArray(session.selections) && session.selections.length > 0) {
+    const map: Record<string, unknown> = {};
+    for (const sel of session.selections) {
+      if (!sel || typeof sel !== "object") continue;
+      const s = sel as Record<string, unknown>;
+      if (typeof s.id !== "string" || !s.id) continue;
+      const val = s.kind === "multi" ? s.values : s.value;
+      if (val !== undefined && val !== null) map[s.id] = val;
+    }
+    if (Object.keys(map).length > 0) compactSelections = map;
+  }
+
   return {
     id: session.id,
     device_id: deviceId,
@@ -492,7 +885,69 @@ function compactSessionHeader(session: Record<string, unknown> | undefined, devi
     ...(session.branch ? { branch: session.branch } : {}),
     status: session.status ?? "idle",
     ...(typeof session.turn_count === "number" ? { turn_count: session.turn_count } : {}),
+    ...(readOnly ? { read_only: true } : {}),
+    ...(readOnlyReason ? { read_only_reason: readOnlyReason } : {}),
+    ...(compactSelections ? { selections: compactSelections } : {}),
     updated_at: session.updated_at ?? session.created_at,
+  };
+}
+
+function evaluateWaitSnapshot(
+  raw: Record<string, unknown>,
+  afterTurnSeq: number | undefined,
+): { settled: boolean; status: "idle" | "running" | "waiting" | "error" } {
+  const session = raw.session && typeof raw.session === "object" ? (raw.session as Record<string, unknown>) : {};
+  const status = normalizeSessionState(session.status ?? session.state);
+  if (Array.isArray(raw.interactions) && raw.interactions.length > 0) {
+    return { settled: true, status: "waiting" };
+  }
+  if (status === "waiting") return { settled: true, status: "waiting" };
+  if (status === "error") return { settled: true, status: "error" };
+  const caps = session.capabilities && typeof session.capabilities === "object"
+    ? (session.capabilities as Record<string, unknown>)
+    : null;
+  const sendCap = caps?.send && typeof caps.send === "object" ? (caps.send as Record<string, unknown>) : null;
+  if (sendCap?.available === false) {
+    return { settled: true, status };
+  }
+  const turns = Array.isArray(raw.turns) ? (raw.turns as Record<string, unknown>[]) : [];
+  const latestTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+  const latestTurnStatus = typeof latestTurn?.status === "string" ? latestTurn.status.toLowerCase() : "";
+  const latestTurnRunning = latestTurnStatus === "running" || latestTurnStatus === "in_progress";
+  const latestSeq = typeof latestTurn?.seq === "number" ? latestTurn.seq : undefined;
+  if (status === "idle" && !latestTurnRunning) {
+    if (afterTurnSeq === undefined) return { settled: true, status: "idle" };
+    if (latestSeq !== undefined && latestSeq > afterTurnSeq) return { settled: true, status: "idle" };
+    return { settled: false, status: "running" };
+  }
+  return { settled: false, status: "running" };
+}
+
+function armMonotonicAbort(controller: AbortController, deadlineMs: number): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const schedule = () => {
+    const remaining = deadlineMs - performance.now();
+    if (remaining <= 0) {
+      controller.abort();
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (controller.signal.aborted) return;
+      if (performance.now() < deadlineMs) {
+        schedule();
+        return;
+      }
+      controller.abort();
+    }, Math.ceil(remaining));
+    timer.unref?.();
+  };
+  schedule();
+  return () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
   };
 }
 
@@ -691,6 +1146,7 @@ async function executeLocalMcpTool(
     }
 
     case "list_agents": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
       const { agents } = await ctx.hub.getAgents({}, {});
       const runtimes = ctx.hub.listRuntimeInfo();
       const rtById = new Map(runtimes.map((r) => [r.agent_id, r]));
@@ -701,11 +1157,49 @@ async function executeLocalMcpTool(
           return {
             id: a.id,
             name: a.title,
-            status: rt?.status ?? "stopped",
+            status: a.status ?? rt?.status ?? "stopped",
+            auth_status: a.auth?.status,
+            can_create_session: a.capabilities?.create_session?.available ?? true,
             installed: true,
             enabled: true,
+            ...(a.error_message ? { error_message: a.error_message } : {}),
           };
         }),
+      };
+    }
+
+    case "list_projects": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const includeArchived = args.include_archived === true;
+      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const limit = clampInt(args.limit, DEFAULT_PROJECTS_LIMIT, 1, MAX_PROJECTS_LIMIT);
+      const offset = clampInt(args.offset, 0, 0, 100_000);
+      const settings = ctx.stateDb.getSettings();
+      const rawProjects = ctx.stateDb.listProjects({ includeArchived });
+      const filtered = rawProjects
+        .filter((p) => {
+          if (!query) return true;
+          return `${p.name} ${p.cwd}`.toLowerCase().includes(query);
+        })
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          cwd: p.cwd,
+          pinned: p.pinned,
+          ...(p.archived ? { archived: true } : {}),
+          updated_at: p.updated_at,
+        }));
+      const page = filtered.slice(offset, offset + limit);
+      const hasMore = offset + page.length < filtered.length;
+      return {
+        device_id: deviceId,
+        default_cwd: settings.defaultCwd,
+        projects: page,
+        total: filtered.length,
+        offset,
+        limit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: offset + page.length } : {}),
       };
     }
 
@@ -842,6 +1336,15 @@ async function executeLocalMcpTool(
           : undefined;
 
       const hints: string[] = [];
+      if (compactSession?.read_only === true) {
+        if (compactSession.read_only_reason === "locked_by_other_writer") {
+          hints.push(
+            "This session is currently locked by another active writer (read-only); do not call send_message until the lock clears.",
+          );
+        } else {
+          hints.push("This session is currently read-only and cannot accept new messages.");
+        }
+      }
       if (fitted.hasMore && oldestSeq !== undefined) {
         hints.push(`More older turns exist; call read_session with before_turn_seq=${oldestSeq} to load earlier history.`);
       }
@@ -868,6 +1371,150 @@ async function executeLocalMcpTool(
       };
     }
 
+    case "wait_session": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const sessionId = typeof args.session_id === "string" ? args.session_id.trim() : "";
+      if (!sessionId) throw new Error("session_id is required");
+      const timeoutSeconds = clampInt(args.timeout_seconds, DEFAULT_WAIT_TIMEOUT_SECONDS, 1, MAX_WAIT_TIMEOUT_SECONDS);
+      const afterTurnSeq =
+        typeof args.after_turn_seq === "number" && Number.isFinite(args.after_turn_seq) && args.after_turn_seq >= 0
+          ? Math.floor(args.after_turn_seq)
+          : undefined;
+      const includeThinking = args.include_thinking === true;
+      const includeToolDetails = args.include_tool_details === true;
+      const maxChars = clampInt(
+        args.max_chars,
+        DEFAULT_READ_SESSION_MAX_CHARS,
+        MIN_READ_SESSION_MAX_CHARS,
+        MAX_READ_SESSION_MAX_CHARS,
+      );
+
+      const startedAt = performance.now();
+      const deadlineMs = startedAt + timeoutSeconds * 1000;
+      const ac = new AbortController();
+      const clearDeadline = armMonotonicAbort(ac, deadlineMs);
+
+      let latestSession: Record<string, unknown> | undefined;
+      let latestTurns: Record<string, unknown>[] = [];
+      let latestInteractions: unknown[] = [];
+      let latestHasMore = false;
+      let settled = false;
+      let status: "idle" | "running" | "waiting" | "error" = "running";
+
+      try {
+        for await (const ev of ctx.hub.watchSession({ session_id: sessionId, max_turns: 3 }, { signal: ac.signal })) {
+          const rawEv = ev as unknown as Record<string, unknown>;
+          if (rawEv.type === "snapshot" && rawEv.snapshot && typeof rawEv.snapshot === "object") {
+            const snap = rawEv.snapshot as Record<string, unknown>;
+            latestSession = snap.session as Record<string, unknown> | undefined;
+            latestTurns = Array.isArray(snap.turns) ? (snap.turns as Record<string, unknown>[]) : [];
+            latestInteractions = Array.isArray(snap.interactions) ? snap.interactions : [];
+            latestHasMore = Boolean(snap.has_more);
+          } else if (rawEv.type === "session_upsert" && rawEv.session && typeof rawEv.session === "object") {
+            latestSession = rawEv.session as Record<string, unknown>;
+          } else if (rawEv.type === "interactions_upsert" && Array.isArray(rawEv.interactions)) {
+            latestInteractions = rawEv.interactions;
+          } else if (rawEv.type === "turn_upsert" && rawEv.turn && typeof rawEv.turn === "object") {
+            const turn = rawEv.turn as Record<string, unknown>;
+            const idx = latestTurns.findIndex((t) => t.id === turn.id || (typeof turn.seq === "number" && t.seq === turn.seq));
+            if (idx >= 0) latestTurns[idx] = turn;
+            else latestTurns = [...latestTurns, turn].slice(-3);
+          }
+          const check = evaluateWaitSnapshot(
+            {
+              session: latestSession,
+              turns: latestTurns,
+              interactions: latestInteractions,
+            },
+            afterTurnSeq,
+          );
+          settled = check.settled;
+          status = check.status;
+          if (settled) {
+            ac.abort();
+            break;
+          }
+        }
+      } catch (err) {
+        if (!ac.signal.aborted) throw err;
+      } finally {
+        clearDeadline();
+      }
+
+      // Fetch one clean final snapshot so turn items & interactions are complete.
+      try {
+        const finalSnap = (await ctx.hub.getSnapshot({ session_id: sessionId, max_turns: 3 }, {})) as unknown as Record<
+          string,
+          unknown
+        >;
+        latestSession = (finalSnap.session as Record<string, unknown> | undefined) ?? latestSession;
+        latestTurns = Array.isArray(finalSnap.turns) ? (finalSnap.turns as Record<string, unknown>[]) : latestTurns;
+        latestInteractions = Array.isArray(finalSnap.interactions) ? finalSnap.interactions : latestInteractions;
+        latestHasMore = Boolean(finalSnap.has_more);
+        const recheck = evaluateWaitSnapshot(finalSnap, afterTurnSeq);
+        settled = recheck.settled;
+        status = recheck.status;
+      } catch {
+        // Keep the latest state captured from the watch stream.
+      }
+
+      const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+      const compactSession = compactSessionHeader(latestSession, deviceId);
+      const compactedTurns = latestTurns.map((t) =>
+        compactTurnForMcp(t, { role: "all", includeThinking, includeToolDetails }),
+      );
+      const fitted = fitTurnsToBudget(compactedTurns, maxChars, latestHasMore);
+      const oldestSeq =
+        fitted.turns.length > 0 && typeof fitted.turns[0]?.seq === "number"
+          ? (fitted.turns[0].seq as number)
+          : undefined;
+      const latestSeq =
+        fitted.turns.length > 0 && typeof fitted.turns[fitted.turns.length - 1]?.seq === "number"
+          ? (fitted.turns[fitted.turns.length - 1]!.seq as number)
+          : undefined;
+      const timedOut = !settled;
+
+      const hints: string[] = [];
+      if (timedOut) {
+        hints.push(
+          "Session is still running; call wait_session again to continue waiting or stop_session to interrupt.",
+        );
+      } else if (latestInteractions.length > 0) {
+        hints.push(
+          "Session is waiting for user interaction; inspect pending_interactions and call answer_approval if authorized.",
+        );
+      } else if (compactSession?.read_only === true) {
+        hints.push(
+          compactSession.read_only_reason === "locked_by_other_writer"
+            ? "This session is currently locked by another active writer (read-only); do not call send_message until the lock clears."
+            : "This session is currently read-only and cannot accept new messages.",
+        );
+      }
+      if (!includeToolDetails) {
+        hints.push("Tool payloads are summarized; pass include_tool_details=true to inspect full output.");
+      }
+
+      return {
+        device_id: deviceId,
+        session_id: sessionId,
+        status,
+        settled,
+        timed_out: timedOut,
+        elapsed_ms: elapsedMs,
+        ...(latestSeq !== undefined ? { latest_turn_seq: latestSeq } : {}),
+        ...(compactSession ? { session: compactSession } : {}),
+        ...(latestInteractions.length > 0 ? { pending_interactions: latestInteractions } : {}),
+        turns: fitted.turns,
+        returned_turns: fitted.turns.length,
+        has_more: fitted.hasMore,
+        ...(fitted.hasMore && oldestSeq !== undefined ? { next_before_turn_seq: oldestSeq } : {}),
+        truncated: fitted.truncated,
+        char_count: fitted.charCount,
+        max_chars: maxChars,
+        ...(hints.length > 0 ? { hint: hints.join(" ") } : {}),
+      };
+    }
+
     case "create_session": {
       assertOptionalLocalDeviceId(ctx, args.device_id);
       const agent = typeof args.agent === "string" ? args.agent.trim() : "";
@@ -876,17 +1523,32 @@ async function executeLocalMcpTool(
         typeof args.cwd === "string" && args.cwd.trim()
           ? args.cwd.trim()
           : ctx.stateDb.getSettings().defaultCwd ?? undefined;
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const prompt = typeof args.prompt === "string" && args.prompt.trim() ? args.prompt : undefined;
+      const selections =
+        args.selections && typeof args.selections === "object" && !Array.isArray(args.selections)
+          ? (args.selections as Record<string, SelectionValue>)
+          : undefined;
       const created = await ctx.hub.createSession(
         {
           agent,
           ...(cwd ? { cwd } : {}),
+          ...(title ? { title } : {}),
+          ...(selections ? { selections } : {}),
+          ...(prompt
+            ? {
+                initial_send: {
+                  client_msg_id: `mcp_${randomBytes(12).toString("hex")}`,
+                  parts: [{ type: "text", text: prompt }],
+                },
+              }
+            : {}),
           client_request_id: `mcp_${randomBytes(12).toString("hex")}`,
         },
         {},
       );
       let session = created.session;
-      const title = typeof args.title === "string" ? args.title.trim() : "";
-      if (title) {
+      if (title && session.title !== title) {
         try {
           const renamed = await ctx.hub.renameSession({ session_id: session.id, title }, {});
           session = renamed.session;
@@ -899,6 +1561,7 @@ async function executeLocalMcpTool(
         session_id: session.id,
         id: session.id,
         session: compactSessionHeader(session as unknown as Record<string, unknown>, deviceId),
+        ...(created.send_result ? { send_result: created.send_result } : {}),
       };
     }
 
@@ -952,14 +1615,19 @@ async function executeLocalMcpTool(
             : "";
       if (!sessionId) throw new Error("session_id is required");
       if (!approvalId) throw new Error("approval_id is required");
-      if (!actionId) throw new Error("decision or action_id is required");
+      if (!actionId) throw new Error("action_id (or decision) is required");
+      const answers =
+        args.answers && typeof args.answers === "object" && !Array.isArray(args.answers)
+          ? (args.answers as Record<string, unknown>)
+          : undefined;
       const reason = typeof args.reason === "string" ? args.reason : undefined;
+      const inputVal = answers !== undefined ? answers : reason;
       const res = await ctx.hub.interact(
         {
           session_id: sessionId,
           interaction_id: approvalId,
           action_id: actionId,
-          ...(reason !== undefined ? { input: reason } : {}),
+          ...(inputVal !== undefined ? { input: inputVal } : {}),
         },
         {},
       );
@@ -970,9 +1638,274 @@ async function executeLocalMcpTool(
       };
     }
 
+    case "list_files": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const dirPath = typeof args.path === "string" ? args.path.trim() : "";
+      if (!dirPath) throw new Error("path is required");
+      const showHidden = args.show_hidden === true;
+      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const limit = clampInt(args.limit, DEFAULT_FILES_LIMIT, 1, MAX_FILES_LIMIT);
+      const offset = clampInt(args.offset, 0, 0, 100_000);
+      const listed = await fsList(dirPath, { showHidden });
+      const filtered = query
+        ? listed.entries.filter((e) => e.name.toLowerCase().includes(query))
+        : listed.entries;
+      const page = filtered.slice(offset, offset + limit);
+      const hasMore = offset + page.length < filtered.length;
+      return {
+        device_id: deviceId,
+        path: listed.path,
+        parent: listed.parent,
+        entries: page,
+        total: filtered.length,
+        offset,
+        limit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: offset + page.length } : {}),
+        source_truncated: listed.truncated,
+      };
+    }
+
+    case "search_files": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const cwd = typeof args.cwd === "string" ? args.cwd.trim() : "";
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      if (!cwd) throw new Error("cwd is required");
+      if (!query) throw new Error("query is required");
+      const maxResults = clampInt(args.max_results, DEFAULT_SEARCH_FILES_LIMIT, 1, MAX_SEARCH_FILES_LIMIT);
+      const searched = await fsSearch(cwd, query, { maxResults });
+      return {
+        device_id: deviceId,
+        root: searched.root,
+        entries: searched.entries,
+        truncated: searched.truncated,
+      };
+    }
+
+    case "read_file": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const filePath = typeof args.path === "string" ? args.path.trim() : "";
+      if (!filePath) throw new Error("path is required");
+      const offsetBytes = clampInt(args.offset_bytes, 0, 0, 1_000_000_000);
+      const maxBytes = clampInt(args.max_bytes, DEFAULT_READ_FILE_BYTES, MIN_READ_FILE_BYTES, MAX_READ_FILE_BYTES);
+      const readRes = await fsRead(filePath, maxBytes, offsetBytes);
+      return formatLocalReadFile(deviceId, readRes);
+    }
+
+    case "write_file": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const filePath = typeof args.path === "string" ? args.path.trim() : "";
+      if (!filePath) throw new Error("path is required");
+      if (typeof args.content !== "string") throw new Error("content must be a string");
+      const encoding = args.encoding === "base64" ? "base64" : "utf8";
+      const written = await fsWrite(filePath, args.content, encoding);
+      return {
+        device_id: deviceId,
+        ...written,
+      };
+    }
+
+    case "list_drive_files": {
+      throw new Error("Cloud Drive is only available via online Cloud MCP (this is the offline Local MCP server).");
+    }
+
+    case "save_to_drive": {
+      throw new Error("Cloud Drive transfer is only available via online Cloud MCP (this is the offline Local MCP server).");
+    }
+
+    case "run_shell": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      const command = typeof args.command === "string" ? args.command : "";
+      if (!command.trim()) throw new Error("command is required");
+      const timeoutSeconds = clampInt(args.timeout_seconds, DEFAULT_SHELL_TIMEOUT_SECONDS, 1, MAX_SHELL_TIMEOUT_SECONDS);
+      const maxOutputChars = clampInt(
+        args.max_output_chars,
+        DEFAULT_SHELL_MAX_OUTPUT_CHARS,
+        MIN_SHELL_MAX_OUTPUT_CHARS,
+        MAX_SHELL_MAX_OUTPUT_CHARS,
+      );
+      const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+      const shell = typeof args.shell === "string" && args.shell.trim() ? args.shell.trim() : undefined;
+      const res = await execCommand({
+        command,
+        ...(cwd ? { cwd } : {}),
+        ...(shell ? { shell } : {}),
+        timeoutMs: timeoutSeconds * 1000,
+        maxOutputChars,
+      });
+      return {
+        device_id: deviceId,
+        ...res,
+      };
+    }
+
+    case "list_terminals": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      if (!ctx.terminals) throw new Error("Terminal manager is unavailable on this local host");
+      return {
+        device_id: deviceId,
+        terminals: ctx.terminals.list(),
+      };
+    }
+
+    case "open_terminal": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      if (!ctx.terminals) throw new Error("Terminal manager is unavailable on this local host");
+      const cols = clampInt(args.cols, 120, 20, 400);
+      const rows = clampInt(args.rows, 36, 10, 200);
+      const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
+      const shell = typeof args.shell === "string" && args.shell.trim() ? args.shell.trim() : undefined;
+      const command = typeof args.command === "string" && args.command.trim() ? args.command.trim() : undefined;
+      const waitMs = clampInt(args.wait_ms, DEFAULT_TERMINAL_WAIT_MS, 0, MAX_TERMINAL_WAIT_MS);
+      const created = await ctx.terminals.create({
+        cols,
+        rows,
+        owner: "user",
+        ...(cwd ? { cwd } : {}),
+        ...(title ? { title } : {}),
+        ...(shell ? { shell } : {}),
+      });
+      let initialOutput: Record<string, unknown> | undefined;
+      if (command) {
+        initialOutput = (await ctx.terminals.writeInput(created.id, {
+          data: command,
+          pressEnter: true,
+          waitMs,
+          maxChars: DEFAULT_TERMINAL_MAX_CHARS,
+        })) as unknown as Record<string, unknown>;
+      } else if (waitMs > 0) {
+        initialOutput = (await ctx.terminals.readOutput(created.id, {
+          mode: "screen",
+          waitMs: Math.min(waitMs, 1_000),
+          maxChars: DEFAULT_TERMINAL_MAX_CHARS,
+        })) as unknown as Record<string, unknown>;
+      }
+      return {
+        device_id: deviceId,
+        terminal_id: created.id,
+        terminal: created,
+        ...(initialOutput ? { initial_output: initialOutput } : {}),
+      };
+    }
+
+    case "terminal_read": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      if (!ctx.terminals) throw new Error("Terminal manager is unavailable on this local host");
+      const terminalId = typeof args.terminal_id === "string" ? args.terminal_id.trim() : "";
+      if (!terminalId) throw new Error("terminal_id is required");
+      const mode = args.mode === "delta" ? "delta" : "screen";
+      const afterSeq =
+        typeof args.after_seq === "number" && Number.isFinite(args.after_seq) && args.after_seq >= 0
+          ? Math.floor(args.after_seq)
+          : undefined;
+      const maxChars = clampInt(args.max_chars, DEFAULT_TERMINAL_MAX_CHARS, MIN_TERMINAL_MAX_CHARS, MAX_TERMINAL_MAX_CHARS);
+      const waitMs = clampInt(args.wait_ms, 0, 0, MAX_TERMINAL_WAIT_MS);
+      const res = await ctx.terminals.readOutput(terminalId, {
+        mode,
+        ...(afterSeq !== undefined ? { afterSeq } : {}),
+        maxChars,
+        waitMs,
+      });
+      return {
+        device_id: deviceId,
+        ...res,
+      };
+    }
+
+    case "terminal_write": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      if (!ctx.terminals) throw new Error("Terminal manager is unavailable on this local host");
+      const terminalId = typeof args.terminal_id === "string" ? args.terminal_id.trim() : "";
+      if (!terminalId) throw new Error("terminal_id is required");
+      if (typeof args.data !== "string") throw new Error("data must be a string");
+      const pressEnter = args.press_enter === true;
+      const waitMs = clampInt(args.wait_ms, DEFAULT_TERMINAL_WAIT_MS, 0, MAX_TERMINAL_WAIT_MS);
+      const maxChars = clampInt(args.max_chars, DEFAULT_TERMINAL_MAX_CHARS, MIN_TERMINAL_MAX_CHARS, MAX_TERMINAL_MAX_CHARS);
+      const res = await ctx.terminals.writeInput(terminalId, {
+        data: args.data,
+        pressEnter,
+        waitMs,
+        maxChars,
+      });
+      return {
+        device_id: deviceId,
+        ...res,
+      };
+    }
+
+    case "close_terminal": {
+      assertOptionalLocalDeviceId(ctx, args.device_id);
+      if (!ctx.terminals) throw new Error("Terminal manager is unavailable on this local host");
+      const terminalId = typeof args.terminal_id === "string" ? args.terminal_id.trim() : "";
+      if (!terminalId) throw new Error("terminal_id is required");
+      await ctx.terminals.close(terminalId);
+      return {
+        device_id: deviceId,
+        terminal_id: terminalId,
+        closed: true,
+      };
+    }
+
     default:
       throw new Error(`unknown MCP tool: ${toolName}`);
   }
+}
+
+function formatLocalReadFile(deviceId: string, raw: FsReadResult): Record<string, unknown> {
+  let encoding: "utf8" | "binary" = raw.encoding === "utf8" ? "utf8" : "binary";
+  let content = raw.content;
+  let isBinary = false;
+
+  if (raw.encoding === "base64") {
+    const decoded = Buffer.from(raw.content, "base64");
+    if (decoded.includes(0)) {
+      isBinary = true;
+    } else if (raw.offset_bytes > 0) {
+      content = decoded.toString("utf8");
+      encoding = "utf8";
+    } else {
+      isBinary = true;
+    }
+  }
+
+  if (isBinary) {
+    return {
+      device_id: deviceId,
+      path: raw.path,
+      encoding: "binary",
+      is_binary: true,
+      content: "",
+      size_bytes: raw.size_bytes,
+      offset_bytes: raw.offset_bytes,
+      bytes_read: 0,
+      eof: true,
+      truncated: false,
+      mtime: raw.mtime,
+      hint: "Binary file; raw bytes are omitted to protect context. Use save_to_drive (via online Cloud MCP) to transfer binary files.",
+    };
+  }
+
+  const nextOffset = raw.offset_bytes + raw.bytes_read;
+  return {
+    device_id: deviceId,
+    path: raw.path,
+    encoding,
+    is_binary: false,
+    content,
+    size_bytes: raw.size_bytes,
+    offset_bytes: raw.offset_bytes,
+    bytes_read: raw.bytes_read,
+    eof: raw.eof,
+    truncated: raw.truncated,
+    mtime: raw.mtime,
+    ...(!raw.eof
+      ? {
+          next_offset_bytes: nextOffset,
+          hint: `More content follows; call read_file with offset_bytes=${nextOffset} to read the next chunk.`,
+        }
+      : {}),
+  };
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {

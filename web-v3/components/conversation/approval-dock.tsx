@@ -24,6 +24,7 @@ import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
 import { argumentsText, commandOf, cwdOf } from "@/components/conversation/text"
+import { formatApprovalTitle } from "@/components/conversation/tool-summary"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -142,7 +143,7 @@ function ApprovalDockCard({
   onOpenSlot?: (slotId: string) => void
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const formId = useId()
   const [answering, setAnswering] = useState<string | null>(null)
   const [confirmingButtonId, setConfirmingButtonId] = useState<string | null>(null)
@@ -182,6 +183,10 @@ function ApprovalDockCard({
   const command = tool?.kind === "execute" ? commandOf(tool) : undefined
   const cwd = tool ? cwdOf(tool) : undefined
   const args = tool && !command && !tool.diffs?.length ? argumentsText(tool, request.title) : ""
+  const displayTitle = useMemo(
+    () => formatApprovalTitle(tool, request.title || t("conv.approvalAllow"), locale),
+    [locale, request.title, t, tool]
+  )
 
   const actions: InteractionAction[] = useMemo(
     () =>
@@ -825,7 +830,7 @@ function ApprovalDockCard({
               ) : (
                 <>
                   <p className="text-sm font-medium break-words text-foreground">
-                    {request.title || t("conv.approvalAllow")}
+                    {displayTitle}
                   </p>
                   {request.summary && (
                     <p className="max-h-24 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">

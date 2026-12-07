@@ -2,6 +2,7 @@
 // `view.conversation` followed by its snapshot must not depend on a component having mounted), and React only
 // subscribes. Tested without a DOM in tests/embed-bridge.test.ts.
 
+import { fileRefOfUrl } from "@/lib/file-refs"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { Control, Message, Session } from "@/lib/types/v3"
 
@@ -344,15 +345,7 @@ export class EmbedController {
   }
 }
 
-/** `file:///abs/path#L12` (agents link files this way) → open_file. */
+/** `file:///abs/path#L12` / `file:///D:/path#L12` (agents link files this way) → open_file. */
 export function fileLink(url: string): { path: string; line?: number } | null {
-  if (!url.startsWith("file://")) return null
-  try {
-    const u = new URL(url)
-    const path = decodeURIComponent(u.pathname)
-    const line = /^#L(\d+)/.exec(u.hash)?.[1]
-    return line ? { path, line: Number(line) } : { path }
-  } catch {
-    return null
-  }
+  return fileRefOfUrl(url)
 }

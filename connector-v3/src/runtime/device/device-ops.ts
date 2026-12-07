@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createDecipheriv, createHash, randomBytes } from "node:crypto";
-import type { Dirent, Stats } from "node:fs";
+import { createReadStream, type Dirent, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -125,6 +125,7 @@ export const WINDOWS_DRIVES_ROOT = "/";
 const WINDOWS_DRIVE_LETTER_RE = /^[A-Za-z]:$/;
 const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]+$/;
 const WINDOWS_DRIVE_PREFIX_RE = /^([A-Za-z]):([\\/])/;
+const WINDOWS_URI_DRIVE_RE = /^[\\/]([A-Za-z]:(?:[\\/]|$).*)$/;
 
 export function devicePlatform(platform: NodeJS.Platform = process.platform): DevicePlatform {
   if (platform === "darwin") return "macos";
@@ -151,6 +152,12 @@ export function normalizeWindowsInputPath(
     trimmed = trimmed.slice(1, -1).trim();
   }
   if (platform !== "win32") return trimmed;
+  // Tolerate RFC 8089 URI-style Windows paths (`/D:/foo`, `\d:\foo`) from older/mobile clients,
+  // while preserving UNC paths (`//server/share`, `\\server\share`).
+  const uriDrive = WINDOWS_URI_DRIVE_RE.exec(trimmed);
+  if (uriDrive) {
+    trimmed = uriDrive[1]!;
+  }
   if (WINDOWS_DRIVE_LETTER_RE.test(trimmed) || WINDOWS_DRIVE_ROOT_RE.test(trimmed)) {
     return `${trimmed[0]!.toUpperCase()}:\\`;
   }
@@ -507,6 +514,66 @@ export async function fsSearch(
     return a.path.localeCompare(b.path);
   });
   return { root, entries: results, truncated };
+}
+
+export interface FsStatResult {
+  path: string;
+  name: string;
+  kind: FsEntry["kind"];
+  is_dir: boolean;
+  is_file: boolean;
+  size_bytes: number;
+  mtime: string;
+  sha256: string | null;
+}
+
+async function hashFileSha256(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+export async function fsStat(
+  filePath: string,
+  opts: { includeSha256?: boolean } = {},
+): Promise<FsStatResult> {
+  const target = resolveUserPath(filePath);
+  let stat: Stats;
+  try {
+    stat = await fs.stat(target);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+  const kind: FsEntry["kind"] = stat.isDirectory()
+    ? "dir"
+    : stat.isFile()
+      ? "file"
+      : stat.isSymbolicLink()
+        ? "symlink"
+        : "other";
+  let sha256: string | null = null;
+  if (opts.includeSha256 && stat.isFile()) {
+    try {
+      sha256 = await hashFileSha256(target);
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+  }
+  const base = path.basename(target) || target;
+  return {
+    path: target,
+    name: base,
+    kind,
+    is_dir: stat.isDirectory(),
+    is_file: stat.isFile(),
+    size_bytes: stat.isFile() ? stat.size : 0,
+    mtime: stat.mtime.toISOString(),
+    sha256,
+  };
 }
 
 export interface FsReadResult {
@@ -1251,5 +1318,112 @@ export async function fetchDriveFile(
     uri: pathToFileURL(target).href,
     size_bytes: finalBuffer.byteLength,
     sha256: finalDigest,
+  };
+}
+
+export interface PushDriveFileOptions {
+  filePath: string;
+  uploadUrl: string;
+  headers?: Record<string, string>;
+  maxBytes?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface PushedDriveFileResult {
+  path: string;
+  size_bytes: number;
+  sha256: string;
+  etag: string | null;
+}
+
+/**
+ * Read a local regular file and PUT it directly to a presigned cloud drive upload URL.
+ * Keeps large transfers off the control-plane memory path while enforcing regular-file and size caps.
+ */
+export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedDriveFileResult> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(opts.uploadUrl);
+  } catch {
+    throw new DeviceOpsError("invalid_argument", "upload_url must be a valid URL");
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new DeviceOpsError("invalid_argument", "upload_url must use http or https");
+  }
+
+  const target = resolveUserPath(opts.filePath);
+  let stat: Stats;
+  try {
+    stat = await fs.stat(target);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+  if (stat.isDirectory()) {
+    throw new DeviceOpsError("is_a_directory", `is a directory: ${target}`);
+  }
+  if (!stat.isFile()) {
+    throw new DeviceOpsError("not_a_regular_file", `not a regular file: ${target}`);
+  }
+
+  const maxBytes = requirePositiveInt(opts.maxBytes ?? DEFAULT_MAX_DRIVE_FILE_BYTES, "maxBytes");
+  if (stat.size > maxBytes) {
+    throw new DeviceOpsError(
+      "file_too_large",
+      `file is ${stat.size} bytes, exceeding the ${maxBytes}-byte cap`,
+    );
+  }
+
+  let data: Buffer;
+  try {
+    data = await fs.readFile(target);
+  } catch (err) {
+    throw mapFsError(err, target);
+  }
+  if (data.byteLength > maxBytes) {
+    throw new DeviceOpsError(
+      "file_too_large",
+      `file is ${data.byteLength} bytes, exceeding the ${maxBytes}-byte cap`,
+    );
+  }
+
+  const digest = sha256Hex(data);
+  const headers: Record<string, string> = {};
+  if (opts.headers) {
+    for (const [k, v] of Object.entries(opts.headers)) {
+      if (typeof v === "string" && k.trim().length > 0) {
+        headers[k] = v;
+      }
+    }
+  }
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-length")) {
+    headers["Content-Length"] = String(data.byteLength);
+  }
+
+  const fetchFn = opts.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(parsedUrl.toString(), {
+      method: "PUT",
+      headers,
+      body: new Uint8Array(data),
+    });
+  } catch (err) {
+    throw new DeviceOpsError("drive_failed", `upload failed: ${(err as Error).message}`, {
+      cause: err,
+    });
+  }
+
+  if (!res.ok) {
+    throw new DeviceOpsError("drive_failed", `upload failed with HTTP ${res.status}`);
+  }
+
+  const rawEtag = res.headers.get("etag");
+  const etag = rawEtag ? rawEtag.trim().replace(/^"+|"+$/g, "") || null : null;
+
+  return {
+    path: target,
+    size_bytes: data.byteLength,
+    sha256: digest,
+    etag,
   };
 }

@@ -22,6 +22,13 @@ nonisolated struct SessionFileReference: Hashable, Identifiable {
         return Self(path: String(value[..<range.lowerBound]), line: numbers.first ?? nil, column: numbers.count > 1 ? numbers[1] : nil)
     }
 
+    private static func stripWindowsURILeadingSlash(_ value: String) -> String {
+        if value.range(of: #"^[/\\][A-Za-z]:(?:[/\\]|$)"#, options: .regularExpression) != nil {
+            return String(value.dropFirst())
+        }
+        return value
+    }
+
     static func reference(from url: URL) -> Self? {
         let decoded = url.absoluteString.removingPercentEncoding ?? url.absoluteString
         if decoded.range(of: #"^[a-zA-Z]:[/\\]"#, options: .regularExpression) != nil || decoded.hasPrefix("\\\\") {
@@ -32,14 +39,24 @@ nonisolated struct SessionFileReference: Hashable, Identifiable {
         if scheme == "aa-workspace-file" {
             guard url.host == "preview", let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                   let path = fields.first(where: { $0.name == "path" })?.value, !path.isEmpty else { return nil }
-            return Self(path: path, line: fields.first(where: { $0.name == "line" })?.value.flatMap(Int.init),
+            return Self(path: stripWindowsURILeadingSlash(path), line: fields.first(where: { $0.name == "line" })?.value.flatMap(Int.init),
                 column: fields.first(where: { $0.name == "column" })?.value.flatMap(Int.init))
         }
-        guard scheme == nil || ["file", "sandbox"].contains(scheme ?? ""),
-              url.host == nil || url.host?.isEmpty == true || url.host == "localhost" else { return nil }
+        guard scheme == nil || ["file", "sandbox"].contains(scheme ?? "") else { return nil }
+        if scheme == "file", let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
+            let decodedPath = url.path(percentEncoded: false)
+            let fragment = url.fragment(percentEncoded: false).map { "#" + $0 } ?? ""
+            if host.range(of: #"^[A-Za-z]:$"#, options: .regularExpression) != nil {
+                return parse("\(host)\(decodedPath)\(fragment)")
+            }
+            guard !decodedPath.isEmpty else { return nil }
+            return parse("//\(host)\(decodedPath)\(fragment)")
+        }
+        guard url.host == nil || url.host?.isEmpty == true || url.host?.lowercased() == "localhost" else { return nil }
         let raw = scheme == nil ? url.relativeString : url.path(percentEncoded: true) + (url.fragment(percentEncoded: true).map { "#" + $0 } ?? "")
         guard !raw.hasPrefix("#"), !raw.hasPrefix("//"), !raw.isEmpty else { return nil }
-        return parse(raw.removingPercentEncoding ?? raw)
+        let decodedRaw = raw.removingPercentEncoding ?? raw
+        return parse(stripWindowsURILeadingSlash(decodedRaw))
     }
 
     static func inlineReference(_ text: String) -> Self? {

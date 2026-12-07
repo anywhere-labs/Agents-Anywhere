@@ -35,12 +35,11 @@ export const BUSINESS_SERVICES: ReadonlySet<string> = new Set([
 /** Business services that always reject MCP and control-plane direct calls even in normal mode. */
 export const DIRECT_CALL_FORBIDDEN_SERVICES: ReadonlySet<string> = new Set([
   "aa.v3.Agents",
-  "aa.v3.Terminals",
   "aa.v3.Logs",
   "aa.v3.Previews",
 ]);
 
-/** Read-only `aa.v3.Device` methods (mutating methods always reject direct MCP / control-plane calls). */
+/** Read-only `aa.v3.Device` methods permitted for MCP in normal mode. */
 export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   "info",
   "status",
@@ -49,10 +48,27 @@ export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   "list_clients",
   "list_paired_clients",
   "fs_list",
+  "fs_stat",
   "fs_read",
   "fs_search",
   "git_status",
   "git_diff",
+]);
+
+/** Explicit mutating `aa.v3.Device` methods permitted for MCP when `allowMcp` is enabled (never for `control_plane`). */
+export const MCP_DEVICE_WRITE_METHODS: ReadonlySet<string> = new Set([
+  "fs_write",
+  "push_drive_file",
+]);
+
+/** Explicit `aa.v3.Terminals` methods permitted for MCP when `allowMcp` is enabled (never for `control_plane`). */
+export const MCP_TERMINAL_METHODS: ReadonlySet<string> = new Set([
+  "list",
+  "create",
+  "close",
+  "exec_command",
+  "read_output",
+  "write_input",
 ]);
 
 /** Read-only summary methods permitted for control-plane fanout in normal mode (even if `allowMcp` is false). */
@@ -136,8 +152,9 @@ function isLocalAdminPrincipal(principal: string | null): boolean {
  *     - `encrypted` mode: requires sealed `Noise_IK` E2E tunnel (`ctx.tunnel?.sealed && ctx.e2e?.peerKey`)
  *       whose `peerKey` is currently present in `StateDb.getPairedClient`. Every in-flight call/stream
  *       is raced against a per-peer revocation signal so `revokeClient` immediately aborts active work.
- *     - `normal` mode: accepts client tunnels; rejects direct non-tunnel calls to `aa.v3.Agents`, `Terminals`,
- *       `Logs`, `Previews`, and mutating `Device` methods with `mcpForbiddenError`; gates MCP calls on
+ *     - `normal` mode: accepts client tunnels; rejects direct non-tunnel calls to `aa.v3.Agents`,
+ *       `Logs`, `Previews`, stream-only `Terminals`, and admin `Device` methods with `mcpForbiddenError`;
+ *       gates MCP calls (including files, Drive push, one-shot shell, and non-stream terminal ops) on
  *       `binding.allowMcp === true`; permits control-plane read-only summary methods
  *       (`aap.v1.Sessions/get_sessions`, `aap.v1.Agents/get_agents`, `aa.v3.Device/info`, `aa.v3.Device/list_projects`).
  */
@@ -515,11 +532,19 @@ export class DeviceGate {
             throw mcpForbiddenError(ctx.service);
           }
 
-          if (ctx.service === "aa.v3.Device" && !DEVICE_READ_ONLY_METHODS.has(ctx.method)) {
-            throw mcpForbiddenError(ctx.service);
-          }
-
           if (caller.kind === "mcp") {
+            const mcpMethodAllowed =
+              ctx.service === AAP_MESHCALL_AGENTS_SERVICE ||
+              ctx.service === AAP_MESHCALL_SESSIONS_SERVICE ||
+              (ctx.service === "aa.v3.Device" &&
+                (DEVICE_READ_ONLY_METHODS.has(ctx.method) ||
+                  MCP_DEVICE_WRITE_METHODS.has(ctx.method))) ||
+              (ctx.service === "aa.v3.Terminals" && MCP_TERMINAL_METHODS.has(ctx.method));
+
+            if (!mcpMethodAllowed) {
+              throw mcpForbiddenError(ctx.service);
+            }
+
             if (!allowMcp) {
               throw new PermissionDeniedError("MCP access is disabled for this device", {
                 retryable: false,

@@ -22,10 +22,12 @@ import {
   fsList,
   fsRead,
   fsSearch,
+  fsStat,
   fsWrite,
   gitDiff,
   gitStatus,
   MAX_FS_READ_BYTES,
+  pushDriveFile,
   resolveUserPath,
   saveAttachment,
   toDeviceMeshCallError,
@@ -103,6 +105,19 @@ export const FsSearchResponseSchema = z
   })
   .meta({ id: "FsSearchResponse" });
 
+export const FsStatResponseSchema = z
+  .object({
+    path: z.string(),
+    name: z.string(),
+    kind: z.enum(["dir", "file", "symlink", "other"]),
+    is_dir: z.boolean(),
+    is_file: z.boolean(),
+    size_bytes: z.number().int().nonnegative(),
+    mtime: z.string(),
+    sha256: z.string().nullable(),
+  })
+  .meta({ id: "FsStatResponse" });
+
 export const FsReadResponseSchema = z
   .object({
     path: z.string(),
@@ -173,6 +188,15 @@ export const SavedFileResponseSchema = z
     sha256: z.string(),
   })
   .meta({ id: "SavedFileResponse" });
+
+export const PushedDriveFileResponseSchema = z
+  .object({
+    path: z.string(),
+    size_bytes: z.number().int().nonnegative(),
+    sha256: z.string(),
+    etag: z.string().nullable(),
+  })
+  .meta({ id: "PushedDriveFileResponse" });
 
 export const PairedClientInfoSchema = z
   .object({
@@ -260,6 +284,14 @@ export class DeviceService {
   private assertWriteAllowed(ctx: RpcContext): CallerIdentity {
     const caller = this.resolveCaller(ctx);
     if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    return caller;
+  }
+
+  private assertClientOrMcpAllowed(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "control_plane") {
       throw mcpForbiddenError("aa.v3.Device");
     }
     return caller;
@@ -697,6 +729,23 @@ export class DeviceService {
 
   @query({
     description:
+      "Inspect basic metadata (type, size, mtime, and optional streaming SHA-256) for a path on this device without returning its contents.",
+    input: {
+      file_path: z.string().min(1),
+      include_sha256: z.boolean().optional(),
+    },
+    output: FsStatResponseSchema,
+  })
+  async fs_stat(file_path: string, include_sha256: boolean | undefined, _ctx: RpcContext) {
+    try {
+      return await fsStat(file_path, { includeSha256: include_sha256 === true });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
       "Read a regular file on this device (capped at 5 MiB per chunk, supporting offset_bytes for chunked downloads), returning UTF-8 text or base64 for binary files.",
     input: {
       file_path: z.string().min(1),
@@ -733,7 +782,7 @@ export class DeviceService {
     encoding: "utf8" | "base64" | undefined,
     ctx: RpcContext,
   ) {
-    this.assertWriteAllowed(ctx);
+    this.assertClientOrMcpAllowed(ctx);
     try {
       return await fsWrite(file_path, content, encoding ?? "utf8");
     } catch (err) {
@@ -847,6 +896,36 @@ export class DeviceService {
           : {}),
         ...(iv_base64url !== undefined ? { ivBase64Url: iv_base64url } : {}),
         ...(aad !== undefined ? { aad } : {}),
+        ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
+      });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Upload a local regular file directly to a presigned cloud drive PUT URL and return its size, SHA-256, and ETag.",
+    destructive: false,
+    input: {
+      file_path: z.string().min(1),
+      upload_url: z.string().min(1),
+      headers: z.record(z.string(), z.string()).optional(),
+    },
+    output: PushedDriveFileResponseSchema,
+  })
+  async push_drive_file(
+    file_path: string,
+    upload_url: string,
+    headers: Record<string, string> | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertClientOrMcpAllowed(ctx);
+    try {
+      return await pushDriveFile({
+        filePath: file_path,
+        uploadUrl: upload_url,
+        ...(headers !== undefined ? { headers } : {}),
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       });
     } catch (err) {

@@ -4,7 +4,9 @@
 // turns such a link into one of the app's own (`/file?path=…`); the thread's link handler opens the file in the side
 // panel, the same as a file path inside a tool step.
 
-const FILE_URL = /^file:\/\/(?:localhost)?(\/[^#?]*)(?:#([^?]*))?/i
+import { isUncPath, isWindowsPath, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
+
+const FILE_SCHEME = /^file:\/\//i
 const LINE = /^L(\d+)/i
 
 export interface FileRef {
@@ -12,17 +14,55 @@ export interface FileRef {
   line?: number
 }
 
-/** The file a `file://` URL names, or null for any other URL. `#L12` and `#L12-L20` give the first line. */
-export function fileRefOfUrl(url: string): FileRef | null {
-  const match = FILE_URL.exec(url)
-  if (!match || !match[1]) return null
-  let path: string
+function decodePathSafe(raw: string): string {
   try {
-    path = decodeURIComponent(match[1])
+    return decodeURIComponent(raw)
   } catch {
-    path = match[1]
+    return raw
   }
-  const line = match[2] ? Number(LINE.exec(match[2])?.[1]) : NaN
+}
+
+/**
+ * The file a `file://` URL names, or null for any other URL. `#L12` and `#L12-L20` give the first line.
+ * Handles POSIX (`file:///Users/...`, `file://localhost/Users/...`), Windows RFC 8089 (`file:///D:/...`,
+ * `file://localhost/D:/...`, `file:///D%3A/...`), bare-drive (`file://D:/...`), and UNC (`file://server/share/...`).
+ */
+export function fileRefOfUrl(url: string): FileRef | null {
+  if (!FILE_SCHEME.test(url)) return null
+  const afterScheme = url.slice(7)
+  if (!afterScheme) return null
+
+  const hashIdx = afterScheme.indexOf("#")
+  const beforeHash = hashIdx >= 0 ? afterScheme.slice(0, hashIdx) : afterScheme
+  const fragment = hashIdx >= 0 ? afterScheme.slice(hashIdx + 1) : ""
+  const target = beforeHash.split("?")[0] ?? ""
+  if (!target) return null
+
+  let rawPath: string
+  if (target.startsWith("/")) {
+    // `file:///Users/a` or `file:///D:/a`
+    rawPath = target
+  } else if (/^localhost(?=\/|$)/i.test(target)) {
+    // `file://localhost/Users/a` or `file://localhost/D:/a`
+    rawPath = target.slice("localhost".length)
+    if (!rawPath) return null
+  } else {
+    const decodedTarget = decodePathSafe(target)
+    if (isWindowsPath(decodedTarget)) {
+      // Non-standard two-slash Windows URI: `file://D:/qwq/a.json`
+      rawPath = target
+    } else {
+      // UNC share: `file://server/share/path` -> `//server/share/path`
+      const slashIdx = target.indexOf("/")
+      if (slashIdx <= 0 || slashIdx === target.length - 1) return null
+      rawPath = `//${target}`
+    }
+  }
+
+  const decoded = decodePathSafe(rawPath)
+  const path = stripWindowsUriLeadingSlash(decoded)
+  if (!path) return null
+  const line = fragment ? Number(LINE.exec(fragment)?.[1]) : NaN
   return Number.isFinite(line) ? { path, line } : { path }
 }
 
@@ -30,7 +70,8 @@ export function fileRefOfUrl(url: string): FileRef | null {
 function codexReviewTargetOfUrl(url: string): { file?: FileRef; externalUrl?: string } | null {
   if (!url.toLowerCase().startsWith("codex://review?")) return null
   const params = new URLSearchParams(url.slice("codex://review?".length))
-  const path = params.get("path")?.trim()
+  const rawPath = params.get("path")?.trim()
+  const path = rawPath ? stripWindowsUriLeadingSlash(rawPath) : ""
   const lineRaw = Number.parseInt(params.get("line") ?? "", 10)
   const line = Number.isFinite(lineRaw) && lineRaw > 0 ? lineRaw : undefined
   if (path) {
@@ -44,39 +85,44 @@ function codexReviewTargetOfUrl(url: string): { file?: FileRef; externalUrl?: st
 }
 
 /**
- * A relative or absolute path written as a link target (`docs/x.md`, `./a.ts#L4`, `/abs/z.md`). Streamdown's
- * sanitizer blocks these too — a chapter in a preview would show `[blocked]` after every cross-reference — so they
- * open like `file:` links, resolved against the conversation's directory.
+ * A relative or absolute path written as a link target (`docs/x.md`, `./a.ts#L4`, `.\a.ts`, `/abs/z.md`,
+ * `D:/work/x.json`, `D:\work\x.json`, `\\server\share\x.json`). Streamdown's sanitizer blocks these too,
+ * so they open like `file:` links, resolved against the conversation's directory.
  */
 function pathRefOfUrl(url: string): FileRef | null {
-  // Anything with a scheme (http:, mailto:, data:), an in-page anchor, internal codex directive href, or protocol-relative host is left alone.
-  if (!url || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(url)) return null
+  if (!url || url.startsWith("#")) return null
   if (url.startsWith("/codex-citation?") || url.startsWith("/codex-followup?")) return null
+
   const hash = url.indexOf("#")
   const target = (hash >= 0 ? url.slice(0, hash) : url).split("?")[0] ?? ""
   if (!target) return null
-  let path: string
-  try {
-    path = decodeURIComponent(target)
-  } catch {
-    path = target
-  }
+  const decoded = decodePathSafe(target)
+
+  const winOrUnc = isWindowsPath(decoded) || (decoded.startsWith("\\\\") && isUncPath(decoded))
+  // Leave web/mailto/data schemes and protocol-relative web hosts (`//example.com`) untouched,
+  // while permitting Windows drive letters (`D:/...`, `D:\...`) and backslash UNC paths (`\\server\share\...`).
+  if (!winOrUnc && /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) return null
+
   const line = hash >= 0 ? Number(LINE.exec(url.slice(hash + 1))?.[1]) : NaN
-  const normalized = path.startsWith("./") ? path.slice(2) : path
+  const repaired = stripWindowsUriLeadingSlash(decoded)
+  const normalized = repaired.startsWith("./") || repaired.startsWith(".\\") ? repaired.slice(2) : repaired
+  if (!normalized) return null
   return Number.isFinite(line) ? { path: normalized, line } : { path: normalized }
 }
 
 /** The app's own link for a file: the thread's link handler turns it back into a side-panel tab. */
 export function fileRefHref(path: string, line?: number): string {
-  return `/file?path=${encodeURIComponent(path)}${line ? `&line=${line}` : ""}`
+  const clean = stripWindowsUriLeadingSlash(path)
+  return `/file?path=${encodeURIComponent(clean)}${line ? `&line=${line}` : ""}`
 }
 
 /** The file behind a `fileRefHref` link, or null for any other link. */
 export function fileRefOfHref(href: string): FileRef | null {
   if (!href.startsWith("/file?")) return null
   const params = new URLSearchParams(href.slice("/file?".length))
-  const path = params.get("path")
-  if (!path) return null
+  const raw = params.get("path")
+  if (!raw) return null
+  const path = stripWindowsUriLeadingSlash(raw)
   const line = Number(params.get("line"))
   return Number.isFinite(line) && line > 0 ? { path, line } : { path }
 }

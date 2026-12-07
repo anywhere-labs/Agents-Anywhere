@@ -34,6 +34,7 @@ import { threadMemory } from './virtual'
 import { Markdown } from './markdown'
 import { Answered, Confirmation } from './confirmation'
 import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
+import { classifyToolForStepGroup, formatNaturalToolSummary, type StepGroupCategory } from './tool-summary'
 import type { Step } from './turns'
 
 /** How much of a turn's steps starts unfolded (设置 › 展开程度), as Effi Cloud has it. */
@@ -106,7 +107,7 @@ export const StepRow = memo(function StepRow({ step, ctx }: { step: Step; ctx: S
 
 // ── Step group (Effi Cloud's StepGroup) ───────────────────────────────────────────────────────────────────────────
 
-const KIND_DONE_ZH: Record<string, [string, string]> = {
+const KIND_DONE_ZH: Record<Exclude<StepGroupCategory, 'other'>, [string, string]> = {
   read: ['查看了', '个文件'],
   edit: ['修改了', '处'],
   delete: ['删除了', '个文件'],
@@ -114,9 +115,13 @@ const KIND_DONE_ZH: Record<string, [string, string]> = {
   search: ['搜索了', '次'],
   execute: ['运行了', '条命令'],
   fetch: ['访问了', '次'],
+  orchestrate_read: ['查询了', '项状态'],
+  orchestrate_write: ['调度了', '次对话'],
+  script: ['运行了', '段脚本'],
+  mcp: ['调用了', '次工具'],
 }
 
-const KIND_DONE_EN: Record<string, [string, string, string]> = {
+const KIND_DONE_EN: Record<Exclude<StepGroupCategory, 'other'>, [string, string, string]> = {
   read: ['Read', 'file', 'files'],
   edit: ['Edited', 'change', 'changes'],
   delete: ['Deleted', 'file', 'files'],
@@ -124,18 +129,22 @@ const KIND_DONE_EN: Record<string, [string, string, string]> = {
   search: ['Searched', 'time', 'times'],
   execute: ['Ran', 'command', 'commands'],
   fetch: ['Fetched', 'time', 'times'],
+  orchestrate_read: ['Checked', 'item', 'items'],
+  orchestrate_write: ['Ran', 'session action', 'session actions'],
+  script: ['Ran', 'script', 'scripts'],
+  mcp: ['Used', 'tool', 'tools'],
 }
 
 /** Finished steps in a few words. Defaults to `zh-CN` when called outside React; components pass active `locale`. */
 export function stepsSummary(tools: ToolPart[], thought: boolean, subagents = 0, locale: Locale = 'zh-CN'): string {
-  const counts = new Map<string, number>()
+  const counts = new Map<StepGroupCategory, number>()
   let skipped = 0
   for (const t of tools) {
     if (t.status === 'failed') {
       skipped++
       continue
     }
-    const k = t.kind !== 'think' && KIND_DONE_ZH[t.kind] ? t.kind : 'other'
+    const k: StepGroupCategory = t.kind === 'think' ? 'other' : classifyToolForStepGroup(t)
     counts.set(k, (counts.get(k) ?? 0) + 1)
   }
   const en = locale !== 'zh-CN'
@@ -144,7 +153,7 @@ export function stepsSummary(tools: ToolPart[], thought: boolean, subagents = 0,
     .map(([k, n]) => {
       if (en) {
         if (k === 'other') return `Ran ${n} ${n === 1 ? 'action' : 'actions'}`
-        const [verb, sing, plur] = KIND_DONE_EN[k]!
+        const [verb, sing, plur] = KIND_DONE_EN[k]
         return `${verb} ${n} ${n === 1 ? sing : plur}`
       }
       return k === 'other' ? `操作了 ${n} 次` : `${KIND_DONE_ZH[k][0]} ${n} ${KIND_DONE_ZH[k][1]}`
@@ -363,46 +372,9 @@ function scriptCodeOf(part: ToolPart): string | undefined {
   return typeof code === 'string' && code.trim() ? code : undefined
 }
 
-function compactInlineSummary(part: ToolPart, output: string, locale: Locale): string {
+function compactOutputCounts(output: string, locale: Locale): string {
   const pieces: string[] = []
   const en = locale !== 'zh-CN'
-
-  // Compact argument summary for structured calls (MCP tools, js_run, etc.) without repeating file/command headers.
-  const input = part.input
-  if (input && typeof input === 'object' && !Array.isArray(input) && !commandOf(part) && !fileOf(part)) {
-    const obj = input as Record<string, unknown>
-    const code = scriptCodeOf(part)
-    if (code) {
-      const firstLine = code
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => l && !l.startsWith('//'))
-      if (firstLine) pieces.push(firstLine.length > 52 ? `${firstLine.slice(0, 51)}…` : firstLine)
-    } else {
-      const priorityKeys = ['session_id', 'agent', 'query', 'cwd', 'pattern', 'prefix', 'text', 'title', 'decision', 'state', 'device_id', 'limit', 'max_turns', 'before_turn_seq', 'offset']
-      const seen = new Set<string>()
-      const entries: [string, unknown][] = []
-      for (const k of priorityKeys) {
-        if (k in obj && obj[k] != null && obj[k] !== '') {
-          entries.push([k, obj[k]])
-          seen.add(k)
-        }
-      }
-      for (const [k, v] of Object.entries(obj)) {
-        if (seen.has(k) || v == null || v === '') continue
-        entries.push([k, v])
-      }
-      for (const [k, v] of entries.slice(0, 3)) {
-        const raw = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : JSON.stringify(v)
-        if (!raw) continue
-        const clipped = raw.length > 34 ? `${raw.slice(0, 33)}…` : raw
-        pieces.push(`${k}=${clipped}`)
-      }
-      if (entries.length > 3) pieces.push(`+${entries.length - 3}`)
-    }
-  }
-
-  // Compact structured JSON result summary (pagination counts, device counts, truncation indicator).
   const trimmed = output.trim()
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
@@ -410,7 +382,7 @@ function compactInlineSummary(part: ToolPart, output: string, locale: Locale): s
       if (Array.isArray(parsed.sessions)) {
         const count = parsed.sessions.length
         const total = typeof parsed.total === 'number' ? parsed.total : count
-        pieces.push(total > count ? `${count}/${total}` : en ? `${count} sessions` : `${count} 条会话`)
+        pieces.push(total > count ? `${count}/${total}` : en ? `${count} sessions` : `${count} 条对话`)
       } else if (Array.isArray(parsed.turns)) {
         const n = parsed.turns.length
         const more = parsed.has_more === true ? '+' : ''
@@ -421,6 +393,9 @@ function compactInlineSummary(part: ToolPart, output: string, locale: Locale): s
       } else if (Array.isArray(parsed.agents)) {
         const n = parsed.agents.length
         pieces.push(en ? `${n} agents` : `${n} 个 Agent`)
+      } else if (Array.isArray(parsed.projects)) {
+        const n = parsed.projects.length
+        pieces.push(en ? `${n} projects` : `${n} 个项目`)
       }
       if (parsed.truncated === true) {
         pieces.push(en ? 'trimmed' : '已裁剪')
@@ -429,7 +404,6 @@ function compactInlineSummary(part: ToolPart, output: string, locale: Locale): s
       // Non-JSON text output; skip JSON summary.
     }
   }
-
   return pieces.join(' · ')
 }
 
@@ -463,26 +437,35 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
     },
     { additions: 0, deletions: 0 },
   )
-  const words = toolWords(part, phase, locale)
+  const natural = useMemo(() => formatNaturalToolSummary(part, phase, output, locale), [locale, output, part, phase])
+  const words = useMemo(() => (natural ? null : toolWords(part, phase, locale)), [locale, natural, part, phase])
   const hasParams = Boolean(argumentsText(part))
   const hasDetail = !!(output || diffs.length || part.locations?.length || hasParams || (part.kind === 'execute' && commandOf(part)))
-  const inlineSummary = useMemo(() => compactInlineSummary(part, output, locale), [locale, output, part])
-  const state = useOpen(phase === 'running' && part.kind === 'execute' && output.length > 0)
+  const fallbackSummary = useMemo(() => (natural ? '' : compactOutputCounts(output, locale)), [locale, natural, output])
+  const detailText = natural ? natural.detail : fallbackSummary
+  const detailMono = natural ? Boolean(natural.detailMono) : false
+  const state = useOpen(phase === 'running' && part.kind === 'execute' && Boolean(commandOf(part)) && output.length > 0)
   const status = phase === 'running' ? 'running' : phase === 'failed' || phase === 'unfinished' ? 'error' : phase === 'waiting' ? 'pending' : undefined
 
   const line = (
     <TraceLine status={status}>
       <TraceTitle>
-        {words.verb && <>{words.verb} </>}
-        <span className={cn(words.mono && 'font-mono text-[0.92em]')}>{words.subject}</span>
+        {natural ? (
+          natural.headline
+        ) : (
+          <>
+            {words?.verb && <>{words.verb} </>}
+            <span className={cn(words?.mono && 'font-mono text-[0.92em]')}>{words?.subject}</span>
+          </>
+        )}
       </TraceTitle>
       {diffs.length > 0 && phase === 'done' ? (
         <TraceDescription className="tabular-nums">
           <span className="text-success">+{counts.additions}</span> <span className="text-destructive">−{counts.deletions}</span>
         </TraceDescription>
-      ) : inlineSummary ? (
-        <TraceDescription className="max-w-xs truncate font-mono text-[11px]">
-          {inlineSummary}
+      ) : detailText ? (
+        <TraceDescription className={cn('max-w-xs truncate text-xs', detailMono && 'font-mono text-[11px]')}>
+          {detailText}
         </TraceDescription>
       ) : null}
     </TraceLine>
@@ -504,7 +487,7 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
       <TraceCollapsible {...state}>
         <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={cn(FLUSH, 'flex flex-col gap-2')}>
-          <ToolDetail part={part} output={output} />
+          <ToolDetail part={part} output={output} rawToolName={natural?.rawToolName} />
         </TraceCollapsibleContent>
       </TraceCollapsible>
       {marker}
@@ -512,7 +495,7 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
   )
 }
 
-function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
+function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: string; rawToolName?: string }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const diffs = part.diffs ?? []
@@ -591,7 +574,7 @@ function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
         <ScriptInputBlock code={scriptCode} extraInput={extraScriptInput} />
       )}
       {showParamsBlock && paramsText && (
-        <ParamsBlock text={paramsText} />
+        <ParamsBlock text={paramsText} toolName={rawToolName} />
       )}
       {diffs.map((d, i) => (
         <DiffBlock key={i} path={d.path} oldText={d.old_text ?? ''} newText={d.new_text} />
@@ -627,14 +610,17 @@ function ScriptInputBlock({ code, extraInput }: { code: string; extraInput: stri
   )
 }
 
-function ParamsBlock({ text }: { text: string }) {
+function ParamsBlock({ text, toolName }: { text: string; toolName?: string }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const head = useLines(text, 'head')
   return (
     <CodeBlock size="sm">
       <CodeBlockHeader>
-        <CodeBlockTitle className="font-normal text-muted-foreground">{t('conv.toolParams')}</CodeBlockTitle>
+        <CodeBlockTitle className="font-normal text-muted-foreground">
+          {t('conv.toolParams')}
+          {toolName && <span className="ml-1.5 font-mono text-[11px] text-muted-foreground/75">· {toolName}</span>}
+        </CodeBlockTitle>
         <CodeBlockActions>
           <CodeBlockCopyButton value={text} aria-label={t('conv.copyParams')} onClick={() => env.copy(text)} />
         </CodeBlockActions>
