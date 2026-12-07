@@ -18,6 +18,7 @@ import {
 } from "@/components/session/session-file-preview-context"
 import { cn } from "@/lib/utils"
 import { SourceCodeBlock, SourceCodeContent } from "@/components/source-code-block"
+import { DeviceInlineImage } from "@/components/session/device-inline-image"
 import { openNativeFilePreviewWindow } from "@/lib/file-preview-window"
 import { inlineCodeFilePath, isExternalMarkdownHref, markdownUrlTransform, sessionFileLinkPath } from "@/lib/session-file-link"
 import type { SessionView } from "@/features/dashboard/types"
@@ -200,6 +201,34 @@ function MarkdownBody({
                 <span className="min-w-0 truncate">{children}</span>
                 <ExternalLink className="relative -top-0.5 size-3 shrink-0" />
               </span>
+            )
+          },
+          img({ src, alt, title, node: _node, ...props }) {
+            const rawSrc = typeof src === "string" ? src.trim() : ""
+            if (!rawSrc) return null
+            if (token && session && !isExternalMarkdownHref(rawSrc)) {
+              const devicePath = sessionFileLinkPath(rawSrc) ?? rawSrc
+              return (
+                <DeviceInlineImage
+                  key={devicePath}
+                  token={token}
+                  session={session}
+                  path={devicePath}
+                  alt={typeof alt === "string" ? alt : undefined}
+                  title={typeof title === "string" ? title : undefined}
+                />
+              )
+            }
+            return (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={rawSrc}
+                alt={typeof alt === "string" ? alt : ""}
+                title={typeof title === "string" ? title : undefined}
+                loading="lazy"
+                className="my-2 block h-auto max-h-[360px] max-w-full rounded-lg object-contain"
+                {...props}
+              />
             )
           },
           table: MarkdownTable,

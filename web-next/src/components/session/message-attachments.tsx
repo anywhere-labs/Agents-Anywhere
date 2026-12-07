@@ -51,7 +51,7 @@ type MessageAttachmentsProps = {
   attachmentUrl?: (fileId: string) => string
 }
 
-type PreviewImage = {
+export type PreviewImage = {
   id: string
   name: string
   src: string
@@ -190,7 +190,7 @@ function MessageAttachmentItem({
       }
     : null
 
-  if (shouldReadFromDevice && deviceFile.status === "loading") {
+  if (shouldReadFromDevice && (deviceFile.status === "idle" || deviceFile.status === "loading")) {
     return (
       <LoadingAttachment
         name={name}
@@ -420,7 +420,7 @@ const MIN_PREVIEW_ZOOM = 0.5
 const MAX_PREVIEW_ZOOM = 4
 const PREVIEW_ZOOM_STEP = 0.25
 
-function ImageLightbox({
+export function ImageLightbox({
   images,
   activeId,
   onActiveIdChange,

@@ -1850,7 +1850,8 @@ function isToolRunBarItem(item: TimelineItem): boolean {
   if (item.type === "system" && textOf(item.content.kind) === "reasoning") return true
   if (item.type === "tool") return true
   if (item.type !== "artifact") return false
-  return (item.content.kind ?? "artifact") !== "diff"
+  const kind = textOf(item.content.kind) || "artifact"
+  return kind !== "diff" && kind !== "image"
 }
 
 type LiveTimelineGroupProps = Omit<React.ComponentProps<typeof TimelineGroupEntry>, "onGroupOpenChange"> & {
