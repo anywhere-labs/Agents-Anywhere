@@ -4,7 +4,7 @@
 // full local Connector runtime controls, remote-access enrollment, cloud toggle, MCP, E2EE mode switch,
 // paired clients, and sign-out/unbind.
 
-import { useCallback, useEffect, useId, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
   CloudIcon,
@@ -12,14 +12,12 @@ import {
   CopyIcon,
   LoaderCircleIcon,
   LockIcon,
-  LockOpenIcon,
   LogOutIcon,
   PlayIcon,
   RefreshCwIcon,
   RotateCwIcon,
   ShieldCheckIcon,
   Trash2Icon,
-  UnlinkIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -30,29 +28,24 @@ import { isActionablePairingStatus, PendingPairingsList } from "@/components/des
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { getDesktopBridge, type PairedClientsListResponse } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode } from "@/lib/types/v3"
-import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
 export function DesktopThisComputer() {
   const { t } = useI18n()
   const { desktopState, devices, tunnelManager, refreshDesktopState, refreshDevices, signOutAccount } = useWorkbench()
-  const encryptedId = useId()
-  const normalId = useId()
 
   const [busy, setBusy] = useState<string | null>(null)
-  const [enrollChoice, setEnrollChoice] = useState<DeviceMode | null>(null)
+  const [preferEncrypted, setPreferEncrypted] = useState(true)
   const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
   const [pairedClients, setPairedClients] = useState<PairedClientsListResponse["clients"]>([])
   const [showClients, setShowClients] = useState(false)
 
   // Destructive / mode-switch confirmation dialogs (Anywhere UI SKILL.md §4)
-  const [confirmUnbind, setConfirmUnbind] = useState(false)
   const [confirmSwitchNormal, setConfirmSwitchNormal] = useState(false)
   const [confirmSwitchEncrypted, setConfirmSwitchEncrypted] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientsListResponse["clients"][number] | null>(null)
@@ -68,7 +61,7 @@ export function DesktopThisComputer() {
   const online = Boolean(status?.online)
   const mode = status?.mode ?? null
   const activeProfileId = status?.active_profile_id ?? null
-  const isMarkedLocalOnly = Boolean(activeProfileId && localOnlyProfiles.includes(activeProfileId))
+  const e2eeEnabled = enrolled ? mode === "encrypted" : preferEncrypted
 
   useEffect(() => {
     if (!bridge) return
@@ -132,23 +125,13 @@ export function DesktopThisComputer() {
     }
   }
 
-  const markLocalOnly = async () => {
-    if (!activeProfileId) return
-    const next = [...new Set([...localOnlyProfiles, activeProfileId])]
-    setLocalOnlyProfiles(next)
-    if (bridge.settings.update) {
-      await bridge.settings.update({ localOnlyProfiles: next }).catch(() => undefined)
-    }
-    toast.success(t("desktop.stayLocalOnlyDone"))
-  }
-
   const clearLocalOnlyAndEnroll = async (choice: DeviceMode) => {
     if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
       const next = localOnlyProfiles.filter((id) => id !== activeProfileId)
       setLocalOnlyProfiles(next)
       await bridge.settings.update?.({ localOnlyProfiles: next }).catch(() => undefined)
     }
-    await runAction("enroll", () => bridge.auth.enrollOnline(choice), t("desktop.enrollDone"), {
+    await runAction("enroll", () => bridge.auth.enrollOnline(choice), t("common.saved"), {
       closeLocalStreamsFirst: true,
     })
   }
@@ -201,11 +184,7 @@ export function DesktopThisComputer() {
   }
 
   const showConflict = ownership === "conflict" && Boolean(conflict)
-  const showEnroll = (ownership === "managed" || ownership === "attached") && loggedIn && !enrolled
-  const showCloudControls =
-    (ownership === "managed" || ownership === "attached") &&
-    loggedIn &&
-    enrolled
+  const showRemoteControls = (ownership === "managed" || ownership === "attached") && loggedIn
 
   const copy = (text: string) =>
     void navigator.clipboard
@@ -240,7 +219,9 @@ export function DesktopThisComputer() {
         cancelLabel={t("common.cancel")}
         pending={busy === "mode"}
         onConfirm={async () => {
-          await runAction("mode", () => bridge.auth.switchMode("encrypted"), t("common.saved"))
+          await runAction("mode", () => bridge.auth.switchMode("encrypted"), t("common.saved"), {
+            closeLocalStreamsFirst: true,
+          })
           setConfirmSwitchEncrypted(false)
         }}
       />
@@ -255,31 +236,10 @@ export function DesktopThisComputer() {
         destructive
         pending={busy === "mode"}
         onConfirm={async () => {
-          await runAction("mode", () => bridge.auth.switchMode("normal"), t("common.saved"))
+          await runAction("mode", () => bridge.auth.switchMode("normal"), t("common.saved"), {
+            closeLocalStreamsFirst: true,
+          })
           setConfirmSwitchNormal(false)
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirmUnbind}
-        onOpenChange={setConfirmUnbind}
-        title={t("desktop.unbindConfirmTitle")}
-        description={t("desktop.unbindConfirmDesc")}
-        confirmLabel={t("desktop.unbindDevice")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={busy === "unbind"}
-        onConfirm={async () => {
-          await runAction(
-            "unbind",
-            async () => {
-              await bridge.auth.logout({ unbind: true })
-              await signOutAccount()
-            },
-            t("desktop.unbound"),
-            { closeLocalStreamsFirst: true, skipDeviceRefresh: true }
-          )
-          setConfirmUnbind(false)
         }}
       />
 
@@ -342,93 +302,6 @@ export function DesktopThisComputer() {
       </div>
     </div>
   ) : null
-
-  const enrollBlock = (
-    <div className="space-y-3">
-      <fieldset className="m-0 border-0 p-0">
-        <legend className="sr-only">{t("desktop.enrollModeLegend")}</legend>
-        <RadioGroup
-          value={enrollChoice ?? ""}
-          onValueChange={(value) => {
-            if (value === "encrypted" || value === "normal") {
-              setEnrollChoice(value)
-            }
-          }}
-          className="gap-2.5"
-        >
-          <label
-            htmlFor={encryptedId}
-            className={cn(
-              "flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
-              enrollChoice === "encrypted"
-                ? "bg-secondary/80 ring-2 ring-foreground"
-                : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
-            )}
-          >
-            <LockIcon className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-foreground">{t("desktop.enrollEncryptedTitle")}</span>
-                <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-medium">
-                  {t("desktop.enrollRecommended")}
-                </Badge>
-              </span>
-              <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                {t("desktop.enrollEncryptedDesc")}
-              </span>
-            </span>
-            <RadioGroupItem id={encryptedId} value="encrypted" disabled={busy !== null} className="mt-0.5 shrink-0" />
-          </label>
-          <label
-            htmlFor={normalId}
-            className={cn(
-              "flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
-              enrollChoice === "normal"
-                ? "bg-secondary/80 ring-2 ring-foreground"
-                : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
-            )}
-          >
-            <CloudIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium text-foreground">{t("desktop.enrollNormalTitle")}</span>
-              <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                {t("desktop.enrollNormalDesc")}
-              </span>
-            </span>
-            <RadioGroupItem id={normalId} value="normal" disabled={busy !== null} className="mt-0.5 shrink-0" />
-          </label>
-        </RadioGroup>
-      </fieldset>
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!isMarkedLocalOnly && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-foreground"
-              disabled={busy !== null}
-              onClick={() => void markLocalOnly()}
-            >
-              {t("desktop.stayLocalOnly")}
-            </Button>
-          )}
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          disabled={!enrollChoice || busy !== null}
-          onClick={() => {
-            if (!enrollChoice) return
-            void clearLocalOnlyAndEnroll(enrollChoice)
-          }}
-        >
-          {busy === "enroll" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-          {t("desktop.enrollConfirm")}
-        </Button>
-      </div>
-    </div>
-  )
 
   return (
       <>
@@ -537,157 +410,142 @@ export function DesktopThisComputer() {
           </Group>
         )}
 
-        {showEnroll && (
-          <Group title={t("desktop.enrollTitle")} description={t("desktop.enrollDesc")}>
+        {showRemoteControls && (
+          <Group title={t("desktop.remoteControlSectionTitle")}>
             <Card>
-              <div className="py-3">{enrollBlock}</div>
-            </Card>
-          </Group>
-        )}
-
-        {showCloudControls && (
-          <>
-            <Group title={t("desktop.cloudSectionTitle")}>
-              <Card>
-                <Row label={t("desktop.cloudOnlineToggle")} hint={status?.server_url || undefined}>
-                  <Switch
-                    checked={online}
-                    disabled={busy !== null}
-                    aria-label={t("desktop.cloudOnlineToggle")}
-                    onCheckedChange={(checked) =>
-                      void runAction(
-                        "online",
-                        () => (checked ? bridge.auth.goOnline() : bridge.auth.goOffline()),
-                        t("common.saved")
-                      )
+              <Row
+                label={t("desktop.remoteControlToggle")}
+                hint={
+                  online
+                    ? status?.server_url || t("desktop.remoteControlEnabledHint")
+                    : t("desktop.remoteControlDisabledHint")
+                }
+              >
+                <Switch
+                  checked={online}
+                  disabled={busy !== null}
+                  aria-label={t("desktop.remoteControlToggle")}
+                  onCheckedChange={(checked) => {
+                    if (checked) {
+                      if (enrolled) {
+                        void runAction("online", () => bridge.auth.goOnline(), t("common.saved"), {
+                          closeLocalStreamsFirst: true,
+                        })
+                      } else {
+                        void clearLocalOnlyAndEnroll(preferEncrypted ? "encrypted" : "normal")
+                      }
+                    } else {
+                      void runAction("online", () => bridge.auth.goOffline(), t("common.saved"), {
+                        closeLocalStreamsFirst: true,
+                      })
                     }
-                  />
-                </Row>
+                  }}
+                />
+              </Row>
 
-                <Row
-                  label={t("devices.mode")}
-                  hint={mode === "encrypted" ? t("devices.modeEncrypted") : t("devices.modeNormal")}
-                >
+              <Row
+                label={t("desktop.e2eeToggle")}
+                hint={e2eeEnabled ? t("desktop.enrollEncryptedDesc") : t("desktop.enrollNormalDesc")}
+              >
+                <Switch
+                  checked={e2eeEnabled}
+                  disabled={busy !== null}
+                  aria-label={t("desktop.e2eeToggle")}
+                  onCheckedChange={(checked) => {
+                    if (enrolled) {
+                      if (checked) {
+                        setConfirmSwitchEncrypted(true)
+                      } else {
+                        setConfirmSwitchNormal(true)
+                      }
+                    } else {
+                      setPreferEncrypted(checked)
+                    }
+                  }}
+                />
+              </Row>
+
+              {enrolled &&
+                mode === "encrypted" &&
+                desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status)) && (
+                  <div className="py-1">
+                    <p className="pt-2 text-xs font-medium text-muted-foreground">{t("desktop.sasPendingTitle")}</p>
+                    <PendingPairingsList onResolved={() => void loadClients()} />
+                  </div>
+                )}
+
+              {enrolled && mode === "encrypted" && (
+                <Row label={t("devices.pairedClients")}>
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={busy !== null}
-                    onClick={() => {
-                      if (mode === "encrypted") {
-                        setConfirmSwitchNormal(true)
-                      } else {
-                        setConfirmSwitchEncrypted(true)
-                      }
-                    }}
+                    onClick={() => setShowClients((v) => !v)}
                   >
-                    {mode === "encrypted" ? (
-                      <>
-                        <LockOpenIcon className="size-3.5" />
-                        {t("desktop.switchToNormal")}
-                      </>
-                    ) : (
-                      <>
-                        <LockIcon className="size-3.5" />
-                        {t("desktop.switchToEncrypted")}
-                      </>
-                    )}
+                    <ShieldCheckIcon className="size-3.5" />
+                    {t("devices.pairedClients")}
                   </Button>
                 </Row>
+              )}
 
-                {mode === "encrypted" &&
-                  desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status)) && (
-                    <div className="py-1">
-                      <p className="pt-2 text-xs font-medium text-muted-foreground">{t("desktop.sasPendingTitle")}</p>
-                      <PendingPairingsList onResolved={() => void loadClients()} />
-                    </div>
-                  )}
-
-                {mode === "encrypted" && (
-                  <Row label={t("devices.pairedClients")}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setShowClients((v) => !v)}
-                    >
-                      <ShieldCheckIcon className="size-3.5" />
-                      {t("devices.pairedClients")}
-                    </Button>
-                  </Row>
-                )}
-
-                {showClients && mode === "encrypted" && (
-                  <div className="space-y-2 py-3">
-                    {pairedClients.length === 0 ? (
-                      <Note>{t("devices.noPairedClients")}</Note>
-                    ) : (
-                      pairedClients.map((client) => (
-                        <div
-                          key={client.client_pub_key}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-background/60 px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-foreground">
-                              {client.client_label || client.platform}
-                            </p>
-                            <p className="truncate font-mono text-muted-foreground">
-                              {client.client_pub_key.slice(0, 20)}…
-                            </p>
-                          </div>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            className="text-destructive hover:text-destructive"
-                            aria-label={t("e2ee.revoke")}
-                            onClick={() => setRevokeTarget(client)}
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
+              {enrolled && showClients && mode === "encrypted" && (
+                <div className="space-y-2 py-3">
+                  {pairedClients.length === 0 ? (
+                    <Note>{t("devices.noPairedClients")}</Note>
+                  ) : (
+                    pairedClients.map((client) => (
+                      <div
+                        key={client.client_pub_key}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-background/60 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-foreground">
+                            {client.client_label || client.platform}
+                          </p>
+                          <p className="truncate font-mono text-muted-foreground">
+                            {client.client_pub_key.slice(0, 20)}…
+                          </p>
                         </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </Card>
-            </Group>
-          </>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className="text-destructive hover:text-destructive"
+                          aria-label={t("e2ee.revoke")}
+                          onClick={() => setRevokeTarget(client)}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </Card>
+          </Group>
         )}
 
         {(ownership === "managed" || ownership === "attached") && loggedIn && (
           <Group>
             <Card>
               <Row
-                label={enrolled ? t("desktop.unbindDevice") : t("shell.signOut")}
+                label={t("shell.signOut")}
                 hint={enrolled ? t("desktop.unbindConfirmDesc") : status?.user?.email || status?.server_url || undefined}
               >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void runAction(
-                        "logout",
-                        () => signOutAccount(),
-                        t("desktop.signedOutOffline"),
-                        { closeLocalStreamsFirst: true, skipDeviceRefresh: true }
-                      )
-                    }
-                  >
-                    <LogOutIcon className="size-3.5" />
-                    {t("shell.signOut")}
-                  </Button>
-                  {enrolled && (
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      disabled={busy !== null}
-                      onClick={() => setConfirmUnbind(true)}
-                    >
-                      <UnlinkIcon className="size-3.5" />
-                      {t("desktop.unbindDevice")}
-                    </Button>
-                  )}
-                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void runAction(
+                      "logout",
+                      () => signOutAccount(),
+                      t("desktop.signedOutOffline"),
+                      { closeLocalStreamsFirst: true, skipDeviceRefresh: true }
+                    )
+                  }
+                >
+                  <LogOutIcon className="size-3.5" />
+                  {t("shell.signOut")}
+                </Button>
               </Row>
             </Card>
           </Group>

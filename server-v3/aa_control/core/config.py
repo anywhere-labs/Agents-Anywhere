@@ -431,8 +431,8 @@ class ControlSettings:
     access_token_ttl_seconds: int = 3600
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
     device_flow_ttl_seconds: int = 600
-    device_flow_poll_interval_seconds: int = 5
-    device_flow_min_poll_interval_seconds: int = 1
+    device_flow_poll_interval_seconds: int = 1
+    device_flow_min_poll_interval_seconds: float = 0.5
     client_router_token_ttl_seconds: int = 4 * 3600
     device_router_token_ttl_seconds: int = 7 * 24 * 3600
     tunnel_ttl_seconds: int = 4 * 3600
@@ -525,8 +525,8 @@ class ControlSettings:
             access_token_ttl_seconds=int(os.environ.get("AA_CONTROL_ACCESS_TOKEN_TTL", "3600")),
             refresh_token_ttl_seconds=int(os.environ.get("AA_CONTROL_REFRESH_TOKEN_TTL", str(60 * 60 * 24 * 30))),
             device_flow_ttl_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_TTL", "600")),
-            device_flow_poll_interval_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_INTERVAL", "5")),
-            device_flow_min_poll_interval_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_MIN_INTERVAL", "1")),
+            device_flow_poll_interval_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_INTERVAL", "1")),
+            device_flow_min_poll_interval_seconds=float(os.environ.get("AA_CONTROL_DEVICE_FLOW_MIN_INTERVAL", "0.5")),
             client_router_token_ttl_seconds=int(os.environ.get("AA_CONTROL_CLIENT_ROUTER_TOKEN_TTL", str(4 * 3600))),
             device_router_token_ttl_seconds=int(os.environ.get("AA_CONTROL_DEVICE_ROUTER_TOKEN_TTL", str(7 * 24 * 3600))),
             tunnel_ttl_seconds=int(os.environ.get("AA_CONTROL_TUNNEL_TTL", str(4 * 3600))),

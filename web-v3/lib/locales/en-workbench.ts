@@ -545,7 +545,7 @@ export const enWorkbench = {
   "e2ee.offDesc": "This is a normal device: conversations and files pass through the server, which can read them.",
   "e2ee.offHow": "End-to-end encryption can only be toggled on the device itself. Enable it in the Desktop app (Device settings → Encryption) or run aa-connector mode encrypted on the device.",
   "e2ee.offDesktopHint": "Once enabled, every remote client must pair by verifying a security code on this computer before connecting.",
-  "e2ee.offDesktopNotEnrolled": "Sign in and bring this computer online in Settings → Local first to configure end-to-end encryption.",
+  "e2ee.offDesktopNotEnrolled": "Sign in and turn on Allow remote control in Settings → Local first to configure end-to-end encryption.",
   "e2ee.paired": "Paired with this browser",
   "e2ee.pairedDesktop": "Paired with this app",
   "e2ee.pairedHint": "This browser remembers the device's public key and checks it on every connection.",

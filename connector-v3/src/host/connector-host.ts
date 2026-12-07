@@ -998,7 +998,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           yield state;
         }
         if (state.status === "approved" || state.status === "denied" || state.status === "expired" || state.status === "none") return;
-        await sleep((state.interval_seconds ?? 5) * 1000, localAbort.signal);
+        await sleep((state.interval_seconds ?? 1) * 1000, localAbort.signal);
       }
     } finally {
       signal.removeEventListener("abort", onParentAbort);
@@ -1008,36 +1008,48 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async getAccessToken(input: { minValiditySeconds?: number }): Promise<LocalAdminAccessToken> {
     return this.#exclusive(async () => {
-      let profile = this.#requireProfile();
-      if (!profile.auth) {
-        throw new MeshCallError("unauthenticated", "Not logged in", { retryable: false, details: { reason: "not_logged_in" } });
+      try {
+        let profile = this.#requireProfile();
+        if (!profile.auth) {
+          throw new MeshCallError("unauthenticated", "Not logged in", { retryable: false, details: { reason: "not_logged_in" } });
+        }
+        profile = await this.#freshAuth(profile, Math.max(ACCESS_TOKEN_REFRESH_MARGIN_MS, (input.minValiditySeconds ?? 0) * 1000));
+        const auth = profile.auth!;
+        return {
+          access_token: auth.accessToken,
+          access_level: auth.accessLevel,
+          expires_at: auth.expiresAt ?? null,
+          server_url: profile.serverUrl,
+          user_id: profile.userId,
+        };
+      } catch (err) {
+        throw classifyCloudError(err);
       }
-      profile = await this.#freshAuth(profile, Math.max(ACCESS_TOKEN_REFRESH_MARGIN_MS, (input.minValiditySeconds ?? 0) * 1000));
-      const auth = profile.auth!;
-      return {
-        access_token: auth.accessToken,
-        access_level: auth.accessLevel,
-        expires_at: auth.expiresAt ?? null,
-        server_url: profile.serverUrl,
-        user_id: profile.userId,
-      };
     });
   }
 
   async logout(input: { unbind: boolean }): Promise<{ loggedOut: boolean; unbound: boolean }> {
     return this.#exclusive(async () => {
-      const profile = this.#activeProfile();
-      if (!profile) return { loggedOut: false, unbound: false };
+      const initial = this.#activeProfile();
+      if (!initial) return { loggedOut: false, unbound: false };
+      let profile: ProfileRecord = initial;
       await this.#disconnectRemoteInternal();
+      if (input.unbind && profile.auth && profile.binding) {
+        const deviceId = profile.binding.deviceId;
+        profile = await this.#freshAuth(profile).catch(() => profile);
+        const token = profile.auth?.accessToken;
+        if (token) {
+          await this.#cloud
+            .deleteDevice(profile.serverUrl, token, deviceId)
+            .catch((error) => this.#log("warn", `device delete during logout failed: ${String(error)}`));
+        }
+      }
       const auth = profile.auth;
       if (auth?.refreshToken) {
         await this.#cloud.logoutToken(profile.serverUrl, auth.refreshToken, auth.accessToken).catch(() => undefined);
       }
       let unbound = false;
       if (input.unbind) {
-        if (auth && profile.binding) {
-          await this.#cloud.deleteDevice(profile.serverUrl, auth.accessToken, profile.binding.deviceId).catch(() => undefined);
-        }
         unbound = this.#stateDb.deleteProfile(profile.profileId);
       } else {
         this.#stateDb.clearProfileAuth(profile.profileId);
@@ -1055,83 +1067,142 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   // ── online / mode / mcp ────────────────────────────────────────────────────────────────────────────────────────
 
+  async #registerAndBindDevice(
+    profile: ProfileRecord,
+    accessToken: string,
+    mode: DeviceMode,
+    settingsDeviceName: string | null,
+    fallbackBindingName?: string,
+  ): Promise<void> {
+    const keys = await generateE2EKey();
+    const platform = devicePlatform();
+    const deviceName = resolveOnlineDeviceName({
+      localDeviceName: settingsDeviceName,
+      optionDeviceName: this.options.deviceName,
+      bindingDeviceName: fallbackBindingName,
+    });
+    let registered: Awaited<ReturnType<CloudClient["registerDevice"]>> | null = null;
+    let deviceId = randomUUID();
+    for (let attempt = 0; attempt < 3 && !registered; attempt += 1) {
+      try {
+        registered = await this.#cloud.registerDevice(profile.serverUrl, accessToken, {
+          deviceId,
+          name: deviceName,
+          platform,
+          modeHint: mode,
+          connectorVersion: this.connectorVersion,
+          ...(mode === "encrypted" ? { e2ePublicKeyHint: keys.publicKey } : {}),
+        });
+      } catch (error) {
+        if (isDeviceIdConflict(error) && attempt < 2) {
+          deviceId = randomUUID();
+          continue;
+        }
+        throw error;
+      }
+    }
+    if (!registered) throw new MeshCallError("internal", "Device registration failed", { retryable: true });
+    if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
+      this.#stateDb.updateSettings({ deviceName: null });
+    }
+    this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+      enrollOnline: true,
+      mode,
+      deviceId,
+      deviceSecret: registered.device_secret,
+      e2ePublicKey: keys.publicKey,
+      e2ePrivateKey: keys.privateKey,
+      allowMcp: mode === "normal" ? this.#stateDb.getSettings().allowMcp : false,
+      deviceName,
+    });
+    this.#routerToken = null;
+    await this.#syncLocalInstance();
+    await this.#syncLocalMcpServer();
+  }
+
   async goOnline(input: { mode?: DeviceMode }): Promise<void> {
     await this.#exclusive(async () => {
-      let profile = this.#requireProfile();
-      if (!profile.auth) {
-        throw new MeshCallError("unauthenticated", "Not logged in", { retryable: false, details: { reason: "not_logged_in" } });
-      }
-      profile = await this.#freshAuth(profile);
-      const auth = profile.auth!;
-      const settingsDeviceName = this.#stateDb.getSettings().deviceName;
-      if (!profile.binding) {
-        if (!input.mode) {
-          throw new InvalidArgumentError("mode (encrypted | normal) must be chosen on first enrollment", {
-            details: { reason: "mode_required" },
-          });
+      try {
+        let profile = this.#requireProfile();
+        if (!profile.auth) {
+          throw new MeshCallError("unauthenticated", "Not logged in", { retryable: false, details: { reason: "not_logged_in" } });
         }
-        const keys = await generateE2EKey();
-        const platform = devicePlatform();
+        profile = await this.#freshAuth(profile);
+        const auth = profile.auth!;
+        const settingsDeviceName = this.#stateDb.getSettings().deviceName;
+        if (!profile.binding) {
+          if (!input.mode) {
+            throw new InvalidArgumentError("mode (encrypted | normal) must be chosen on first enrollment", {
+              details: { reason: "mode_required" },
+            });
+          }
+          await this.#registerAndBindDevice(profile, auth.accessToken, input.mode, settingsDeviceName);
+          await this.#connectRemoteInternal(true);
+          return;
+        }
+
+        const existingBinding = profile.binding;
         const deviceName = resolveOnlineDeviceName({
           localDeviceName: settingsDeviceName,
           optionDeviceName: this.options.deviceName,
+          bindingDeviceName: existingBinding.deviceName,
         });
-        let registered: Awaited<ReturnType<CloudClient["registerDevice"]>> | null = null;
-        let deviceId = randomUUID();
-        for (let attempt = 0; attempt < 3 && !registered; attempt += 1) {
-          try {
-            registered = await this.#cloud.registerDevice(profile.serverUrl, auth.accessToken, {
-              deviceId,
-              name: deviceName,
-              platform,
-              modeHint: input.mode,
-              connectorVersion: this.connectorVersion,
-              ...(input.mode === "encrypted" ? { e2ePublicKeyHint: keys.publicKey } : {}),
-            });
-          } catch (error) {
-            if (isDeviceIdConflict(error) && attempt < 2) {
-              deviceId = randomUUID();
-              continue;
-            }
+        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
+          this.#stateDb.updateSettings({ deviceName: null });
+        }
+
+        let bindingMissingOnServer = false;
+        try {
+          await this.#cloud.updateDevice(profile.serverUrl, auth.accessToken, existingBinding.deviceId, { name: deviceName });
+        } catch (error) {
+          if (error instanceof CloudHttpError && error.status === 404) {
+            bindingMissingOnServer = true;
+          } else {
+            this.#log("warn", `device name sync failed: ${String(error)}`);
+          }
+        }
+
+        if (bindingMissingOnServer) {
+          this.#log("warn", "stored device record no longer exists on server; re-registering device");
+          this.#stateDb.clearProfileBinding(profile.profileId);
+          await this.#registerAndBindDevice(
+            profile,
+            auth.accessToken,
+            input.mode ?? existingBinding.mode,
+            settingsDeviceName,
+            existingBinding.deviceName,
+          );
+          await this.#connectRemoteInternal(true);
+          return;
+        }
+
+        this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+          ...existingBinding,
+          deviceName,
+          enrollOnline: true,
+        });
+        await this.#syncLocalMcpServer();
+        try {
+          await this.#connectRemoteInternal(true);
+        } catch (error) {
+          if (isRevokedDeviceCredentialsError(error)) {
+            this.#log("warn", "stored device credentials were revoked on server; re-registering device");
+            this.#stateDb.clearProfileBinding(profile.profileId);
+            await this.#registerAndBindDevice(
+              profile,
+              auth.accessToken,
+              input.mode ?? existingBinding.mode,
+              settingsDeviceName,
+              existingBinding.deviceName,
+            );
+            await this.#connectRemoteInternal(true);
+          } else {
             throw error;
           }
         }
-        if (!registered) throw new MeshCallError("internal", "Device registration failed", { retryable: true });
-        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
-          this.#stateDb.updateSettings({ deviceName: null });
-        }
-        this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
-          enrollOnline: true,
-          mode: input.mode,
-          deviceId,
-          deviceSecret: registered.device_secret,
-          e2ePublicKey: keys.publicKey,
-          e2ePrivateKey: keys.privateKey,
-          allowMcp: input.mode === "normal" ? this.#stateDb.getSettings().allowMcp : false,
-          deviceName,
-        });
-        await this.#syncLocalInstance();
-        await this.#syncLocalMcpServer();
-      } else {
-        const deviceName = resolveOnlineDeviceName({
-          localDeviceName: settingsDeviceName,
-          optionDeviceName: this.options.deviceName,
-          bindingDeviceName: profile.binding.deviceName,
-        });
-        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
-          this.#stateDb.updateSettings({ deviceName: null });
-        }
-        this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
-          ...profile.binding,
-          deviceName,
-          enrollOnline: true,
-        });
-        await this.#cloud
-          .updateDevice(profile.serverUrl, auth.accessToken, profile.binding.deviceId, { name: deviceName })
-          .catch((error) => this.#log("warn", `device name sync failed: ${String(error)}`));
-        await this.#syncLocalMcpServer();
+      } catch (err) {
+        throw classifyCloudError(err);
       }
-      await this.#connectRemoteInternal(true);
     });
   }
 
@@ -1178,7 +1249,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       }
       await this.#syncLocalMcpServer();
       this.#emitStatus();
-      if (wasConnected || binding.enrollOnline) await this.#connectRemoteInternal(true);
+      if (wasConnected || binding.enrollOnline) {
+        try {
+          await this.#connectRemoteInternal(true);
+        } catch (err) {
+          throw classifyCloudError(err);
+        }
+      }
     });
   }
 
@@ -1307,6 +1384,15 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#setConnection("online");
       this.#log("info", "remote mesh online", { mode: binding.mode });
     } catch (error) {
+      if (!throwOnError && isRevokedDeviceCredentialsError(error)) {
+        this.#log("warn", "remote device credentials revoked or removed on server; clearing local binding for re-enrollment");
+        this.#stateDb.clearProfileBinding(profile.profileId);
+        this.#routerToken = null;
+        await this.#syncLocalInstance().catch(() => undefined);
+        await this.#syncLocalMcpServer().catch(() => undefined);
+        this.#setConnection("offline");
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.#setConnection("error", message);
       this.#log("warn", `remote connect failed: ${message}`);
@@ -1510,6 +1596,45 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       release_url: null,
     };
   }
+}
+
+function isRevokedDeviceCredentialsError(err: unknown): boolean {
+  return err instanceof CloudHttpError && err.status === 401;
+}
+
+function classifyCloudError(err: unknown): MeshCallError {
+  if (err instanceof MeshCallError) return err;
+  if (err instanceof CloudHttpError) {
+    if (err.status === 401) {
+      return new MeshCallError("unauthenticated", err.message, {
+        retryable: false,
+        details: { status: err.status, reason: err.code ?? "unauthenticated" },
+      });
+    }
+    if (err.status === 403) {
+      return new MeshCallError("permission_denied", err.message, {
+        retryable: false,
+        details: { status: err.status, reason: err.code ?? "permission_denied" },
+      });
+    }
+    if (err.status === 404) {
+      return new MeshCallError("not_found", err.message, {
+        retryable: false,
+        details: { status: err.status, reason: err.code ?? "not_found" },
+      });
+    }
+    if (err.status >= 400 && err.status < 500) {
+      return new InvalidArgumentError(err.message, {
+        details: { status: err.status, reason: err.code ?? "cloud_http_error" },
+      });
+    }
+    return new UnavailableError(err.message, {
+      details: { status: err.status, reason: err.code ?? "cloud_unavailable" },
+    });
+  }
+  return new UnavailableError(err instanceof Error ? err.message : String(err), {
+    details: { reason: "server_unreachable" },
+  });
 }
 
 function classifyLoginError(err: unknown): MeshCallError {

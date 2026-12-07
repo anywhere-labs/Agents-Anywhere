@@ -34,6 +34,7 @@ async def test_unified_device_flow_two_tier_privilege_boundaries(http_client: ht
     assert start_res.status_code == 200
     started = start_res.json()
     assert started["access_level"] == "device"
+    assert started["interval"] == 1
     assert started["verification_uri"] == "https://v3.example.test/claim"
     assert len(started["user_code"]) == 9 and started["user_code"][4] == "-"
 

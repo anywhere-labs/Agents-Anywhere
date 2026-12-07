@@ -27,7 +27,6 @@ import {
   ChevronsUpDownIcon,
   CircleAlertIcon,
   CloudIcon,
-  CloudOffIcon,
   CopyIcon,
   EllipsisIcon,
   ExternalLinkIcon,
@@ -2551,37 +2550,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <UserPlusIcon />
                 <span>{t("shell.addAccount")}</span>
               </DropdownMenuItem>
-              {(() => {
-                const desktopBridge = getDesktopBridge()
-                const status = desktopState?.status
-                if (!desktopBridge || !status?.logged_in || !status.device_id) return null
-                const isOnline = Boolean(status.online)
-                return (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      closeOnMobile()
-                      void (async () => {
-                        try {
-                          if (isOnline) {
-                            await desktopBridge.auth.goOffline()
-                            await refreshDesktopState()
-                            toast.success(t("desktop.wentOffline"))
-                          } else {
-                            await desktopBridge.auth.goOnline()
-                            await refreshDesktopState()
-                            toast.success(t("desktop.wentOnline"))
-                          }
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : String(err))
-                        }
-                      })()
-                    }}
-                  >
-                    {isOnline ? <CloudOffIcon /> : <CloudIcon />}
-                    <span>{isOnline ? t("desktop.goOfflineMenu") : t("desktop.goOnlineMenu")}</span>
-                  </DropdownMenuItem>
-                )
-              })()}
               <DropdownMenuItem
                 onClick={() => {
                   closeOnMobile()

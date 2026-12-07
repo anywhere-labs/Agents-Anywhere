@@ -46,7 +46,7 @@
 
 ### Desktop
 
-- 修复 Desktop 点击「退出账号」后因未清理旧云端状态、未释放活跃订阅流或静默吞错而看似无反应的问题；左下角账号菜单现已新增「下线本机（暂停远程控制）」/「上线本机（开启远程控制）」快捷操作，未开启远程控制的已登录账号也可在「设置 › 本机」直接退出；macOS 默认发布包改为 Universal（原生兼容 Apple Silicon 与 Intel Mac）。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
+- 修复 Desktop 点击「退出登录」后看似无反应的问题，并在退出登录时自动从账号设备列表中注销本机、清理本地绑定并返回离线模式；移除账号菜单与设置页中的「上线 / 下线」按钮，统一为「允许远程控制此设备」和「使用端到端加密」两个开关，同时修复远端设备被删除或吊销后再次开启远程控制报内部错误的问题，并将桌面端浏览器登录轮询间隔缩短为 1 秒；macOS 默认发布包改为 Universal（原生兼容 Apple Silicon 与 Intel Mac）。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
 - 修复桌面端连接本机 Connector 失败后一直显示「启动中」的问题，现在会显示错误并自动重试。（[5380aab7](https://github.com/anywhere-labs/Agents-Anywhere/commit/5380aab7c93c9683f65c649a5c20b17f78c862cd)）
 - Desktop 登录后改为弹出居中的远程访问设置窗口，直接选择是否允许其他设备控制本机以及是否开启端到端加密，首页与设备概览页不再展示底层进程信息；开启上线时自动同步本机已设置的设备名称到远端（未自定义时采用系统设备名）。
 - Desktop 的 macOS 状态栏托盘图标改为与 AA v2 一致的单色 `>_` 模板图标（支持 Retina 及明暗状态栏自适应），同时设置页与系统托盘不再提供「停止 Connector」入口，改为仅允许重启或重连本机 Connector，避免意外断开本地连接。

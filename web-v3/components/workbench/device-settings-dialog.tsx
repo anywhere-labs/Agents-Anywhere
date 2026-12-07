@@ -5,7 +5,7 @@
 // - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
 // - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
 import { useCallback, useEffect, useState } from "react"
-import { FolderIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -17,6 +17,7 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
@@ -409,19 +410,15 @@ export function DeviceSettingsDialog({
             <Group description={t("e2ee.offDesc")}>
               <Card>
                 {canSwitchLocalMode ? (
-                  <Row label={t("e2ee.offTitle")} hint={t("e2ee.offDesktopHint")}>
-                    <Button
-                      size="sm"
+                  <Row label={t("desktop.e2eeToggle")} hint={t("e2ee.offDesktopHint")}>
+                    <Switch
+                      checked={false}
                       disabled={switchingMode}
-                      onClick={() => setConfirmMode("encrypted")}
-                    >
-                      {switchingMode ? (
-                        <LoaderCircleIcon className="size-3.5 animate-spin" />
-                      ) : (
-                        <LockIcon className="size-3.5" />
-                      )}
-                      {t("desktop.switchToEncrypted")}
-                    </Button>
+                      aria-label={t("desktop.e2eeToggle")}
+                      onCheckedChange={(checked) => {
+                        if (checked) setConfirmMode("encrypted")
+                      }}
+                    />
                   </Row>
                 ) : (
                   <Row
@@ -438,17 +435,19 @@ export function DeviceSettingsDialog({
               <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
                 <Card>
                   {isLocal ? (
-                    <Row label={t("desktop.localTrusted")} hint={t("desktop.localTrustedHint")}>
+                    <Row
+                      label={canSwitchLocalMode ? t("desktop.e2eeToggle") : t("desktop.localTrusted")}
+                      hint={t("desktop.localTrustedHint")}
+                    >
                       {canSwitchLocalMode && (
-                        <Button
-                          variant="outline"
-                          size="sm"
+                        <Switch
+                          checked
                           disabled={switchingMode}
-                          onClick={() => setConfirmMode("normal")}
-                        >
-                          <LockOpenIcon className="size-3.5" />
-                          {t("desktop.switchToNormal")}
-                        </Button>
+                          aria-label={t("desktop.e2eeToggle")}
+                          onCheckedChange={(checked) => {
+                            if (!checked) setConfirmMode("normal")
+                          }}
+                        />
                       )}
                     </Row>
                   ) : (

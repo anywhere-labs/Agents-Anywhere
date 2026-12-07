@@ -353,14 +353,16 @@ export async function offlineLogout(
     if (!profile) return { logged_out: false, unbound: false };
     const cloud = createCloud(ctx);
     const auth = profile.auth;
-    if (auth?.refreshToken) {
-      await cloud.logoutToken(profile.serverUrl, auth.refreshToken, auth.accessToken).catch(() => undefined);
-    }
     let unbound = false;
     if (input.unbind) {
       if (auth && profile.binding) {
         await cloud.deleteDevice(profile.serverUrl, auth.accessToken, profile.binding.deviceId).catch(() => undefined);
       }
+    }
+    if (auth?.refreshToken) {
+      await cloud.logoutToken(profile.serverUrl, auth.refreshToken, auth.accessToken).catch(() => undefined);
+    }
+    if (input.unbind) {
       unbound = db.deleteProfile(profile.profileId);
     } else {
       db.clearProfileAuth(profile.profileId);
