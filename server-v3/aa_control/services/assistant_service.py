@@ -539,6 +539,14 @@ class AssistantService:
     def _tokens_secret(self) -> str:
         return self._cfg.tokens.encryption_secret or self._settings.secret_key
 
+    def _resolve_tokens_url(self, requested: str | None) -> str:
+        if requested is None or not requested.strip():
+            return self._cfg.tokens.base_url
+        cleaned = requested.strip().rstrip("/")
+        if cleaned not in self._cfg.tokens.allowed_urls:
+            raise ValidationError("tokens_url is not in the server's configured Tokens Anywhere sites")
+        return cleaned
+
     def _tokens_view(
         self,
         row: AssistantTokensConnectionRow | None,
@@ -547,12 +555,14 @@ class AssistantService:
         kept: bool | None = None,
         hint: str | None = None,
     ) -> AssistantTokensView:
+        available_sites = list(self._cfg.tokens.allowed_urls)
         if row is None:
             return AssistantTokensView(
                 connected=False,
                 hint=hint,
                 tokens_url=self._cfg.tokens.base_url,
                 client_id=self._cfg.tokens.client_id,
+                available_sites=available_sites,
             )
         return AssistantTokensView(
             connected=True,
@@ -562,8 +572,9 @@ class AssistantService:
             refreshed_at=unix_ms_to_iso(row.refreshed_at * 1000),
             kept=kept,
             hint=hint,
-            tokens_url=self._cfg.tokens.base_url,
+            tokens_url=row.tokens_url or self._cfg.tokens.base_url,
             client_id=self._cfg.tokens.client_id,
+            available_sites=available_sites,
         )
 
     async def get_tokens(self, user_id: str) -> AssistantTokensView:
@@ -587,6 +598,7 @@ class AssistantService:
         req: PutAssistantTokensRequest,
     ) -> AssistantTokensView:
         key = validate_tokens_api_key(req.key)
+        tokens_url = self._resolve_tokens_url(req.tokens_url)
         secret = self._tokens_secret()
         kh = hash_tokens_key(key)
         prefix = tokens_key_prefix(key)
@@ -602,6 +614,7 @@ class AssistantService:
             key_prefix=prefix,
             refresh_enc=refresh_enc,
             refreshed_at=now_ts,
+            tokens_url=tokens_url,
         )
         if created:
             await self._repo.record_audit(
@@ -643,6 +656,7 @@ class AssistantService:
                 key_prefix=prefix,
                 refresh_enc=refresh_enc,
                 refreshed_at=now_ts,
+                tokens_url=tokens_url,
             )
             await self._redis.publish_assistant_event(
                 user_id,
@@ -675,7 +689,10 @@ class AssistantService:
             except TokensDecryptError:
                 refresh_token = None
             if refresh_token:
-                await self._tokens_client.revoke_token(token=refresh_token)
+                await self._tokens_client.revoke_token(
+                    token=refresh_token,
+                    base_url=row.tokens_url or self._cfg.tokens.base_url,
+                )
 
         await self._repo.record_audit(
             user_id=user_id,
@@ -729,7 +746,10 @@ class AssistantService:
                 )
                 return fresh
 
-            result = await self._tokens_client.refresh_token(refresh_token=raw_refresh)
+            result = await self._tokens_client.refresh_token(
+                refresh_token=raw_refresh,
+                base_url=fresh.tokens_url or self._cfg.tokens.base_url,
+            )
             if result.status == "refreshed" and result.refresh_token:
                 new_refresh_enc = encrypt_tokens_secret(secret, result.refresh_token)
                 await self._repo.update_assistant_tokens_refresh(

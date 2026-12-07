@@ -84,6 +84,7 @@ import {
 import {
   defaultThinkingForModel,
   launchTokensAuthorize,
+  resolveAvailableTokensSites,
   startTokensConnect,
   type ModelFormat,
 } from "@/lib/assistant/tokens"
@@ -410,7 +411,8 @@ export function OrchesWorkspace({
 
   const [connectTokensOpen, setConnectTokensOpen] = useState(false)
 
-  const hasServerTokensConfig = Boolean(activeAccount && tokensStatus?.tokens_url && tokensStatus?.client_id)
+  const serverTokensSites = useMemo(() => resolveAvailableTokensSites(tokensStatus), [tokensStatus])
+  const hasServerTokensConfig = Boolean(activeAccount && serverTokensSites.length > 0 && tokensStatus?.client_id)
   const canConnectTokens = canUseDeviceFlow || hasServerTokensConfig
 
   const handleConnectTokens = async (overrideUrl?: string) => {
@@ -422,13 +424,18 @@ export function OrchesWorkspace({
       }
       return
     }
-    if (!tokensStatus?.tokens_url || !tokensStatus?.client_id) {
+    if (serverTokensSites.length === 0 || !tokensStatus?.client_id) {
       toast.error(t("assistant.tokensNotConfigured"))
+      return
+    }
+    if (!overrideUrl && serverTokensSites.length > 1) {
+      setShowQuickByok(false)
+      setConnectTokensOpen(true)
       return
     }
     try {
       const url = await startTokensConnect({
-        tokensUrl: tokensStatus.tokens_url,
+        tokensUrl: overrideUrl || serverTokensSites[0],
         clientId: tokensStatus.client_id,
         returnTo: "/orches",
       })
@@ -1583,7 +1590,7 @@ export function OrchesWorkspace({
         </MobilePanelSheet>
       )}
 
-      <TokensConnectDialog open={connectTokensOpen} onOpenChange={setConnectTokensOpen} />
+      <TokensConnectDialog open={connectTokensOpen} onOpenChange={setConnectTokensOpen} returnTo="/orches" />
 
       <ConfirmDialog
         open={deleteOpen}

@@ -967,6 +967,7 @@ class PutAssistantTokensRequest(BaseModel):
 
     key: str = Field(min_length=8, max_length=300)
     refresh: str | None = Field(default=None, max_length=500)
+    tokens_url: str | None = Field(default=None, max_length=256)
 
 
 class AssistantTokensView(BaseModel):
@@ -979,6 +980,7 @@ class AssistantTokensView(BaseModel):
     hint: str | None = None
     tokens_url: str
     client_id: str
+    available_sites: list[str] = Field(default_factory=list)
 
 
 class DeleteAssistantTokensResponse(BaseModel):

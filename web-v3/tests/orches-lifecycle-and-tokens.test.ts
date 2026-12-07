@@ -19,6 +19,7 @@ import {
   pickDefaultTokensModel,
   pollTokensDeviceOnce,
   refreshLocalTokensGrant,
+  resolveAvailableTokensSites,
   startTokensConnect,
   startTokensDeviceFlow,
   TOKENS_SITES,
@@ -441,5 +442,84 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
       { id: "claude-fable-5-2", ownedBy: "anthropic", format: "anthropic-messages", baseUrl: "https://tokens-anywhere.com", name: "Claude Fable 5.2" },
     ])
     expect(comPicked?.id).toBe("claude-fable-5-2")
+  })
+
+  it("resolves deduplicated server-advertised Tokens sites and sends selected tokens_url on callback", async () => {
+    expect(
+      resolveAvailableTokensSites({
+        tokens_url: "https://tokens-anywhere.com/",
+        available_sites: [
+          "https://tokens-anywhere.com/",
+          "https://tokens-anywhere.cn",
+          "https://tokens-anywhere.com",
+        ],
+      })
+    ).toEqual(["https://tokens-anywhere.com", "https://tokens-anywhere.cn"])
+
+    expect(resolveAvailableTokensSites({ tokens_url: "https://tokens-anywhere.cn/" })).toEqual([
+      "https://tokens-anywhere.cn",
+    ])
+    expect(resolveAvailableTokensSites(null)).toEqual([])
+
+    const { localStorage } = installWindow()
+    const authUrl = await startTokensConnect({
+      tokensUrl: TOKENS_SITES.cn,
+      clientId: "aa-web",
+      returnTo: "/orches",
+    })
+    expect(authUrl).toContain("https://tokens-anywhere.cn/oauth/authorize/?")
+    const pending = JSON.parse(localStorage.getItem("aa.v3.tokens.pending") ?? "{}")
+
+    let savedBody: Record<string, unknown> | null = null
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString()
+      if (url === "https://tokens-anywhere.cn/api/v1/oauth/token") {
+        return new Response(
+          JSON.stringify({ access_token: "ta_at_cn", refresh_token: "ta_rt_cn", expires_in: 3600 }),
+          { status: 200 }
+        )
+      }
+      if (url === "https://tokens-anywhere.cn/api/v1/keys/managed") {
+        return new Response(JSON.stringify({ secret: "sk-cn-1234567890" }), { status: 201 })
+      }
+      if (url === "https://aa.example.com/assistant/tokens") {
+        savedBody = JSON.parse(String(init?.body ?? "{}"))
+        return new Response(
+          JSON.stringify({
+            connected: true,
+            key: "sk-cn-1234567890",
+            prefix: "sk-cn-12",
+            connected_at: "2026-12-07T00:00:00Z",
+            refreshed_at: "2026-12-07T00:00:00Z",
+            kept: false,
+            hint: null,
+            tokens_url: TOKENS_SITES.cn,
+            client_id: "aa-web",
+            available_sites: [TOKENS_SITES.com, TOKENS_SITES.cn],
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response("unexpected", { status: 404 })
+    }) as unknown as typeof fetch
+
+    const res = await completeTokensCallback({
+      code: "code-cn-1",
+      state: pending.state,
+      iss: TOKENS_SITES.cn,
+      serverUrl: "https://aa.example.com",
+      userAccessToken: "aa-user-tok",
+    })
+    expect(res).toEqual({
+      key: "sk-cn-1234567890",
+      tokensUrl: TOKENS_SITES.cn,
+      kept: false,
+      returnTo: "/orches",
+    })
+    expect(savedBody).toEqual({
+      key: "sk-cn-1234567890",
+      refresh: "ta_rt_cn",
+      tokens_url: TOKENS_SITES.cn,
+    })
   })
 })

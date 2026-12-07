@@ -349,6 +349,7 @@ assistant_tokens_connections = Table(
     Column("key_hash", Text, nullable=False),
     Column("key_prefix", Text, nullable=False),
     Column("refresh_enc", Text),
+    Column("tokens_url", Text),
     Column("refreshed_at", BigInteger, nullable=False),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),

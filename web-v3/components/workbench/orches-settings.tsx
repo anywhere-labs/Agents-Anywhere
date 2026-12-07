@@ -55,6 +55,7 @@ import { resetMcpSessions } from "@/lib/assistant/mcp-client"
 import {
   defaultThinkingForModel,
   launchTokensAuthorize,
+  resolveAvailableTokensSites,
   startTokensConnect,
   tokensHostLabel,
   type ModelFormat,
@@ -217,6 +218,8 @@ export function OrchesSettings({
     [e2eePassword, newE2eePassword]
   )
 
+  const serverTokensSites = useMemo(() => resolveAvailableTokensSites(tokensStatus), [tokensStatus])
+
   const handleConnectTokens = async (overrideUrl?: string) => {
     if (canUseDeviceFlow) {
       setConnectTokensOpen(true)
@@ -225,13 +228,17 @@ export function OrchesSettings({
       }
       return
     }
-    if (!tokensStatus?.tokens_url || !tokensStatus?.client_id) {
+    if (serverTokensSites.length === 0 || !tokensStatus?.client_id) {
       toast.error(t("assistant.tokensNotConfigured"))
+      return
+    }
+    if (!overrideUrl && serverTokensSites.length > 1) {
+      setConnectTokensOpen(true)
       return
     }
     try {
       const url = await startTokensConnect({
-        tokensUrl: tokensStatus.tokens_url,
+        tokensUrl: overrideUrl || serverTokensSites[0],
         clientId: tokensStatus.client_id,
         returnTo: "/orches?settings=orches",
       })
@@ -401,7 +408,7 @@ export function OrchesSettings({
                 <span className="text-sm text-muted-foreground">{t("assistant.tokensNotConnected")}</span>
                 <Button
                   size="sm"
-                  disabled={!canUseDeviceFlow && (!tokensStatus?.tokens_url || !tokensStatus?.client_id)}
+                  disabled={!canUseDeviceFlow && (serverTokensSites.length === 0 || !tokensStatus?.client_id)}
                   onClick={() => void handleConnectTokens()}
                 >
                   <KeyRoundIcon className="size-3.5" />
@@ -999,7 +1006,11 @@ export function OrchesSettings({
         </DialogContent>
       </Dialog>
 
-      <TokensConnectDialog open={connectTokensOpen} onOpenChange={setConnectTokensOpen} />
+      <TokensConnectDialog
+        open={connectTokensOpen}
+        onOpenChange={setConnectTokensOpen}
+        returnTo="/orches?settings=orches"
+      />
 
       <ConfirmDialog
         open={disconnectTokensOpen}
