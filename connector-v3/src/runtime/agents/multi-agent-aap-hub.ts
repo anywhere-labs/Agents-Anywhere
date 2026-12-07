@@ -977,7 +977,25 @@ export class MultiAgentAapHub implements AapHandler {
 
   // ── Persistence of what the child tells ────────────────────────────────────────────────────────────────────────
 
-  private persistChildSession(agentId: string, s: Session, batch = false): void {
+  private normalizeSessionTimestamps(s: Session, floorIso?: string): Session {
+    const nowStr = new Date(this.now()).toISOString();
+    const rawCreated = s.created_at?.trim() || undefined;
+    const rawUpdated = s.updated_at?.trim() || undefined;
+    const createdAt = rawCreated ?? rawUpdated ?? floorIso ?? nowStr;
+    let updatedAt = rawUpdated ?? createdAt;
+    if (updatedAt < createdAt) updatedAt = createdAt;
+    if (floorIso && updatedAt < floorIso) updatedAt = floorIso;
+    if (createdAt === s.created_at && updatedAt === s.updated_at) return s;
+    return { ...s, created_at: createdAt, updated_at: updatedAt };
+  }
+
+  private persistChildSession(
+    agentId: string,
+    raw: Session,
+    batch = false,
+    opts?: { insertAt?: "start" | "end" },
+  ): void {
+    const s = this.normalizeSessionTimestamps(raw);
     const composite = this.composite(agentId, s.id);
     const cwd = canonicalizePath(s.cwd ?? this.defaultCwd());
     const existing = this.stateDb.getSessionMeta(composite);
@@ -988,7 +1006,7 @@ export class MultiAgentAapHub implements AapHandler {
       existing.cwd === cwd &&
       existing.updated_at === s.updated_at &&
       (existing.forked_from ?? null) === forkedFrom;
-    if (!sameShape) {
+    if (!sameShape || opts?.insertAt === "start") {
       this.stateDb.upsertSessionMeta({
         id: composite,
         nativeSessionId: s.id,
@@ -999,6 +1017,7 @@ export class MultiAgentAapHub implements AapHandler {
         updatedAt: s.updated_at,
         selections: selectionValues(s.selections),
         ...(forkedFrom ? { forkedFrom } : {}),
+        ...(opts?.insertAt ? { insertAt: opts.insertAt } : {}),
       });
       const projectCwd = this.resolveProjectCwd(agentId, cwd);
       if (projectCwd) {
@@ -1260,7 +1279,8 @@ export class MultiAgentAapHub implements AapHandler {
 
   // ── Session views ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  private mapSession(agentId: string, s: Session): Session {
+  private mapSession(agentId: string, raw: Session): Session {
+    const s = this.normalizeSessionTimestamps(raw);
     const composite = this.composite(agentId, s.id);
     let meta = this.stateDb.getSessionMeta(composite);
     if (!meta) {
@@ -1270,11 +1290,13 @@ export class MultiAgentAapHub implements AapHandler {
     const forkedFrom = s.forked_from ? { ...s.forked_from, session_id: this.composite(agentId, s.forked_from.session_id) } : undefined;
     const { forked_from: _drop, ...rest } = s;
     void _drop;
+    const updatedAt = meta?.updated_at && meta.updated_at > s.updated_at ? meta.updated_at : s.updated_at;
     return {
       ...rest,
       id: composite,
       cwd: meta?.cwd ?? canonicalizePath(s.cwd ?? this.defaultCwd()),
       title: meta?.title || s.title,
+      updated_at: updatedAt,
       agent: { ...s.agent, id: agentId },
       native_session_id: s.native_session_id ?? s.id,
       capabilities: {
@@ -1852,16 +1874,18 @@ export class MultiAgentAapHub implements AapHandler {
     void _agent;
     const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
     const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
-    const childId = created.session.id;
+    const createdNow = new Date(this.now()).toISOString();
+    const initialSession = this.normalizeSessionTimestamps(created.session, createdNow);
+    const childId = initialSession.id;
     const composite = this.composite(agentId, childId);
     this.stateDb.undismissSession(composite);
     rt.aligned.add(childId);
-    rt.childSessions.set(childId, created.session);
-    this.persistChildSession(agentId, created.session);
+    rt.childSessions.set(childId, initialSession);
+    this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
 
     // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
     // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
-    let session = created.session;
+    let session = initialSession;
     const rememberedEntries = Object.entries(lastConfig)
       .filter(([id]) => !(id in explicit))
       .sort(([aId], [bId]) => {
@@ -1885,7 +1909,10 @@ export class MultiAgentAapHub implements AapHandler {
       }
     }
     try {
-      session = (await handler.getSession({ session_id: childId }, ctx)).session;
+      session = this.normalizeSessionTimestamps(
+        (await handler.getSession({ session_id: childId }, ctx)).session,
+        createdNow,
+      );
       rt.childSessions.set(childId, session);
     } catch {
       // keep what create returned
@@ -1904,13 +1931,18 @@ export class MultiAgentAapHub implements AapHandler {
 
     let sendResult: SendResult | undefined;
     if (initialSend) {
+      const sentNow = new Date(this.now()).toISOString();
       sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
       try {
-        session = (await handler.getSession({ session_id: childId }, ctx)).session;
-        rt.childSessions.set(childId, session);
+        session = this.normalizeSessionTimestamps(
+          (await handler.getSession({ session_id: childId }, ctx)).session,
+          sentNow,
+        );
       } catch {
-        // keep
+        session = this.normalizeSessionTimestamps(session, sentNow);
       }
+      rt.childSessions.set(childId, session);
+      this.persistChildSession(agentId, session);
     }
     this.broadcastSession(agentId, session);
     return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
@@ -2181,8 +2213,26 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<SendResult> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const sentNow = new Date(this.now()).toISOString();
       const result = await handler.send({ ...params, session_id: childId }, ctx);
       this.ensureMeta(rt, params.session_id, childId);
+      // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
+      const existing = this.stateDb.getSessionMeta(params.session_id);
+      if (existing && existing.updated_at < sentNow) {
+        this.stateDb.updateSessionMeta(params.session_id, { updatedAt: sentNow });
+        const cached = rt.childSessions.get(childId);
+        if (cached) {
+          const bumped = this.normalizeSessionTimestamps(cached, sentNow);
+          rt.childSessions.set(childId, bumped);
+          this.cacheDb.upsertCachedSession(rt.id, {
+            nativeSessionId: childId,
+            cwd: existing.cwd,
+            title: existing.title,
+            updatedAt: bumped.updated_at,
+          });
+          this.broadcastSession(rt.id, bumped);
+        }
+      }
       // who sent it: ids and labels only, never the message
       this.recordSidecar(params.session_id, {
         itemKey: `msg:${params.client_msg_id}`,

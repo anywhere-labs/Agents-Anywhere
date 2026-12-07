@@ -193,7 +193,7 @@ export function applyDeviceSessionsWatchEvent(
     const next = toSummary(event.session)
     sessions = base.some((s) => s.id === next.id)
       ? base.map((s) => (s.id === next.id ? next : s))
-      : [...base, next]
+      : [next, ...base]
   }
   return {
     byDevice: {
@@ -203,6 +203,33 @@ export function applyDeviceSessionsWatchEvent(
         stale: false,
         projects: prev?.projects ?? [],
         sessions,
+      },
+    },
+  }
+}
+
+/** Insert a newly created session at the head of its device's local list without touching other devices. */
+export function prependDeviceSession(
+  state: SessionMergeState,
+  session: SessionSummary
+): SessionMergeState {
+  const next = normalizeSummary({ ...session, pinned: false })
+  const prev = state.byDevice[next.device_id]
+  const base = prev?.sessions ?? []
+  const projects =
+    next.cwd && !(prev?.projects ?? []).includes(next.cwd)
+      ? [...(prev?.projects ?? []), next.cwd]
+      : [...(prev?.projects ?? [])]
+  return {
+    byDevice: {
+      ...state.byDevice,
+      [next.device_id]: {
+        status: prev?.status ?? "ok",
+        stale: prev?.stale ?? false,
+        ...(prev?.error_code ? { error_code: prev.error_code } : {}),
+        ...(prev?.error_message ? { error_message: prev.error_message } : {}),
+        projects,
+        sessions: [next, ...base.filter((s) => s.id !== next.id)],
       },
     },
   }

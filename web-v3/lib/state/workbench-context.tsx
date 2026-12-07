@@ -33,6 +33,7 @@ import {
   createSessionMergeState,
   getMergedProjects,
   getMergedSessions,
+  prependDeviceSession,
   removeDeviceSessions,
   retainDeviceSessions,
   type SessionMergeState,
@@ -115,6 +116,7 @@ export interface WorkbenchContextValue {
   signOutAllAccounts: () => Promise<void>
   refreshDevices: () => Promise<void>
   refreshSessions: () => Promise<void>
+  prependLocalSession: (session: SessionSummary) => void
   refreshDeviceProjects: (deviceId?: string) => Promise<void>
   ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
   updateDeviceProject: (
@@ -1087,6 +1089,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     )
   }, [refreshSessionsInternal])
 
+  const prependLocalSession = useCallback((session: SessionSummary) => {
+    setMergeState((prev) => prependDeviceSession(prev, session))
+  }, [])
+
   // Fetch persistent projects whenever reachable devices change or an encrypted device is activated.
   const projectFetchKey = `${watchedDevicesKey}::${activatedEncryptedKey}::${trustedDevicesKey}`
   useEffect(() => {
@@ -1608,6 +1614,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       signOutAllAccounts,
       refreshDevices,
       refreshSessions,
+      prependLocalSession,
       refreshDeviceProjects,
       ensureDeviceProject,
       updateDeviceProject,
@@ -1654,6 +1661,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       signOutAllAccounts,
       refreshDevices,
       refreshSessions,
+      prependLocalSession,
       refreshDeviceProjects,
       ensureDeviceProject,
       updateDeviceProject,

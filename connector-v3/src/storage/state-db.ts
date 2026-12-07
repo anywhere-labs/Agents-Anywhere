@@ -811,8 +811,8 @@ export class StateDb {
     // unpinned items follow updated_at DESC in `recent` mode or sort_key ASC in `manual` mode.
     const orderBy =
       sortMode === "manual"
-        ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC"
-        : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC";
+        ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC, id ASC"
+        : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC, id ASC";
     const rows = this.db.prepare(`SELECT * FROM projects ${where} ${orderBy}`).all() as SqlRow[];
     return rows.map((r) => this.mapProject(r));
   }
@@ -955,6 +955,13 @@ export class StateDb {
     return { ...existing, title: trimmed };
   }
 
+  private firstSessionSortKey(pinned: boolean): string | null {
+    const row = this.db
+      .prepare("SELECT sort_key FROM sessions_meta WHERE pinned = ? AND sort_key != '' ORDER BY sort_key ASC LIMIT 1")
+      .get(pinned ? 1 : 0) as SqlRow | undefined;
+    return row ? String(row.sort_key) : null;
+  }
+
   private lastSessionSortKey(pinned: boolean): string | null {
     const row = this.db
       .prepare("SELECT sort_key FROM sessions_meta WHERE pinned = ? ORDER BY sort_key DESC LIMIT 1")
@@ -988,18 +995,30 @@ export class StateDb {
     updatedAt?: string;
     selections?: Record<string, unknown>;
     forkedFrom?: string | null;
+    /** Where to assign `sort_key` for brand-new rows: `"start"` for newly created sessions, `"end"` (default) for bulk/historical discovery. */
+    insertAt?: "start" | "end";
   }): WorkbenchSessionMeta {
     const normalizedCwd = normalizeProjectCwd(input.cwd);
     const existing =
       (input.id ? this.getSessionMeta(input.id) : null) ??
       this.getSessionMetaByNative(input.agentId, input.nativeSessionId);
     const now = nowIso();
+    const nonEmptyIso = (value?: string): string | undefined => {
+      const trimmed = value?.trim();
+      return trimmed ? trimmed : undefined;
+    };
     if (existing) {
       const nextPinned = input.pinned ?? existing.pinned;
       let sortKey = existing.sort_key;
       if (input.pinned !== undefined && input.pinned !== existing.pinned) {
         sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+      } else if (input.insertAt === "start") {
+        const firstKey = this.firstSessionSortKey(nextPinned);
+        if (firstKey && existing.sort_key !== firstKey) {
+          sortKey = midpoint(null, firstKey);
+        }
       }
+      const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
       const updated: WorkbenchSessionMeta = {
         ...existing,
         cwd: normalizedCwd,
@@ -1007,7 +1026,7 @@ export class StateDb {
         pinned: nextPinned,
         sort_key: sortKey,
         unread: input.unread ?? existing.unread,
-        updated_at: input.updatedAt ?? now,
+        updated_at: incomingUpdatedAt ?? (existing.updated_at || now),
         selections: input.selections ?? existing.selections,
         ...(input.forkedFrom !== undefined
           ? input.forkedFrom
@@ -1039,9 +1058,14 @@ export class StateDb {
 
     const id = input.id ?? `${input.agentId}:${input.nativeSessionId}`;
     const pinned = input.pinned ?? false;
-    const sortKey = midpoint(this.lastSessionSortKey(pinned), null);
-    const createdAt = input.createdAt ?? now;
-    const updatedAt = input.updatedAt ?? createdAt;
+    const sortKey =
+      input.insertAt === "start"
+        ? midpoint(null, this.firstSessionSortKey(pinned))
+        : midpoint(this.lastSessionSortKey(pinned), null);
+    const incomingCreated = nonEmptyIso(input.createdAt);
+    const incomingUpdated = nonEmptyIso(input.updatedAt);
+    const createdAt = incomingCreated ?? incomingUpdated ?? now;
+    const updatedAt = incomingUpdated && incomingUpdated >= createdAt ? incomingUpdated : createdAt;
     const selections = input.selections ?? {};
     const unread = input.unread ?? false;
     this.db
@@ -1101,8 +1125,8 @@ export class StateDb {
     const sortMode = opts?.sortMode ?? this.getSettings().sortMode;
     const orderBy =
       sortMode === "manual"
-        ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC"
-        : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC";
+        ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC, id ASC"
+        : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC, id ASC";
     const rows = this.db
       .prepare(`SELECT * FROM sessions_meta ${where} ${orderBy}`)
       .all(...params) as SqlRow[];

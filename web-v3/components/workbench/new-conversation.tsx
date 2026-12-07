@@ -70,7 +70,16 @@ function NewConversationInner() {
   const { t } = useI18n()
   const router = useRouter()
   const search = useSearchParams()
-  const { activeAccount, devices, deviceProjectsMap, sessions, refreshSessions, meshConnected, meshError } = useWorkbench()
+  const {
+    activeAccount,
+    devices,
+    deviceProjectsMap,
+    sessions,
+    refreshSessions,
+    prependLocalSession,
+    meshConnected,
+    meshError,
+  } = useWorkbench()
   const { openRegisterDevice } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const last = prefs.lastStart
@@ -243,6 +252,18 @@ function NewConversationInner() {
           : {}),
       })
       created = session.id
+      const nowIso = new Date().toISOString()
+      prependLocalSession({
+        id: session.id,
+        title: session.title || title || fallbackText,
+        agent: session.agent || agent,
+        device_id: deviceId,
+        cwd: session.cwd || cwd || "",
+        state: canSingleRpc ? "running" : "idle",
+        unread: false,
+        pinned: false,
+        updated_at: session.updated_at && session.updated_at > nowIso ? session.updated_at : nowIso,
+      })
       setPrefs((p) => ({ lastStart: rememberStart(p.lastStart, deviceId, agent, cwd) }))
 
       if (!canSingleRpc) {

@@ -10,6 +10,7 @@ import {
   createSessionMergeState,
   getMergedProjects,
   getMergedSessions,
+  prependDeviceSession,
   removeDeviceSessions,
   retainDeviceSessions,
   type MergeEventSource,
@@ -148,9 +149,36 @@ describe("One device's session watch feeding the merged sidebar", () => {
       { type: "session_upsert", session: { ...aapSession("a", "2026-12-02T00:00:05Z"), title: "Renamed" } },
       (s) => summary(s.id, s.updated_at)
     )
-    expect(state.byDevice["dev-1"].sessions.map((s) => s.id).sort()).toEqual(["a", "b"])
+    expect(state.byDevice["dev-1"].sessions.map((s) => s.id)).toEqual(["b", "a"])
     expect(state.byDevice["dev-1"].sessions.find((s) => s.id === "a")!.updated_at).toBe("2026-12-02T00:00:05Z")
     expect(getMergedSessions(state).map((s) => s.id)).toEqual(["a", "b"])
+  })
+
+  it("prependDeviceSession puts a newly created session first for its device only and never pins it", () => {
+    const initial = createSessionMergeState({
+      "dev-1": {
+        projects: ["/work/a"],
+        sessions: [summary("older", "2026-12-01T00:00:00Z")],
+      },
+      "dev-2": {
+        projects: ["/work/other"],
+        sessions: [{ ...summary("other", "2026-12-02T00:00:00Z"), device_id: "dev-2", cwd: "/work/other" }],
+      },
+    })
+    const next = prependDeviceSession(initial, {
+      id: "fresh",
+      title: "Fresh",
+      agent: "claude",
+      device_id: "dev-1",
+      cwd: "/work/a",
+      state: "running",
+      unread: false,
+      pinned: true, // must be forced to false
+      updated_at: "2026-12-08T01:00:00.000Z",
+    })
+    expect(next.byDevice["dev-1"].sessions.map((s) => s.id)).toEqual(["fresh", "older"])
+    expect(next.byDevice["dev-1"].sessions[0].pinned).toBe(false)
+    expect(next.byDevice["dev-2"]).toBe(initial.byDevice["dev-2"])
   })
 
   it("a delete drops only that session", () => {
