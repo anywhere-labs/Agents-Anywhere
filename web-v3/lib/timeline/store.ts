@@ -213,6 +213,22 @@ export class TimelineStore {
     this.commit({ ...this.state, loadingOlder: loading })
   }
 
+  async loadOlder(fetchPage: (beforeSeq?: number) => Promise<{ messages: Message[]; has_more: boolean } | undefined>) {
+    const { epoch, loadingOlder, has_more, messages } = this.state
+    if (loadingOlder || !has_more) return
+    this.setLoadingOlder(true)
+    try {
+      const page = await fetchPage(messages[0]?.seq)
+      if (page && this.state.epoch === epoch) this.prependOlder(page.messages, page.has_more)
+    } catch (err) {
+      if (this.state.epoch === epoch) throw err
+    } finally {
+      if (this.state.epoch === epoch && this.state.loadingOlder) {
+        this.setLoadingOlder(false)
+      }
+    }
+  }
+
   prependOlder(messages: Message[], hasMore: boolean) {
     this.commit(prependOlderMessages(this.state, messages, hasMore))
   }
@@ -226,6 +242,6 @@ export class TimelineStore {
   }
 
   reset() {
-    this.commit(EMPTY_TIMELINE)
+    this.commit({ ...EMPTY_TIMELINE, epoch: this.state.epoch + 1 })
   }
 }

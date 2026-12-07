@@ -17,6 +17,7 @@ import { Mesh, Router, type RpcDuplex } from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
 import {
+  AapClientError,
   connectAapWeb,
   type AapSession,
   type AgentDescriptor,
@@ -919,39 +920,51 @@ export class DeviceTunnelManager {
   async listMessages(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     params: { id: string; before_seq?: number; limit?: number }
-  ): Promise<{ messages: Message[]; has_more: boolean; next_cursor?: string }> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const bridge = this.sessionBridges.get(this.bridgeKey(device.id, params.id))
-      const beforeTurnSeq =
-        params.before_seq != null ? turnSeqFromGlobalSeq(params.before_seq) : undefined
-      const slice = await aap.getTimeline({
-        session_id: params.id,
-        ...(bridge?.view?.epoch ? { epoch: bridge.view.epoch } : {}),
-        ...(beforeTurnSeq != null ? { before_turn_seq: beforeTurnSeq } : {}),
-        max_turns: Math.max(1, Math.min(params.limit ?? HISTORY_PAGE_MAX_TURNS, HISTORY_PAGE_MAX_TURNS_CAP)),
-      })
-      if (bridge && slice.turns.length > 0) {
-        const olderIds: string[] = []
-        for (const turn of slice.turns) {
-          if (!bridge.turnIds.includes(turn.id)) olderIds.push(turn.id)
-          bridge.turnIdByMessageId.set(turn.id, turn.id)
-          for (const item of turn.items) {
-            bridge.turnIdByMessageId.set(item.id, turn.id)
+  ): Promise<{ messages: Message[]; has_more: boolean } | undefined> {
+    const key = this.bridgeKey(device.id, params.id)
+    const bridge = this.sessionBridges.get(key)
+    const snapshotVersion = bridge?.snapshotVersion
+    const epoch = bridge?.view?.epoch
+    const isCurrent = () => this.sessionBridges.get(key) === bridge && bridge?.snapshotVersion === snapshotVersion
+    try {
+      return await this.withRefresh(device, async (mesh) => {
+        if (!isCurrent()) return
+        const aap = connectAapWeb(mesh, { instance: device.id })
+        const beforeTurnSeq =
+          params.before_seq != null ? turnSeqFromGlobalSeq(params.before_seq) : undefined
+        const slice = await aap.getTimeline({
+          session_id: params.id,
+          ...(epoch !== undefined ? { epoch } : {}),
+          ...(beforeTurnSeq != null ? { before_turn_seq: beforeTurnSeq } : {}),
+          max_turns: Math.max(1, Math.min(params.limit ?? HISTORY_PAGE_MAX_TURNS, HISTORY_PAGE_MAX_TURNS_CAP)),
+        })
+        if (!isCurrent() || (epoch !== undefined && slice.epoch !== epoch)) return
+        const sessionMeta: AapSession =
+          bridge?.view?.session ?? (await aap.getSession(params.id)).session
+        if (!isCurrent()) return
+        if (bridge && slice.turns.length > 0) {
+          const olderIds: string[] = []
+          for (const turn of slice.turns) {
+            if (!bridge.turnIds.includes(turn.id)) olderIds.push(turn.id)
+            bridge.turnIdByMessageId.set(turn.id, turn.id)
+            for (const item of turn.items) {
+              bridge.turnIdByMessageId.set(item.id, turn.id)
+            }
+          }
+          if (olderIds.length > 0) {
+            bridge.turnIds = [...olderIds, ...bridge.turnIds]
           }
         }
-        if (olderIds.length > 0) {
-          bridge.turnIds = [...olderIds, ...bridge.turnIds]
-        }
-      }
-      const sessionMeta: AapSession =
-        bridge?.view?.session ?? (await aap.getSession(params.id)).session
-      const messages = mapAapTurnsToMessages(slice.turns, {
-        session: sessionMeta,
-        slots: bridge?.view?.slots ?? [],
+        const messages = mapAapTurnsToMessages(slice.turns, {
+          session: sessionMeta,
+          slots: bridge?.view?.slots ?? [],
+        })
+        return { messages, has_more: slice.has_more }
       })
-      return { messages, has_more: slice.has_more }
-    })
+    } catch (err) {
+      if (!isCurrent() || (err instanceof AapClientError && err.code === "epoch_mismatch")) return
+      throw err
+    }
   }
 
   async sendMessage(

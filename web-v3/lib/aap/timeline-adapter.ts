@@ -675,6 +675,7 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
 
 export interface AapSessionBridgeState {
   view: ClientSessionView | undefined
+  snapshotVersion: number
   /** Ordered AAP `turn.id`s in chronological `seq` order, used for `rewind(after_turn_id)`. */
   turnIds: string[]
   /** Maps `client_msg_id` -> AAP `queue_id` for cancel/steer operations. */
@@ -686,6 +687,7 @@ export interface AapSessionBridgeState {
 export function createAapSessionBridgeState(): AapSessionBridgeState {
   return {
     view: undefined,
+    snapshotVersion: 0,
     turnIds: [],
     queueIdByClientMsgId: new Map(),
     turnIdByMessageId: new Map(),
@@ -741,6 +743,7 @@ export function reduceAapWatchEventToUiEvents(
 
   switch (event.type) {
     case "snapshot": {
+      bridge.snapshotVersion++
       const control = syncControl()
       return [
         {

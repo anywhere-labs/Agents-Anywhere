@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type { AapSnapshot, AapWatchEvent } from "@/lib/aap/web-client"
 import {
@@ -7,6 +7,7 @@ import {
   mapAapSessionSummary,
   reduceAapWatchEventToUiEvents,
 } from "@/lib/aap/timeline-adapter"
+import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { TimelineStore } from "@/lib/timeline/store"
 
 function makeCap(available = true) {
@@ -111,6 +112,93 @@ function makeSnapshot(): AapSnapshot {
 }
 
 describe("AAP v0.1 to TimelineStore adapter", () => {
+  it.each(["rewind", "reconnect"])("drops an old history response and keeps the new page after %s", async (cause) => {
+    const device = { id: "dev_local", name: "MacBook", mode_hint: "normal", presence: "online" } as const
+    const old = makeSnapshot()
+    const olderTurn = old.turns[0]
+    const freshTurn = {
+      ...olderTurn,
+      id: "turn_current",
+      seq: 2,
+      items: [{ ...olderTurn.items[0], id: "item_current" }],
+    }
+    const initial = { ...old, turns: [freshTurn], has_more: true }
+    const fresh = { ...initial, epoch: cause === "rewind" ? "ep_2" : initial.epoch }
+    const older = { ...olderTurn, id: "turn_older", seq: 1, items: [{ ...olderTurn.items[0], id: "item_older" }] }
+    const pendingPage = Promise.withResolvers<{ epoch: string; turns: AapSnapshot["turns"]; has_more: boolean }>()
+    const pendingStarted = Promise.withResolvers<void>()
+    const unary = vi.fn(async (_service: string, method: string) => {
+      if (method === "get_timeline") {
+        if (!historyRequested) {
+          historyRequested = true
+          pendingStarted.resolve()
+          return pendingPage.promise
+        }
+        return { epoch: fresh.epoch, turns: [older], has_more: false }
+      }
+      return {}
+    })
+    let historyRequested = false
+    let streamOpened = false
+    const mesh = {
+      unary,
+      serverStream: () => {
+        const first = streamOpened ? fresh : initial
+        streamOpened = true
+        return {
+          cancel: async () => undefined,
+          async *[Symbol.asyncIterator]() {
+            yield { type: "snapshot", snapshot: first }
+            if (cause === "rewind") yield { type: "snapshot", snapshot: fresh }
+          },
+        }
+      },
+      close: async () => undefined,
+    }
+    const manager = new DeviceTunnelManager("account", null)
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set(device.id, {
+      deviceId: device.id, mode: "normal", expiresAtMs: Date.now() + 60_000, mesh,
+    })
+    const store = new TimelineStore()
+    const sessionId = old.session.id
+    let watch = manager.watchSession(device, sessionId)
+    const applySnapshot = async () => {
+      const next = await watch.next()
+      if (next.done) throw new Error("Expected a session snapshot")
+      store.apply(next.value)
+    }
+    const load = () => store.loadOlder((before_seq) => manager.listMessages(device, { id: sessionId, before_seq }))
+    try {
+      await applySnapshot()
+      const firstLoad = load()
+      await pendingStarted.promise
+      if (cause === "reconnect") {
+        await watch.return()
+        watch = manager.watchSession(device, sessionId)
+      }
+      await applySnapshot()
+      pendingPage.resolve({ epoch: old.epoch, turns: [olderTurn], has_more: false })
+      await firstLoad
+      expect(store.get().messages.map((message) => message.id)).toEqual(["item_current"])
+      expect(store.get().has_more).toBe(true)
+
+      await manager.rewindSession(device, sessionId, "item_current")
+      expect(unary).toHaveBeenLastCalledWith(expect.any(String), "rewind", expect.objectContaining({
+        after_turn_id: null,
+      }), expect.anything())
+
+      await load()
+      expect(store.get().messages.map((message) => message.id)).toEqual(["item_older", "item_current"])
+      expect(store.get().has_more).toBe(false)
+      await manager.rewindSession(device, sessionId, "item_current")
+      expect(unary).toHaveBeenLastCalledWith(expect.any(String), "rewind", expect.objectContaining({
+        after_turn_id: "turn_older",
+      }), expect.anything())
+    } finally {
+      await watch.return()
+    }
+  })
+
   it("projects snapshot, incremental item_upsert, queued map, and approval interactions", () => {
     const bridge = createAapSessionBridgeState()
     const store = new TimelineStore()
