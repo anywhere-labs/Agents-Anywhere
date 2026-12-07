@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
-import { nativeRuntime } from '../fixtures/native-runtime.js'
+import { createColdSession, nativeRuntime } from '../fixtures/native-runtime.js'
 import { RuntimeRouter } from '../../src/host/dsh-runtime/router.js'
 import type { SyncTransport } from '../../src/host/dsh-runtime/sync.js'
 import { MAX_RETAINED_LOGS } from '../../src/host/dsh-runtime/sessions/source.js'
@@ -70,13 +70,10 @@ test('session.getState rereads a live session whose log changed', { timeout: 60_
 test('a blank visibility verdict is reused until that log changes', { timeout: 60_000 }, async () => {
   const f = await fixture('aa-dsh-visibility-')
   try {
-    const cold = f.ctx.sessions.prepare(SessionId('cold-empty'), { meta: { cwd: f.home, createdAt: 1 } })
-    const detach = f.ctx.sessions.enter(cold)
-    f.ctx.sessions.announce(cold)
-    cold.append('turn/start', { turn: 1 })
-    cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    await f.ctx.sessions.flush(cold)
-    detach()
+    await createColdSession(f.ctx, SessionId('cold-empty'), { cwd: f.home, createdAt: 1 }, cold => {
+      cold.append('turn/start', { turn: 1 })
+      cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    })
     await f.runtime.source.refresh()
 
     const reads = countLogReads(f.ctx)
@@ -145,19 +142,16 @@ test('session observation cache bounds retained logs by LRU capacity', { timeout
   try {
     const total = MAX_RETAINED_LOGS + 4
     for (let i = 0; i < total; i++) {
-      const cold = f.ctx.sessions.prepare(SessionId(`cold-lru-${i}`), { meta: { cwd: f.home, createdAt: i + 1 } })
-      const detach = f.ctx.sessions.enter(cold)
-      f.ctx.sessions.announce(cold)
-      cold.append('turn/start', { turn: 1 })
-      cold.append('user/message', {
-        id: `msg-${i}`,
-        role: 'user',
-        source: { kind: 'user' },
-        content: [{ type: 'text', text: `session ${i}` }],
-      }, { surfaceOp: 'append' })
-      cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-      await f.ctx.sessions.flush(cold)
-      detach()
+      await createColdSession(f.ctx, SessionId(`cold-lru-${i}`), { cwd: f.home, createdAt: i + 1 }, cold => {
+        cold.append('turn/start', { turn: 1 })
+        cold.append('user/message', {
+          id: `msg-${i}`,
+          role: 'user',
+          source: { kind: 'user' },
+          content: [{ type: 'text', text: `session ${i}` }],
+        }, { surfaceOp: 'append' })
+        cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      })
     }
     await f.runtime.source.refresh()
     for (let i = 0; i < total; i++) {

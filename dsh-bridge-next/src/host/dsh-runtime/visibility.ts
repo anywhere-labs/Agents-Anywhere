@@ -5,10 +5,15 @@ export function isUserMessage(event: SessionEvent): boolean {
   return event.type === 'user/message' && event.data.source.kind === 'user'
 }
 
+/** Only ordinary top-level sessions (no `origin`) belong in AA; subagents and side conversations stay in DSH. */
+export function isHiddenOrigin(origin?: string): boolean {
+  return Boolean(origin)
+}
+
 /** AA imports conversations after the first human message, independent of UI selection. */
 export function sessionVisible(session: { id: string, origin?: string, hasUserMessage: boolean },
   archived: ReadonlySet<string>): boolean {
-  return session.origin !== 'subagent' && !archived.has(session.id)
+  return !isHiddenOrigin(session.origin) && !archived.has(session.id)
     && session.hasUserMessage
 }
 

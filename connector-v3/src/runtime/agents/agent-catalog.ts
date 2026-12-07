@@ -406,7 +406,7 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
 export const defaultProbeBinary: ProbeBinary = async (programs, { folders, env }) => {
   const found = findProgram(programs, { folders, env });
   if (found === undefined) return { path: undefined, version: null };
-  return { path: found, version: await probeVersion(found, env) };
+  return { path: found, version: await probeVersion(found, env).catch(() => null) };
 };
 
 function scanEntryOfCatalog(agent: CatalogAgent, probe: ProbeResult, platform: AgentPlatform): AgentScanEntry {

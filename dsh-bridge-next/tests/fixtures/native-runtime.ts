@@ -1,5 +1,8 @@
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session, type SessionHeaderMeta } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-data'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
@@ -29,6 +32,50 @@ export function useHome(home: string): () => void {
   return () => { os.userInfo = original; syncBuiltinESMExports() }
 }
 
+/** Create a live Session via SessionData and register its close/detach teardown on `ctx`. */
+export async function createLiveSession(
+  ctx: Context,
+  id: SessionId,
+  meta?: SessionHeaderMeta,
+): Promise<{ session: Session, close: () => Promise<void> }> {
+  const data = await ctx.sessionData.create(id, meta)
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  const detach = ctx.sessions.enter(session)
+  let closed = false
+  const release = async () => {
+    if (closed) return
+    closed = true
+    try { await data.close() } finally { detach() }
+  }
+  const dispose = ctx.effect(() => () => release(), `test-session:${id}`)
+  try {
+    ctx.sessions.announce(session)
+  } catch (error) {
+    await dispose()
+    throw error
+  }
+  return { session, close: async () => { await dispose() } }
+}
+
+/** Create a Session, optionally populate and flush it to persistence, then close and detach it. */
+export async function createColdSession(
+  ctx: Context,
+  id: SessionId,
+  meta: SessionHeaderMeta | undefined,
+  populate?: (session: Session) => void | Promise<void>,
+  flush = true,
+): Promise<Session> {
+  const { session, close } = await createLiveSession(ctx, id, meta)
+  try {
+    await populate?.(session)
+    if (flush) await ctx.sessions.flush(session)
+  } finally {
+    await close()
+  }
+  return session
+}
+
 /** Real SDK services, no model provider, no browser, and all files in a test-owned home. */
 export async function nativeRuntime(home: string, beforeHost?: (ctx: Context) => Promise<void>, seedPrefix = '') {
   const ctx = new Context()
@@ -36,16 +83,8 @@ export async function nativeRuntime(home: string, beforeHost?: (ctx: Context) =>
   try {
     await ctx.plugin(SessionStore).await()
     await ctx.plugin(Reflect.get(JsonlPersistence, 'default') ?? JsonlPersistence, { root: join(home, 'native-sessions'), compression: 'none' }).await()
-    // rc.1 persists through Agent-owned handles. Seed-only sessions have no Agent.
-    const flush = ctx.sessions.flush.bind(ctx.sessions)
-    ctx.sessions.flush = async session => {
-      await flush(session)
-      if (session && !await ctx.sessionPersistence.stat(session.id)) {
-        const handle = await ctx.sessionPersistence.create(session.header)
-        try { await handle.append(session.snapshotEvents()); await handle.flush() }
-        finally { await handle.close() }
-      }
-    }
+    // 0.2.3-alpha.4 routes Session creation, AgentLoop, and cold SessionQuery observations through ctx.sessionData.
+    await ctx.plugin(PersistedSessionDataService).await()
     // 0.2.3 SessionQuery injects sessionProjections; without it the query and the Host never start.
     await ctx.plugin(SessionProjection).await()
     const query = ctx.plugin(SqliteQuery, { path: ':memory:', openAt: 'never' })
@@ -54,11 +93,11 @@ export async function nativeRuntime(home: string, beforeHost?: (ctx: Context) =>
     await ctx.plugin(StorageJson, { root: join(home, 'storage') }).await()
     await ctx.plugin(StorageDomain, { backend: 'json' }).await()
     await ctx.plugin(WorkspaceRegistry).await()
-    const session = ctx.sessions.create(SessionId(`${seedPrefix}native-main`), { meta: { cwd: home } })
+    const { session } = await createLiveSession(ctx, SessionId(`${seedPrefix}native-main`), { cwd: home })
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
-    const user = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '读取当前目录' }] }), { surfaceOp: 'append' })
-    session.append('session/title', { title: '官方原生会话', source: { kind: 'user' }, messageSeqs: [user.seq] })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '读取当前目录' }] }), { surfaceOp: 'append' })
+    session.append('session/title', { title: '官方原生会话', source: { kind: 'user' }, messageSeqs: [] })
     const callId = ToolCallId('native-bash')
     session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({
       source: { provider: 'test', model: 'test' },
@@ -69,18 +108,15 @@ export async function nativeRuntime(home: string, beforeHost?: (ctx: Context) =>
     session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     await ctx.sessions.flush(session)
-    ctx.sessions.create(SessionId(`${seedPrefix}empty-native`), { meta: { cwd: home } })
+    await createLiveSession(ctx, SessionId(`${seedPrefix}empty-native`), { cwd: home })
 
-    const cold = ctx.sessions.prepare(SessionId(`${seedPrefix}persisted-only`), { meta: { cwd: home, createdAt: 1 } })
-    const detach = ctx.sessions.enter(cold)
-    ctx.sessions.announce(cold)
-    cold.append('turn/start', { turn: 1 })
-    for (let i = 0; i < 1005; i++) {
-      cold.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: `历史 ${i}` }] }), { surfaceOp: 'append' })
-    }
-    cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    await ctx.sessions.flush(cold)
-    detach()
+    await createColdSession(ctx, SessionId(`${seedPrefix}persisted-only`), { cwd: home, createdAt: 1 }, cold => {
+      cold.append('turn/start', { turn: 1 })
+      for (let i = 0; i < 1005; i++) {
+        cold.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: `历史 ${i}` }] }), { surfaceOp: 'append' })
+      }
+      cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    })
     await ctx.plugin(TypertRegistry).await()
     await mountRemoteAccess(ctx)
     await ctx.plugin(Gateway).await()

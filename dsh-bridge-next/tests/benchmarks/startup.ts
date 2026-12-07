@@ -1,6 +1,9 @@
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionProjection from '@deepseek-ai/dsh-session-projection'
 import SqliteQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
@@ -12,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
-import { nativeRuntime } from '../fixtures/native-runtime.js'
+import { createColdSession, nativeRuntime } from '../fixtures/native-runtime.js'
 import { NativeRuntime } from '../../src/host/dsh-runtime/native.js'
 import { SyncFeed } from '../../src/host/dsh-runtime/sync.js'
 
@@ -26,21 +29,18 @@ try {
   const seed = await nativeRuntime(home, async ctx => {
     const input = JSON.stringify({ command: 'x'.repeat(180_000) })
     for (let n = 0; n < 12; n++) {
-      const session = ctx.sessions.prepare(SessionId(`bench-${n}`), { meta: { cwd: home, createdAt: n + 2 } })
-      const detach = ctx.sessions.enter(session)
-      ctx.sessions.announce(session)
-      session.append('turn/start', { turn: 1 })
-      session.append('step/start', { turn: 1, step: 1 })
-      session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'benchmark' }] }), { surfaceOp: 'append' })
-      for (let index = 0; index < input.length; index += 60) session.append('assistant/chunk', {
-        turn: 1, step: 1, chunk: { type: 'tool-call-delta', index: 0, id: ToolCallId('call'), name: 'bash', argumentsDelta: input.slice(index, index + 60) },
+      await createColdSession(ctx, SessionId(`bench-${n}`), { cwd: home, createdAt: n + 2 }, session => {
+        session.append('turn/start', { turn: 1 })
+        session.append('step/start', { turn: 1, step: 1 })
+        session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'benchmark' }] }), { surfaceOp: 'append' })
+        for (let index = 0; index < input.length; index += 60) session.append('assistant/chunk', {
+          turn: 1, step: 1, chunk: { type: 'tool-call-delta', index: 0, id: ToolCallId('call'), name: 'bash', argumentsDelta: input.slice(index, index + 60) },
+        })
+        session.append('assistant/message', { turn: 1, step: 1, message: createAssistantMessage({ source: { provider: 'test', model: 'test' },
+          content: [{ type: 'tool-call', id: ToolCallId('call'), name: 'bash', arguments: input }] }) }, { surfaceOp: 'append' })
+        session.append('step/end', { turn: 1, step: 1 })
+        session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
       })
-      session.append('assistant/message', { turn: 1, step: 1, message: createAssistantMessage({ source: { provider: 'test', model: 'test' },
-        content: [{ type: 'tool-call', id: ToolCallId('call'), name: 'bash', arguments: input }] }) }, { surfaceOp: 'append' })
-      session.append('step/end', { turn: 1, step: 1 })
-      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-      await ctx.sessions.flush(session)
-      detach()
     }
   })
   await seed.ctx.fiber.dispose()
@@ -50,6 +50,8 @@ try {
     try {
       await ctx.plugin(SessionStore).await()
       await ctx.plugin(Reflect.get(JsonlPersistence, 'default') ?? JsonlPersistence, { root: join(home, 'native-sessions'), compression: 'none' }).await()
+      await ctx.plugin(PersistedSessionDataService).await()
+      await ctx.plugin(SessionProjection).await()
       await ctx.plugin(SqliteQuery, { path: ':memory:', openAt: 'never' }).await()
       await ctx.plugin(Storage).await()
       await ctx.plugin(StorageJson, { root: join(home, 'storage') }).await()

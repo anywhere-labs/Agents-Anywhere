@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-data'
 import { createAssistantMessage, createToolResultMessage, createUserMessage, LlmError, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { LocalRouter, Mesh, MeshCallError, Router } from 'meshcall'
-import { bridgePath, nativeRuntime } from '../fixtures/native-runtime.js'
+import { bridgePath, createColdSession, createLiveSession, nativeRuntime } from '../fixtures/native-runtime.js'
 import { corruptHistory } from '../fixtures/corrupt-history.js'
 import { mountAgents, TextAdapter, initialSelections } from '../fixtures/agent-runtime.js'
 import { MAX_RETAINED_PROJECTIONS, SyncFeed, SYNC_FLUSH_MS, type SyncOperation, type SyncTransport } from '../../src/host/dsh-runtime/sync.js'
@@ -222,14 +223,11 @@ test('baseline buffers native changes and archive events without syncing native 
     assert.equal(batches.length, count, 'No next batch before the Connector acknowledges the capture')
     fixture.session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'baseline race' }] }), { surfaceOp: 'append' })
     fixture.session.append('session/title', { title: 'New title', source: { kind: 'user' }, messageSeqs: [] })
-    const brief = fixture.ctx.sessions.prepare(SessionId('brief-session'), { meta: { cwd: home } })
-    const detach = fixture.ctx.sessions.enter(brief)
-    fixture.ctx.sessions.announce(brief)
-    brief.append('turn/start', { turn: 1 })
-    brief.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '短暂加载的会话' }] }), { surfaceOp: 'append' })
-    brief.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    await fixture.ctx.sessions.flush(brief)
-    detach()
+    const brief = await createColdSession(fixture.ctx, SessionId('brief-session'), { cwd: home }, session => {
+      session.append('turn/start', { turn: 1 })
+      session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '短暂加载的会话' }] }), { surfaceOp: 'append' })
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    })
     release()
     await until(() => notifications(ops()).some(n => n.method === 'session.inventory.complete'), 'initial complete')
     const starts = new Set(captures.map(capture => capture.request.sessionId))
@@ -360,7 +358,7 @@ test('new native drafts sync once after their first real user message, including
   const snapshots = () => stream.captures.filter(capture => capture.request.sessionId === platformId)
   try {
     await until(() => notifications(stream.ops()).some(n => n.method === 'session.inventory.complete'), 'baseline')
-    const draft = fixture.ctx.sessions.create(id, { meta: { cwd: home } })
+    const { session: draft } = await createLiveSession(fixture.ctx, id, { cwd: home })
     native.presence.report('test-client', 1, id)
     await delay(SYNC_FLUSH_MS * 3)
     assert.equal(snapshots().length, 0, 'A selected empty session stays local')
@@ -393,14 +391,11 @@ test('startup and reconnect exclude persisted drafts and import messages sent th
   const adapter = new TextAdapter()
   const fixture = await nativeRuntime(home, async ctx => {
     for (const id of ['persisted-draft', 'turn-only', 'injected-only']) {
-      const session = ctx.sessions.prepare(SessionId(id), { meta: { cwd: home } })
-      const detach = ctx.sessions.enter(session)
-      ctx.sessions.announce(session)
-      if (id !== 'persisted-draft') session.append('turn/start', { turn: 1 })
-      if (id === 'injected-only') session.append('user/message', createUserMessage({ source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'context without a user' }] }), { surfaceOp: 'append' })
-      if (id !== 'persisted-draft') session.append('turn/end', { turn: 1, reason: { kind: 'interrupted' } })
-      await ctx.sessions.flush(session)
-      detach()
+      await createColdSession(ctx, SessionId(id), { cwd: home }, session => {
+        if (id !== 'persisted-draft') session.append('turn/start', { turn: 1 })
+        if (id === 'injected-only') session.append('user/message', createUserMessage({ source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'context without a user' }] }), { surfaceOp: 'append' })
+        if (id !== 'persisted-draft') session.append('turn/end', { turn: 1, reason: { kind: 'interrupted' } })
+      })
     }
     await mountAgents(ctx, adapter)
   })
@@ -412,10 +407,7 @@ test('startup and reconnect exclude persisted drafts and import messages sent th
   try {
     await until(() => notifications(stream.ops()).some(n => n.method === 'session.inventory.complete'), 'startup inventory')
     assert.deepEqual(new Set(imported()), new Set(['native-main', 'persisted-only'].map(id => sessionId('test', id))))
-    const discarded = fixture.ctx.sessions.prepare(SessionId('discarded-draft'), { meta: { cwd: home } })
-    const detach = fixture.ctx.sessions.enter(discarded)
-    fixture.ctx.sessions.announce(discarded)
-    detach()
+    await createColdSession(fixture.ctx, SessionId('discarded-draft'), { cwd: home }, undefined, false)
 
     // This follows DSH's own create/followup path, not the bridge's remote send helper.
     handle = await fixture.ctx.agents.create({ sessionId: SessionId('native-ui-session'), agentOptions: { provider: 'test', model: 'text' }, meta: { cwd: home } })
@@ -458,14 +450,11 @@ test('a stale inventory cannot erase a new session that sends its first message 
   const stream = follow(native)
   try {
     await until(() => captured, 'old catalog captured')
-    const session = fixture.ctx.sessions.prepare(SessionId('created-during-scan'), { meta: { cwd: home } })
-    const detach = fixture.ctx.sessions.enter(session)
-    fixture.ctx.sessions.announce(session)
-    session.append('turn/start', { turn: 1 })
-    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'first message during scan' }] }), { surfaceOp: 'append' })
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    await fixture.ctx.sessions.flush(session)
-    detach()
+    const session = await createColdSession(fixture.ctx, SessionId('created-during-scan'), { cwd: home }, created => {
+      created.append('turn/start', { turn: 1 })
+      created.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'first message during scan' }] }), { surfaceOp: 'append' })
+      created.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    })
     release()
     await until(() => notifications(stream.ops()).some(n => n.method === 'session.inventory.complete'), 'baseline completes')
     assert.ok(stream.captures.some(capture => capture.request.sessionId === sessionId('test', session.id)), 'An older catalog must preserve the newly observed session')
@@ -610,7 +599,7 @@ test('official native loop crosses Python and backend despite corrupt history, i
           assert.ok(adapter.release, 'the model must still be streaming when the backend observes partial text')
           adapter.release()
         } else if (action.action === 'draft') {
-          fixture.ctx.sessions.create(SessionId(action.sessionId), { meta: { cwd: home } })
+          await createLiveSession(fixture.ctx, SessionId(action.sessionId), { cwd: home })
           fixture.ctx.agentsAnywhereRuntime.native.presence.report('pipeline-client', 1, action.sessionId)
         } else if (action.action === 'first-message') {
           const session = fixture.ctx.sessions.get(SessionId(action.sessionId))!
@@ -727,7 +716,7 @@ test('checkpoint mismatches and active turns recalibrate only the affected sessi
 async function idleSessions(fixture: Awaited<ReturnType<typeof nativeRuntime>>, home: string): Promise<Session[]> {
   const sessions: Session[] = []
   for (let i = 0; i < MAX_RETAINED_PROJECTIONS + 3; i++) {
-    const live = fixture.ctx.sessions.create(SessionId(`live-extra-${i}`), { meta: { cwd: home, createdAt: i + 10 } })
+    const { session: live } = await createLiveSession(fixture.ctx, SessionId(`live-extra-${i}`), { cwd: home, createdAt: i + 10 })
     appendTurn(live, 1, `initial-${i}`)
     await fixture.ctx.sessions.flush(live)
     sessions.push(live)
@@ -801,14 +790,11 @@ test('a session someone works in streams before the startup scan finishes', { ti
   const emit = (change: NativeChange) => (native as unknown as { emit(change: NativeChange): void }).emit(change)
   // Two more persisted, unloaded sessions so the scan outlasts the live changes.
   for (const name of ['cold-a', 'cold-b']) {
-    const cold = fixture.ctx.sessions.prepare(SessionId(name), { meta: { cwd: home } })
-    const detach = fixture.ctx.sessions.enter(cold)
-    fixture.ctx.sessions.announce(cold)
-    cold.append('turn/start', { turn: 1 })
-    cold.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: name }] }), { surfaceOp: 'append' })
-    cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    await fixture.ctx.sessions.flush(cold)
-    detach()
+    await createColdSession(fixture.ctx, SessionId(name), { cwd: home }, cold => {
+      cold.append('turn/start', { turn: 1 })
+      cold.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: name }] }), { surfaceOp: 'append' })
+      cold.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    })
   }
   const live = sessionId('test', fixture.session.id)
   // Every capture but the loaded session's waits until the test lets it through.
@@ -998,4 +984,101 @@ test('a failure DSH can continue offers to continue on its card, without resendi
     assert.equal(adapter.requests.length, 6)
     assert.deepEqual(stream.errors, [])
   } finally { adapter.release?.(); router.close(); stream.feed.close(); await fixture.ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) }
+})
+
+test('side conversations (persisted and live) stay hidden while ordinary forks still sync', { timeout: 30_000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-sidechat-hidden-'))
+  const forkSession = async (
+    ctx: Awaited<ReturnType<typeof nativeRuntime>>['ctx'],
+    source: Session,
+    id: SessionId,
+    meta: { cwd: string, parentSession: SessionId, origin?: 'side' },
+    keepLive = false,
+  ) => {
+    const data = await source.readonlyView().fork(id, { at: SessionSeq(Number(source.seq) - 1), meta })
+    const session = ctx.sessions.prepare(data, { mode: 'create' })
+    await data.flush()
+    const detach = ctx.sessions.enter(session)
+    let closed = false
+    const release = async () => {
+      if (closed) return
+      closed = true
+      try { await data.close() } finally { detach() }
+    }
+    const dispose = ctx.effect(() => () => release(), `test-fork:${id}`)
+    ctx.sessions.announce(session)
+    if (!keepLive) {
+      await ctx.sessions.flush(session)
+      await dispose()
+    }
+    return session
+  }
+  const fixture = await nativeRuntime(home, async ctx => {
+    const main = ctx.sessions.get(SessionId('native-main'))!
+    await forkSession(ctx, main, SessionId('persisted-side'), { cwd: home, parentSession: main.id, origin: 'side' })
+    await forkSession(ctx, main, SessionId('ordinary-fork'), { cwd: home, parentSession: main.id })
+  })
+  const native = fixture.ctx.agentsAnywhereRuntime.native
+  const router = new RuntimeRouter({ native, query: fixture.ctx.sessionQuery, status: id => native.status(id) }, 'test')
+  const observedIds: string[] = []
+  const statIds: string[] = []
+  const observeSession = fixture.ctx.sessionQuery.observeSession.bind(fixture.ctx.sessionQuery)
+  fixture.ctx.sessionQuery.observeSession = (id, options) => {
+    observedIds.push(id)
+    return observeSession(id, options)
+  }
+  const stat = fixture.ctx.sessionPersistence.stat.bind(fixture.ctx.sessionPersistence)
+  fixture.ctx.sessionPersistence.stat = (id) => {
+    statIds.push(id)
+    return stat(id)
+  }
+  const emittedIds: string[] = []
+  const unwatch = native.watch(change => {
+    if ('id' in change) emittedIds.push(change.id)
+  })
+  const stream = follow(native)
+  const signal = new AbortController().signal
+  try {
+    await until(() => notifications(stream.ops()).some(n => n.method === 'session.inventory.complete'), 'startup inventory')
+    const capturedIds = () => new Set(stream.captures.map(capture => capture.request.sessionId))
+    assert.ok(capturedIds().has(sessionId('test', 'ordinary-fork')), 'ordinary forks still sync to AA')
+    assert.ok(!capturedIds().has(sessionId('test', 'persisted-side')), 'persisted side conversations are excluded from sync')
+    assert.ok(!native.candidates().includes('persisted-side'), 'persisted side conversations are never scanned into candidates')
+    assert.ok(!observedIds.includes('persisted-side'), 'persisted side conversations are never observed')
+    assert.ok(!statIds.includes('persisted-side'), 'persisted side conversations are never stated')
+    const complete = notifications(stream.ops()).find(n => n.method === 'session.inventory.complete')!
+    const reportedIds = new Set((complete.params.sessions as { externalSessionId: string }[]).map(item => item.externalSessionId))
+    assert.ok(reportedIds.has('ordinary-fork'))
+    assert.ok(!reportedIds.has('persisted-side'), 'persisted side conversations are omitted from inventory completion')
+    assert.equal(await native.visible('persisted-side'), false)
+
+    const listed = await router.request('listSessions', {}, signal) as { sessions: { externalSessionId: string }[] }
+    assert.ok(listed.sessions.some(item => item.externalSessionId === 'ordinary-fork'))
+    assert.ok(!listed.sessions.some(item => item.externalSessionId === 'persisted-side'))
+
+    const sideParams = { sessionId: sessionId('test', 'persisted-side'), externalSessionId: 'persisted-side' }
+    const state = await router.request('getSessionState', sideParams, signal) as { status: string, sourceState: { availability: string, reason: string } }
+    assert.equal(state.status, 'blocked')
+    assert.equal(state.sourceState.availability, 'missing')
+    assert.equal(state.sourceState.reason, 'not_found_in_dsh')
+    await assert.rejects(router.request('getSessionSnapshot', sideParams, signal), { code: 'SESSION_NOT_FOUND' })
+
+    // A live side conversation forked after startup must stay hidden and never trigger scans or events.
+    const liveSide = await forkSession(fixture.ctx, fixture.session, SessionId('live-side'), { cwd: home, parentSession: fixture.session.id, origin: 'side' }, true)
+    appendTurn(liveSide, 2, '侧边会话提问')
+    await delay(SYNC_FLUSH_MS * 3)
+    assert.equal(await native.visible('live-side'), false)
+    assert.ok(!native.candidates().includes('live-side'), 'live side conversations are never added to candidates')
+    assert.ok(!emittedIds.includes('live-side'), 'live side conversations never emit NativeChange events')
+    assert.ok(!observedIds.includes('live-side'), 'live side conversations are never observed')
+    assert.ok(!statIds.includes('live-side'), 'live side conversations are never stated')
+    assert.ok(!capturedIds().has(sessionId('test', 'live-side')), 'live side conversations are never synced')
+    assert.ok(!JSON.stringify(stream.ops()).includes('侧边会话提问'))
+    const liveSideState = await router.request('getSessionState', { sessionId: sessionId('test', 'live-side'), externalSessionId: 'live-side' }, signal) as { status: string, sourceState: { availability: string, reason: string } }
+    assert.equal(liveSideState.status, 'blocked')
+    assert.equal(liveSideState.sourceState.availability, 'missing')
+    assert.equal(liveSideState.sourceState.reason, 'not_found_in_dsh')
+    await assert.rejects(router.request('getSessionSnapshot', { sessionId: sessionId('test', 'live-side'), externalSessionId: 'live-side' }, signal), { code: 'SESSION_NOT_FOUND' })
+    assert.deepEqual(stream.errors, [])
+  } finally { unwatch(); router.close(); stream.feed.close(); await fixture.ctx.fiber.dispose(); await rm(home, { recursive: true, force: true }) }
 })

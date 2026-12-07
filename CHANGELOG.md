@@ -9,6 +9,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 优化超长历史对话的首次打开速度：首帧只拉取最近几轮对话并控制单帧体积，其余历史可在滚动到顶部或点击「加载更早的消息」时按需续载。
 - 修复 Google Antigravity 历史长对话中上下文压缩记录全部堆在最后一条消息末尾的问题，并补齐 `/compact` 触发后的实时压缩状态与摘要展示；Codex 现已支持 `/compact` 压缩上下文。
 - 回溯（Rewind）一条用户消息后，该消息内容会自动填回输入框并聚焦，方便修改后重新发送。
 - ACP Agent 的思考内容会与助手正文分开展示，并支持折叠查看；Pi 已导入的会话也会按同样方式显示，只发图片不带文字的消息不再从时间线里消失。（[#736](https://github.com/anywhere-labs/Agents-Anywhere/pull/736)）
@@ -32,11 +33,16 @@
 ### DSH 同步
 
 - Agents Anywhere v3 现已原生接入 DSH：启用 DSH 桥接插件后可自动发现并连接本机 DSH 实例（未运行时按配置自动启动），并在对话中实时展示上下文压缩进度、结果与斜杠命令发送状态。（[#910](https://github.com/anywhere-labs/Agents-Anywhere/pull/910)）
+- DSH 0.2.3 默认使用多文件补丁工具修改文件时，Agents Anywhere 时间线现在能直接展示增删改文件列表和代码差异卡片。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
+- 在 Agents Anywhere 中切换 DeepSeek 官方路由模型的推理档位时，不再提供「关闭思考」选项（除非该模型默认关闭），与 DSH 保持一致。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
+- DSH 0.2.3 中通过 `/side` 开启的侧边会话不再被扫描或同步到 Agents Anywhere 会话列表，仅保留在 DSH 中查看和继续；普通会话分叉不受影响。（[#892](https://github.com/anywhere-labs/Agents-Anywhere/pull/892)、[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
+- DSH 的「插件」列表与详情页现在会展示「远程控制」插件的专属图标和中英文功能示意图，直观说明从手机、平板或 Web 远程连接本机多种 Agent 的能力。（[#880](https://github.com/anywhere-labs/Agents-Anywhere/pull/880)、[#882](https://github.com/anywhere-labs/Agents-Anywhere/pull/882)）
 - DSH 0.2.3 在回复末尾附带的操作卡片（例如推荐启用某个插件）不再以一段 JSON 代码块出现在 Agents Anywhere 的会话里；卡片本身仍要在 DSH 中查看和操作。（[#829](https://github.com/anywhere-labs/Agents-Anywhere/pull/829)）
 - 修复 DSH 0.2.3 中「远程控制」弹窗被压窄的问题：标签、说明文字和底部按钮不再挤得换行，运行日志页恢复原来的宽度，自建服务的地址输入框恢复原来的高度；在 DSH 0.2.3 里更新 AA 插件后，面板不用刷新页面也会用上新版样式。（[#829](https://github.com/anywhere-labs/Agents-Anywhere/pull/829)、[#830](https://github.com/anywhere-labs/Agents-Anywhere/pull/830)）
 
 ### Desktop
 
+- Desktop 登录后改为弹出居中的远程访问设置窗口，直接选择是否允许其他设备控制本机以及是否开启端到端加密，首页与设备概览页不再展示底层进程信息；开启上线时自动同步本机已设置的设备名称到远端（未自定义时采用系统设备名）。
 - Desktop 的 macOS 状态栏托盘图标改为与 AA v2 一致的单色 `>_` 模板图标（支持 Retina 及明暗状态栏自适应），同时设置页与系统托盘不再提供「停止 Connector」入口，改为仅允许重启或重连本机 Connector，避免意外断开本地连接。
 - 桌面端对话右侧面板新增内置「浏览器」标签页：支持多网页标签保活、地址栏输入网址或 `:3000` 这类本机端口快捷直达、一键打开常用本机端口与当前设备的活跃预览、前进/后退/刷新、自适应/平板/手机视口切换、独立开发者工具以及右键检查元素，并采用独立隔离会话与弹窗自动截图替身防遮挡。（[d73f2fa6](https://github.com/anywhere-labs/Agents-Anywhere/commit/d73f2fa692077d6aa007487218d7f801472d8b71)）
 - Desktop 安装包自带 Pi 运行环境，第一次启动只需在本地复制，不再下载 Node 和 npm 依赖；准备失败时也不再停在启动页、点「重试」也进不去，Pi 会在第一次使用时再次准备并在会话里提示错误。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
@@ -44,7 +50,7 @@
 
 ### 本机连接
 
-- 修复 Windows 下通过 npm 或 `.cmd`/`.bat` 封装安装的 Claude Code、Codex、Pi、Cursor 等 Agent 因优先命中无后缀脚本或缺少命令行解析而无法探测与启动的问题，停止时同步清理子进程树；Windows 设备概览页中未安装的内置 Agent（如 Amp、goose、DSH）现已正确归入「未安装」折叠区，点击后展示手动安装指引。
+- 修复 Windows 下通过 npm 或 `.cmd`/`.bat` 封装安装的 Claude Code、Codex、Pi、Cursor 等 Agent 因优先命中无后缀脚本或缺少命令行解析而无法探测与启动的问题，停止时同步清理子进程树；Windows 设备概览页中未安装的内置 Agent（如 Amp、goose、DSH）现已正确归入「未安装」折叠区，点击后展示手动安装指引。（[#909](https://github.com/anywhere-labs/Agents-Anywhere/pull/909)）
 - 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）
 - AA 插件退出登录前会弹窗确认，并提示退出后本机连接将停止。（[#789](https://github.com/anywhere-labs/Agents-Anywhere/pull/789)）
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）

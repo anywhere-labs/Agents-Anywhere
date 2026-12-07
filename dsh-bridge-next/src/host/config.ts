@@ -38,12 +38,24 @@ export function bridgeDirectory(): string {
   return join(userInfo().homedir, '.agents-anywhere', 'dsh-bridge')
 }
 
+function expandHomePath(path: string): string {
+  if (path === '~') return homedir()
+  if (path.startsWith('~/') || path.startsWith('~\\')) return join(homedir(), path.slice(2))
+  return path
+}
+
 /**
- * Where plugins before 2.0.3 published the endpoint. Connectors before 2.0.3 look only here, so
- * the bridge mirrors its endpoint to this directory; it is resolved exactly as those plugins did.
+ * Where plugins before 2.0.3 stored bridge state under DSH_HOME. Current plugins never write
+ * here; this is only used as a read-only fallback for uploads staged by Connectors before 2.0.3.
  */
-export function legacyBridgeDirectory(config: Config): string | undefined {
-  const home = config.dshHome ?? process.env['DSH_HOME'] ?? join(homedir(), '.dsh')
+export function legacyBridgeDirectory(
+  config: Config,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const fromEnv = env['DSH_HOME']
+  const selected = config.dshHome
+    ?? (fromEnv !== undefined && fromEnv.trim().length > 0 ? fromEnv : join(homedir(), '.dsh'))
+  const home = expandHomePath(selected)
   return isAbsolute(home) ? join(home, 'agents-anywhere', 'bridge') : undefined
 }
 
