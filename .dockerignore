@@ -21,6 +21,12 @@ web-next/.yarn/
 web-next/.pnp.cjs
 web-next/.pnp.loader.mjs
 web-next/tsconfig.tsbuildinfo
+web-v3/.next/
+web-v3/.next-desktop/
+web-v3/.yarn/
+web-v3/.pnp.cjs
+web-v3/.pnp.loader.mjs
+web-v3/tsconfig.tsbuildinfo
 desktop-next/
 server/*.sqlite
 server/*.sqlite3
