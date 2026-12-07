@@ -16,6 +16,7 @@ import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/
 import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { SideQuestionError, type SideQuestionLaunch } from "../src/runtime/agents/side-question.js";
 import type { SubscriptionUsage } from "../src/runtime/agents/subscription-usage.js";
 import { AgentsService } from "../src/services/agents-service.js";
 import { CacheDb } from "../src/storage/cache-db.js";
@@ -1982,4 +1983,103 @@ test("S3a: createSession places new conversation first in both recent and manual
   stateDb.updateSettings({ sortMode: "recent" });
   const recentList = await hub.getSessions({ cwd: projectCwd }, {});
   assert.equal(recentList.sessions[0]?.id, res.session.id);
+});
+
+test("aa.v3.Agents/side_question: runs the agent's own program on the session's cwd and native id, never touching the session", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const callerRef = { current: DESKTOP as CallerIdentity };
+  const launches: Array<{ launch: SideQuestionLaunch; question: string; timeoutMs: number }> = [];
+  let next: (() => Promise<{ answer: string | null }>) | null = null;
+  const svc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => callerRef.current,
+    platform: "macos",
+    now: () => h.clock.now,
+    sideQuestionTimeoutMs: 5_000,
+    sideQuestionRunner: async (launch, question, { timeoutMs }) => {
+      launches.push({ launch, question, timeoutMs });
+      return next ? next() : { answer: "PINEAPPLE-42" };
+    },
+  });
+  assert.equal(contractWarnings(AgentsService).length, 0);
+  assert.ok(renderContract([svc]).includes('"side_question"'));
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
+  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
+
+  // capability: the catalog's Claude Code takes side questions, Codex does not, an agent that is not installed does not
+  const listed = await unary<{ agents: Array<{ agent_id: string; side_question: boolean }> }>(clientMesh, "list");
+  assert.equal(listed.agents.find((a) => a.agent_id === "claude")!.side_question, true);
+  assert.equal(listed.agents.find((a) => a.agent_id === "codex")!.side_question, false);
+  assert.equal(listed.agents.find((a) => a.agent_id === "pi")!.side_question, false);
+
+  await h.hub.enableAgent("claude");
+  await h.hub.enableAgent("codex");
+  await h.hub.refreshSessions({ force: true });
+  const promptsBefore = h.instances.claude!.flatMap((m) => m.callsOf("session/prompt")).length;
+
+  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", {
+    session_id: "claude:hist_1",
+    question: "  what was the code word?  ",
+  });
+  assert.deepEqual(res, { session_id: "claude:hist_1", answer: "PINEAPPLE-42" });
+  const first = launches.at(-1)!;
+  assert.equal(first.question, "what was the code word?");
+  assert.equal(first.timeoutMs, 5_000);
+  assert.equal(first.launch.kind, "claude-code");
+  assert.equal(first.launch.program, "/usr/local/bin/claude", "the program the adapter runs, not npx");
+  assert.equal(first.launch.cwd, "/work/alpha");
+  assert.equal(first.launch.nativeSessionId, "hist_1");
+  assert.equal(first.launch.model, undefined);
+  assert.equal(first.launch.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude", "the agent's launch env");
+  assert.equal(h.instances.claude!.flatMap((m) => m.callsOf("session/prompt")).length, promptsBefore, "nothing sent to the agent process");
+
+  // the session's model goes along, the agent's default does not
+  h.stateDb.updateSessionMeta("claude:hist_1", { selections: { model: "opus" } });
+  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" });
+  assert.equal(launches.at(-1)!.launch.model, "opus");
+  h.stateDb.updateSessionMeta("claude:hist_1", { selections: { model: "default" } });
+  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" });
+  assert.equal(launches.at(-1)!.launch.model, undefined);
+
+  // nothing to say is not an error
+  next = async () => ({ answer: null });
+  assert.equal((await unary<{ answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" })).answer, null);
+
+  // refusals say why, before anything runs
+  const launchesBefore = launches.length;
+  await expectCode(unary(clientMesh, "side_question", { session_id: "codex:ext:42", question: "q" }), "failed_precondition", "side_question_unsupported");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:missing", question: "q" }), "not_found", "session_not_found");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "nobody:x", question: "q" }), "not_found");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "   " }), "invalid_argument", "question_empty");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "" }), "invalid_argument");
+  assert.equal(launches.length, launchesBefore);
+
+  // the runner's failures map to codes callers can act on
+  for (const [reason, code] of [
+    ["timeout", "deadline_exceeded"],
+    ["exited", "unavailable"],
+    ["spawn_failed", "unavailable"],
+    ["agent_error", "internal"],
+  ] as const) {
+    next = async () => {
+      throw new SideQuestionError(reason, `failed: ${reason}`);
+    };
+    await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), code, `side_question_${reason}`);
+  }
+  next = null;
+
+  // a disabled agent's sessions are gone
+  await h.hub.disableAgent("claude");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "not_found", "session_not_found");
+
+  // MCP and the control plane never reach it
+  for (const who of [MCP, CONTROL_PLANE]) {
+    callerRef.current = who;
+    await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "permission_denied", "mcp_forbidden");
+  }
 });

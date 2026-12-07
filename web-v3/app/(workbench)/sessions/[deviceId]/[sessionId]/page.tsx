@@ -30,6 +30,7 @@ import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
+import { SideQuestionCard, type SideQuestion } from "@/components/conversation/side-question-card"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
@@ -1119,9 +1120,51 @@ export default function SessionWorkspacePage() {
     [call, canFork, canRewind, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
   )
 
+  // ── Side questions (/btw) ──
+  // Answered on the device from this conversation's context, never added to it and never interrupting a turn. One at a
+  // time: a new one replaces the card, dismissing it cancels the run on the device.
+  const canSideQuestion = Boolean(info.status?.runtimes?.find((r) => r.id === agentId)?.side_question)
+  const [sideQuestion, setSideQuestion] = useState<(SideQuestion & { run?: AbortController }) | null>(null)
+  // The run in flight ends with the card (replaced, dismissed, or the page left); a finished one has nothing to stop.
+  const sideQuestionRun = sideQuestion?.run
+  useEffect(() => () => sideQuestionRun?.abort(), [sideQuestionRun])
+  const dismissSideQuestion = useCallback(() => setSideQuestion(null), [])
+  const askSideQuestion = useCallback(
+    async (question: string) => {
+      if (!tunnelManager || !tunnelDevice) return
+      if (!question) {
+        toast.info(t("btw.empty"))
+        return
+      }
+      const run = new AbortController()
+      const id = Date.now()
+      setSideQuestion({ id, question, state: "asking", run })
+      try {
+        const answer = await tunnelManager.sideQuestion(tunnelDevice, sessionId, question, run.signal)
+        if (!run.signal.aborted) setSideQuestion({ id, question, state: "answered", answer })
+      } catch (err) {
+        if (run.signal.aborted) return
+        const { reason, code, meshCode, message } = inspectRpcError(err)
+        const error =
+          reason === "side_question_timeout" || code === "deadline_exceeded" || meshCode === "deadline_exceeded"
+            ? t("btw.timeout")
+            : reason === "side_question_unsupported"
+              ? t("btw.unsupported", { agent: agentName || "Agent" })
+              : message
+        setSideQuestion({ id, question, state: "failed", error })
+      }
+    },
+    [agentName, sessionId, t, tunnelDevice, tunnelManager]
+  )
+
   const commands = useMemo<ComposerCommand[]>(() => {
     const list: ComposerCommand[] = []
     const seen = new Set<string>()
+    // Ours, not the agent's: an agent command of the same name would go into the conversation as a turn.
+    if (canSideQuestion) {
+      seen.add("btw")
+      list.push({ name: "btw", description: t("composer.cmdBtw"), run: (arg) => askSideQuestion(arg) })
+    }
     for (const cmd of session?.commands ?? []) {
       if (cmd.disabled) continue
       const cmdName = cmd.name.replace(/^\//, "")
@@ -1166,7 +1209,7 @@ export default function SessionWorkspacePage() {
       list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
     }
     return list
-  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
+  }, [askSideQuestion, call, canCompact, canFork, canInterrupt, canRename, canSideQuestion, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -1579,9 +1622,19 @@ export default function SessionWorkspacePage() {
                         }}
                       />
                     )
+                    // A side question's card stays in view while an approval stands in for the composer.
+                    const sideQuestionCard = sideQuestion && (
+                      <SideQuestionCard
+                        key={sideQuestion.id}
+                        entry={sideQuestion}
+                        onDismiss={dismissSideQuestion}
+                        onCopy={copy}
+                      />
+                    )
                     if (hasBlockingApproval) {
                       return (
                         <>
+                          {sideQuestionCard}
                           {queueTray}
                           {approvalDock}
                         </>
@@ -1616,7 +1669,12 @@ export default function SessionWorkspacePage() {
                           canSetSelections={canSetSelections}
                           onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
                           context={<ContextMeter usage={control?.usage} />}
-                          above={queueTray}
+                          above={
+                            <>
+                              {sideQuestionCard}
+                              {queueTray}
+                            </>
+                          }
                           onSubmit={handleSubmit}
                           onStop={canInterrupt ? handleStop : undefined}
                           autoFocus={centered}

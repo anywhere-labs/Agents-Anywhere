@@ -833,7 +833,8 @@ export interface DeviceStatus {
   scratch_root?: string
   /** Per-agent effective temporary conversation subdirectories on this device. */
   agent_scratch_dirs?: Record<string, string[]>
-  runtimes: { id: string; name: string; usage?: boolean }[]
+  /** `side_question`: its sessions take side questions (`/btw`). */
+  runtimes: { id: string; name: string; usage?: boolean; side_question?: boolean }[]
 }
 
 export interface DeviceSettings {
