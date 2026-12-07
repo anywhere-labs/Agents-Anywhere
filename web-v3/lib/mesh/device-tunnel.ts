@@ -39,7 +39,7 @@ import {
   turnSeqFromGlobalSeq,
   type AapSessionBridgeState,
 } from "@/lib/aap/timeline-adapter"
-import { isRouterRefusal } from "@/lib/errors/rpc-error"
+import { inspectRpcError, isRouterRefusal } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
   type AgentsEvent,
@@ -152,12 +152,46 @@ export interface LocalTunnelProvider {
   refreshConnection: () => Promise<DesktopLocalConnection | null>
 }
 
+export type TunnelDeviceTarget = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
+  e2e_public_key_hint?: string | null
+}
+
+/**
+ * True when an E2EE RPC/stream error indicates this client's pairing was revoked on the device:
+ * - Explicit Connector revocation signal (`details.reason === "client_revoked"` or `"client_not_paired"`)
+ *   thrown when an active E2EE tunnel is severed or called after revocation.
+ * - Server-side Noise_IK handshake refusal (`source === "server"`, `reason === "e2e_handshake_failed"`)
+ *   when the device still advertises the exact same public key (`devicePubHint === pinnedPub`), which is
+ *   what MeshCall returns on a fresh reconnect after `authorizeE2EPeer` rejects a revoked peer.
+ */
+export function isClientRevokedRpcError(
+  err: unknown,
+  opts?: { devicePubHint?: string | null; pinnedPub?: string | null }
+): boolean {
+  if (isRouterRefusal(err)) return false
+  const info = inspectRpcError(err)
+  if (info.reason === "client_revoked" || info.reason === "client_not_paired") {
+    return true
+  }
+  if (
+    info.source === "server" &&
+    info.reason === "e2e_handshake_failed" &&
+    opts?.devicePubHint &&
+    opts?.pinnedPub &&
+    opts.devicePubHint === opts.pinnedPub
+  ) {
+    return true
+  }
+  return false
+}
+
 interface PooledTunnel {
   deviceId: string
   mode: DeviceMode | "local"
   tunnelId: string
   expiresAtMs: number
   mesh: Mesh
+  pinnedPub?: string
 }
 
 const DEFAULT_MAX_RPC_FILE_BYTES = 8 * 1024 * 1024
@@ -329,6 +363,7 @@ export class DeviceTunnelManager {
     string,
     { deviceId: string; nonceC: Uint8Array; clientPub: string }
   >()
+  private readonly clientRevokedListeners = new Set<(deviceId: string) => void>()
 
   constructor(
     accountId: string,
@@ -338,6 +373,23 @@ export class DeviceTunnelManager {
     this.accountId = accountId
     this.control = control
     this.localProvider = localProvider
+  }
+
+  onClientRevoked(listener: (deviceId: string) => void): () => void {
+    this.clientRevokedListeners.add(listener)
+    return () => {
+      this.clientRevokedListeners.delete(listener)
+    }
+  }
+
+  private emitClientRevoked(deviceId: string): void {
+    for (const listener of [...this.clientRevokedListeners]) {
+      try {
+        listener(deviceId)
+      } catch {
+        // Isolate subscriber failures.
+      }
+    }
   }
 
   isLocalDevice(deviceId: string): boolean {
@@ -590,7 +642,7 @@ export class DeviceTunnelManager {
   // ── Unified Tunnel Pool (LocalRouter > Cloud Normal / Cloud E2E Noise_IK) ──
 
   private async openTunnelForDevice(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    device: TunnelDeviceTarget,
     forceRefresh = false
   ): Promise<PooledTunnel> {
     const existing = this.pool.get(device.id)
@@ -637,6 +689,12 @@ export class DeviceTunnelManager {
 
       // 2. Remote device: enforce local E2EE pin / mode_hint strictly.
       const trust = await vault.getDeviceTrust(this.accountId, device.id)
+      if (trust?.require_e2ee && device.mode_hint === "normal") {
+        throw new PairingError(
+          "e2e_required_locally",
+          "This device reports normal mode, but a pinned E2EE key is stored locally. Clear the pinned key to reconnect in normal mode."
+        )
+      }
       const requireE2ee = Boolean(trust?.require_e2ee) || device.mode_hint === "encrypted"
 
       if (requireE2ee && !trust) {
@@ -673,6 +731,18 @@ export class DeviceTunnelManager {
           await mesh.connect()
         } catch (err) {
           await mesh.close().catch(() => undefined)
+          if (
+            isClientRevokedRpcError(err, {
+              devicePubHint: device.e2e_public_key_hint,
+              pinnedPub: trust?.device_pub,
+            })
+          ) {
+            this.emitClientRevoked(device.id)
+            throw new PairingError(
+              "tunnel_revoked",
+              inspectRpcError(err).message || "Client pairing was revoked by the device."
+            )
+          }
           throw new PairingError(
             "e2e_handshake_failed",
             err instanceof Error ? err.message : "E2E Noise_IK handshake failed"
@@ -684,6 +754,7 @@ export class DeviceTunnelManager {
           tunnelId: opened.tunnel_id,
           expiresAtMs: Date.parse(opened.expires_at) || Date.now() + 3600_000,
           mesh,
+          pinnedPub: trust!.device_pub,
         }
         this.pool.set(device.id, pooled)
         return pooled
@@ -712,24 +783,50 @@ export class DeviceTunnelManager {
     }
   }
 
+  private async handlePossibleRevocation(
+    device: TunnelDeviceTarget,
+    pooled: PooledTunnel,
+    err: unknown
+  ): Promise<never> {
+    if (
+      pooled.mode === "encrypted" &&
+      isClientRevokedRpcError(err, {
+        devicePubHint: device.e2e_public_key_hint,
+        pinnedPub: pooled.pinnedPub,
+      })
+    ) {
+      await this.evict(device.id, pooled)
+      this.emitClientRevoked(device.id)
+      throw new PairingError(
+        "tunnel_revoked",
+        inspectRpcError(err).message || "Client pairing was revoked by the device."
+      )
+    }
+    throw err
+  }
+
   private async withRefresh<T>(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    device: TunnelDeviceTarget,
     fn: (mesh: Mesh) => Promise<T>
   ): Promise<T> {
+    let pooled = await this.openTunnelForDevice(device, false)
     try {
-      const pooled = await this.openTunnelForDevice(device, false)
       return await fn(pooled.mesh)
     } catch (err) {
       if (isRouterRefusal(err)) {
-        const pooled = await this.openTunnelForDevice(device, true)
-        return await fn(pooled.mesh)
+        pooled = await this.openTunnelForDevice(device, true)
+        try {
+          return await fn(pooled.mesh)
+        } catch (retryErr) {
+          return this.handlePossibleRevocation(device, pooled, retryErr)
+        }
       }
-      throw err
+      return this.handlePossibleRevocation(device, pooled, err)
     }
   }
 
   private async *streamWithRefresh<T>(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    device: TunnelDeviceTarget,
     open: (mesh: Mesh) => AsyncIterable<T>
   ): AsyncGenerator<T, void, void> {
     let pooled = await this.openTunnelForDevice(device, false)
@@ -741,14 +838,20 @@ export class DeviceTunnelManager {
       }
       return
     } catch (err) {
-      if (!isRouterRefusal(err)) throw err
+      if (!isRouterRefusal(err)) {
+        await this.handlePossibleRevocation(device, pooled, err)
+      }
       if (yielded) {
         await this.evict(device.id, pooled)
         throw err
       }
     }
     pooled = await this.openTunnelForDevice(device, true)
-    yield* open(pooled.mesh)
+    try {
+      yield* open(pooled.mesh)
+    } catch (retryErr) {
+      await this.handlePossibleRevocation(device, pooled, retryErr)
+    }
   }
 
   private bridgeKey(deviceId: string, sessionId: string): string {

@@ -13,7 +13,7 @@
 // into that device's projects & conversations.
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -212,7 +212,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const pathname = usePathname()
   const router = useRouter()
   const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
-  const { openPalette, openRegisterDevice, openSettings, openSignIn } = useWorkbenchUi()
+  const {
+    openPalette,
+    openRegisterDevice,
+    openSettings,
+    openSignIn,
+    requestNormalFallbackConfirm,
+  } = useWorkbenchUi()
   const {
     accounts,
     activeAccount,
@@ -236,6 +242,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     updateDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    revokedRepairDevice,
+    clearRevokedRepairDevice,
   } = useWorkbench()
 
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
@@ -250,6 +258,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     () => 0
   )
   const [sidebarPairDevice, setSidebarPairDevice] = useState<DeviceRecord | null>(null)
+  const activePairDevice = sidebarPairDevice ?? revokedRepairDevice
+  const lastRevokedToastIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!revokedRepairDevice) {
+      lastRevokedToastIdRef.current = null
+      return
+    }
+    if (lastRevokedToastIdRef.current === revokedRepairDevice.id) return
+    lastRevokedToastIdRef.current = revokedRepairDevice.id
+    toast.info(t("devices.revokedRepairNotice", { name: revokedRepairDevice.name }))
+  }, [revokedRepairDevice, t])
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>(DEFAULT_SIDEBAR_FILTER)
   const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [openProjectMenuKey, setOpenProjectMenuKey] = useState<string | null>(null)
@@ -1965,9 +1984,22 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{meshState.error}</span>
               </div>
-              <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
-                {t("devices.sidebarRetryMesh")}
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {dev.mode_hint === "normal" && deviceTrusts[dev.id] ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => requestNormalFallbackConfirm(dev.id)}
+                  >
+                    {t("devices.normalFallbackAction")}
+                  </Button>
+                ) : (
+                  <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+                    {t("devices.sidebarRetryMesh")}
+                  </Button>
+                )}
+              </div>
             </div>
           </SidebarGroup>
         ) : (
@@ -1976,9 +2008,20 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <SidebarGroup className="py-0">
                 <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs text-destructive">
                   <span className="min-w-0 truncate">{meshState.error}</span>
-                  <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
-                    {t("devices.sidebarRetryMesh")}
-                  </Button>
+                  {dev.mode_hint === "normal" && deviceTrusts[dev.id] ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => requestNormalFallbackConfirm(dev.id)}
+                    >
+                      {t("devices.normalFallbackAction")}
+                    </Button>
+                  ) : (
+                    <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+                      {t("devices.sidebarRetryMesh")}
+                    </Button>
+                  )}
                 </div>
               </SidebarGroup>
             )}
@@ -2725,14 +2768,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         }}
       />
 
-      {/* Inline 4-stage SAS pairing dialog launched from encrypted device sidebar */}
+      {/* Inline 4-stage SAS pairing dialog launched from encrypted device sidebar or revocation auto-recovery */}
       <PairDeviceDialog
-        open={Boolean(sidebarPairDevice)}
+        open={Boolean(activePairDevice)}
         onOpenChange={(open) => {
-          if (!open) setSidebarPairDevice(null)
+          if (!open) {
+            setSidebarPairDevice(null)
+            clearRevokedRepairDevice()
+          }
         }}
-        deviceId={sidebarPairDevice?.id}
-        deviceNameHint={sidebarPairDevice?.name}
+        deviceId={activePairDevice?.id}
+        deviceNameHint={activePairDevice?.name}
       />
 
       {!isMobile && sidebarState === "expanded" && (

@@ -10,9 +10,11 @@
 import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { SearchIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
+import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DeviceEnrollmentDialog } from "@/components/desktop/device-enrollment-dialog"
 import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provider"
 import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
@@ -69,7 +71,13 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const router = useRouter()
   const pathname = usePathname()
-  const { ready, activeAccount, preferences } = useWorkbench()
+  const {
+    ready,
+    activeAccount,
+    preferences,
+    normalModeDowngradeDevices,
+    confirmNormalModeFallback,
+  } = useWorkbench()
   const desktopMode = isDesktopApp()
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
 
@@ -90,7 +98,28 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
+  const [manualFallbackDeviceId, setManualFallbackDeviceId] = useState<string | null>(null)
+  const [dismissedFallbackIds, setDismissedFallbackIds] = useState<Set<string>>(() => new Set())
+  const [clearingFallbackPin, setClearingFallbackPin] = useState(false)
   const onboardingAutoCheckedRef = useRef(false)
+
+  const activeFallbackDevice = useMemo(() => {
+    if (manualFallbackDeviceId) {
+      const explicit = normalModeDowngradeDevices.find((d) => d.id === manualFallbackDeviceId)
+      if (explicit) return explicit
+    }
+    return normalModeDowngradeDevices.find((d) => !dismissedFallbackIds.has(d.id)) ?? null
+  }, [dismissedFallbackIds, manualFallbackDeviceId, normalModeDowngradeDevices])
+
+  const requestNormalFallbackConfirm = useCallback((deviceId: string) => {
+    setDismissedFallbackIds((prev) => {
+      if (!prev.has(deviceId)) return prev
+      const next = new Set(prev)
+      next.delete(deviceId)
+      return next
+    })
+    setManualFallbackDeviceId(deviceId)
+  }, [])
 
   const lastNonOrchesPathRef = useRef<string>("/")
   const orchesEnabled = preferences.orchesEnabled !== false
@@ -283,12 +312,13 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       openOnboarding: () => {
         setOnboardingOpen(true)
       },
+      requestNormalFallbackConfirm,
       orchesEnabled,
       orchesSheetOpen: orchesEnabled && orchesSheetOpen,
       toggleOrches,
       closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [orchesEnabled, orchesSheetOpen, toggleOrches]
+    [orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
   )
 
   if (!canRenderWorkbench) {
@@ -465,6 +495,43 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {/* Conservative confirmation when a pinned E2EE device switches back to normal mode */}
+        <ConfirmDialog
+          open={Boolean(activeFallbackDevice)}
+          onOpenChange={(open) => {
+            if (!open && activeFallbackDevice) {
+              const targetId = activeFallbackDevice.id
+              setManualFallbackDeviceId((cur) => (cur === targetId ? null : cur))
+              setDismissedFallbackIds((prev) => {
+                if (prev.has(targetId)) return prev
+                const next = new Set(prev)
+                next.add(targetId)
+                return next
+              })
+            }
+          }}
+          title={t("devices.normalFallbackTitle")}
+          description={t("devices.normalFallbackDesc", {
+            name: activeFallbackDevice?.name ?? "",
+          })}
+          confirmLabel={t("devices.normalFallbackConfirm")}
+          cancelLabel={t("devices.normalFallbackCancel")}
+          destructive
+          pending={clearingFallbackPin}
+          onConfirm={async () => {
+            if (!activeFallbackDevice) return
+            const target = activeFallbackDevice
+            setClearingFallbackPin(true)
+            try {
+              await confirmNormalModeFallback(target.id)
+              setManualFallbackDeviceId((cur) => (cur === target.id ? null : cur))
+              toast.success(t("devices.normalFallbackDone", { name: target.name }))
+            } finally {
+              setClearingFallbackPin(false)
+            }
+          }}
+        />
 
         <RegisterDeviceDialog
           open={registerOpen}

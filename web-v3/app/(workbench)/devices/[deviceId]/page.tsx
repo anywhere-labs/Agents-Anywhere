@@ -60,6 +60,7 @@ import { FileBrowser } from "@/components/workbench/file-browser"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useHeaderFit } from "@/hooks/use-header-fit"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
@@ -306,6 +307,7 @@ function DeviceWorkbenchPageInner() {
     reorderDeviceSession,
     removeLocalDeviceTrust,
   } = useWorkbench()
+  const { requestNormalFallbackConfirm } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const isSessionPinned = useCallback(
@@ -846,12 +848,24 @@ function DeviceWorkbenchPageInner() {
           </div>
         ) : (
           <>
-            {tunnelError && tunnelError.code !== "e2e_not_paired" && (
-              <p className="text-sm text-destructive">
-                {tunnelError.code === "e2e_required_locally"
-                  ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
-                  : tunnelError.message}
-              </p>
+            {tunnelError && tunnelError.code !== "e2e_not_paired" && tunnelError.code !== "tunnel_revoked" && (
+              <div className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+                <span>
+                  {tunnelError.code === "e2e_required_locally"
+                    ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
+                    : tunnelError.message}
+                </span>
+                {tunnelError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => requestNormalFallbackConfirm(device.id)}
+                  >
+                    {t("devices.normalFallbackAction")}
+                  </Button>
+                )}
+              </div>
             )}
 
             <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">

@@ -52,7 +52,7 @@ import {
   type UserPreferences,
 } from "@/lib/storage/idb"
 import { clientLabel as formatClientLabel } from "@/lib/terminal/label"
-import { buildTemporarySessionContext } from "@/lib/workbench/device-info"
+import { buildTemporarySessionContext, deviceInfoCache } from "@/lib/workbench/device-info"
 import { explicitProjectCwdSet, isRemoteEncryptedDevice, resolveProjectCwd } from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
@@ -145,6 +145,13 @@ export interface WorkbenchContextValue {
     deviceNameHint?: string
   }) => Promise<{ deviceId: string }>
   removeLocalDeviceTrust: (deviceId: string) => Promise<void>
+  /** Remote encrypted device whose pairing was just revoked by the host (opens existing PairDeviceDialog). */
+  revokedRepairDevice: { id: string; name: string } | null
+  clearRevokedRepairDevice: () => void
+  /** Remote devices that report `mode_hint === "normal"` while still holding a local E2EE trust pin. */
+  normalModeDowngradeDevices: DeviceRecord[]
+  /** Clear local E2EE pin after user confirmation and reconnect the device in normal mode. */
+  confirmNormalModeFallback: (deviceId: string) => Promise<void>
   setOrchesEnabled: (enabled: boolean) => Promise<void>
   setAssistantPrimary: (enabled: boolean) => Promise<void>
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
@@ -177,6 +184,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [encryptedMeshStates, setEncryptedMeshStates] = useState<Record<string, EncryptedMeshState>>({})
   const [meshConnected, setMeshConnected] = useState(false)
   const [meshError, setMeshError] = useState<string | null>(null)
+  const [revokedRepairDevice, setRevokedRepairDevice] = useState<{ id: string; name: string } | null>(null)
+  const revokingDeviceIdsRef = useRef<Set<string>>(new Set())
 
   const controlRef = useRef<ControlPlaneClient | null>(null)
   const tunnelsRef = useRef<DeviceTunnelManager | null>(null)
@@ -1023,7 +1032,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 }
               }
             }
-          } catch {
+          } catch (err) {
+            if (
+              err instanceof PairingError &&
+              (err.code === "tunnel_revoked" || err.code === "e2e_not_paired" || err.code === "e2e_required_locally")
+            ) {
+              return
+            }
             // A device that cannot be watched keeps the list it was read with; try again in a moment.
           }
           if (abort.signal.aborted) return
@@ -1509,6 +1524,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     async (deviceId: string) => {
       const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
       await tunnelsRef.current?.closeDevice(deviceId)
+      if (tunnelsRef.current) {
+        deviceInfoCache.clear(tunnelsRef.current, deviceId)
+      }
       await vault.removeDeviceTrust(effectiveAccountId, deviceId)
       await vault.deleteDeviceSessionCache(effectiveAccountId, deviceId)
       setMergeState((prev) => removeDeviceSessions(prev, deviceId))
@@ -1534,6 +1552,48 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       })
     },
     [updateEncryptedMeshState]
+  )
+
+  const clearRevokedRepairDevice = useCallback(() => {
+    setRevokedRepairDevice(null)
+  }, [])
+
+  // When an encrypted remote device revokes this client, clear its local pin immediately and open re-pairing.
+  useEffect(() => {
+    if (!tunnelManager) return
+    return tunnelManager.onClientRevoked((deviceId) => {
+      if (revokingDeviceIdsRef.current.has(deviceId)) return
+      if (tunnelManager.isLocalDevice(deviceId)) return
+      if (!deviceTrustsRef.current[deviceId]) return
+      const dev = devicesRef.current.find((d) => d.id === deviceId)
+      if (dev && dev.mode_hint === "normal") return
+      revokingDeviceIdsRef.current.add(deviceId)
+      void (async () => {
+        try {
+          await removeLocalDeviceTrust(deviceId)
+          setRevokedRepairDevice({ id: deviceId, name: dev?.name ?? deviceId })
+        } finally {
+          revokingDeviceIdsRef.current.delete(deviceId)
+        }
+      })()
+    })
+  }, [removeLocalDeviceTrust, tunnelManager])
+
+  const normalModeDowngradeDevices = useMemo(
+    () =>
+      devices.filter(
+        (d) => !d.is_local && !isLocalDevice(d.id) && d.mode_hint === "normal" && Boolean(deviceTrusts[d.id])
+      ),
+    [deviceTrusts, devices, isLocalDevice]
+  )
+
+  const confirmNormalModeFallback = useCallback(
+    async (deviceId: string) => {
+      await removeLocalDeviceTrust(deviceId)
+      await refreshSessions()
+      void refreshDeviceProjects(deviceId)
+    },
+    [refreshDeviceProjects, refreshSessions, removeLocalDeviceTrust]
   )
 
   const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
@@ -1625,6 +1685,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       pollSasPairingStatus,
       completeSasPairing,
       removeLocalDeviceTrust,
+      revokedRepairDevice,
+      clearRevokedRepairDevice,
+      normalModeDowngradeDevices,
+      confirmNormalModeFallback,
       setOrchesEnabled,
       setAssistantPrimary,
       updatePreferences,
@@ -1672,6 +1736,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       pollSasPairingStatus,
       completeSasPairing,
       removeLocalDeviceTrust,
+      revokedRepairDevice,
+      clearRevokedRepairDevice,
+      normalModeDowngradeDevices,
+      confirmNormalModeFallback,
       setOrchesEnabled,
       setAssistantPrimary,
       updatePreferences,
