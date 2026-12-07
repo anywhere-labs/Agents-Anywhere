@@ -9,7 +9,7 @@
 import { memo, useEffect, useMemo, useSyncExternalStore } from 'react'
 import type * as React from 'react'
 import { cjk } from '@streamdown/cjk'
-import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceIncomplete, type ExtraProps, type PluginConfig, type StreamdownTranslations } from 'streamdown'
+import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceIncomplete, type ControlsConfig, type ExtraProps, type PluginConfig, type StreamdownTranslations } from 'streamdown'
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
@@ -265,6 +265,25 @@ const components = { code: MarkdownCode, a: MarkdownLink }
 // into `/file?…`, and must not see the `/drive?…` links they would otherwise take for paths.
 const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkFileRefs, remarkDriveRefs]
 
+const DEFAULT_MARKDOWN_CONTROLS: ControlsConfig = {
+  table: { copy: true, download: true, fullscreen: false },
+  code: true,
+  mermaid: true,
+  image: true,
+}
+
+function resolveMarkdownControls(controls: ControlsConfig | undefined): ControlsConfig {
+  if (controls === undefined || controls === true) return DEFAULT_MARKDOWN_CONTROLS
+  if (controls === false) return false
+  const table =
+    controls.table === false
+      ? false
+      : typeof controls.table === 'object'
+        ? { ...controls.table, fullscreen: false }
+        : { copy: true, download: true, fullscreen: false }
+  return { ...controls, table }
+}
+
 /**
  * `reading` is the size of a conversation (15px, line height 1.7, headings only a step above the text);
  * `compact` is for thinking, tool output and other secondary text (14px). See web-v3/AGENTS.md › 字号与层级.
@@ -275,6 +294,7 @@ function MarkdownImpl({ children, streaming = false, className, size = 'reading'
   const env = useThreadEnv()
   const { locale } = useI18n()
   const plugins = usePlugins(children)
+  const controls = useMemo(() => resolveMarkdownControls(env.markdownControls), [env.markdownControls])
   return (
     <Streamdown
       className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
@@ -285,7 +305,7 @@ function MarkdownImpl({ children, streaming = false, className, size = 'reading'
       animated={!env.reduceMotion}
       isAnimating={streaming}
       lineNumbers={false}
-      controls={env.markdownControls ?? true}
+      controls={controls}
     >
       {children}
     </Streamdown>

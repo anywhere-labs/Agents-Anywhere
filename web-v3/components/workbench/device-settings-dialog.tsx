@@ -5,13 +5,14 @@
 // - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
 // - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
 import { useCallback, useEffect, useState } from "react"
-import { FolderIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyableValue } from "@/components/console/copyable-value"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
+import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -74,13 +75,22 @@ export function DeviceSettingsDialog({
   onDelete?: () => void
 }) {
   const { t } = useI18n()
-  const { preferences, updatePreferences, refreshDeviceProjects, refreshDesktopState } = useWorkbench()
+  const {
+    preferences,
+    desktopState,
+    updatePreferences,
+    refreshDeviceProjects,
+    refreshDesktopState,
+    refreshDevices,
+  } = useWorkbench()
   const online = device?.presence === "online"
   const deviceColorId = device ? preferences.deviceColors?.[device.id] : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
   const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
+  const [confirmMode, setConfirmMode] = useState<"encrypted" | "normal" | null>(null)
+  const [switchingMode, setSwitchingMode] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
   const [pairedClients, setPairedClients] = useState<PairedClientEntry[]>([])
   const [wasOpen, setWasOpen] = useState(open)
@@ -107,12 +117,57 @@ export function DeviceSettingsDialog({
     }
   }
 
+  const localBridge = isLocal ? getDesktopBridge() : null
+  const localStatus = desktopState?.status ?? null
+  const canSwitchLocalMode = Boolean(localBridge && localStatus?.logged_in && localStatus?.mode)
+  const hasPendingPairings = Boolean(
+    localBridge && desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status))
+  )
+
   const canReadPaired = Boolean(trust || isLocal)
   const loadPaired = useCallback(async () => {
-    if (!tunnelManager || !device || !online || !encrypted || !canReadPaired) return
+    if (!encrypted || !canReadPaired) return
+    if (localBridge) {
+      try {
+        const res = await localBridge.pairings.listClients()
+        setPairedClients(
+          res.clients.map((c) => {
+            const p = c.platform
+            const platform: PairedClientEntry["platform"] =
+              p === "ios" || p === "android" || p === "desktop" || p === "web" || p === "cli" ? p : "web"
+            return {
+              client_pub: c.client_pub_key,
+              label: c.client_label,
+              platform,
+              paired_at: c.paired_at,
+            }
+          })
+        )
+        return
+      } catch {
+        // fall through to tunnelManager if available
+      }
+    }
+    if (!tunnelManager || !device || !online) return
     const paired = await tunnelManager.listPairedClients(device).catch(() => ({ clients: [] }))
     setPairedClients(paired.clients)
-  }, [canReadPaired, device, encrypted, online, tunnelManager])
+  }, [canReadPaired, device, encrypted, localBridge, online, tunnelManager])
+
+  const switchLocalMode = async (nextMode: "encrypted" | "normal") => {
+    if (!localBridge) return
+    setSwitchingMode(true)
+    try {
+      await localBridge.auth.switchMode(nextMode)
+      await refreshDesktopState()
+      await refreshDevices()
+      setConfirmMode(null)
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSwitchingMode(false)
+    }
+  }
 
   useEffect(() => {
     if (!open || shown !== "encryption") return
@@ -353,7 +408,27 @@ export function DeviceSettingsDialog({
           {shown === "encryption" && !encrypted && (
             <Group description={t("e2ee.offDesc")}>
               <Card>
-                <Row label={t("e2ee.offTitle")} hint={t("e2ee.offHow")} />
+                {canSwitchLocalMode ? (
+                  <Row label={t("e2ee.offTitle")} hint={t("e2ee.offDesktopHint")}>
+                    <Button
+                      size="sm"
+                      disabled={switchingMode}
+                      onClick={() => setConfirmMode("encrypted")}
+                    >
+                      {switchingMode ? (
+                        <LoaderCircleIcon className="size-3.5 animate-spin" />
+                      ) : (
+                        <LockIcon className="size-3.5" />
+                      )}
+                      {t("desktop.switchToEncrypted")}
+                    </Button>
+                  </Row>
+                ) : (
+                  <Row
+                    label={t("e2ee.offTitle")}
+                    hint={localBridge ? t("e2ee.offDesktopNotEnrolled") : t("e2ee.offHow")}
+                  />
+                )}
               </Card>
             </Group>
           )}
@@ -363,7 +438,19 @@ export function DeviceSettingsDialog({
               <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
                 <Card>
                   {isLocal ? (
-                    <Row label={t("desktop.localTrusted")} hint={t("desktop.localTrustedHint")} />
+                    <Row label={t("desktop.localTrusted")} hint={t("desktop.localTrustedHint")}>
+                      {canSwitchLocalMode && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={switchingMode}
+                          onClick={() => setConfirmMode("normal")}
+                        >
+                          <LockOpenIcon className="size-3.5" />
+                          {t("desktop.switchToNormal")}
+                        </Button>
+                      )}
+                    </Row>
                   ) : (
                     <Row
                       label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
@@ -397,6 +484,14 @@ export function DeviceSettingsDialog({
                 </Card>
               </Group>
 
+              {hasPendingPairings && (
+                <Group title={t("desktop.sasPendingTitle")}>
+                  <Card>
+                    <PendingPairingsList onResolved={() => void loadPaired()} />
+                  </Card>
+                </Group>
+              )}
+
               {canReadPaired && (
                 <Group title={t("devices.pairedClients")}>
                   <Card>
@@ -408,7 +503,7 @@ export function DeviceSettingsDialog({
                           <Button
                             variant="outline"
                             size="sm"
-                            disabled={!online}
+                            disabled={!localBridge && !online}
                             onClick={() => setRevokeTarget(client)}
                           >
                             {t("e2ee.revoke")}
@@ -454,6 +549,31 @@ export function DeviceSettingsDialog({
         }}
       />
       <ConfirmDialog
+        open={confirmMode === "encrypted"}
+        onOpenChange={(next) => {
+          if (!next && !switchingMode) setConfirmMode(null)
+        }}
+        title={t("desktop.switchEncryptedConfirmTitle")}
+        description={t("desktop.switchEncryptedConfirmDesc")}
+        confirmLabel={t("desktop.switchToEncrypted")}
+        cancelLabel={t("common.cancel")}
+        pending={switchingMode}
+        onConfirm={() => switchLocalMode("encrypted")}
+      />
+      <ConfirmDialog
+        open={confirmMode === "normal"}
+        onOpenChange={(next) => {
+          if (!next && !switchingMode) setConfirmMode(null)
+        }}
+        title={t("desktop.switchNormalConfirmTitle")}
+        description={t("desktop.switchNormalConfirmDesc")}
+        confirmLabel={t("desktop.switchToNormal")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={switchingMode}
+        onConfirm={() => switchLocalMode("normal")}
+      />
+      <ConfirmDialog
         open={Boolean(revokeTarget)}
         onOpenChange={(open) => {
           if (!open) setRevokeTarget(null)
@@ -466,10 +586,15 @@ export function DeviceSettingsDialog({
         cancelLabel={t("common.cancel")}
         destructive
         onConfirm={async () => {
-          if (!revokeTarget || !tunnelManager || !device) return
+          if (!revokeTarget) return
           const target = revokeTarget
           await call(async () => {
-            await tunnelManager.revokePairedClient(device, target.client_pub)
+            if (localBridge) {
+              await localBridge.pairings.revokeClient(target.client_pub)
+              await refreshDesktopState()
+            } else if (tunnelManager && device) {
+              await tunnelManager.revokePairedClient(device, target.client_pub)
+            }
             setPairedClients((prev) => prev.filter((c) => c.client_pub !== target.client_pub))
           }, t("common.saved"))
           setRevokeTarget(null)

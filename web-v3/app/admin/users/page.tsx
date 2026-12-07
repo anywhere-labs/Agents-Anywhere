@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import {
   BanIcon,
   CheckCircle2Icon,
+  EyeIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldIcon,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AdminUserDetailDrawer } from "@/components/admin/admin-user-detail-drawer"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DataTable, type DataColumn } from "@/components/console/data-table"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
@@ -38,6 +40,7 @@ import {
   deleteAdminUser,
   listAdminUsers,
   updateAdminUser,
+  type AdminUserSortField,
   type AdminUserSummary,
 } from "@/lib/api/control-http"
 import { openContextMenu } from "@/lib/platform/context-menu"
@@ -65,9 +68,17 @@ export default function AdminUsersPage() {
   const [query, setQuery] = useState("")
   const [roleFilter, setRoleFilter] = useState<string>("all")
   const [statusFilter, setStatusFilter] = useState<string>("all")
+  const [sortBy, setSortBy] = useState<AdminUserSortField>("created_desc")
+  const [inspectUserId, setInspectUserId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const inspect = params.get("inspect")
+    if (inspect) setInspectUserId(inspect)
+  }, [])
 
   const [deleteTarget, setDeleteTarget] = useState<AdminUserSummary | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -93,6 +104,7 @@ export default function AdminUsersPage() {
           : statusFilter === "disabled"
             ? { disabled: true }
             : {}),
+        sort: sortBy,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       })
@@ -103,7 +115,7 @@ export default function AdminUsersPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, page, query, roleFilter, statusFilter])
+  }, [activeAccount, getFreshAccessToken, page, query, roleFilter, sortBy, statusFilter])
 
   useEffect(() => {
     let alive = true
@@ -195,14 +207,21 @@ export default function AdminUsersPage() {
       id: "user",
       header: t("admin.users.colUser"),
       cell: (u) => (
-        <div className="min-w-0 max-w-[190px]">
-          <div className="truncate font-medium text-foreground" title={u.display_name || u.email || u.id}>
+        <button
+          type="button"
+          onClick={() => setInspectUserId(u.id)}
+          className="group min-w-0 max-w-[210px] text-left outline-none"
+        >
+          <div
+            className="truncate font-medium text-foreground transition-colors group-hover:text-primary"
+            title={u.display_name || u.email || u.id}
+          >
             {u.display_name || u.email || u.id}
           </div>
           <div className="truncate font-mono text-xs text-muted-foreground" title={u.email ? `${u.email} · ${u.id}` : u.id}>
             {u.email ? `${u.email} · ${u.id}` : u.id}
           </div>
-        </div>
+        </button>
       ),
     },
     {
@@ -256,6 +275,14 @@ export default function AdminUsersPage() {
         const isBusy = busyId === u.id
         return (
           <div className="flex items-center justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setInspectUserId(u.id)}
+            >
+              <EyeIcon className="size-3.5" />
+              {t("admin.users.inspect")}
+            </Button>
             <Button
               size="xs"
               variant="outline"
@@ -346,6 +373,23 @@ export default function AdminUsersPage() {
             }}
           />
         </div>
+        <div className="w-44">
+          <DropdownSelect
+            value={sortBy}
+            label={t("admin.users.sortLabel")}
+            options={[
+              { value: "created_desc", label: t("admin.users.sortCreatedDesc") },
+              { value: "last_active_desc", label: t("admin.users.sortLastActive") },
+              { value: "devices_desc", label: t("admin.users.sortDevicesDesc") },
+              { value: "drive_desc", label: t("admin.users.sortDriveDesc") },
+              { value: "created_asc", label: t("admin.users.sortCreatedAsc") },
+            ]}
+            onChange={(val) => {
+              setSortBy(val as AdminUserSortField)
+              setPage(1)
+            }}
+          />
+        </div>
       </div>
 
       <div
@@ -370,6 +414,13 @@ export default function AdminUsersPage() {
                 .then(() => toast.success(t("common.copied")))
                 .catch(() => toast.error(t("common.copyFailed")))
             openContextMenu(event, [
+              {
+                id: "inspect",
+                label: t("admin.users.inspect"),
+                icon: "info",
+                onSelect: () => setInspectUserId(u.id),
+              },
+              { type: "separator" },
               {
                 id: "toggle-role",
                 label: u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote"),
@@ -502,6 +553,13 @@ export default function AdminUsersPage() {
         destructive
         pending={deleting}
         onConfirm={() => void handleDelete()}
+      />
+
+      <AdminUserDetailDrawer
+        userId={inspectUserId}
+        onOpenChange={(open) => {
+          if (!open) setInspectUserId(null)
+        }}
       />
     </PageContainer>
   )

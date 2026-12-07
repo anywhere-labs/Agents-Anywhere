@@ -1,11 +1,13 @@
 "use client"
 
-// Cloud Drive limits for one account plus overview of overrides & top storage accounts.
+// Cloud Drive limits for one account plus paginated/searchable overview of overrides & top storage accounts.
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 
+import { AdminUserPicker } from "@/components/admin/admin-user-picker"
 import { DetailList } from "@/components/console/detail-list"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
+import { Pagination } from "@/components/console/pagination"
 import { formatBytes } from "@/components/conversation/text"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
@@ -18,34 +20,81 @@ import {
   listAdminDrivePolicies,
   updateAdminDrivePolicy,
   type AdminDrivePolicySummary,
+  type AdminUserSearchHit,
 } from "@/lib/api/control-http"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AdminDrivePolicyResponse } from "@/lib/types/v3"
 
 const MB = 1024 * 1024
 const DAY = 86400
+const PAGE_SIZE = 20
 
 export default function AdminDrivePage() {
   const { t, locale } = useI18n()
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const [userId, setUserId] = useState("")
+  const [selectedUser, setSelectedUser] = useState<Pick<
+    AdminUserSearchHit,
+    "id" | "email" | "display_name" | "role" | "disabled"
+  > | null>(null)
   const [policy, setPolicy] = useState<AdminDrivePolicyResponse | null>(null)
   const [quotaMb, setQuotaMb] = useState("")
   const [maxFileMb, setMaxFileMb] = useState("")
   const [ttlDays, setTtlDays] = useState("")
   const [busy, setBusy] = useState(false)
+
   const [accounts, setAccounts] = useState<AdminDrivePolicySummary[]>([])
+  const [accountsTotal, setAccountsTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [listFilterUserId, setListFilterUserId] = useState("")
+  const [listFilterUser, setListFilterUser] = useState<AdminUserSearchHit | null>(null)
 
   const loadAccounts = useCallback(async () => {
     if (!activeAccount) return
     try {
       const token = await getFreshAccessToken()
-      const res = await listAdminDrivePolicies(activeAccount.serverUrl, token, 50)
+      const res = await listAdminDrivePolicies(activeAccount.serverUrl, token, {
+        ...(listFilterUserId ? { user_id: listFilterUserId } : {}),
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      })
       setAccounts(res.policies)
+      setAccountsTotal(res.total)
     } catch {
       // Non-blocking overview table.
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, getFreshAccessToken, listFilterUserId, page])
+
+  const show = useCallback((res: AdminDrivePolicyResponse) => {
+    setPolicy(res)
+    setQuotaMb(res.override?.quota_bytes ? String(Math.round(res.override.quota_bytes / MB)) : "")
+    setMaxFileMb(res.override?.max_file_bytes ? String(Math.round(res.override.max_file_bytes / MB)) : "")
+    setTtlDays(res.override?.default_ttl_seconds ? String(Math.round(res.override.default_ttl_seconds / DAY)) : "")
+  }, [])
+
+  const run = useCallback(
+    async (
+      fn: (token: string, server: string, id: string) => Promise<AdminDrivePolicyResponse>,
+      saved: boolean,
+      explicitId?: string
+    ) => {
+      const targetId = (explicitId ?? userId).trim()
+      if (!activeAccount || !targetId) return
+      setBusy(true)
+      try {
+        show(await fn(await getFreshAccessToken(), activeAccount.serverUrl, targetId))
+        if (saved) {
+          toast.success(t("common.saved"))
+          void loadAccounts()
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [activeAccount, getFreshAccessToken, loadAccounts, show, t, userId]
+  )
 
   useEffect(() => {
     let alive = true
@@ -57,35 +106,18 @@ export default function AdminDrivePage() {
     }
   }, [loadAccounts])
 
-  const show = (res: AdminDrivePolicyResponse) => {
-    setPolicy(res)
-    setQuotaMb(res.override?.quota_bytes ? String(Math.round(res.override.quota_bytes / MB)) : "")
-    setMaxFileMb(res.override?.max_file_bytes ? String(Math.round(res.override.max_file_bytes / MB)) : "")
-    setTtlDays(res.override?.default_ttl_seconds ? String(Math.round(res.override.default_ttl_seconds / DAY)) : "")
-  }
-
-  const run = async (
-    fn: (token: string, server: string, id: string) => Promise<AdminDrivePolicyResponse>,
-    saved: boolean,
-    explicitId?: string
-  ) => {
-    const targetId = (explicitId ?? userId).trim()
-    if (!activeAccount || !targetId) return
-    setBusy(true)
-    try {
-      show(await fn(await getFreshAccessToken(), activeAccount.serverUrl, targetId))
-      if (saved) {
-        toast.success(t("common.saved"))
-        void loadAccounts()
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
+  // Support deep link `/admin/drive?user_id=usr_...`
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const uid = params.get("user_id")
+    if (uid && activeAccount) {
+      setUserId(uid)
+      void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false, uid)
     }
-  }
+  }, [activeAccount]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const size = (bytes: number | null | undefined) => (bytes && bytes > 0 ? formatBytes(bytes) : t("common.unlimited"))
+  const size = (bytes: number | null | undefined) =>
+    bytes && bytes > 0 ? formatBytes(bytes) : t("common.unlimited")
   const days = (seconds: number | null | undefined) => {
     const n = Math.round((seconds ?? 0) / DAY)
     return locale === "zh-CN" ? `${n} 天` : `${n} days`
@@ -96,14 +128,27 @@ export default function AdminDrivePage() {
       <PageHeader title={t("admin.drive.title")} description={t("admin.drive.description")} />
 
       <form
-        className="flex flex-wrap items-end gap-2 rounded-card bg-card p-6"
+        className="flex flex-wrap items-end gap-2.5 rounded-card bg-card p-6"
         onSubmit={(e) => {
           e.preventDefault()
           void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false)
         }}
       >
-        <Field label={t("admin.drive.userId")} className="min-w-64 flex-1">
-          <Input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="usr_…" />
+        <Field label={t("admin.drive.selectUserLabel")} className="min-w-72 flex-1">
+          <AdminUserPicker
+            value={userId}
+            selectedUser={selectedUser}
+            onChange={(hit) => {
+              setSelectedUser(hit)
+              const nextId = hit?.id ?? ""
+              setUserId(nextId)
+              if (nextId) {
+                void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false, nextId)
+              } else {
+                setPolicy(null)
+              }
+            }}
+          />
         </Field>
         <Button type="submit" variant="outline" disabled={busy || !userId.trim()}>
           {t("admin.drive.lookup")}
@@ -117,10 +162,26 @@ export default function AdminDrivePage() {
             <div className="rounded-card bg-card p-6">
               <DetailList
                 items={[
-                  { key: "quota", label: t("settings.allowanceDriveQuota"), value: size(policy.effective.quota_bytes) },
-                  { key: "maxFile", label: t("settings.allowanceMaxFile"), value: size(policy.effective.max_file_bytes) },
-                  { key: "ttl", label: t("settings.allowanceDriveTtl"), value: days(policy.effective.default_ttl_seconds) },
-                  { key: "used", label: t("admin.drive.used"), value: formatBytes(policy.effective.used_bytes) },
+                  {
+                    key: "quota",
+                    label: t("settings.allowanceDriveQuota"),
+                    value: size(policy.effective.quota_bytes),
+                  },
+                  {
+                    key: "maxFile",
+                    label: t("settings.allowanceMaxFile"),
+                    value: size(policy.effective.max_file_bytes),
+                  },
+                  {
+                    key: "ttl",
+                    label: t("settings.allowanceDriveTtl"),
+                    value: days(policy.effective.default_ttl_seconds),
+                  },
+                  {
+                    key: "used",
+                    label: t("admin.drive.used"),
+                    value: formatBytes(policy.effective.used_bytes),
+                  },
                 ]}
               />
             </div>
@@ -134,13 +195,28 @@ export default function AdminDrivePage() {
             <div className="space-y-5 rounded-card bg-card p-6">
               <div className="grid gap-4 sm:grid-cols-3">
                 <Field label={t("admin.drive.quotaMb")}>
-                  <Input type="number" min={0} value={quotaMb} onChange={(e) => setQuotaMb(e.target.value)} />
+                  <Input
+                    type="number"
+                    min={0}
+                    value={quotaMb}
+                    onChange={(e) => setQuotaMb(e.target.value)}
+                  />
                 </Field>
                 <Field label={t("admin.drive.maxFileMb")}>
-                  <Input type="number" min={0} value={maxFileMb} onChange={(e) => setMaxFileMb(e.target.value)} />
+                  <Input
+                    type="number"
+                    min={0}
+                    value={maxFileMb}
+                    onChange={(e) => setMaxFileMb(e.target.value)}
+                  />
                 </Field>
                 <Field label={t("admin.drive.ttlDays")}>
-                  <Input type="number" min={0} value={ttlDays} onChange={(e) => setTtlDays(e.target.value)} />
+                  <Input
+                    type="number"
+                    min={0}
+                    value={ttlDays}
+                    onChange={(e) => setTtlDays(e.target.value)}
+                  />
                 </Field>
               </div>
               <div className="flex gap-2">
@@ -163,7 +239,9 @@ export default function AdminDrivePage() {
                 <Button
                   variant="outline"
                   disabled={busy || !policy.override}
-                  onClick={() => void run((tok, server, id) => deleteAdminDrivePolicy(server, tok, id), true)}
+                  onClick={() =>
+                    void run((tok, server, id) => deleteAdminDrivePolicy(server, tok, id), true)
+                  }
                 >
                   {t("admin.drive.reset")}
                 </Button>
@@ -173,9 +251,29 @@ export default function AdminDrivePage() {
         </>
       )}
 
-      {accounts.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-sm font-semibold text-foreground">{t("admin.drive.accountsHeading")}</h2>
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">{t("admin.drive.accountsHeading")}</h2>
+            {accountsTotal > 0 && (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {t("admin.drive.paginationSummary", { total: accountsTotal })}
+              </p>
+            )}
+          </div>
+          <AdminUserPicker
+            value={listFilterUserId}
+            selectedUser={listFilterUser}
+            placeholder={t("admin.drive.filterByUser")}
+            className="w-full sm:w-72"
+            onChange={(hit) => {
+              setListFilterUser(hit)
+              setListFilterUserId(hit?.id ?? "")
+              setPage(1)
+            }}
+          />
+        </div>
+        {accounts.length > 0 && (
           <div className="space-y-2">
             {accounts.map((acc) => (
               <div
@@ -199,6 +297,13 @@ export default function AdminDrivePage() {
                   size="xs"
                   onClick={() => {
                     setUserId(acc.user_id)
+                    setSelectedUser({
+                      id: acc.user_id,
+                      email: acc.email,
+                      display_name: acc.display_name ?? "",
+                      role: "member",
+                      disabled: false,
+                    })
                     void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false, acc.user_id)
                   }}
                 >
@@ -207,8 +312,23 @@ export default function AdminDrivePage() {
               </div>
             ))}
           </div>
-        </section>
-      )}
+        )}
+        {accountsTotal > PAGE_SIZE && (
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={accountsTotal}
+            showTotal
+            onPageChange={setPage}
+            labels={{
+              previous: t("admin.pagination.prev"),
+              next: t("admin.pagination.next"),
+              formatPage: ({ page: p, pageCount, total: count }) =>
+                t("admin.pagination.summary", { page: p, pageCount, total: count }),
+            }}
+          />
+        )}
+      </section>
     </PageContainer>
   )
 }

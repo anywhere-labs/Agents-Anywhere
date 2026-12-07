@@ -33,6 +33,9 @@ users = Table(
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     Index("idx_users_email", "email", unique=True),
+    Index("idx_users_created_at", "created_at"),
+    Index("idx_users_role_disabled_created", "role", "disabled", "created_at"),
+    Index("idx_users_display_name", "display_name"),
 )
 
 oauth_accounts = Table(
@@ -47,6 +50,7 @@ oauth_accounts = Table(
     Column("updated_at", Text, nullable=False),
     PrimaryKeyConstraint("provider", "subject"),
     Index("idx_oauth_accounts_user_id", "user_id"),
+    Index("idx_oauth_accounts_email", "email"),
 )
 
 # ---------------------------------------------------------------------------
@@ -80,6 +84,10 @@ devices = Table(
     Column("created_at", Text, nullable=False),
     Column("last_seen_at", Text, nullable=False),
     Index("idx_devices_user_id", "user_id"),
+    Index("idx_devices_last_seen_at", "last_seen_at"),
+    Index("idx_devices_created_at", "created_at"),
+    Index("idx_devices_platform_mode", "platform", "mode_hint"),
+    Index("idx_devices_connector_version", "connector_version"),
 )
 
 device_credentials = Table(
@@ -102,6 +110,8 @@ clients = Table(
     Column("created_at", Text, nullable=False),
     Column("last_seen_at", Text, nullable=False),
     Index("idx_clients_user_id", "user_id"),
+    Index("idx_clients_last_seen_at", "last_seen_at"),
+    Index("idx_clients_platform_last_seen", "platform", "last_seen_at"),
 )
 
 mcp_oauth_clients = Table(
@@ -159,6 +169,7 @@ audit_logs = Table(
     Index("idx_audit_logs_user_created", "user_id", "created_at"),
     Index("idx_audit_logs_action_created", "action", "created_at"),
     Index("idx_audit_logs_created", "created_at"),
+    Index("idx_audit_logs_device_created", "device_id", "created_at"),
 )
 
 # ---------------------------------------------------------------------------
@@ -210,6 +221,7 @@ previews = Table(
     Index("idx_previews_user_status_exp", "user_id", "status", "expires_at"),
     Index("idx_previews_device_status", "device_id", "status"),
     Index("idx_previews_status_exp", "status", "expires_at"),
+    Index("idx_previews_created_at", "created_at"),
 )
 
 # ---------------------------------------------------------------------------
@@ -260,6 +272,7 @@ drive_files = Table(
     Index("idx_drive_files_user_vfs", "user_id", "purpose", "vfs_path"),
     Index("idx_drive_files_status_exp", "status", "expires_at"),
     Index("idx_drive_files_status_upload_exp", "status", "upload_expires_at"),
+    Index("idx_drive_files_status_completed", "status", "completed_at"),
     Index("idx_drive_files_user_parent", "user_id", "parent_path", "status"),
     Index(
         "uq_drive_files_user_path_ready",
@@ -339,4 +352,30 @@ assistant_tokens_connections = Table(
     Column("refreshed_at", BigInteger, nullable=False),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
+)
+
+# ---------------------------------------------------------------------------
+# Pre-aggregated daily analytics rollups (metadata & counts ONLY)
+# ---------------------------------------------------------------------------
+
+analytics_daily_rollups = Table(
+    "analytics_daily_rollups",
+    metadata,
+    Column("timezone", Text, nullable=False),
+    Column("bucket_date", Text, nullable=False),
+    Column("new_users", Integer, nullable=False, server_default="0"),
+    Column("active_users", Integer, nullable=False, server_default="0"),
+    Column("new_devices", Integer, nullable=False, server_default="0"),
+    Column("tunnels_opened", Integer, nullable=False, server_default="0"),
+    Column("previews_created", Integer, nullable=False, server_default="0"),
+    Column("mcp_calls", Integer, nullable=False, server_default="0"),
+    Column("drive_uploads", Integer, nullable=False, server_default="0"),
+    Column("drive_upload_bytes", BigInteger, nullable=False, server_default="0"),
+    Column("audit_events", Integer, nullable=False, server_default="0"),
+    Column("hourly_activity_json", Text, nullable=False, server_default="[]"),
+    Column("actions_json", Text, nullable=False, server_default="{}"),
+    Column("finalized", Integer, nullable=False, server_default="0"),
+    Column("updated_at", Text, nullable=False),
+    PrimaryKeyConstraint("timezone", "bucket_date"),
+    Index("idx_analytics_rollups_tz_date", "timezone", "bucket_date"),
 )

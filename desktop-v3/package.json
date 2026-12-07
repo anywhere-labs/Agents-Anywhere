@@ -55,6 +55,8 @@
       "build/web/**",
       "build/build-info.json",
       "resources/icon.png",
+      "resources/trayTemplate.png",
+      "resources/trayTemplate@2x.png",
       "config.json",
       "package.json"
     ],
@@ -73,13 +75,21 @@
       {
         "from": "resources/icon.ico",
         "to": "resources/icon.ico"
+      },
+      {
+        "from": "resources/trayTemplate.png",
+        "to": "resources/trayTemplate.png"
+      },
+      {
+        "from": "resources/trayTemplate@2x.png",
+        "to": "resources/trayTemplate@2x.png"
       }
     ],
     "protocols": [
       {
         "name": "Agents Anywhere",
         "schemes": [
-          "agents-anywhere"
+          "dev.agentsanywhere.desktop.v3"
         ]
       }
     ],

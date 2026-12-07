@@ -361,4 +361,244 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       { client_msg_id: "c_cmd", author: "You", content: "/effort high" },
     ])
   })
+
+  it("maps compaction notices accurately across running, completed (with/without summary and token delta), failed, and cancelled turns", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const snap = makeSnapshot()
+    snap.session.commands = [
+      {
+        id: "compact",
+        name: "compact",
+        description: "Compact context",
+        execution: "action",
+        args: { mode: "none" },
+      },
+    ]
+    snap.turns = [
+      {
+        id: "turn_run",
+        seq: 1,
+        status: "running",
+        started_at: "2026-12-01T00:01:00Z",
+        items: [{ id: "cmp_run", seq: 0, type: "notice", kind: "compaction", title: "Context compacted" }],
+      },
+      {
+        id: "turn_done_plain",
+        seq: 2,
+        status: "completed",
+        started_at: "2026-12-01T00:02:00Z",
+        ended_at: "2026-12-01T00:02:05Z",
+        items: [
+          {
+            id: "cmp_plain",
+            seq: 0,
+            type: "notice",
+            kind: "compaction",
+            title: "Context compacted",
+            ext: { "aa/compaction": { tokens_before: 90000, tokens_after: 12000 } },
+          },
+        ],
+      },
+      {
+        id: "turn_done_summary",
+        seq: 3,
+        status: "completed",
+        started_at: "2026-12-01T00:03:00Z",
+        ended_at: "2026-12-01T00:03:05Z",
+        items: [
+          {
+            id: "cmp_sum",
+            seq: 0,
+            type: "notice",
+            kind: "compaction",
+            title: "Conversation compacted",
+            detail: "Summary markdown body",
+          },
+        ],
+      },
+      {
+        id: "turn_err",
+        seq: 4,
+        status: "error",
+        started_at: "2026-12-01T00:04:00Z",
+        ended_at: "2026-12-01T00:04:02Z",
+        items: [{ id: "cmp_err", seq: 0, type: "notice", kind: "compaction", title: "Conversation compacted" }],
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    const { messages, control } = store.snapshot()
+    expect(control?.capabilities).toEqual({ compact: true, compact_instructions: false })
+    expect(messages.map((m) => (m.role === "assistant" ? m.parts[0] : null))).toEqual([
+      expect.objectContaining({ type: "compaction", id: "cmp_run", status: "running" }),
+      expect.objectContaining({
+        type: "compaction",
+        id: "cmp_plain",
+        status: "completed",
+        tokens_before: 90000,
+        tokens_after: 12000,
+      }),
+      expect.objectContaining({
+        type: "compaction",
+        id: "cmp_sum",
+        status: "completed",
+        summary: "Summary markdown body",
+      }),
+      expect.objectContaining({ type: "compaction", id: "cmp_err", status: "failed" }),
+    ])
+    // Plain compaction without detail must NOT populate summary with item.title.
+    const plainPart = messages[1]?.role === "assistant" ? messages[1].parts[0] : null
+    expect(plainPart && plainPart.type === "compaction" ? plainPart.summary : "unexpected").toBeUndefined()
+  })
+
+  it("maps compaction notice ext status, structured metadata, and summary independently of turn status while preserving i18n for Claude/Codex", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_local", name: "MacBook" }
+
+    const snap = makeSnapshot()
+    snap.session.status = "idle"
+    snap.turns = [
+      {
+        id: "turn_1",
+        seq: 1,
+        status: "completed",
+        started_at: "2026-12-01T00:01:00Z",
+        ended_at: "2026-12-01T00:01:10Z",
+        items: [
+          {
+            id: "item_u1",
+            seq: 0,
+            type: "user",
+            parts: [{ type: "text", text: "hi" }],
+          },
+          {
+            id: "compaction:cmp_1",
+            seq: 1,
+            type: "notice",
+            kind: "compaction",
+            title: "正在压缩上下文",
+            ext: { "aap/status": "running", "dsh/compaction_trigger": "manual" },
+          },
+          {
+            id: "cmp_claude",
+            seq: 2,
+            type: "notice",
+            kind: "compaction",
+            title: "Context compacted",
+          },
+        ],
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    const runningMsg = store.snapshot().messages.find((m) => m.id === "compaction:cmp_1")
+    expect(runningMsg?.role).toBe("assistant")
+    expect(runningMsg?.done).toBe(false)
+    expect(runningMsg?.role === "assistant" ? runningMsg.parts[0] : null).toEqual({
+      type: "compaction",
+      id: "compaction:cmp_1",
+      status: "running",
+      trigger: "manual",
+      at: "2026-12-01T00:01:00Z",
+      ended_at: "2026-12-01T00:01:10Z",
+    })
+
+    const claudeMsg = store.snapshot().messages.find((m) => m.id === "cmp_claude")
+    expect(claudeMsg?.done).toBe(true)
+    expect(claudeMsg?.role === "assistant" ? claudeMsg.parts[0] : null).toEqual({
+      type: "compaction",
+      id: "cmp_claude",
+      status: "completed",
+      at: "2026-12-01T00:01:00Z",
+      ended_at: "2026-12-01T00:01:10Z",
+    })
+
+    for (const ev of reduceAapWatchEventToUiEvents(
+      bridge,
+      {
+        type: "item_upsert",
+        epoch: "ep_1",
+        turn_id: "turn_1",
+        item: {
+          id: "compaction:cmp_1",
+          seq: 1,
+          type: "notice",
+          kind: "compaction",
+          title: "已压缩 57 条历史记录（约 31632 tokens）",
+          detail: "## 摘要\n保留内容",
+          ext: {
+            "aap/status": "completed",
+            "dsh/compaction_trigger": "manual",
+            "dsh/shadowed_count": 57,
+            "dsh/shadowed_tokens": 31632,
+          },
+        },
+      },
+      dev
+    )) {
+      store.apply(ev)
+    }
+
+    const completedMsg = store.snapshot().messages.find((m) => m.id === "compaction:cmp_1")
+    expect(completedMsg?.done).toBe(true)
+    expect(completedMsg?.role === "assistant" ? completedMsg.parts[0] : null).toEqual({
+      type: "compaction",
+      id: "compaction:cmp_1",
+      status: "completed",
+      trigger: "manual",
+      compacted_messages: 57,
+      compacted_tokens: 31632,
+      summary: "## 摘要\n保留内容",
+      at: "2026-12-01T00:01:00Z",
+      ended_at: "2026-12-01T00:01:10Z",
+    })
+
+    for (const ev of reduceAapWatchEventToUiEvents(
+      bridge,
+      {
+        type: "item_upsert",
+        epoch: "ep_1",
+        turn_id: "turn_1",
+        item: {
+          id: "compaction:cmp_1",
+          seq: 1,
+          type: "notice",
+          kind: "compaction",
+          title: "Compacted",
+          detail: "summary error",
+          ext: {
+            "aap/status": "failed",
+            "aap/compaction_trigger": "auto",
+            "dsh/compaction_trigger": "manual",
+            "aap/compacted_messages": 12,
+            "aap/compacted_tokens": 4500,
+          },
+        },
+      },
+      dev
+    )) {
+      store.apply(ev)
+    }
+
+    const failedMsg = store.snapshot().messages.find((m) => m.id === "compaction:cmp_1")
+    expect(failedMsg?.done).toBe(true)
+    expect(failedMsg?.role === "assistant" ? failedMsg.parts[0] : null).toMatchObject({
+      type: "compaction",
+      status: "failed",
+      trigger: "auto",
+      compacted_messages: 12,
+      compacted_tokens: 4500,
+      summary: "summary error",
+    })
+  })
 })

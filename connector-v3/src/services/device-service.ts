@@ -3,6 +3,7 @@ import os from "node:os";
 import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import { resolveOnlineDeviceName } from "../common/device-name.js";
 import { canonicalizePath, resolveScratchWorkspacesDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import {
@@ -205,6 +206,10 @@ export interface DeviceServiceOptions {
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   onRevokeClient?: (clientPubKey: string, profileId: string) => void | Promise<void>;
   onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  /** Archive or restore a session in AA; `alsoAgent` runs the agent's own archive action too. */
+  onSessionArchive?: (sessionId: string, archived: boolean, alsoAgent: boolean) => void | Promise<void>;
+  /** Rename a session in AA; `alsoAgent` also renames it in the agent. */
+  onSessionRename?: (sessionId: string, title: string, alsoAgent: boolean) => void | Promise<void>;
   onSettingsChanged?: () => void | Promise<void>;
   fetchImpl?: typeof fetch;
 }
@@ -225,6 +230,16 @@ export class DeviceService {
     profileId: string,
   ) => void | Promise<void>;
   private readonly onSessionMetaChanged?: (sessionId: string) => void | Promise<void>;
+  private readonly onSessionArchive?: (
+    sessionId: string,
+    archived: boolean,
+    alsoAgent: boolean,
+  ) => void | Promise<void>;
+  private readonly onSessionRename?: (
+    sessionId: string,
+    title: string,
+    alsoAgent: boolean,
+  ) => void | Promise<void>;
   private readonly onSettingsChanged?: () => void | Promise<void>;
   private readonly fetchImpl?: typeof fetch;
 
@@ -236,6 +251,8 @@ export class DeviceService {
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.onRevokeClient = options.onRevokeClient;
     this.onSessionMetaChanged = options.onSessionMetaChanged;
+    this.onSessionArchive = options.onSessionArchive;
+    this.onSessionRename = options.onSessionRename;
     this.onSettingsChanged = options.onSettingsChanged;
     this.fetchImpl = options.fetchImpl;
   }
@@ -261,7 +278,11 @@ export class DeviceService {
 
     return {
       device_id: binding?.deviceId ?? this.stateDb.getMachineId(),
-      device_name: settings.deviceName ?? binding?.deviceName ?? this.deviceName ?? os.hostname(),
+      device_name: resolveOnlineDeviceName({
+        localDeviceName: settings.deviceName,
+        bindingDeviceName: binding?.deviceName,
+        optionDeviceName: this.deviceName,
+      }),
       platform: devicePlatform(),
       arch: process.arch,
       hostname: os.hostname(),
@@ -552,6 +573,77 @@ export class DeviceService {
   async set_session_layout(session_id: string, layout: SessionLayout, ctx: RpcContext) {
     this.assertWriteAllowed(ctx);
     const updated = this.stateDb.updateSessionMeta(session_id, { layout: sanitizeSessionLayout(layout) });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Rename a workbench session. The new title is stored in AA; `also_agent` (the default) additionally asks the agent to rename the conversation, falling back to AA-only when it cannot.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      title: z.string().min(1),
+      also_agent: z.boolean().optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async rename_session(session_id: string, title: string, also_agent: boolean | undefined, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const trimmed = title.trim();
+    if (!trimmed) {
+      throw new MeshCallError("invalid_argument", "Session title cannot be empty", { retryable: false });
+    }
+    if (this.onSessionRename) {
+      await this.onSessionRename(session_id, trimmed, also_agent ?? true);
+    } else {
+      this.stateDb.setSessionCustomTitle(session_id, trimmed);
+    }
+    const updated = this.stateDb.getSessionMeta(session_id);
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Move a workbench session into or out of the archived group. AA's archive is metadata only; `also_agent` additionally runs the agent's own archive action when the live session offers one.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      archived: z.boolean(),
+      also_agent: z.boolean().optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async set_session_archived(
+    session_id: string,
+    archived: boolean,
+    also_agent: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    if (this.onSessionArchive) {
+      await this.onSessionArchive(session_id, archived, also_agent ?? false);
+    } else {
+      this.stateDb.updateSessionMeta(session_id, { archived });
+    }
+    const updated = this.stateDb.getSessionMeta(session_id);
     if (!updated) {
       throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
         retryable: false,

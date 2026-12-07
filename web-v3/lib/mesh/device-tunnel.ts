@@ -117,6 +117,11 @@ import type {
 
 const terminalUtf8Decoder = new TextDecoder()
 
+const INITIAL_WATCH_MAX_TURNS = 12
+const HISTORY_PAGE_MAX_TURNS = 10
+const HISTORY_PAGE_MAX_TURNS_CAP = 25
+const SLOT_WATCH_MAX_TURNS = 10
+
 export type {
   AgentDescriptor,
   DeviceInfo,
@@ -193,7 +198,7 @@ function mapGeneratedAgentToEntry(
     installed: info.installed,
     ...(info.program ? { program: info.program } : {}),
     ...(info.website ? { website: info.website } : {}),
-    ...(info.install_methods.length > 0
+    ...(info.kind === "builtin" || info.install_methods.length > 0
       ? {
           install: {
             methods: info.install_methods.map((m) => ({
@@ -887,7 +892,7 @@ export class DeviceTunnelManager {
     const deviceInfo = { id: device.id, name: device.name ?? device.id }
     const stream = this.streamWithRefresh(device, (mesh) =>
       connectAapWeb(mesh, { instance: device.id }).watchSession(
-        { session_id: sessionId, max_turns: 50 },
+        { session_id: sessionId, max_turns: INITIAL_WATCH_MAX_TURNS },
         { signal }
       )
     )
@@ -920,8 +925,21 @@ export class DeviceTunnelManager {
         session_id: params.id,
         ...(bridge?.view?.epoch ? { epoch: bridge.view.epoch } : {}),
         ...(beforeTurnSeq != null ? { before_turn_seq: beforeTurnSeq } : {}),
-        max_turns: Math.max(1, Math.min(params.limit ?? 30, 50)),
+        max_turns: Math.max(1, Math.min(params.limit ?? HISTORY_PAGE_MAX_TURNS, HISTORY_PAGE_MAX_TURNS_CAP)),
       })
+      if (bridge && slice.turns.length > 0) {
+        const olderIds: string[] = []
+        for (const turn of slice.turns) {
+          if (!bridge.turnIds.includes(turn.id)) olderIds.push(turn.id)
+          bridge.turnIdByMessageId.set(turn.id, turn.id)
+          for (const item of turn.items) {
+            bridge.turnIdByMessageId.set(item.id, turn.id)
+          }
+        }
+        if (olderIds.length > 0) {
+          bridge.turnIds = [...olderIds, ...bridge.turnIds]
+        }
+      }
       const sessionMeta: AapSession =
         bridge?.view?.session ?? (await aap.getSession(params.id)).session
       const messages = mapAapTurnsToMessages(slice.turns, {
@@ -1132,7 +1150,7 @@ export class DeviceTunnelManager {
       connectAapWeb(mesh, { instance: device.id }).getSlot({
         session_id: sessionId,
         slot_id: slotId,
-        ...(maxTurns != null ? { max_turns: maxTurns } : {}),
+        max_turns: maxTurns ?? SLOT_WATCH_MAX_TURNS,
       })
     )
   }
@@ -1145,7 +1163,7 @@ export class DeviceTunnelManager {
   ): AsyncGenerator<SlotWatchEvent, void, void> {
     const stream = this.streamWithRefresh(device, (mesh) =>
       connectAapWeb(mesh, { instance: device.id }).watchSlot(
-        { session_id: sessionId, slot_id: slotId },
+        { session_id: sessionId, slot_id: slotId, max_turns: SLOT_WATCH_MAX_TURNS },
         { signal }
       )
     )

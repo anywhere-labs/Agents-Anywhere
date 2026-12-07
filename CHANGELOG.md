@@ -9,6 +9,9 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 优化超长历史对话的首次打开速度：首帧只拉取最近几轮对话并控制单帧体积，其余历史可在滚动到顶部或点击「加载更早的消息」时按需续载。
+- 修复 Google Antigravity 历史长对话中上下文压缩记录全部堆在最后一条消息末尾的问题，并补齐 `/compact` 触发后的实时压缩状态与摘要展示；Codex 现已支持 `/compact` 压缩上下文。
+- 回溯（Rewind）一条用户消息后，该消息内容会自动填回输入框并聚焦，方便修改后重新发送。
 - ACP Agent 的思考内容会与助手正文分开展示，并支持折叠查看；Pi 已导入的会话也会按同样方式显示，只发图片不带文字的消息不再从时间线里消失。（[#736](https://github.com/anywhere-labs/Agents-Anywhere/pull/736)）
 - Agent 运行中，Web、Desktop、Android 和 iOS 都可以继续发送消息：消息会排队，当前任务结束后按顺序自动发出，在所有设备上看到的是同一份队列；排队的消息可以编辑、删除、立即发送（打断当前任务），也可以选择「打断并发送」，Codex、Pi、Hermes 还能选择「引导当前任务」把消息直接交给正在运行的任务。上一个任务出错时队列会暂停，点「继续发送」后再发出。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 - 在工作设备安装并配置对应 CLI 后，可以在 Web、Desktop、Android 和 iOS 选择 Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code 和 MiMo Code 新建会话，并按 Agent 支持的能力发送消息、处理审批、中断和恢复 AA 会话。（[#629](https://github.com/anywhere-labs/Agents-Anywhere/pull/629)）
@@ -29,6 +32,7 @@
 
 ### DSH 同步
 
+- Agents Anywhere v3 现已原生接入 DSH：启用 DSH 桥接插件后可自动发现并连接本机 DSH 实例（未运行时按配置自动启动），并在对话中实时展示上下文压缩进度、结果与斜杠命令发送状态。（[#910](https://github.com/anywhere-labs/Agents-Anywhere/pull/910)）
 - DSH 0.2.3 默认使用多文件补丁工具修改文件时，Agents Anywhere 时间线现在能直接展示增删改文件列表和代码差异卡片。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
 - 在 Agents Anywhere 中切换 DeepSeek 官方路由模型的推理档位时，不再提供「关闭思考」选项（除非该模型默认关闭），与 DSH 保持一致。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
 - DSH 0.2.3 中通过 `/side` 开启的侧边会话不再被扫描或同步到 Agents Anywhere 会话列表，仅保留在 DSH 中查看和继续；普通会话分叉不受影响。（[#892](https://github.com/anywhere-labs/Agents-Anywhere/pull/892)、[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
@@ -38,19 +42,24 @@
 
 ### Desktop
 
+- Desktop 登录后改为弹出居中的远程访问设置窗口，直接选择是否允许其他设备控制本机以及是否开启端到端加密，首页与设备概览页不再展示底层进程信息；开启上线时自动同步本机已设置的设备名称到远端（未自定义时采用系统设备名）。
+- Desktop 的 macOS 状态栏托盘图标改为与 AA v2 一致的单色 `>_` 模板图标（支持 Retina 及明暗状态栏自适应），同时设置页与系统托盘不再提供「停止 Connector」入口，改为仅允许重启或重连本机 Connector，避免意外断开本地连接。
 - 桌面端对话右侧面板新增内置「浏览器」标签页：支持多网页标签保活、地址栏输入网址或 `:3000` 这类本机端口快捷直达、一键打开常用本机端口与当前设备的活跃预览、前进/后退/刷新、自适应/平板/手机视口切换、独立开发者工具以及右键检查元素，并采用独立隔离会话与弹窗自动截图替身防遮挡。（[d73f2fa6](https://github.com/anywhere-labs/Agents-Anywhere/commit/d73f2fa692077d6aa007487218d7f801472d8b71)）
 - Desktop 安装包自带 Pi 运行环境，第一次启动只需在本地复制，不再下载 Node 和 npm 依赖；准备失败时也不再停在启动页、点「重试」也进不去，Pi 会在第一次使用时再次准备并在会话里提示错误。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
 - 调整 macOS 窗口红绿灯与 Windows 标题栏按钮的垂直位置，与对话顶栏和右侧面板顶栏居中对齐，展开侧栏时顶部的留白同步加宽避免遮挡标题。（[699d2229](https://github.com/anywhere-labs/Agents-Anywhere/commit/699d22297156e46d70e5a9fd4f7f8640a1f1c9ac)）
 
 ### 本机连接
 
-- 修复 Windows 上通过 `.cmd` / `.bat` 包装脚本安装的 Agent 在设备页被误判为「找不到」且无法从列表开关启用的问题。（[#909](https://github.com/anywhere-labs/Agents-Anywhere/pull/909)）
+- 修复 Windows 下通过 npm 或 `.cmd`/`.bat` 封装安装的 Claude Code、Codex、Pi、Cursor 等 Agent 因优先命中无后缀脚本或缺少命令行解析而无法探测与启动的问题，停止时同步清理子进程树；Windows 设备概览页中未安装的内置 Agent（如 Amp、goose、DSH）现已正确归入「未安装」折叠区，点击后展示手动安装指引。（[#909](https://github.com/anywhere-labs/Agents-Anywhere/pull/909)）
 - 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）
 - AA 插件退出登录前会弹窗确认，并提示退出后本机连接将停止。（[#789](https://github.com/anywhere-labs/Agents-Anywhere/pull/789)）
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
 
 ### Web 与 Desktop 界面
 
+- 新增沿用 v2 排版与逐句渐显动效的首次欢迎引导：欢迎页后分两步完成本机 Agent 启用配置与账号登录，支持跳过与离线直入，可在「设置 › 通用」或命令面板随时重开。
+- 管理后台新增全量账号快速搜索、带用户详情抽屉的多维度排序列表、用户筛选联想组件，以及由后台定时预热驱动的活跃度/留存/增长/平台分布统计指标与图表。
+- 移除回复中 Markdown 表格的全屏按钮，避免全屏后无法退出，保留复制与下载功能。
 - 为桌面端全应用接入带统一 Lucide 图标的操作系统原生右键菜单（macOS 自动适配明暗与悬浮反白，Windows/Linux 跟随主题着色），并在网页端提供配套的键盘可导航右键菜单：在项目下的会话、置顶/最近会话、项目、设备、Orches 对话、对话标题栏、侧边面板标签页（含关闭其他/右侧/全部与浏览器标签操作）、改动文件、文件浏览器、云盘、终端画布与列表、端口预览、Agent 列表、排队消息、管理后台数据表，以及桌面端消息正文/代码块/链接与输入框中右键，均会弹出对应上下文操作；桌面端主窗口右键不再显示「检查元素」，默认与侧边浏览器右键菜单同步补全撤销/重做、拼写建议、链接与图片操作。
 - 新增 v3 控制面服务端与配套管理后台：支持统一设备码登录、工作设备在线与安全模式管控、端口预览网关、云盘与 Orches 同步、MCP 外部调度，以及包含实时概览、多日活跃与使用趋势图表、用户与设备管理、云盘配额、端口预览策略、元数据审计日志、运行时开关与全站公告的管理后台界面。（[8d5d9425](https://github.com/anywhere-labs/Agents-Anywhere/commit/8d5d94251348a57fe8bcd5c839644e7ed905843e)）
 - 重新设计 Orches 界面与对话生命周期：复用设备对话的时间线折叠步骤、悬浮输入框（支持直接切换模型、思考深度滑条、联网开关与工具审批级别）、输入框上方审批卡片以及右侧标签页工作区（查看连接的设备对话与预览/编辑工作区文件）；新建对话在收到有效输出前不再落库，首轮失败或提前取消会自动退回输入内容且不留空白对话，首轮自动生成简洁标题；桌面端离线模式下也支持在 Orches 首页与「设置 › Orches」通过弹窗选择国际站（`.com`）、中国站（`.cn`）或自定义地址一键设备码连接 Tokens Anywhere，已连接后可展开列表逐个开关模型并设置默认思考程度。（[06ccfd03](https://github.com/anywhere-labs/Agents-Anywhere/commit/06ccfd0360f480dc0a488e944aaab04a70286944)、[b6e420ba](https://github.com/anywhere-labs/Agents-Anywhere/commit/b6e420ba5e98e37eb223adc829b8a3402b0ba0cc)、[bb7cb88c](https://github.com/anywhere-labs/Agents-Anywhere/commit/bb7cb88c3fb76ff316c1a8129271780e0411e70d)）

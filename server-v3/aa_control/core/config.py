@@ -348,6 +348,49 @@ class PushConfig:
 
 
 @dataclass(frozen=True)
+class DesktopUpdateConfig:
+    """What the control plane announces about the Desktop app on ``/healthz``.
+
+    Desktop reads ``desktop_latest_version`` / ``desktop_download_urls`` / ``desktop_release_notes`` from a
+    connected server when its own update feed is unreachable, so self-hosted deployments can point
+    ``desktop_download_urls`` at their own release assets.
+    """
+
+    latest_version: str | None = None
+    release_notes: str | None = None
+    download_urls: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AnalyticsConfig:
+    """Admin analytics caching and scheduled background prewarming settings."""
+
+    prewarm_enabled: bool = True
+    live_cache_ttl_seconds: int = 120
+    trends_cache_ttl_seconds: int = 600
+    live_prewarm_interval_seconds: float = 60.0
+    trends_prewarm_interval_seconds: float = 300.0
+    prewarm_timezones: tuple[str, ...] = ("UTC", "Asia/Shanghai")
+    prewarm_windows_days: tuple[int, ...] = (7, 14, 30, 90)
+
+    def __post_init__(self) -> None:
+        if self.live_cache_ttl_seconds < 5:
+            raise ValueError("live_cache_ttl_seconds must be >= 5")
+        if self.trends_cache_ttl_seconds < 10:
+            raise ValueError("trends_cache_ttl_seconds must be >= 10")
+        if self.live_prewarm_interval_seconds < 5.0:
+            raise ValueError("live_prewarm_interval_seconds must be >= 5.0")
+        if self.trends_prewarm_interval_seconds < 10.0:
+            raise ValueError("trends_prewarm_interval_seconds must be >= 10.0")
+        clean_tzs = tuple(dict.fromkeys(tz.strip() for tz in self.prewarm_timezones if tz.strip())) or ("UTC",)
+        object.__setattr__(self, "prewarm_timezones", clean_tzs)
+        clean_windows = tuple(
+            dict.fromkeys(int(d) for d in self.prewarm_windows_days if 1 <= int(d) <= 90)
+        ) or (7, 30)
+        object.__setattr__(self, "prewarm_windows_days", clean_windows)
+
+
+@dataclass(frozen=True)
 class ControlSettings:
     database_url: str
     redis_url: str
@@ -362,6 +405,8 @@ class ControlSettings:
     assistant: AssistantConfig = field(default_factory=AssistantConfig)
     previews: PreviewConfig = field(default_factory=PreviewConfig)
     push: PushConfig = field(default_factory=PushConfig)
+    desktop_update: DesktopUpdateConfig = field(default_factory=DesktopUpdateConfig)
+    analytics: AnalyticsConfig = field(default_factory=AnalyticsConfig)
     registration_open: bool = True
     bootstrap_setup_token: str | None = field(default=None, repr=False)
     access_token_ttl_seconds: int = 3600
@@ -384,6 +429,8 @@ class ControlSettings:
     password_iterations: int = 120_000
     cors_origins: tuple[str, ...] = ("*",)
     oauth_provider: OAuthProviderConfig | None = None
+    terms_url: str | None = None
+    privacy_url: str | None = None
 
     def __post_init__(self) -> None:
         if self.auth_mode not in ("local", "oidc"):
@@ -393,6 +440,8 @@ class ControlSettings:
         object.__setattr__(self, "default_entitlements", sanitize_entitlements(self.default_entitlements))
         cleaned_web_origin = (self.web_origin or "").strip().rstrip("/") or None
         object.__setattr__(self, "web_origin", cleaned_web_origin)
+        object.__setattr__(self, "terms_url", _clean_legal_url(self.terms_url, "terms_url"))
+        object.__setattr__(self, "privacy_url", _clean_legal_url(self.privacy_url, "privacy_url"))
 
     @classmethod
     def from_env(cls) -> ControlSettings:
@@ -424,6 +473,8 @@ class ControlSettings:
         assistant = _parse_assistant_env()
         previews = _parse_preview_env()
         push = _parse_push_env()
+        desktop_update = parse_desktop_update_env()
+        analytics = _parse_analytics_env()
         registration_open = _env_bool("AA_CONTROL_REGISTRATION_OPEN", default=True)
         password_iterations = int(
             os.environ.get(
@@ -448,6 +499,8 @@ class ControlSettings:
             assistant=assistant,
             previews=previews,
             push=push,
+            desktop_update=desktop_update,
+            analytics=analytics,
             registration_open=registration_open,
             bootstrap_setup_token=os.environ.get("AA_CONTROL_SETUP_TOKEN") or None,
             access_token_ttl_seconds=int(os.environ.get("AA_CONTROL_ACCESS_TOKEN_TTL", "3600")),
@@ -468,7 +521,20 @@ class ControlSettings:
             password_iterations=password_iterations,
             cors_origins=cors_origins,
             oauth_provider=oauth_provider,
+            terms_url=os.environ.get("AA_CONTROL_TERMS_URL") or None,
+            privacy_url=os.environ.get("AA_CONTROL_PRIVACY_URL") or None,
         )
+
+
+def _clean_legal_url(raw: str | None, field_name: str) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith(("https://", "http://", "/")):
+        return cleaned
+    raise ValueError(f"{field_name} must be an http(s) URL or relative path starting with '/'")
 
 
 def _env_bool(name: str, *, default: bool) -> bool:
@@ -706,8 +772,51 @@ def _parse_fcm_env() -> FcmConfig | None:
     )
 
 
+def parse_desktop_update_env() -> DesktopUpdateConfig:
+    raw_urls = os.environ.get("AA_CONTROL_DESKTOP_DOWNLOAD_URLS", "").strip()
+    download_urls: dict[str, str] = {}
+    if raw_urls:
+        try:
+            parsed = json.loads(raw_urls)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "AA_CONTROL_DESKTOP_DOWNLOAD_URLS must be a JSON object of platform → URL"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("AA_CONTROL_DESKTOP_DOWNLOAD_URLS must be a JSON object of platform → URL")
+        download_urls = {
+            str(platform): str(url).strip()
+            for platform, url in parsed.items()
+            if str(url).strip()
+        }
+    return DesktopUpdateConfig(
+        latest_version=os.environ.get("AA_CONTROL_DESKTOP_LATEST_VERSION", "").strip() or None,
+        release_notes=os.environ.get("AA_CONTROL_DESKTOP_RELEASE_NOTES", "").strip() or None,
+        download_urls=download_urls,
+    )
+
+
 def _parse_push_env() -> PushConfig:
     return PushConfig(apns=_parse_apns_env(), fcm=_parse_fcm_env())
+
+
+def _parse_analytics_env() -> AnalyticsConfig:
+    tzs = _env_csv("AA_CONTROL_ANALYTICS_PREWARM_TIMEZONES") or ("UTC", "Asia/Shanghai")
+    raw_windows = _env_csv("AA_CONTROL_ANALYTICS_PREWARM_WINDOWS")
+    windows = tuple(int(item) for item in raw_windows) if raw_windows else (7, 14, 30, 90)
+    return AnalyticsConfig(
+        prewarm_enabled=_env_bool("AA_CONTROL_ANALYTICS_PREWARM_ENABLED", default=True),
+        live_cache_ttl_seconds=max(5, int(os.environ.get("AA_CONTROL_ANALYTICS_LIVE_CACHE_TTL", "120"))),
+        trends_cache_ttl_seconds=max(10, int(os.environ.get("AA_CONTROL_ANALYTICS_TRENDS_CACHE_TTL", "600"))),
+        live_prewarm_interval_seconds=max(
+            5.0, float(os.environ.get("AA_CONTROL_ANALYTICS_LIVE_PREWARM_INTERVAL", "60"))
+        ),
+        trends_prewarm_interval_seconds=max(
+            10.0, float(os.environ.get("AA_CONTROL_ANALYTICS_TRENDS_PREWARM_INTERVAL", "300"))
+        ),
+        prewarm_timezones=tzs,
+        prewarm_windows_days=windows,
+    )
 
 
 def _parse_oidc_auth_env(*, required: bool) -> OidcAuthConfig | None:

@@ -215,3 +215,48 @@ async def test_assistant_sync_tokens_no_store_and_encrypted_push_redline(app, ht
     assert sent.title == ENCRYPTED_PUSH_TITLE
     assert sent.body == GENERIC_ENCRYPTED_ALERTS["approval"]
     assert sent.session_id is None
+
+
+async def test_s3_ensure_bucket_creates_missing_bucket() -> None:
+    import httpx
+
+    from aa_control.core.config import S3ObjectStoreConfig
+    from aa_control.infra.object_store import S3ObjectStore
+
+    seen: list[tuple[str, str, str]] = []
+    bucket_exists = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal bucket_exists
+        seen.append((request.method, request.url.path, request.headers.get("authorization", "")))
+        if request.method == "HEAD":
+            return httpx.Response(200 if bucket_exists else 404)
+        if request.method == "PUT":
+            bucket_exists = True
+            return httpx.Response(200)
+        return httpx.Response(405)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    store = S3ObjectStore(
+        S3ObjectStoreConfig(
+            endpoint="http://s3:9000",
+            bucket="aa-drive",
+            access_key_id="ak-test",
+            secret_access_key="sk-test",
+            path_style=True,
+        ),
+        http_client=client,
+    )
+    try:
+        assert await store.ensure_bucket() is True
+        assert [m for m, _, _ in seen] == ["HEAD", "PUT"]
+        assert seen[0][1] == "/aa-drive"
+        assert seen[1][1] == "/aa-drive"
+        assert seen[0][2].startswith("AWS4-HMAC-SHA256 ")
+        assert seen[1][2].startswith("AWS4-HMAC-SHA256 ")
+
+        # Second call sees existing bucket and skips PUT.
+        assert await store.ensure_bucket() is True
+        assert [m for m, _, _ in seen] == ["HEAD", "PUT", "HEAD"]
+    finally:
+        await client.aclose()

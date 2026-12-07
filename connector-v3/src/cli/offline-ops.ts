@@ -6,11 +6,10 @@
  * SQLite handles in `finally`.
  */
 
-import os from "node:os";
-
 import { InvalidArgumentError, MeshCallError } from "meshcall";
 
 import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
+import { resolveOnlineDeviceName } from "../common/device-name.js";
 import {
   canonicalizeServerUrl,
   computeProfileId,
@@ -268,7 +267,11 @@ export async function offlineLoginStart(
     const cloud = createCloud(ctx);
     const started = await cloud.startDeviceLogin(serverUrl, {
       accessLevel,
-      clientName: ctx.deviceName ?? os.hostname(),
+      clientName: resolveOnlineDeviceName({
+        localDeviceName: db.getSettings().deviceName,
+        optionDeviceName: ctx.deviceName,
+        bindingDeviceName: activeProfileOf(db)?.binding?.deviceName,
+      }),
     });
     const persisted: PersistedPendingLogin = {
       serverUrl,

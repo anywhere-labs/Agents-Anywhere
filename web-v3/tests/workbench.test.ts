@@ -649,18 +649,20 @@ describe("agents of a device", () => {
       count: 0,
     })
     const { usable, more } = splitAgents([
-      listed(entry("pi", { installed: true, install: { methods: [] } })),
-      listed(entry("kimi", { installed: false, install: { methods: [] } })),
-      listed(entry("amp", { installed: false, install: { methods: [] } })),
+      listed(entry("pi", { installed: true, builtin: true, install: { methods: [] } })),
+      listed(entry("kimi", { installed: false, builtin: true, install: { methods: [] } })),
+      listed(entry("amp", { installed: false, builtin: true, install: { methods: [] } })),
+      // Uninstalled built-in agent on Windows whose platform has no install commands (even if install is omitted).
+      listed(entry("goose", { installed: false, builtin: true })),
       // Its own program is there, only what starts it is not.
-      listed(entry("codex", { installed: false, missing: "npx", install: { methods: [] } })),
+      listed(entry("codex", { installed: false, builtin: true, missing: "npx", install: { methods: [] } })),
       // Added by the user, and its command is gone: theirs to put right, not one to install.
-      listed(entry("custom-mine", { installed: false, custom: true })),
+      listed(entry("custom-mine", { installed: false, builtin: false, custom: true })),
       // A Connector that does not manage agents.
       listed(null, "claude"),
     ])
     expect(usable.map((a) => a.id)).toEqual(["claude", "codex", "custom-mine", "pi"])
-    expect(more.map((a) => a.id)).toEqual(["amp", "kimi"])
+    expect(more.map((a) => a.id)).toEqual(["amp", "goose", "kimi"])
   })
 
   it("are news once installed, or when their install ended without them", () => {
@@ -691,7 +693,7 @@ describe("agents of a device", () => {
 
   it("have marks that fill a square box", () => {
     expect(Object.keys(AGENT_MARKS).sort()).toEqual([
-      "amp", "antigravity", "auggie", "claude", "codex", "copilot", "cursor", "devin", "dirac", "droid", "goose",
+      "amp", "antigravity", "auggie", "claude", "codex", "copilot", "cursor", "devin", "dirac", "droid", "dsh", "goose",
       "grok", "junie", "kilo", "kimi", "minimax", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode",
     ])
     for (const [id, mark] of Object.entries(AGENT_MARKS)) {

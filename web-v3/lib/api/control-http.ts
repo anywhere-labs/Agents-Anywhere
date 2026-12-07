@@ -135,6 +135,26 @@ export function fetchAuthConfig(serverUrl: string): Promise<AuthConfigResponse> 
   return requestJson<AuthConfigResponse>(serverUrl, "/auth/config")
 }
 
+export interface PublicAnnouncement {
+  markdown: string
+  published_at: string
+}
+
+export interface PublicAnnouncementResponse {
+  announcement: PublicAnnouncement | null
+}
+
+/** Public active service announcement (`GET /announcement`, unauthenticated, never cached). */
+export function fetchPublicAnnouncement(
+  serverUrl: string,
+  signal?: AbortSignal
+): Promise<PublicAnnouncementResponse> {
+  return requestJson<PublicAnnouncementResponse>(serverUrl, "/announcement", {
+    cache: "no-store",
+    signal,
+  })
+}
+
 export function loginWithPassword(
   serverUrl: string,
   payload: { email: string; password: string; client_id?: string }
@@ -235,9 +255,16 @@ export interface AdminPreviewPolicyRecord {
 
 export function listAdminPreviews(
   serverUrl: string,
-  token: string
+  token: string,
+  params?: { user_id?: string; q?: string; limit?: number; offset?: number }
 ): Promise<{ previews: AdminPreviewRecord[] }> {
-  return requestJson<{ previews: AdminPreviewRecord[] }>(serverUrl, "/admin/previews", { token })
+  const q = new URLSearchParams()
+  if (params?.user_id) q.set("user_id", params.user_id)
+  if (params?.q) q.set("q", params.q)
+  if (params?.limit != null) q.set("limit", String(params.limit))
+  if (params?.offset != null) q.set("offset", String(params.offset))
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson<{ previews: AdminPreviewRecord[] }>(serverUrl, `/admin/previews${qs}`, { token })
 }
 
 export function revokeAdminPreview(
@@ -254,11 +281,18 @@ export function revokeAdminPreview(
 
 export function listAdminPreviewPolicies(
   serverUrl: string,
-  token: string
+  token: string,
+  params?: { user_id?: string; q?: string; limit?: number; offset?: number }
 ): Promise<{ policies: AdminPreviewPolicyRecord[] }> {
+  const q = new URLSearchParams()
+  if (params?.user_id) q.set("user_id", params.user_id)
+  if (params?.q) q.set("q", params.q)
+  if (params?.limit != null) q.set("limit", String(params.limit))
+  if (params?.offset != null) q.set("offset", String(params.offset))
+  const qs = q.toString() ? `?${q.toString()}` : ""
   return requestJson<{ policies: AdminPreviewPolicyRecord[] }>(
     serverUrl,
-    "/admin/previews/policies",
+    `/admin/previews/policies${qs}`,
     { token }
   )
 }
@@ -282,6 +316,40 @@ export function setAdminPreviewPolicy(
 
 // ── Admin Console: Analytics, Users, Devices, Audit, Settings & Announcements ──
 
+export type AdminUserMatchField = "id" | "email" | "display_name" | "oauth_email"
+export type AdminUserSortField =
+  | "created_desc"
+  | "created_asc"
+  | "last_active_desc"
+  | "devices_desc"
+  | "drive_desc"
+export type AnalyticsCacheSource = "prewarm" | "cache" | "live"
+
+export interface AdminUserSearchHit {
+  id: string
+  email: string | null
+  display_name: string
+  role: string
+  disabled: boolean
+  matched_via: AdminUserMatchField
+}
+
+export interface AdminUserOAuthAccount {
+  provider: string
+  subject: string
+  email: string | null
+  display_name: string | null
+  created_at: string
+}
+
+export interface AdminTopDriveUser {
+  user_id: string
+  email: string | null
+  display_name: string | null
+  used_bytes: number
+  file_count: number
+}
+
 export interface AdminAnalyticsLive {
   total_users: number
   active_users_24h: number
@@ -289,12 +357,24 @@ export interface AdminAnalyticsLive {
   active_users_30d: number
   disabled_users: number
   admin_users: number
+  users_with_devices: number
+  dau_mau_ratio: number
+  wau_mau_ratio: number
+  new_users_24h: number
+  new_users_7d: number
+  new_users_prev_7d: number
+  active_users_prev_7d: number
+  new_devices_7d: number
+  new_devices_prev_7d: number
   total_devices: number
   online_devices: number
   online_normal_devices: number
   online_encrypted_devices: number
+  e2ee_device_ratio: number
   devices_by_platform: Record<string, number>
   devices_by_mode: Record<string, number>
+  clients_by_platform: Record<string, number>
+  active_clients_30d_by_platform: Record<string, number>
   active_previews: number
   active_private_previews: number
   active_public_previews: number
@@ -302,6 +382,7 @@ export interface AdminAnalyticsLive {
   drive_total_files: number
   drive_used_bytes: number
   drive_reserved_bytes: number
+  top_drive_users: AdminTopDriveUser[]
   assistant_conversations: number
   assistant_encrypted_conversations: number
   assistant_e2ee_users: number
@@ -315,6 +396,12 @@ export interface AdminAnalyticsLive {
   uptime_seconds: number
   version: string
   auth_mode: "local" | "oidc"
+  cache_hit: boolean
+  cache_source: AnalyticsCacheSource
+  cached_at: string | null
+  compute_ms: number
+  prewarm_enabled: boolean
+  last_prewarm_at: string | null
   server_time: string
 }
 
@@ -328,6 +415,42 @@ export interface AdminAnalyticsDailyPoint {
   mcp_calls: number
   drive_uploads: number
   drive_upload_bytes: number
+  audit_events: number
+  cumulative_users: number
+  cumulative_devices: number
+}
+
+export interface AdminMetricDelta {
+  current: number
+  previous: number
+  delta_pct: number | null
+}
+
+export interface AdminAnalyticsPeriodComparison {
+  new_users: AdminMetricDelta
+  new_devices: AdminMetricDelta
+  tunnels_opened: AdminMetricDelta
+  previews_created: AdminMetricDelta
+  mcp_calls: AdminMetricDelta
+  drive_uploads: AdminMetricDelta
+  drive_upload_bytes: AdminMetricDelta
+}
+
+export interface AdminHourlyActivityPoint {
+  hour: number
+  events: number
+}
+
+export interface AdminRetentionCohortPoint {
+  cohort_start: string
+  cohort_end: string
+  cohort_size: number
+  d1_retained: number | null
+  d1_rate: number | null
+  d7_retained: number | null
+  d7_rate: number | null
+  d30_retained: number | null
+  d30_rate: number | null
 }
 
 export interface AdminKeyCountItem {
@@ -341,8 +464,17 @@ export interface AdminAnalyticsTrends {
   days: number
   timezone: string
   series: AdminAnalyticsDailyPoint[]
+  comparison: AdminAnalyticsPeriodComparison
+  hourly_activity: AdminHourlyActivityPoint[]
+  retention: AdminRetentionCohortPoint[]
   top_actions: AdminKeyCountItem[]
   connector_versions: AdminKeyCountItem[]
+  cache_hit: boolean
+  cache_source: AnalyticsCacheSource
+  cached_at: string | null
+  compute_ms: number
+  rollup_days_reused: number
+  rollup_days_computed: number
   server_time: string
 }
 
@@ -431,18 +563,35 @@ export interface AdminDrivePolicySummary {
   override: AdminDrivePolicyResponse["override"]
 }
 
-export function fetchAdminAnalyticsLive(serverUrl: string, token: string): Promise<AdminAnalyticsLive> {
-  return requestJson<AdminAnalyticsLive>(serverUrl, "/admin/analytics/live", { token })
+export interface AdminUserDetail {
+  user: AdminUserSummary
+  oauth_accounts: AdminUserOAuthAccount[]
+  recent_devices: AdminDeviceSummary[]
+  drive_policy: AdminDrivePolicyResponse["override"]
+  preview_policy: AdminPreviewPolicyRecord | null
+  recent_audit_logs: AdminAuditLogEntry[]
+  client_platforms: Record<string, number>
+  server_time: string
+}
+
+export function fetchAdminAnalyticsLive(
+  serverUrl: string,
+  token: string,
+  params?: { fresh?: boolean }
+): Promise<AdminAnalyticsLive> {
+  const qs = params?.fresh ? "?fresh=true" : ""
+  return requestJson<AdminAnalyticsLive>(serverUrl, `/admin/analytics/live${qs}`, { token })
 }
 
 export function fetchAdminAnalyticsTrends(
   serverUrl: string,
   token: string,
-  params?: { days?: number; tz?: string }
+  params?: { days?: number; tz?: string; fresh?: boolean }
 ): Promise<AdminAnalyticsTrends> {
   const q = new URLSearchParams()
   if (params?.days != null) q.set("days", String(params.days))
   if (params?.tz) q.set("tz", params.tz)
+  if (params?.fresh) q.set("fresh", "true")
   const qs = q.toString() ? `?${q.toString()}` : ""
   return requestJson<AdminAnalyticsTrends>(serverUrl, `/admin/analytics/trends${qs}`, { token })
 }
@@ -467,15 +616,52 @@ export function updateAdminSystemSettings(
   })
 }
 
+export function searchAdminUsers(
+  serverUrl: string,
+  token: string,
+  params?: { q?: string; limit?: number; include_disabled?: boolean },
+  signal?: AbortSignal
+): Promise<{ users: AdminUserSearchHit[] }> {
+  const q = new URLSearchParams()
+  if (params?.q) q.set("q", params.q)
+  if (params?.limit != null) q.set("limit", String(params.limit))
+  if (params?.include_disabled != null) q.set("include_disabled", String(params.include_disabled))
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson<{ users: AdminUserSearchHit[] }>(serverUrl, `/admin/users/search${qs}`, {
+    token,
+    signal,
+  })
+}
+
+export function fetchAdminUserDetail(
+  serverUrl: string,
+  token: string,
+  userId: string
+): Promise<AdminUserDetail> {
+  return requestJson<AdminUserDetail>(
+    serverUrl,
+    `/admin/users/${encodeURIComponent(userId)}`,
+    { token }
+  )
+}
+
 export function listAdminUsers(
   serverUrl: string,
   token: string,
-  params?: { q?: string; role?: string; disabled?: boolean; limit?: number; offset?: number }
+  params?: {
+    q?: string
+    role?: string
+    disabled?: boolean
+    sort?: AdminUserSortField
+    limit?: number
+    offset?: number
+  }
 ): Promise<{ users: AdminUserSummary[]; total: number; server_time: string }> {
   const q = new URLSearchParams()
   if (params?.q) q.set("q", params.q)
   if (params?.role) q.set("role", params.role)
   if (params?.disabled != null) q.set("disabled", String(params.disabled))
+  if (params?.sort) q.set("sort", params.sort)
   if (params?.limit != null) q.set("limit", String(params.limit))
   if (params?.offset != null) q.set("offset", String(params.offset))
   const qs = q.toString() ? `?${q.toString()}` : ""
@@ -523,6 +709,7 @@ export function listAdminDevices(
   token: string,
   params?: {
     q?: string
+    user_id?: string
     mode?: string
     presence?: string
     platform?: string
@@ -532,6 +719,7 @@ export function listAdminDevices(
 ): Promise<{ devices: AdminDeviceSummary[]; total: number; online_total: number; server_time: string }> {
   const q = new URLSearchParams()
   if (params?.q) q.set("q", params.q)
+  if (params?.user_id) q.set("user_id", params.user_id)
   if (params?.mode) q.set("mode", params.mode)
   if (params?.presence) q.set("presence", params.presence)
   if (params?.platform) q.set("platform", params.platform)
@@ -555,10 +743,18 @@ export function deleteAdminDevice(
 export function listAdminAuditLogs(
   serverUrl: string,
   token: string,
-  params?: { user_id?: string; action?: string; device_id?: string; limit?: number; offset?: number }
+  params?: {
+    user_id?: string
+    q?: string
+    action?: string
+    device_id?: string
+    limit?: number
+    offset?: number
+  }
 ): Promise<{ logs: AdminAuditLogEntry[]; total: number }> {
   const q = new URLSearchParams()
   if (params?.user_id) q.set("user_id", params.user_id)
+  if (params?.q) q.set("q", params.q)
   if (params?.action) q.set("action", params.action)
   if (params?.device_id) q.set("device_id", params.device_id)
   if (params?.limit != null) q.set("limit", String(params.limit))
@@ -570,9 +766,21 @@ export function listAdminAuditLogs(
 export function listAdminDrivePolicies(
   serverUrl: string,
   token: string,
-  limit = 50
-): Promise<{ policies: AdminDrivePolicySummary[] }> {
-  return requestJson(serverUrl, `/admin/drive/policies?limit=${limit}`, { token })
+  params?: number | { q?: string; user_id?: string; limit?: number; offset?: number }
+): Promise<{ policies: AdminDrivePolicySummary[]; total: number }> {
+  const q = new URLSearchParams()
+  if (typeof params === "number") {
+    q.set("limit", String(params))
+  } else if (params) {
+    if (params.q) q.set("q", params.q)
+    if (params.user_id) q.set("user_id", params.user_id)
+    if (params.limit != null) q.set("limit", String(params.limit))
+    if (params.offset != null) q.set("offset", String(params.offset))
+  } else {
+    q.set("limit", "50")
+  }
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  return requestJson(serverUrl, `/admin/drive/policies${qs}`, { token })
 }
 
 export function issueClientRouterToken(

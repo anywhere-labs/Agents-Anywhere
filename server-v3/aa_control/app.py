@@ -40,6 +40,7 @@ from aa_control.infra.router_pool import MeshCallRouterPool, RouterPoolPort
 from aa_control.infra.tokens_client import HttpTokensAnywhereClient, TokensAnywhereClientPort
 from aa_control.rpc.control_service import ControlRpcService
 from aa_control.services.admin_service import APP_VERSION, AdminService
+from aa_control.services.analytics_prewarmer import AnalyticsPrewarmWorker
 from aa_control.services.assistant_service import AssistantService
 from aa_control.services.auth_service import AuthService
 from aa_control.services.device_service import DeviceService
@@ -64,6 +65,7 @@ def create_app(
     start_push_worker: bool = True,
     start_drive_cleanup_worker: bool | None = None,
     start_oidc_sync_worker: bool = True,
+    start_analytics_prewarm_worker: bool | None = None,
 ) -> FastAPI:
     cfg = settings or ControlSettings.from_env()
     owns_engine = engine is None
@@ -163,6 +165,12 @@ def create_app(
         sweep_fn=drive_service.cleanup_expired,
         interval_seconds=cfg.drive.cleanup_interval_seconds,
     )
+    analytics_prewarm_worker = AnalyticsPrewarmWorker(
+        admin_service=admin_service,
+        redis_store=redis_store,
+        config=cfg.analytics,
+        drive_enabled=drive_service.enabled,
+    )
     run_drive_cleanup = (
         start_drive_cleanup_worker
         if start_drive_cleanup_worker is not None
@@ -174,6 +182,11 @@ def create_app(
         and cfg.oidc_auth is not None
         and bool(cfg.oidc_auth.status_sync_endpoint)
     )
+    run_analytics_prewarm = (
+        start_analytics_prewarm_worker
+        if start_analytics_prewarm_worker is not None
+        else (start_push_worker and cfg.analytics.prewarm_enabled)
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -182,8 +195,11 @@ def create_app(
         push_task: asyncio.Task[None] | None = None
         cleanup_task: asyncio.Task[None] | None = None
         oidc_sync_task: asyncio.Task[None] | None = None
+        analytics_prewarm_task: asyncio.Task[None] | None = None
         try:
             control_rpc.bind_loop(asyncio.get_running_loop())
+            if isinstance(store, S3ObjectStore):
+                await store.ensure_bucket()
             if isinstance(pool, MeshCallRouterPool):
                 await pool.start(control_service=control_rpc)
             if start_push_worker:
@@ -198,18 +214,24 @@ def create_app(
                     auth_service.run_oidc_status_sync_loop(),
                     name="aa-control-oidc-sync-worker",
                 )
+            if run_analytics_prewarm:
+                analytics_prewarm_task = asyncio.create_task(
+                    analytics_prewarm_worker.run_forever(),
+                    name="aa-control-analytics-prewarm-worker",
+                )
             logger.info(
-                "aa-control-plane started version={} auth_mode={} routers={} drive={} previews={} push={}",
+                "aa-control-plane started version={} auth_mode={} routers={} drive={} previews={} push={} analytics_prewarm={}",
                 APP_VERSION,
                 cfg.auth_mode,
                 pool.router_ids,
                 drive_service.enabled,
                 cfg.previews.enabled,
                 push_status,
+                run_analytics_prewarm,
             )
             yield
         finally:
-            for bg_task in (push_task, cleanup_task, oidc_sync_task):
+            for bg_task in (push_task, cleanup_task, oidc_sync_task, analytics_prewarm_task):
                 if bg_task is not None:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -269,6 +291,7 @@ def create_app(
     app.state.push_provider = provider
     app.state.push_status = push_status
     app.state.drive_cleanup_worker = drive_cleanup_worker
+    app.state.analytics_prewarm_worker = analytics_prewarm_worker
     app.state.started_at_monotonic = time.monotonic()
     app.state.started_at_iso = utc_now_iso()
 

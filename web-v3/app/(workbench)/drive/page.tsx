@@ -4,12 +4,12 @@ import { Suspense, useEffect } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { toast } from "sonner"
 
-import { DriveBrowser } from "@/components/drive/drive-browser"
+import { DriveBrowser, type DriveTab } from "@/components/drive/drive-browser"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { ControlApiError, resolveDrivePath } from "@/lib/api/control-http"
-import { driveFileHref, driveHref, normalizeDrivePath } from "@/lib/drive/paths"
+import { driveFileHref, driveHref, driveTransfersHref, normalizeDrivePath } from "@/lib/drive/paths"
 import { driveLocationOf } from "@/lib/drive/refs"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
@@ -24,6 +24,8 @@ function DrivePageInner() {
   const { activeAccount } = useWorkbench()
   const reference = searchParams.get("ref")
   const path = normalizeDrivePath(searchParams.get("path"))
+  const file = searchParams.get("file")
+  const tab: DriveTab = searchParams.get("tab") === "transfers" && !file ? "transfers" : "files"
   // The drive is on the cloud server; Desktop on its own (no account) has nothing to show.
   if (!activeAccount) {
     return (
@@ -42,7 +44,9 @@ function DrivePageInner() {
       <div className="min-h-0 flex-1 overflow-y-auto scroll-pt-18">
         <DriveBrowser
           path={path}
-          file={searchParams.get("file")}
+          file={file}
+          tab={tab}
+          onTabChange={(next) => router.replace(next === "transfers" ? driveTransfersHref(path) : driveHref(path))}
           onNavigate={(next) => router.push(driveHref(next))}
           onOpenFile={(folder, id) => router.push(driveFileHref(folder, id))}
         />

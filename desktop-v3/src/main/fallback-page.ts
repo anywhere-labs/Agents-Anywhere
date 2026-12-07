@@ -36,7 +36,7 @@ export function fallbackPageHtml(): string {
     <div class="bar">
       <button id="refresh">刷新状态</button>
       <button id="start">启动 / 重连 Connector</button>
-      <button id="stop">停止 / 断开 Connector</button>
+      <button id="restart">重启 Connector</button>
       <button id="tunnel">刷新本机隧道</button>
     </div>
     <pre id="out">Loading window.aaDesktop...</pre>
@@ -55,7 +55,7 @@ export function fallbackPageHtml(): string {
       api.connector.onState((next) => render({ version: api.version, platform: api.platform, keychainAvailable: keychain, state: next }));
       document.getElementById("refresh").onclick = async () => render(await api.connector.getState());
       document.getElementById("start").onclick = async () => render(await api.connector.start());
-      document.getElementById("stop").onclick = async () => render(await api.connector.stop());
+      document.getElementById("restart").onclick = async () => render(await api.connector.restart());
       document.getElementById("tunnel").onclick = async () => render(await api.connector.refreshLocalConnection());
     }
     boot().catch((err) => render({ error: String(err) }));

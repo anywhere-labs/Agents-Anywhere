@@ -12,6 +12,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
 
+import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+
 import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
@@ -22,7 +24,7 @@ import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -95,6 +97,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     website: "https://code.claude.com/docs/en/setup",
     protocol: "acp",
     programs: ["claude"],
+    folders: ["~/.local/bin"],
     adapter: "@agentclientprotocol/claude-agent-acp",
     programEnv: "CLAUDE_CODE_EXECUTABLE",
     native: "claude",
@@ -134,6 +137,17 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
       powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
     ],
+  },
+  {
+    id: "dsh",
+    name: "DSH",
+    website: "https://github.com/anywhere-labs/dsh-agent-bridge",
+    protocol: "aap",
+    programs: ["dsh-agent-bridge"],
+    folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
+    native: "dsh",
+    scratchDirs: ["~/.dsh"],
+    install: [],
   },
   {
     id: "pi",
@@ -362,21 +376,26 @@ export function findProgram(
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
     const childEnv = inheritedEnv(env);
-    const isWinBatch = process.platform === "win32" && /\.(?:cmd|bat)$/iu.test(program);
-    const file = isWinBatch ? childEnv.ComSpec || childEnv.COMSPEC || "cmd.exe" : program;
-    const args = isWinBatch ? ["/d", "/s", "/c", `""${program.replace(/"/gu, '""')}" --version"`] : ["--version"];
-    const options = isWinBatch
-      ? { timeout: 3000, env: childEnv, windowsHide: true, windowsVerbatimArguments: true }
-      : { timeout: 3000, env: childEnv, windowsHide: true };
+    const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv });
     try {
-      execFile(file, args, options, (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-        const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
-        resolve(line ? line.trim().slice(0, 120) : null);
-      });
+      execFile(
+        resolved.command,
+        resolved.args,
+        {
+          timeout: 3000,
+          env: childEnv,
+          windowsHide: true,
+          ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+        (error, stdout) => {
+          if (error) {
+            resolve(null);
+            return;
+          }
+          const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
+          resolve(line ? line.trim().slice(0, 120) : null);
+        },
+      );
     } catch {
       resolve(null);
     }
@@ -459,7 +478,7 @@ export interface AgentLaunchSpec {
   agentId: string;
   name: string;
   protocol: AgentProtocol;
-  /** Set when a native AAP adapter drives the agent (`protocol` is still `acp`: that is what the agent speaks). */
+  /** Set when a first-party native AAP adapter drives the agent instead of the generic ACP/stdio path. */
   native: NativeAdapterId | null;
   command: string;
   args: string[];
@@ -479,6 +498,8 @@ export interface ResolveAgentLaunchOptions {
   custom: CustomAgentRecord | null;
   /** Where the agent's own program was found (from the scan). */
   program?: string | null;
+  /** Whether the scan found the agent's own program on this device. */
+  installed?: boolean;
   ccSwitch?: CcSwitchStore | undefined;
 }
 
@@ -506,6 +527,9 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     name = catalogAgent.name;
     protocol = catalogAgent.protocol;
     native = catalogAgent.native ?? null;
+    if (options.installed === false && !config?.command) {
+      return { ok: false, error: `${name} is not installed on this device` };
+    }
     const own = options.program ?? catalogAgent.programs[0]!;
     const baseArgs = [...(catalogAgent.args ?? [])];
     if (catalogAgent.adapter !== undefined) {

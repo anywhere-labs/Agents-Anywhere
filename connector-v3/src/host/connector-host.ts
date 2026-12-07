@@ -11,7 +11,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 
 import {
@@ -20,10 +19,12 @@ import {
   Mesh,
   MeshCallError,
   Router,
+  UnavailableError,
   type RouterCredentials,
 } from "meshcall";
 import type { RunningServer } from "meshcall";
 
+import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../common/device-name.js";
 import { canonicalizeServerUrl, computeProfileId, resolveDataDir } from "../common/paths.js";
 import { devicePlatform } from "../runtime/device/device-ops.js";
 import { DEFAULT_LOCAL_MCP_PORT, LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
@@ -518,6 +519,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#gate.revokeClient(profileId, clientPubKey);
       },
       onSessionMetaChanged: (sessionId) => this.#hub.notifySessionMetaChanged(sessionId),
+      onSessionArchive: async (sessionId, archived, alsoAgent) => {
+        await this.#hub.archiveSession({ session_id: sessionId, archived, also_agent: alsoAgent });
+      },
+      onSessionRename: async (sessionId, title, alsoAgent) => {
+        await this.#hub.renameSession({ session_id: sessionId, title, also_agent: alsoAgent }, {});
+      },
       onSettingsChanged: () => {
         this.#localMcp?.refreshDiscovery();
         this.#emitStatus();
@@ -547,12 +554,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   #activeDeviceName(): string {
-    return (
-      this.#stateDb.getSettings().deviceName ??
-      this.#activeProfile()?.binding?.deviceName ??
-      this.options.deviceName ??
-      os.hostname()
-    );
+    return resolveOnlineDeviceName({
+      localDeviceName: this.#stateDb.getSettings().deviceName,
+      bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
+      optionDeviceName: this.options.deviceName,
+    });
   }
 
   #effectiveAllowMcp(): boolean {
@@ -813,7 +819,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   async loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart> {
-    const serverUrl = canonicalizeServerUrl(
+    let serverUrl = canonicalizeServerUrl(
       input.serverUrl ?? this.#activeProfile()?.serverUrl ?? this.options.defaultServerUrl ?? process.env.AA_SERVER_URL ?? "",
     );
     if (serverUrl === "") {
@@ -821,10 +827,42 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         details: { reason: "server_url_required" },
       });
     }
-    const started = await this.#cloud.startDeviceLogin(serverUrl, {
-      accessLevel: input.accessLevel,
-      clientName: this.options.deviceName ?? os.hostname(),
+    const clientName = resolveOnlineDeviceName({
+      localDeviceName: this.#stateDb.getSettings().deviceName,
+      optionDeviceName: this.options.deviceName,
+      bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
     });
+    let started;
+    try {
+      started = await this.#cloud.startDeviceLogin(serverUrl, {
+        accessLevel: input.accessLevel,
+        clientName,
+      });
+    } catch (err) {
+      // Single-domain deployments expose the control API at `/api/control`; transparently retry
+      // once when a bare root origin answers 404.
+      let rootOnly = false;
+      try {
+        const parsed = new URL(serverUrl);
+        rootOnly = parsed.pathname === "/" || parsed.pathname === "";
+      } catch {
+        rootOnly = false;
+      }
+      if (err instanceof CloudHttpError && err.status === 404 && rootOnly) {
+        const prefixed = `${serverUrl}/api/control`;
+        try {
+          started = await this.#cloud.startDeviceLogin(prefixed, {
+            accessLevel: input.accessLevel,
+            clientName,
+          });
+          serverUrl = prefixed;
+        } catch (retryErr) {
+          throw classifyLoginError(retryErr);
+        }
+      } else {
+        throw classifyLoginError(err);
+      }
+    }
     const persisted: PersistedPendingLogin = {
       serverUrl,
       deviceCode: started.deviceCode,
@@ -998,6 +1036,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       }
       profile = await this.#freshAuth(profile);
       const auth = profile.auth!;
+      const settingsDeviceName = this.#stateDb.getSettings().deviceName;
       if (!profile.binding) {
         if (!input.mode) {
           throw new InvalidArgumentError("mode (encrypted | normal) must be chosen on first enrollment", {
@@ -1006,7 +1045,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         }
         const keys = await generateE2EKey();
         const platform = devicePlatform();
-        const deviceName = this.options.deviceName ?? os.hostname();
+        const deviceName = resolveOnlineDeviceName({
+          localDeviceName: settingsDeviceName,
+          optionDeviceName: this.options.deviceName,
+        });
         let registered: Awaited<ReturnType<CloudClient["registerDevice"]>> | null = null;
         let deviceId = randomUUID();
         for (let attempt = 0; attempt < 3 && !registered; attempt += 1) {
@@ -1028,6 +1070,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           }
         }
         if (!registered) throw new MeshCallError("internal", "Device registration failed", { retryable: true });
+        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
+          this.#stateDb.updateSettings({ deviceName: null });
+        }
         this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
           enrollOnline: true,
           mode: input.mode,
@@ -1041,10 +1086,22 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         await this.#syncLocalInstance();
         await this.#syncLocalMcpServer();
       } else {
+        const deviceName = resolveOnlineDeviceName({
+          localDeviceName: settingsDeviceName,
+          optionDeviceName: this.options.deviceName,
+          bindingDeviceName: profile.binding.deviceName,
+        });
+        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
+          this.#stateDb.updateSettings({ deviceName: null });
+        }
         this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
           ...profile.binding,
+          deviceName,
           enrollOnline: true,
         });
+        await this.#cloud
+          .updateDevice(profile.serverUrl, auth.accessToken, profile.binding.deviceId, { name: deviceName })
+          .catch((error) => this.#log("warn", `device name sync failed: ${String(error)}`));
         await this.#syncLocalMcpServer();
       }
       await this.#connectRemoteInternal(true);
@@ -1252,7 +1309,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       getMode: () => this.#activeProfile()?.binding?.mode ?? binding.mode,
       e2ePublicKey: binding.e2ePublicKey,
       getSnapshot: (): PresenceSnapshot => {
-        const sessions = this.#stateDb.listSessionsMeta().slice(0, 50);
+        const sessions = this.#stateDb
+          .listSessionsMeta()
+          .filter((s) => !s.hidden)
+          .slice(0, 50);
         return {
           projects: this.#stateDb.listProjects().map((p) => ({ id: p.id, cwd: p.cwd, name: p.name, updated_at: p.updated_at })),
           sessions: sessions.map((s) => ({ id: s.id, agent_id: s.agent_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at })),
@@ -1423,6 +1483,23 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       release_url: null,
     };
   }
+}
+
+function classifyLoginError(err: unknown): MeshCallError {
+  if (err instanceof MeshCallError) return err;
+  if (err instanceof CloudHttpError) {
+    if (err.status >= 400 && err.status < 500) {
+      return new InvalidArgumentError(err.message, {
+        details: { status: err.status, reason: err.code ?? "cloud_http_error" },
+      });
+    }
+    return new UnavailableError(err.message, {
+      details: { status: err.status, reason: err.code ?? "cloud_unavailable" },
+    });
+  }
+  return new UnavailableError(err instanceof Error ? err.message : String(err), {
+    details: { reason: "server_unreachable" },
+  });
 }
 
 export { CloudHttpError, readLocalAdminDiscovery };

@@ -78,6 +78,12 @@ async def test_admin_console_management_analytics_and_announcements(app, http_cl
     assert svc_info.json()["version"] == "3.0.0"
 
     assert (await http_client.get("/announcement")).json()["announcement"] is None
+    empty_ann = await http_client.patch(
+        "/admin/settings",
+        json={"announcement": {"enabled": True, "markdown": "   "}},
+        headers=admin_hdr,
+    )
+    assert empty_ann.status_code == 422
     updated_settings = await http_client.patch(
         "/admin/settings",
         json={
@@ -90,6 +96,28 @@ async def test_admin_console_management_analytics_and_announcements(app, http_cl
     assert updated_settings.json()["registration_open"] is False
     pub_ann = (await http_client.get("/announcement")).json()["announcement"]
     assert pub_ann is not None and "02:00 UTC" in pub_ann["markdown"]
+    first_published_at = pub_ann["published_at"]
+
+    # Saving unchanged announcement preserves published_at; changing content bumps published_at.
+    same_ann = await http_client.patch(
+        "/admin/settings",
+        json={"announcement": {"enabled": True, "markdown": "Planned maintenance at 02:00 UTC"}},
+        headers=admin_hdr,
+    )
+    assert same_ann.status_code == 200
+    assert same_ann.json()["announcement"]["published_at"] == first_published_at
+
+    import asyncio
+    await asyncio.sleep(0.01)
+    edited_ann = await http_client.patch(
+        "/admin/settings",
+        json={"announcement": {"enabled": True, "markdown": "Maintenance moved to 03:00 UTC"}},
+        headers=admin_hdr,
+    )
+    assert edited_ann.status_code == 200
+    second_published_at = edited_ann.json()["announcement"]["published_at"]
+    assert second_published_at != first_published_at
+    assert (await http_client.get("/announcement")).json()["announcement"]["published_at"] == second_published_at
 
     # Public registration is now closed!
     closed_reg = await http_client.post(
@@ -156,3 +184,227 @@ async def test_admin_console_management_analytics_and_announcements(app, http_cl
     assert "admin.settings.update" in actions
     assert "admin.user.create" in actions
     assert "admin.device.delete" in actions
+
+
+async def test_admin_search_detail_pagination_rollups_and_prewarm(app, http_client: httpx.AsyncClient) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import insert
+
+    from aa_control.infra.db import schema
+
+    admin = await _register(http_client, "ops-lead@example.test")
+    alice = await _register(http_client, "alice.chen@example.test")
+    bob = await _register(http_client, "bob.lin@example.test")
+    admin_hdr = {"Authorization": f"Bearer {admin['access_token']}"}
+    alice_hdr = {"Authorization": f"Bearer {alice['access_token']}"}
+    bob_hdr = {"Authorization": f"Bearer {bob['access_token']}"}
+
+    # Link an OAuth email alias for Bob and register clients/devices/policies.
+    now_dt = datetime.now(UTC)
+    now_iso = utc_now_iso()
+    async with app.state.engine.begin() as conn:
+        await conn.execute(
+            insert(schema.oauth_accounts).values(
+                provider="github",
+                subject="gh_bob_99",
+                user_id=bob["user"]["id"],
+                email="bob-sso@corp.example",
+                display_name="Bob Corp",
+                created_at=now_iso,
+                updated_at=now_iso,
+            )
+        )
+        await conn.execute(
+            insert(schema.clients).values(
+                id="cli_alice_web",
+                user_id=alice["user"]["id"],
+                platform="web",
+                label="Chrome",
+                created_at=now_iso,
+                last_seen_at=now_iso,
+            )
+        )
+        await conn.execute(
+            insert(schema.clients).values(
+                id="cli_bob_desktop",
+                user_id=bob["user"]["id"],
+                platform="desktop",
+                label="macOS App",
+                created_at=now_iso,
+                last_seen_at=now_iso,
+            )
+        )
+        # Seed a backdated cohort user (10 days ago) with return activity 2 days later for retention verification.
+        cohort_ts = (now_dt - timedelta(days=10)).isoformat().replace("+00:00", "Z")
+        return_ts = (now_dt - timedelta(days=6)).isoformat().replace("+00:00", "Z")
+        await conn.execute(
+            insert(schema.users).values(
+                id="usr_cohort_seed",
+                password_hash="!",
+                role="member",
+                disabled=0,
+                email="cohort@example.test",
+                display_name="Cohort Member",
+                created_at=cohort_ts,
+                updated_at=cohort_ts,
+            )
+        )
+        await conn.execute(
+            insert(schema.audit_logs).values(
+                id="aud_cohort_ret",
+                user_id="usr_cohort_seed",
+                actor="user:usr_cohort_seed",
+                action="tunnel.open",
+                metadata_json="{}",
+                created_at=return_ts,
+            )
+        )
+
+    # Alice registers 2 devices (1 online, 1 offline); Bob registers 1 offline device.
+    dev_a1 = (
+        await http_client.post(
+            "/devices/register",
+            json={
+                "name": "Alice Pro",
+                "platform": "macos",
+                "mode_hint": "encrypted",
+                "connector_version": "3.0.2",
+                "e2e_public_key_hint": "A" * 43,
+            },
+            headers=alice_hdr,
+        )
+    ).json()["device"]
+    await http_client.post(
+        "/devices/register",
+        json={"name": "Alice Linux", "platform": "linux", "mode_hint": "normal", "connector_version": "3.0.2"},
+        headers=alice_hdr,
+    )
+    await http_client.post(
+        "/devices/register",
+        json={"name": "Bob Box", "platform": "windows", "mode_hint": "normal", "connector_version": "3.0.1"},
+        headers=bob_hdr,
+    )
+    await app.state.device_service.handle_presence_report(
+        authenticated_device_id=dev_a1["id"],
+        report=PresenceReport(
+            device_id=dev_a1["id"],
+            platform="macos",
+            connector_version="3.0.2",
+            mode_hint="encrypted",
+            sent_at=utc_now_iso(),
+        ),
+    )
+
+    # Set a preview policy for Alice.
+    prv_pol = await http_client.put(
+        f"/admin/previews/policies/{alice['user']['id']}",
+        json={"allow_public": True, "max_active": 8},
+        headers=admin_hdr,
+    )
+    assert prv_pol.status_code == 200
+
+    # 1. Lightweight search: exact ID, email prefix, and linked OAuth email!
+    by_id = await http_client.get(f"/admin/users/search?q={alice['user']['id']}", headers=admin_hdr)
+    assert by_id.status_code == 200
+    assert by_id.json()["users"][0]["id"] == alice["user"]["id"]
+    assert by_id.json()["users"][0]["matched_via"] == "id"
+
+    by_oauth = await http_client.get("/admin/users/search?q=bob-sso@corp", headers=admin_hdr)
+    assert by_oauth.status_code == 200
+    assert len(by_oauth.json()["users"]) == 1
+    assert by_oauth.json()["users"][0]["id"] == bob["user"]["id"]
+    assert by_oauth.json()["users"][0]["matched_via"] == "oauth_email"
+
+    # 2. User sorting (`devices_desc`) and detail bundle inspector.
+    sorted_devs = await http_client.get("/admin/users?sort=devices_desc", headers=admin_hdr)
+    assert sorted_devs.status_code == 200
+    assert sorted_devs.json()["users"][0]["id"] == alice["user"]["id"]
+    assert sorted_devs.json()["users"][0]["device_count"] == 2
+
+    detail = await http_client.get(f"/admin/users/{bob['user']['id']}", headers=admin_hdr)
+    assert detail.status_code == 200
+    detail_data = detail.json()
+    assert detail_data["user"]["id"] == bob["user"]["id"]
+    assert detail_data["oauth_accounts"][0]["email"] == "bob-sso@corp.example"
+    assert detail_data["client_platforms"]["desktop"] == 1
+    assert len(detail_data["recent_devices"]) == 1
+
+    # 3. Cross-page filters: devices by user_id + presence pagination, audit logs by email query, previews policy by user_id.
+    alice_devs = await http_client.get(
+        f"/admin/devices?user_id={alice['user']['id']}&presence=offline",
+        headers=admin_hdr,
+    )
+    assert alice_devs.status_code == 200
+    assert alice_devs.json()["total"] == 1
+    assert alice_devs.json()["online_total"] == 1
+    assert alice_devs.json()["devices"][0]["name"] == "Alice Linux"
+
+    audit_by_email = await http_client.get("/admin/audit-logs?q=alice.chen", headers=admin_hdr)
+    assert audit_by_email.status_code == 200
+    assert audit_by_email.json()["total"] >= 1
+
+    pol_filtered = await http_client.get(
+        f"/admin/previews/policies?user_id={alice['user']['id']}",
+        headers=admin_hdr,
+    )
+    assert pol_filtered.status_code == 200
+    assert len(pol_filtered.json()["policies"]) == 1
+    assert pol_filtered.json()["policies"][0]["user_id"] == alice["user"]["id"]
+
+    # 4. Analytics live cache hit + fresh bypass + live Redis online overlay + client platform distribution.
+    live1 = (await http_client.get("/admin/analytics/live", headers=admin_hdr)).json()
+    assert live1["cache_hit"] is False
+    assert live1["total_users"] == 4
+    assert live1["users_with_devices"] == 2
+    assert live1["online_devices"] == 1
+    assert live1["online_encrypted_devices"] == 1
+    assert live1["clients_by_platform"]["web"] == 4
+    assert live1["clients_by_platform"]["desktop"] == 1
+
+    live2 = (await http_client.get("/admin/analytics/live", headers=admin_hdr)).json()
+    assert live2["cache_hit"] is True
+    assert live2["cached_at"] == live1["cached_at"]
+
+    live_fresh = (await http_client.get("/admin/analytics/live?fresh=true", headers=admin_hdr)).json()
+    assert live_fresh["cache_hit"] is False
+    assert live_fresh["cache_source"] == "live"
+
+    # 5. Analytics trends: daily rollups populated -> cached -> fresh reuses closed historical rollups!
+    t1 = (await http_client.get("/admin/analytics/trends?days=14&tz=Asia/Shanghai", headers=admin_hdr)).json()
+    assert t1["cache_hit"] is False
+    assert len(t1["series"]) == 14
+    assert t1["series"][-1]["cumulative_users"] == 4
+    assert t1["series"][-1]["cumulative_devices"] == 3
+    assert len(t1["hourly_activity"]) == 24
+    assert len(t1["retention"]) == 6
+    assert t1["rollup_days_computed"] == 28
+    assert t1["rollup_days_reused"] == 0
+
+    t2 = (await http_client.get("/admin/analytics/trends?days=14&tz=Asia/Shanghai", headers=admin_hdr)).json()
+    assert t2["cache_hit"] is True
+
+    t_fresh = (
+        await http_client.get("/admin/analytics/trends?days=14&tz=Asia/Shanghai&fresh=true", headers=admin_hdr)
+    ).json()
+    assert t_fresh["cache_hit"] is False
+    # 27 closed historical days reused from analytics_daily_rollups; only today recomputed!
+    assert t_fresh["rollup_days_reused"] == 27
+    assert t_fresh["rollup_days_computed"] == 1
+
+    # 6. Prewarm worker populates Redis with cache_source == "prewarm" and records last_prewarm_at.
+    prewarmer = app.state.analytics_prewarm_worker
+    assert await prewarmer.prewarm_live_once() is True
+    warmed_slices = await prewarmer.prewarm_trends_once()
+    assert warmed_slices >= 4
+
+    live_prewarmed = (await http_client.get("/admin/analytics/live", headers=admin_hdr)).json()
+    assert live_prewarmed["cache_hit"] is True
+    assert live_prewarmed["cache_source"] == "prewarm"
+    assert live_prewarmed["last_prewarm_at"] is not None
+
+    trends_prewarmed = (
+        await http_client.get("/admin/analytics/trends?days=14&tz=Asia/Shanghai", headers=admin_hdr)
+    ).json()
+    assert trends_prewarmed["cache_hit"] is True
+    assert trends_prewarmed["cache_source"] == "prewarm"

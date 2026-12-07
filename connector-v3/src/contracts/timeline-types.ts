@@ -129,6 +129,10 @@ export const WorkbenchSessionMetaSchema = z
     pinned: z.boolean(),
     sort_key: z.string(),
     unread: z.boolean(),
+    /** Moved out of the main list by the user; still a live conversation and restorable from settings. */
+    archived: z.boolean(),
+    /** Metadata flag only (no action or event): clients drop hidden conversations from every list. */
+    hidden: z.boolean(),
     created_at: z.string(),
     updated_at: z.string(),
     selections: z.record(z.string(), z.unknown()),

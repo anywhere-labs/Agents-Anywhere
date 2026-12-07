@@ -54,7 +54,7 @@ export function DeviceAgents({
 }) {
   const { t } = useI18n()
   const [unfolded, setUnfolded] = useState<boolean | null>(null)
-  const [settings, setSettings] = useState<{ id: string; name: string; check?: boolean } | null>(null)
+  const [settings, setSettings] = useState<{ id: string; name: string } | null>(null)
   const [installId, setInstallId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [restarting, setRestarting] = useState<string | null>(null)
@@ -199,7 +199,6 @@ export function DeviceAgents({
           agent={settings}
           entry={state.entryOf(settings.id)}
           managed={state.managed}
-          checkNow={settings.check}
           onEntry={state.put}
           onStopped={() => void state.load()}
           onRemoved={() => {
@@ -231,7 +230,7 @@ export function DeviceAgents({
         onAdded={(entry: AgentEntry) => {
           state.put(entry)
           setAdding(false)
-          setSettings({ id: entry.id, name: entry.name, check: true })
+          setSettings({ id: entry.id, name: entry.name })
           if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
         }}
       />

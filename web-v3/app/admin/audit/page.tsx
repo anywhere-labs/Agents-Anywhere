@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { RefreshCwIcon, ScrollTextIcon } from "lucide-react"
 
+import { AdminUserPicker } from "@/components/admin/admin-user-picker"
 import { DataTable, type DataColumn } from "@/components/console/data-table"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { Pagination } from "@/components/console/pagination"
@@ -10,7 +11,11 @@ import { SearchInput } from "@/components/console/search-input"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { listAdminAuditLogs, type AdminAuditLogEntry } from "@/lib/api/control-http"
+import {
+  listAdminAuditLogs,
+  type AdminAuditLogEntry,
+  type AdminUserSearchHit,
+} from "@/lib/api/control-http"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
@@ -32,9 +37,23 @@ export default function AdminAuditPage() {
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [actionFilter, setActionFilter] = useState("")
+  const [initialAction, setInitialAction] = useState("")
   const [userFilter, setUserFilter] = useState("")
+  const [selectedUser, setSelectedUser] = useState<AdminUserSearchHit | null>(null)
+  const [textQuery, setTextQuery] = useState("")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const uid = params.get("user_id")
+    const act = params.get("action")
+    if (uid) setUserFilter(uid)
+    if (act) {
+      setActionFilter(act)
+      setInitialAction(act)
+    }
+  }, [])
 
   const load = useCallback(async () => {
     if (!activeAccount) return
@@ -45,6 +64,7 @@ export default function AdminAuditPage() {
       const res = await listAdminAuditLogs(activeAccount.serverUrl, token, {
         ...(actionFilter ? { action: actionFilter } : {}),
         ...(userFilter ? { user_id: userFilter } : {}),
+        ...(textQuery ? { q: textQuery } : {}),
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       })
@@ -55,7 +75,7 @@ export default function AdminAuditPage() {
     } finally {
       setLoading(false)
     }
-  }, [actionFilter, activeAccount, getFreshAccessToken, page, userFilter])
+  }, [actionFilter, activeAccount, getFreshAccessToken, page, textQuery, userFilter])
 
   useEffect(() => {
     let alive = true
@@ -155,21 +175,34 @@ export default function AdminAuditPage() {
       />
 
       <div className="flex flex-wrap items-center gap-3">
+        <AdminUserPicker
+          value={userFilter}
+          selectedUser={selectedUser}
+          placeholder={t("admin.audit.filterByUser")}
+          className="w-full sm:w-64"
+          onChange={(hit) => {
+            setSelectedUser(hit)
+            setUserFilter(hit?.id ?? "")
+            setPage(1)
+          }}
+        />
         <SearchInput
+          key={initialAction ? `act-${initialAction}` : "act-default"}
           label={t("admin.audit.actionFilter")}
           placeholder={t("admin.audit.actionFilter")}
-          className="sm:w-72"
+          defaultValue={initialAction}
+          className="sm:w-56"
           onSearch={(val) => {
             setActionFilter(val)
             setPage(1)
           }}
         />
         <SearchInput
-          label={t("admin.audit.userFilter")}
-          placeholder={t("admin.audit.userFilter")}
-          className="sm:w-52"
+          label={t("admin.audit.searchFreeText")}
+          placeholder={t("admin.audit.searchFreeText")}
+          className="sm:w-60"
           onSearch={(val) => {
-            setUserFilter(val)
+            setTextQuery(val)
             setPage(1)
           }}
         />

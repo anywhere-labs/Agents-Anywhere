@@ -1,7 +1,8 @@
 "use client"
 
+import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
-import { RefreshCwIcon, SaveIcon } from "lucide-react"
+import { ArrowRightIcon, MegaphoneIcon, RefreshCwIcon, SaveIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { DetailList } from "@/components/console/detail-list"
@@ -9,7 +10,7 @@ import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { Textarea } from "@/components/ui/textarea"
+import { ADMIN_ANNOUNCEMENTS } from "@/lib/admin/paths"
 import {
   fetchAdminServiceInfo,
   fetchAdminSystemSettings,
@@ -33,16 +34,12 @@ export default function AdminSettingsPage() {
   const [registrationOpen, setRegistrationOpen] = useState(true)
   const [previewEnabled, setPreviewEnabled] = useState(false)
   const [previewPublicEnabled, setPreviewPublicEnabled] = useState(false)
-  const [annEnabled, setAnnEnabled] = useState(false)
-  const [annMarkdown, setAnnMarkdown] = useState("")
 
   const hydrate = (s: AdminSystemSettings) => {
     setSettings(s)
     setRegistrationOpen(s.registration_open)
     setPreviewEnabled(s.preview_enabled)
     setPreviewPublicEnabled(s.preview_public_enabled)
-    setAnnEnabled(s.announcement.enabled)
-    setAnnMarkdown(s.announcement.markdown)
   }
 
   const load = useCallback(async () => {
@@ -78,9 +75,7 @@ export default function AdminSettingsPage() {
     settings !== null &&
     (registrationOpen !== settings.registration_open ||
       previewEnabled !== settings.preview_enabled ||
-      previewPublicEnabled !== settings.preview_public_enabled ||
-      annEnabled !== settings.announcement.enabled ||
-      annMarkdown !== settings.announcement.markdown)
+      previewPublicEnabled !== settings.preview_public_enabled)
 
   const save = async () => {
     if (!activeAccount || !settings) return
@@ -91,11 +86,6 @@ export default function AdminSettingsPage() {
         registration_open: registrationOpen,
         preview_enabled: previewEnabled,
         preview_public_enabled: previewPublicEnabled,
-        announcement: {
-          enabled: annEnabled,
-          markdown: annMarkdown,
-          published_at: settings.announcement.published_at,
-        },
       })
       hydrate(updated)
       toast.success(t("common.saved"))
@@ -173,25 +163,28 @@ export default function AdminSettingsPage() {
         </div>
       </section>
 
-      {/* Site-wide announcement */}
-      <section className="space-y-4 rounded-card bg-card p-6">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.announcementTitle")}</h2>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>{t("admin.settings.announcementEnabled")}</span>
-            <Switch
-              checked={annEnabled}
-              onCheckedChange={setAnnEnabled}
-              aria-label={t("admin.settings.announcementEnabled")}
-            />
+      {/* Site-wide announcement shortcut */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card p-6">
+        <div className="flex min-w-0 items-start gap-3">
+          <MegaphoneIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.announcementTitle")}</h2>
+            <p className="text-xs text-muted-foreground">
+              {settings?.announcement.enabled
+                ? t("announcement.admin.statusEnabled")
+                : t("announcement.admin.statusDisabled")}
+            </p>
           </div>
         </div>
-        <Textarea
-          rows={4}
-          value={annMarkdown}
-          onChange={(e) => setAnnMarkdown(e.target.value)}
-          placeholder={t("admin.settings.announcementPlaceholder")}
-        />
+        <Button
+          variant="outline"
+          size="sm"
+          nativeButton={false}
+          render={<Link href={ADMIN_ANNOUNCEMENTS} />}
+        >
+          {t("announcement.admin.manage")}
+          <ArrowRightIcon className="size-3.5" />
+        </Button>
       </section>
 
       {/* Service info */}

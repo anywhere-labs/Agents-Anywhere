@@ -2376,27 +2376,45 @@ class ControlRepository:
             row = (await conn.execute(select(tbl).where(tbl.c.user_id == user_id))).mappings().one()
             return _to_preview_policy(row)
 
-    async def list_preview_policies_with_users(self) -> list[tuple[PreviewPolicyRow, str | None, str | None]]:
+    async def list_preview_policies_with_users(
+        self,
+        *,
+        user_id: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[tuple[PreviewPolicyRow, str | None, str | None]]:
         p = schema.preview_policies
         u = schema.users
-        async with self._engine.connect() as conn:
-            rows = (
-                await conn.execute(
-                    select(
-                        p.c.user_id,
-                        p.c.allow_private,
-                        p.c.allow_public,
-                        p.c.max_active,
-                        p.c.max_ttl_minutes,
-                        p.c.updated_by,
-                        p.c.updated_at,
-                        u.c.email,
-                        u.c.display_name,
-                    )
-                    .select_from(p.outerjoin(u, p.c.user_id == u.c.id))
-                    .order_by(p.c.updated_at.desc())
+        stmt = (
+            select(
+                p.c.user_id,
+                p.c.allow_private,
+                p.c.allow_public,
+                p.c.max_active,
+                p.c.max_ttl_minutes,
+                p.c.updated_by,
+                p.c.updated_at,
+                u.c.email,
+                u.c.display_name,
+            )
+            .select_from(p.outerjoin(u, p.c.user_id == u.c.id))
+            .order_by(p.c.updated_at.desc())
+        )
+        if user_id and user_id.strip():
+            stmt = stmt.where(p.c.user_id == user_id.strip())
+        if query and query.strip():
+            needle = f"%{query.strip().lower()}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(p.c.user_id).like(needle),
+                    func.lower(u.c.email).like(needle),
+                    func.lower(u.c.display_name).like(needle),
                 )
-            ).mappings().all()
+            )
+        stmt = stmt.limit(limit).offset(offset)
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
             return [(_to_preview_policy(r), r["email"], r["display_name"]) for r in rows]
 
     async def count_active_previews_for_user(self, user_id: str, *, now_unix: int | None = None) -> int:
@@ -2481,20 +2499,37 @@ class ControlRepository:
     async def list_all_active_previews_with_users(
         self,
         *,
+        user_id: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
         now_unix: int | None = None,
     ) -> list[tuple[PreviewRow, str | None]]:
         now_ts = now_unix if now_unix is not None else int(time.time())
         p = schema.previews
         u = schema.users
-        async with self._engine.connect() as conn:
-            rows = (
-                await conn.execute(
-                    select(p, u.c.email.label("user_email"))
-                    .select_from(p.outerjoin(u, p.c.user_id == u.c.id))
-                    .where(p.c.status == "active", p.c.expires_at > now_ts)
-                    .order_by(p.c.created_at.desc())
+        stmt = (
+            select(p, u.c.email.label("user_email"))
+            .select_from(p.outerjoin(u, p.c.user_id == u.c.id))
+            .where(p.c.status == "active", p.c.expires_at > now_ts)
+            .order_by(p.c.created_at.desc())
+        )
+        if user_id and user_id.strip():
+            stmt = stmt.where(p.c.user_id == user_id.strip())
+        if query and query.strip():
+            needle = f"%{query.strip().lower()}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(p.c.user_id).like(needle),
+                    func.lower(p.c.subdomain).like(needle),
+                    func.lower(p.c.title).like(needle),
+                    func.lower(u.c.email).like(needle),
+                    func.lower(u.c.display_name).like(needle),
                 )
-            ).mappings().all()
+            )
+        stmt = stmt.limit(limit).offset(offset)
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(stmt)).mappings().all()
             return [(_to_preview(r), r["user_email"]) for r in rows]
 
     async def update_preview(

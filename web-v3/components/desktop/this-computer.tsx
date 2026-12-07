@@ -1,29 +1,23 @@
 "use client"
 
-// Desktop "This Computer" control surface (`docs/v3/next-architecture-proposal.md` §2 & §4.3).
-//
-// Two presentations:
-//   - `variant="banner"` (Home `/` & Local Device Overview): stays invisible during healthy operation;
-//     surfaces ONLY when user action is needed (lock conflict, Connector error/stopped, or pending enrollment).
-//   - `variant="settings"` (Settings › Local): full local Connector runtime controls, cloud toggle, MCP,
-//     E2EE mode switch, paired clients, and sign-out/unbind.
+// Desktop "This Computer" control surface for Settings › Local (`docs/v3/next-architecture-proposal.md` §2 & §4.3):
+// full local Connector runtime controls, remote-access enrollment, cloud toggle, MCP, E2EE mode switch,
+// paired clients, and sign-out/unbind.
 
-import Link from "next/link"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useId, useState } from "react"
 import {
   AlertTriangleIcon,
   CloudIcon,
   CloudOffIcon,
   CopyIcon,
-  LaptopIcon,
   LoaderCircleIcon,
   LockIcon,
   LockOpenIcon,
   LogOutIcon,
   PlayIcon,
   RefreshCwIcon,
+  RotateCwIcon,
   ShieldCheckIcon,
-  SquareIcon,
   Trash2Icon,
   UnlinkIcon,
 } from "lucide-react"
@@ -32,26 +26,24 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DesktopUpdateSettingsGroup } from "@/components/desktop/desktop-update-provider"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
+import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { getDesktopBridge, type PairedClientsListResponse } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
-import { deviceHref } from "@/lib/workbench/tree"
 
-export function DesktopThisComputer({
-  variant = "settings",
-  hideOpenWorkbench = false,
-}: {
-  variant?: "banner" | "settings"
-  hideOpenWorkbench?: boolean
-}) {
+export function DesktopThisComputer() {
   const { t } = useI18n()
   const { desktopState, devices, tunnelManager, refreshDesktopState, refreshDevices } = useWorkbench()
+  const encryptedId = useId()
+  const normalId = useId()
 
   const [busy, setBusy] = useState<string | null>(null)
   const [enrollChoice, setEnrollChoice] = useState<DeviceMode | null>(null)
@@ -59,9 +51,10 @@ export function DesktopThisComputer({
   const [pairedClients, setPairedClients] = useState<PairedClientsListResponse["clients"]>([])
   const [showClients, setShowClients] = useState(false)
 
-  // Destructive confirmation dialogs (Anywhere UI SKILL.md §4)
+  // Destructive / mode-switch confirmation dialogs (Anywhere UI SKILL.md §4)
   const [confirmUnbind, setConfirmUnbind] = useState(false)
   const [confirmSwitchNormal, setConfirmSwitchNormal] = useState(false)
+  const [confirmSwitchEncrypted, setConfirmSwitchEncrypted] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientsListResponse["clients"][number] | null>(null)
 
   const bridge = getDesktopBridge()
@@ -109,16 +102,6 @@ export function DesktopThisComputer({
   }, [loadClients, showClients, status?.mode])
 
   if (!bridge) return null
-
-  const needsActionOnHome =
-    ownership === "conflict" ||
-    ownership === "error" ||
-    ownership === "stopped" ||
-    (loggedIn && !enrolled && !isMarkedLocalOnly)
-
-  if (variant === "banner" && !needsActionOnHome) {
-    return null
-  }
 
   const runAction = async (key: string, task: () => Promise<unknown>, okMsg?: string) => {
     setBusy(key)
@@ -208,7 +191,6 @@ export function DesktopThisComputer({
   const showConflict = ownership === "conflict" && Boolean(conflict)
   const showEnroll = (ownership === "managed" || ownership === "attached") && loggedIn && !enrolled
   const showCloudControls =
-    variant === "settings" &&
     (ownership === "managed" || ownership === "attached") &&
     loggedIn &&
     enrolled
@@ -237,6 +219,20 @@ export function DesktopThisComputer({
 
   const confirmDialogs = (
     <>
+      <ConfirmDialog
+        open={confirmSwitchEncrypted}
+        onOpenChange={setConfirmSwitchEncrypted}
+        title={t("desktop.switchEncryptedConfirmTitle")}
+        description={t("desktop.switchEncryptedConfirmDesc")}
+        confirmLabel={t("desktop.switchToEncrypted")}
+        cancelLabel={t("common.cancel")}
+        pending={busy === "mode"}
+        onConfirm={async () => {
+          await runAction("mode", () => bridge.auth.switchMode("encrypted"), t("common.saved"))
+          setConfirmSwitchEncrypted(false)
+        }}
+      />
+
       <ConfirmDialog
         open={confirmSwitchNormal}
         onOpenChange={setConfirmSwitchNormal}
@@ -327,71 +323,79 @@ export function DesktopThisComputer({
     </div>
   ) : null
 
-  const enrollBlock = (compactActions: boolean) => (
+  const enrollBlock = (
     <div className="space-y-3">
-      <div className="grid gap-2.5 sm:grid-cols-2">
-        <button
-          type="button"
-          aria-pressed={enrollChoice === "encrypted"}
-          onClick={() => setEnrollChoice("encrypted")}
-          className={`rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
-            enrollChoice === "encrypted"
-              ? "bg-secondary ring-2 ring-foreground"
-              : "bg-background/60 hover:bg-surface-hover"
-          }`}
+      <fieldset className="m-0 border-0 p-0">
+        <legend className="sr-only">{t("desktop.enrollModeLegend")}</legend>
+        <RadioGroup
+          value={enrollChoice ?? ""}
+          onValueChange={(value) => {
+            if (value === "encrypted" || value === "normal") {
+              setEnrollChoice(value)
+            }
+          }}
+          className="gap-2.5"
         >
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <LockIcon className="size-3.5 text-success" />
-            {t("devices.modeEncrypted")}
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {t("desktop.enrollEncryptedDesc")}
-          </p>
-        </button>
-        <button
-          type="button"
-          aria-pressed={enrollChoice === "normal"}
-          onClick={() => setEnrollChoice("normal")}
-          className={`rounded-xl p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
-            enrollChoice === "normal"
-              ? "bg-secondary ring-2 ring-foreground"
-              : "bg-background/60 hover:bg-surface-hover"
-          }`}
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <LockOpenIcon className="size-3.5 text-muted-foreground" />
-            {t("devices.modeNormal")}
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {t("desktop.enrollNormalDesc")}
-          </p>
-        </button>
-      </div>
+          <label
+            htmlFor={encryptedId}
+            className={cn(
+              "flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
+              enrollChoice === "encrypted"
+                ? "bg-secondary/80 ring-2 ring-foreground"
+                : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
+            )}
+          >
+            <LockIcon className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-foreground">{t("desktop.enrollEncryptedTitle")}</span>
+                <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-medium">
+                  {t("desktop.enrollRecommended")}
+                </Badge>
+              </span>
+              <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                {t("desktop.enrollEncryptedDesc")}
+              </span>
+            </span>
+            <RadioGroupItem id={encryptedId} value="encrypted" disabled={busy !== null} className="mt-0.5 shrink-0" />
+          </label>
+          <label
+            htmlFor={normalId}
+            className={cn(
+              "flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
+              enrollChoice === "normal"
+                ? "bg-secondary/80 ring-2 ring-foreground"
+                : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
+            )}
+          >
+            <CloudIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-foreground">{t("desktop.enrollNormalTitle")}</span>
+              <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                {t("desktop.enrollNormalDesc")}
+              </span>
+            </span>
+            <RadioGroupItem id={normalId} value="normal" disabled={busy !== null} className="mt-0.5 shrink-0" />
+          </label>
+        </RadioGroup>
+      </fieldset>
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="flex flex-wrap items-center gap-1.5">
           {!isMarkedLocalOnly && (
             <Button
-              variant="outline"
-              size={compactActions ? "xs" : "sm"}
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-foreground"
               disabled={busy !== null}
               onClick={() => void markLocalOnly()}
             >
               {t("desktop.stayLocalOnly")}
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size={compactActions ? "xs" : "sm"}
-            disabled={busy !== null}
-            onClick={() =>
-              void runAction("logout", () => bridge.auth.logout({ unbind: false }), t("shell.signOut"))
-            }
-          >
-            <LogOutIcon className="size-3.5" />
-            {t("shell.signOut")}
-          </Button>
         </div>
         <Button
+          type="button"
           size="sm"
           disabled={!enrollChoice || busy !== null}
           onClick={() => {
@@ -406,8 +410,7 @@ export function DesktopThisComputer({
     </div>
   )
 
-  if (variant === "settings") {
-    return (
+  return (
       <>
         <Group title={t("desktop.localConnectorTitle")} description={t("desktop.localConnectorDesc")}>
           <Card>
@@ -424,16 +427,39 @@ export function DesktopThisComputer({
                     <PlayIcon className="size-3.5" />
                     {t("desktop.startConnector")}
                   </Button>
-                ) : ownership === "managed" ? (
+                ) : ownership === "managed" || ownership === "attached" ? (
                   <Button
-                    variant="ghost"
-                    size="icon-sm"
+                    variant="outline"
+                    size="sm"
                     disabled={busy !== null}
-                    aria-label={t("desktop.stopConnector")}
-                    title={t("desktop.stopConnector")}
-                    onClick={() => void runAction("stop", () => bridge.connector.stop())}
+                    aria-label={
+                      ownership === "attached"
+                        ? t("desktop.reconnectConnector")
+                        : t("desktop.restartConnector")
+                    }
+                    title={
+                      ownership === "attached"
+                        ? t("desktop.reconnectConnector")
+                        : t("desktop.restartConnector")
+                    }
+                    onClick={() =>
+                      void runAction(
+                        "restart",
+                        () => bridge.connector.restart(),
+                        ownership === "attached"
+                          ? t("desktop.reconnectedConnector")
+                          : t("desktop.restartedConnector")
+                      )
+                    }
                   >
-                    <SquareIcon className="size-3.5" />
+                    {busy === "restart" ? (
+                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    ) : (
+                      <RotateCwIcon className="size-3.5" />
+                    )}
+                    {ownership === "attached"
+                      ? t("desktop.reconnectConnector")
+                      : t("desktop.restartConnector")}
                   </Button>
                 ) : null}
                 <Button
@@ -494,7 +520,7 @@ export function DesktopThisComputer({
         {showEnroll && (
           <Group title={t("desktop.enrollTitle")} description={t("desktop.enrollDesc")}>
             <Card>
-              <div className="py-3">{enrollBlock(false)}</div>
+              <div className="py-3">{enrollBlock}</div>
             </Card>
           </Group>
         )}
@@ -530,7 +556,7 @@ export function DesktopThisComputer({
                       if (mode === "encrypted") {
                         setConfirmSwitchNormal(true)
                       } else {
-                        void runAction("mode", () => bridge.auth.switchMode("encrypted"), t("common.saved"))
+                        setConfirmSwitchEncrypted(true)
                       }
                     }}
                   >
@@ -547,6 +573,14 @@ export function DesktopThisComputer({
                     )}
                   </Button>
                 </Row>
+
+                {mode === "encrypted" &&
+                  desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status)) && (
+                    <div className="py-1">
+                      <p className="pt-2 text-xs font-medium text-muted-foreground">{t("desktop.sasPendingTitle")}</p>
+                      <PendingPairingsList onResolved={() => void loadClients()} />
+                    </div>
+                  )}
 
                 {mode === "encrypted" && (
                   <Row label={t("devices.pairedClients")}>
@@ -632,71 +666,4 @@ export function DesktopThisComputer({
         {confirmDialogs}
       </>
     )
-  }
-
-  // Banner presentation: surfaced only when action is required (conflict, stopped/error, pending enrollment).
-  return (
-    <>
-      <section className="space-y-4 rounded-2xl bg-card p-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-sm font-semibold text-foreground">
-                {status?.device_name || t("desktop.thisComputer")}
-              </h2>
-              {ownershipBadge()}
-              {modeBadge}
-            </div>
-            <p className="mt-1 truncate text-xs text-muted-foreground tabular-nums">
-              {status
-                ? `${t("desktop.connectorMeta", { version: status.connector_version, pid: status.pid })} · ${desktopState?.dataDir ?? ""}`
-                : desktopState?.lastError || t("desktop.localReadyHint")}
-            </p>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {!hideOpenWorkbench && localConn && (
-              <Button variant="outline" size="sm" render={<Link href={deviceHref(localConn.deviceId)} />} nativeButton={false}>
-                {t("desktop.openWorkbench")}
-              </Button>
-            )}
-            {(ownership === "stopped" || ownership === "error") && (
-              <Button
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void runAction("start", () => bridge.connector.start())}
-              >
-                <PlayIcon className="size-3.5" />
-                {t("desktop.startConnector")}
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              disabled={busy !== null}
-              aria-label={t("common.refresh")}
-              onClick={() => void runAction("refresh", () => refreshDesktopState())}
-            >
-              <RefreshCwIcon className="size-3.5" />
-            </Button>
-          </div>
-        </div>
-
-        {conflictBlock && <div className="border-t border-border pt-3">{conflictBlock}</div>}
-
-        {showEnroll && (
-          <div className="space-y-3 border-t border-border pt-3">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-foreground">{t("desktop.enrollTitle")}</p>
-              <p className="text-xs text-muted-foreground">{t("desktop.enrollDesc")}</p>
-            </div>
-            {enrollBlock(true)}
-          </div>
-        )}
-      </section>
-
-      {confirmDialogs}
-    </>
-  )
 }

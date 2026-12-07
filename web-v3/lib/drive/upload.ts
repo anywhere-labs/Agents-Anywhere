@@ -15,12 +15,20 @@ export interface DriveUploadOptions {
   signal?: AbortSignal
 }
 
-export async function uploadToDrive(file: File, opts: DriveUploadOptions): Promise<DriveFileView> {
-  const { serverUrl, getToken, folder, onProgress, signal } = opts
+export interface DriveBytesUploadOptions extends DriveUploadOptions {
+  filename: string
+  mimeType?: string | null
+}
+
+/** Upload an in-memory byte buffer (from browser File or remote device read) to Cloud Drive. */
+export async function uploadBytesToDrive(
+  bytes: Uint8Array,
+  opts: DriveBytesUploadOptions
+): Promise<DriveFileView> {
+  const { serverUrl, getToken, folder, filename, mimeType, onProgress, signal } = opts
   const check = () => {
     if (signal?.aborted) throw new TransferError("aborted", "Upload cancelled")
   }
-  const bytes = new Uint8Array(await file.arrayBuffer())
   check()
   const sha256 = await sha256HexOf(bytes)
   check()
@@ -29,8 +37,8 @@ export async function uploadToDrive(file: File, opts: DriveUploadOptions): Promi
     purpose: "transfer",
     size_bytes: bytes.byteLength,
     sha256,
-    filename: file.name,
-    mime_type: file.type || "application/octet-stream",
+    filename,
+    mime_type: mimeType || "application/octet-stream",
     folder,
     on_conflict: "rename",
   })
@@ -46,4 +54,14 @@ export async function uploadToDrive(file: File, opts: DriveUploadOptions): Promi
       .catch(() => undefined)
     throw err
   }
+}
+
+export async function uploadToDrive(file: File, opts: DriveUploadOptions): Promise<DriveFileView> {
+  if (opts.signal?.aborted) throw new TransferError("aborted", "Upload cancelled")
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  return uploadBytesToDrive(bytes, {
+    ...opts,
+    filename: file.name,
+    mimeType: file.type || "application/octet-stream",
+  })
 }

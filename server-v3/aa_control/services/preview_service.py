@@ -329,6 +329,33 @@ class PreviewService:
             next_path=record.next_path,
         )
 
+    async def exchange_auth_code_for_host(
+        self,
+        *,
+        host: str,
+        code: str,
+    ) -> tuple[VerifyPreviewAuthCodeResponse, int]:
+        """Exchange a one-time preview auth code for a gateway host and return ``(result, max_age_seconds)``."""
+        domain = self._settings.previews.domain
+        sub = extract_preview_subdomain(host, domain)
+        if sub is None:
+            raise UnauthenticatedError("invalid preview host")
+        verified = await self.verify_auth_code(code=code, subdomain=sub)
+        row = await self._repo.get_preview(verified.preview_id)
+        remaining = max(1, (row.expires_at - int(time.time())) if row is not None else 3600)
+        return verified, remaining
+
+    async def is_active_preview_host(self, *, host: str) -> bool:
+        """Check whether ``host`` belongs to an active, unexpired preview (used by Caddy on-demand TLS)."""
+        defaults = await self._policy_defaults()
+        if not defaults.enabled:
+            return False
+        sub = extract_preview_subdomain(host, self._settings.previews.domain)
+        if sub is None:
+            return False
+        row = await self._repo.get_preview_by_subdomain(sub)
+        return row is not None and row.status == "active" and row.expires_at > int(time.time())
+
     async def check_gateway_access(
         self,
         *,
@@ -405,8 +432,20 @@ class PreviewService:
     # Admin Console: Active Previews & Per-User Policies
     # ------------------------------------------------------------------
 
-    async def admin_list_previews(self) -> AdminPreviewListResponse:
-        rows = await self._repo.list_all_active_previews_with_users()
+    async def admin_list_previews(
+        self,
+        *,
+        user_id: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> AdminPreviewListResponse:
+        rows = await self._repo.list_all_active_previews_with_users(
+            user_id=user_id,
+            query=query,
+            limit=limit,
+            offset=offset,
+        )
         return AdminPreviewListResponse(
             previews=[
                 AdminPreviewRecord(
@@ -440,8 +479,20 @@ class PreviewService:
             )
         return closed
 
-    async def admin_list_policies(self) -> AdminPreviewPolicyListResponse:
-        rows = await self._repo.list_preview_policies_with_users()
+    async def admin_list_policies(
+        self,
+        *,
+        user_id: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> AdminPreviewPolicyListResponse:
+        rows = await self._repo.list_preview_policies_with_users(
+            user_id=user_id,
+            query=query,
+            limit=limit,
+            offset=offset,
+        )
         return AdminPreviewPolicyListResponse(
             policies=[
                 self._to_admin_policy(pol, email=email, display_name=display_name)

@@ -34,7 +34,6 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { type DetailItem } from "@/components/console/detail-list"
 import { PageContainer } from "@/components/console/page-header"
-import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
@@ -867,7 +866,6 @@ function DeviceWorkbenchPageInner() {
 
               {/* Overview */}
               <TabsContent value="overview" className="mt-6 space-y-8">
-                {isLocal && <DesktopThisComputer variant="banner" hideOpenWorkbench />}
                 <DeviceAgents
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
@@ -1626,6 +1624,17 @@ function DeviceWorkbenchPageInner() {
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
                   initialPath={searchParams.get("path") ?? settings?.default_cwd ?? status?.cwd ?? undefined}
+                  openFile={
+                    searchParams.get("file")
+                      ? { path: searchParams.get("file")!, nonce: 1 }
+                      : null
+                  }
+                  onOpenInNewTab={(filePath, dirPath) => {
+                    const params = new URLSearchParams({ tab: "files", file: filePath })
+                    if (dirPath) params.set("path", dirPath)
+                    const href = `/devices/${encodeURIComponent(device.id)}?${params.toString()}`
+                    window.open(href, "_blank", "noopener,noreferrer")
+                  }}
                   layout="split"
                   className="lg:min-h-[28rem] lg:flex-1"
                 />

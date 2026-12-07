@@ -18,7 +18,7 @@
   - 单点登录托管：`LocalAdmin/login_start(access_level="full")`、`get_access_token`、`logout` 全部委托 `connector-v3` 原子维护。
 - **OS Keychain & Deep Link**：
   - `SecureStore`（[secure-store.ts](src/main/secure-store.ts)）：`0600` 原子密文存储，Linux 下显式拒绝 `basic_text` 明文回退。
-  - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `agents-anywhere://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
+  - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `dev.agentsanywhere.desktop.v3://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
 - **契约自动生成**：`generated/local-admin.ts` 直接由 `../connector-v3/generated/aa-v3-connector.meshcall.json` 通过 `meshcall generate` 生成，并由 `yarn contracts:check` 校验防漂移。
 
 ## 构建、校验与运行
@@ -55,7 +55,7 @@ corepack yarn dist:linux    # 生成 AppImage / deb + latest-linux.yml
   - 构建与打包步骤自动剥离所有签名/公证环境变量，仅在 `electron-builder` 签名阶段注入；签名完成后自动校验内嵌 `connector-v3` 全部原生 Mach-O 二进制（`meshcall-router`、`node-pty` 等）与 `.app` / `.dmg` 的 `codesign` 和 `xcrun stapler`。
   - 未配置凭据时自动退化为未签名包（传入 `CSC_IDENTITY_AUTO_DISCOVERY=false` 可强制未签名）。
 - **双轨软件更新（Generic HTTPS Feed + v2 `/healthz` 兼容回退）**：
-  - 默认内置控制面地址为 `https://v3.agents-anywhere.com`，更新源配置位于 [config.json](config.json)（支持 `AA_DESKTOP_UPDATE_FEED_URL` / `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL` 覆盖）。
+  - 默认内置控制面地址为 `https://v3.agents-anywhere.com/api/control`，更新源配置位于 [config.json](config.json)（支持 `AA_DESKTOP_UPDATE_FEED_URL` / `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL` 覆盖）。
   - 打包且已签名环境下，通过 `electron-updater` 从 Generic HTTPS Feed（`latest-mac.yml` / `latest.yml` / `latest-linux.yml`）后台静默差量下载，并在退出安装前优雅停止托管的 `connector-v3`；未签名或无法访问 Feed 时自动回退到服务端 `/healthz` 版本检测与 HTTPS 安装包下载。
 
 ## 注意事项

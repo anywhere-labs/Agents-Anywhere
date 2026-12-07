@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react"
 import { GlobeIcon, LoaderCircleIcon, LockIcon, PlusIcon, RefreshCwIcon, SaveIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
+import { AdminUserPicker } from "@/components/admin/admin-user-picker"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { DropdownSelect } from "@/components/dropdown-select"
@@ -19,6 +20,7 @@ import {
   setAdminPreviewPolicy,
   type AdminPreviewPolicyRecord,
   type AdminPreviewRecord,
+  type AdminUserSearchHit,
 } from "@/lib/api/control-http"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge } from "@/lib/platform/desktop"
@@ -163,7 +165,16 @@ export default function AdminPreviewsPage() {
   const [error, setError] = useState<string | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<AdminPreviewRecord | null>(null)
   const [revoking, setRevoking] = useState(false)
+  const [filterUserId, setFilterUserId] = useState("")
+  const [filterUser, setFilterUser] = useState<AdminUserSearchHit | null>(null)
   const [newUserId, setNewUserId] = useState("")
+  const [newUserHit, setNewUserHit] = useState<AdminUserSearchHit | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const uid = params.get("user_id")
+    if (uid) setFilterUserId(uid)
+  }, [])
 
   const load = useCallback(async () => {
     if (!activeAccount) return
@@ -171,9 +182,10 @@ export default function AdminPreviewsPage() {
     setError(null)
     try {
       const token = await getFreshAccessToken()
+      const filterParam = filterUserId ? { user_id: filterUserId } : undefined
       const [pRes, polRes] = await Promise.all([
-        listAdminPreviews(activeAccount.serverUrl, token),
-        listAdminPreviewPolicies(activeAccount.serverUrl, token),
+        listAdminPreviews(activeAccount.serverUrl, token, filterParam),
+        listAdminPreviewPolicies(activeAccount.serverUrl, token, filterParam),
       ])
       setPreviews(pRes.previews)
       setPolicies(polRes.policies)
@@ -182,7 +194,7 @@ export default function AdminPreviewsPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, filterUserId, getFreshAccessToken])
 
   useEffect(() => {
     let alive = true
@@ -238,6 +250,8 @@ export default function AdminPreviewsPage() {
       setPolicies((prev) => [
         {
           user_id: uid,
+          email: newUserHit?.email ?? null,
+          display_name: newUserHit?.display_name ?? null,
           allow_private: null,
           allow_public: null,
           max_active: null,
@@ -247,6 +261,7 @@ export default function AdminPreviewsPage() {
       ])
     }
     setNewUserId("")
+    setNewUserHit(null)
   }
 
   return (
@@ -255,10 +270,22 @@ export default function AdminPreviewsPage() {
         title={t("admin.previewsTitle")}
         description={t("admin.previewsDesc")}
         actions={
-          <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
-            <RefreshCwIcon className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
-            {t("common.refresh")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AdminUserPicker
+              value={filterUserId}
+              selectedUser={filterUser}
+              placeholder={t("admin.previews.filterByUser")}
+              className="w-64"
+              onChange={(hit) => {
+                setFilterUser(hit)
+                setFilterUserId(hit?.id ?? "")
+              }}
+            />
+            <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
+              <RefreshCwIcon className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
+              {t("common.refresh")}
+            </Button>
+          </div>
         }
       />
 
@@ -342,15 +369,18 @@ export default function AdminPreviewsPage() {
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-foreground">{t("admin.previewPolicies")}</h2>
-          <form onSubmit={handleAddUserPolicy} className="flex items-center gap-2">
-            <Input
+          <form onSubmit={handleAddUserPolicy} className="flex flex-wrap items-center gap-2">
+            <AdminUserPicker
               value={newUserId}
-              onChange={(e) => setNewUserId(e.target.value)}
-              placeholder={t("admin.previews.userIdPlaceholder")}
-              aria-label={t("admin.previews.addPolicyTitle")}
-              className="h-8 w-56 font-mono text-xs"
+              selectedUser={newUserHit}
+              placeholder={t("admin.previews.selectUserLabel")}
+              className="w-64"
+              onChange={(hit) => {
+                setNewUserHit(hit)
+                setNewUserId(hit?.id ?? "")
+              }}
             />
-            <Button type="submit" variant="outline" size="xs" disabled={!newUserId.trim()}>
+            <Button type="submit" variant="outline" size="sm" disabled={!newUserId.trim()}>
               <PlusIcon className="size-3.5" />
               {t("admin.previews.addPolicyTitle")}
             </Button>

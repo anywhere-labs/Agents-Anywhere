@@ -5,26 +5,38 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   ActivityIcon,
   ArrowRightIcon,
+  BellIcon,
   CheckCircle2Icon,
   CloudIcon,
+  DatabaseIcon,
+  FlameIcon,
   GlobeIcon,
   LaptopIcon,
   LockIcon,
   RefreshCwIcon,
   ServerIcon,
   ShieldAlertIcon,
+  TrendingDownIcon,
+  TrendingUpIcon,
   UsersIcon,
+  ZapIcon,
 } from "lucide-react"
 
 import {
+  CumulativeGrowthChart,
   FleetCompositionCard,
+  HourlyActivityChart,
+  RetentionCohortCard,
   TopActionsCard,
+  TopDriveConsumersCard,
   UsageTrendsChart,
   actionColorVar,
   formatPlatformName,
   seriesVarAt,
   type ActionRankItem,
   type DistributionSlice,
+  type DriveConsumerRankItem,
+  type RetentionCohortRowData,
 } from "@/components/admin/analytics-charts"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { formatBytes } from "@/components/conversation/text"
@@ -32,13 +44,14 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ADMIN_DEVICES, ADMIN_DRIVE, ADMIN_PREVIEWS, ADMIN_USERS } from "@/lib/admin/paths"
+import { ADMIN_AUDIT, ADMIN_DEVICES, ADMIN_DRIVE, ADMIN_PREVIEWS, ADMIN_USERS } from "@/lib/admin/paths"
 import {
   fetchAdminAnalyticsLive,
   fetchAdminAnalyticsTrends,
   type AdminAnalyticsDailyPoint,
   type AdminAnalyticsLive,
   type AdminAnalyticsTrends,
+  type AdminMetricDelta,
 } from "@/lib/api/control-http"
 import type { MessageKey } from "@/lib/i18n"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -52,6 +65,9 @@ type MetricKey =
   | "previews_created"
   | "mcp_calls"
   | "drive_uploads"
+  | "drive_upload_bytes"
+
+type GrowthMetricKey = "cumulative_users" | "cumulative_devices"
 
 const DAY_WINDOWS = [7, 14, 30, 90] as const
 
@@ -63,6 +79,7 @@ const METRIC_COLOR_VARS: Record<MetricKey, string> = {
   previews_created: "var(--series-2)",
   mcp_calls: "var(--series-4)",
   drive_uploads: "var(--series-6)",
+  drive_upload_bytes: "var(--series-8)",
 }
 
 const KNOWN_ACTION_LABEL_KEYS: Record<string, MessageKey> = {
@@ -94,11 +111,48 @@ function formatUptime(seconds: number): string {
   return `${mins}m`
 }
 
+function computeDeltaPct(current: number, previous: number): number | null {
+  if (previous <= 0) return null
+  return Math.round(((current - previous) / previous) * 1000) / 10
+}
+
+function formatDeltaLabel(deltaPct: number | null): string | null {
+  if (deltaPct === null) return null
+  const sign = deltaPct > 0 ? "+" : ""
+  return `${sign}${deltaPct.toFixed(1)}%`
+}
+
+function DeltaPill({ deltaPct, label }: { deltaPct: number | null; label?: string }) {
+  const formatted = formatDeltaLabel(deltaPct)
+  if (!formatted) return null
+  const positive = (deltaPct ?? 0) > 0
+  const negative = (deltaPct ?? 0) < 0
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums",
+        positive && "bg-success/15 text-success",
+        negative && "bg-destructive/12 text-destructive",
+        !positive && !negative && "bg-muted text-muted-foreground"
+      )}
+    >
+      {positive ? (
+        <TrendingUpIcon className="size-2.5" />
+      ) : negative ? (
+        <TrendingDownIcon className="size-2.5" />
+      ) : null}
+      {label ?? formatted}
+    </span>
+  )
+}
+
 function StatCard({
   icon: Icon,
   label,
   value,
   sublabel,
+  footnote,
+  badge,
   href,
   loading,
 }: {
@@ -106,6 +160,8 @@ function StatCard({
   label: string
   value: string | number
   sublabel: string
+  footnote?: string
+  badge?: React.ReactNode
   href?: string
   loading?: boolean
 }) {
@@ -121,18 +177,29 @@ function StatCard({
           <Skeleton className="h-3.5 w-36" />
         </div>
       ) : (
-        <div className="space-y-1">
-          <div className="font-heading text-2xl font-semibold tracking-tight tabular-nums text-foreground">
-            {value}
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="font-heading text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+              {value}
+            </div>
+            {badge}
           </div>
           <p className="text-xs leading-snug text-muted-foreground tabular-nums">{sublabel}</p>
+          {footnote && (
+            <p className="text-[11px] leading-snug text-muted-foreground/85 tabular-nums">
+              {footnote}
+            </p>
+          )}
         </div>
       )}
     </div>
   )
   if (href) {
     return (
-      <Link href={href} className="block rounded-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <Link
+        href={href}
+        className="block rounded-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
         {inner}
       </Link>
     )
@@ -146,11 +213,15 @@ export default function AdminOverviewPage() {
 
   const [days, setDays] = useState<(typeof DAY_WINDOWS)[number]>(30)
   const [metric, setMetric] = useState<MetricKey>("active_users")
+  const [growthMetric, setGrowthMetric] = useState<GrowthMetricKey>("cumulative_users")
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+  const [hoveredGrowthIdx, setHoveredGrowthIdx] = useState<number | null>(null)
   const [live, setLive] = useState<AdminAnalyticsLive | null>(null)
   const [trends, setTrends] = useState<AdminAnalyticsTrends | null>(null)
   const [loading, setLoading] = useState(true)
+  const [forcingFresh, setForcingFresh] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [nowTick, setNowTick] = useState(() => Date.now())
 
   const tz = useMemo(() => {
     try {
@@ -160,24 +231,37 @@ export default function AdminOverviewPage() {
     }
   }, [])
 
-  const load = useCallback(async () => {
-    if (!activeAccount) return
-    setLoading(true)
-    setError(null)
-    try {
-      const token = await getFreshAccessToken()
-      const [liveRes, trendsRes] = await Promise.all([
-        fetchAdminAnalyticsLive(activeAccount.serverUrl, token),
-        fetchAdminAnalyticsTrends(activeAccount.serverUrl, token, { days, tz }),
-      ])
-      setLive(liveRes)
-      setTrends(trendsRes)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [activeAccount, days, getFreshAccessToken, tz])
+  // Tick every 15s so the "Updated Xs ago" cache freshness label stays accurate.
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 15_000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const load = useCallback(
+    async (opts?: { fresh?: boolean }) => {
+      if (!activeAccount) return
+      const fresh = Boolean(opts?.fresh)
+      setLoading(true)
+      if (fresh) setForcingFresh(true)
+      setError(null)
+      try {
+        const token = await getFreshAccessToken()
+        const [liveRes, trendsRes] = await Promise.all([
+          fetchAdminAnalyticsLive(activeAccount.serverUrl, token, { fresh }),
+          fetchAdminAnalyticsTrends(activeAccount.serverUrl, token, { days, tz, fresh }),
+        ])
+        setLive(liveRes)
+        setTrends(trendsRes)
+        setNowTick(Date.now())
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setLoading(false)
+        setForcingFresh(false)
+      }
+    },
+    [activeAccount, days, getFreshAccessToken, tz]
+  )
 
   useEffect(() => {
     let alive = true
@@ -189,6 +273,18 @@ export default function AdminOverviewPage() {
     }
   }, [load])
 
+  const formatAgo = useCallback(
+    (iso: string | null | undefined) => {
+      if (!iso) return t("admin.analytics.justNow")
+      const ms = nowTick - Date.parse(iso)
+      if (!Number.isFinite(ms) || ms < 5000) return t("admin.analytics.justNow")
+      const secs = Math.floor(ms / 1000)
+      if (secs < 60) return t("admin.analytics.secondsAgo", { count: secs })
+      return t("admin.analytics.minutesAgo", { count: Math.floor(secs / 60) })
+    },
+    [nowTick, t]
+  )
+
   const metrics: readonly { key: MetricKey; label: string }[] = [
     { key: "active_users", label: t("admin.analytics.metricActiveUsers") },
     { key: "tunnels_opened", label: t("admin.analytics.metricTunnels") },
@@ -197,7 +293,14 @@ export default function AdminOverviewPage() {
     { key: "previews_created", label: t("admin.analytics.metricPreviews") },
     { key: "mcp_calls", label: t("admin.analytics.metricMcp") },
     { key: "drive_uploads", label: t("admin.analytics.metricDrive") },
+    { key: "drive_upload_bytes", label: t("admin.analytics.metricUploadBytes") },
   ]
+
+  const isBytesMetric = metric === "drive_upload_bytes"
+  const formatMetricVal = useCallback(
+    (v: number) => (isBytesMetric ? formatBytes(v) : String(v)),
+    [isBytesMetric]
+  )
 
   const series: AdminAnalyticsDailyPoint[] = useMemo(() => trends?.series ?? [], [trends])
   const chartPoints = useMemo(
@@ -211,6 +314,20 @@ export default function AdminOverviewPage() {
     hoveredIdx != null && chartPoints[hoveredIdx]
       ? chartPoints[hoveredIdx]
       : chartPoints[chartPoints.length - 1] ?? null
+
+  const activeMetricComparison: AdminMetricDelta | null = useMemo(() => {
+    if (!trends?.comparison || metric === "active_users") return null
+    return trends.comparison[metric] ?? null
+  }, [trends, metric])
+
+  const growthPoints = useMemo(
+    () => series.map((pt) => ({ date: pt.date, value: pt[growthMetric] })),
+    [series, growthMetric]
+  )
+  const activeGrowthPoint =
+    hoveredGrowthIdx != null && growthPoints[hoveredGrowthIdx]
+      ? growthPoints[hoveredGrowthIdx]
+      : growthPoints[growthPoints.length - 1] ?? null
 
   const modeSlices = useMemo<DistributionSlice[]>(() => {
     if (!live) return []
@@ -248,6 +365,27 @@ export default function AdminOverviewPage() {
       }))
   }, [live])
 
+  const clientPlatformSlices = useMemo<DistributionSlice[]>(() => {
+    if (!live) return []
+    const allPlats = live.clients_by_platform ?? {}
+    const activePlats = live.active_clients_30d_by_platform ?? {}
+    const keys = Array.from(new Set([...Object.keys(allPlats), ...Object.keys(activePlats)]))
+    return keys
+      .map((plat) => ({
+        plat,
+        total: allPlats[plat] ?? 0,
+        active30d: activePlats[plat] ?? 0,
+      }))
+      .sort((a, b) => b.active30d - a.active30d || b.total - a.total)
+      .map((entry, idx) => ({
+        key: entry.plat,
+        label: formatPlatformName(entry.plat),
+        count: entry.total,
+        sublabel: `${entry.active30d}/${entry.total}`,
+        colorVar: seriesVarAt(idx + 2),
+      }))
+  }, [live])
+
   const versionSlices = useMemo<DistributionSlice[]>(() => {
     return (trends?.connector_versions ?? []).slice(0, 6).map((v, idx) => ({
       key: v.key,
@@ -265,6 +403,7 @@ export default function AdminOverviewPage() {
         label: key ? t(key) : a.key,
         count: a.count,
         colorVar: actionColorVar(a.key),
+        href: `${ADMIN_AUDIT}?action=${encodeURIComponent(a.key)}`,
       }
     })
   }, [trends, t])
@@ -273,6 +412,46 @@ export default function AdminOverviewPage() {
     () => topActionItems.reduce((sum, item) => sum + item.count, 0),
     [topActionItems]
   )
+
+  const topDriveItems = useMemo<DriveConsumerRankItem[]>(() => {
+    return (live?.top_drive_users ?? []).map((u) => ({
+      userId: u.user_id,
+      label: u.display_name || u.email || u.user_id,
+      sublabel: u.email ? `${u.email} · ${u.user_id}` : u.user_id,
+      usedBytes: u.used_bytes,
+      formattedBytes: formatBytes(u.used_bytes),
+      fileCount: u.file_count,
+      href: `${ADMIN_DRIVE}?user_id=${encodeURIComponent(u.user_id)}`,
+    }))
+  }, [live])
+
+  const retentionRows = useMemo<RetentionCohortRowData[]>(() => {
+    return (trends?.retention ?? []).map((c) => ({
+      cohortStart: c.cohort_start,
+      cohortEnd: c.cohort_end,
+      cohortSize: c.cohort_size,
+      d1Rate: c.d1_rate,
+      d7Rate: c.d7_rate,
+      d30Rate: c.d30_rate,
+    }))
+  }, [trends])
+
+  const userWowDelta = live ? computeDeltaPct(live.new_users_7d, live.new_users_prev_7d) : null
+  const activationPct =
+    live && live.total_users > 0
+      ? Math.round((live.users_with_devices / live.total_users) * 100)
+      : 0
+
+  const cacheSourceLabel = useMemo(() => {
+    const src = trends?.cache_source ?? live?.cache_source
+    if (src === "prewarm") return t("admin.analytics.cachePrewarm")
+    if (src === "cache" || trends?.cache_hit || live?.cache_hit) return t("admin.analytics.cacheHit")
+    return t("admin.analytics.cacheLive")
+  }, [live, trends, t])
+
+  const pushReady = live?.push_queues?.ready ?? 0
+  const pushDelayed = live?.push_queues?.delayed ?? 0
+  const pushDead = live?.push_queues?.dead ?? 0
 
   return (
     <PageContainer className="max-w-6xl gap-6">
@@ -299,12 +478,55 @@ export default function AdminOverviewPage() {
               ))}
             </div>
             <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
-              <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+              <RefreshCwIcon className={cn("size-3.5", loading && !forcingFresh && "animate-spin")} />
               {t("common.refresh")}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loading}
+              onClick={() => void load({ fresh: true })}
+            >
+              <ZapIcon className={cn("size-3.5", forcingFresh && "animate-pulse")} />
+              {t("admin.analytics.forceRefresh")}
             </Button>
           </div>
         }
       />
+
+      {/* Cache Freshness & Rollup Performance Strip */}
+      {(live || trends) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/60 bg-card/60 px-4 py-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              variant={
+                (trends?.cache_source ?? live?.cache_source) === "prewarm"
+                  ? "secondary"
+                  : "outline"
+              }
+              className="gap-1 font-normal"
+            >
+              <FlameIcon className="size-3 text-primary" />
+              {cacheSourceLabel}
+            </Badge>
+            <span className="tabular-nums">
+              {t("admin.analytics.cacheUpdatedAgo", {
+                ago: formatAgo(trends?.cached_at ?? live?.cached_at),
+              })}
+            </span>
+          </div>
+          {trends && (
+            <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              <DatabaseIcon className="size-3 text-muted-foreground/80" />
+              {t("admin.analytics.rollupHint", {
+                reused: trends.rollup_days_reused,
+                computed: trends.rollup_days_computed,
+                ms: trends.compute_ms,
+              })}
+            </span>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-card border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -312,12 +534,22 @@ export default function AdminOverviewPage() {
         </div>
       )}
 
-      {/* Primary KPI Grid */}
+      {/* Row 1: Primary KPI Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           icon={UsersIcon}
           label={t("admin.analytics.totalUsers")}
           value={live?.total_users ?? "—"}
+          badge={
+            userWowDelta !== null ? (
+              <DeltaPill
+                deltaPct={userWowDelta}
+                label={t("admin.analytics.wowDelta", {
+                  delta: formatDeltaLabel(userWowDelta) ?? "",
+                })}
+              />
+            ) : null
+          }
           sublabel={
             live
               ? t("admin.analytics.activeWindow", {
@@ -327,6 +559,11 @@ export default function AdminOverviewPage() {
                 })
               : "—"
           }
+          footnote={
+            live
+              ? `${t("admin.analytics.stickiness")}: ${live.dau_mau_ratio.toFixed(1)}% · ${t("admin.analytics.wauMau")}: ${live.wau_mau_ratio.toFixed(1)}%`
+              : undefined
+          }
           href={ADMIN_USERS}
           loading={loading && !live}
         />
@@ -334,6 +571,14 @@ export default function AdminOverviewPage() {
           icon={LaptopIcon}
           label={t("admin.analytics.onlineDevices")}
           value={live?.online_devices ?? "—"}
+          badge={
+            live && live.total_devices > 0 ? (
+              <Badge variant="outline" className="gap-1 font-mono text-[10px] font-normal">
+                <LockIcon className="size-2.5 text-primary" />
+                {t("admin.analytics.e2eeAdoption", { pct: live.e2ee_device_ratio.toFixed(0) })}
+              </Badge>
+            ) : null
+          }
           sublabel={
             live
               ? t("admin.analytics.devicesBreakdown", {
@@ -342,6 +587,14 @@ export default function AdminOverviewPage() {
                   norm: live.online_normal_devices,
                 })
               : "—"
+          }
+          footnote={
+            live
+              ? t("admin.analytics.activatedUsers", {
+                  count: live.users_with_devices,
+                  pct: activationPct,
+                })
+              : undefined
           }
           href={ADMIN_DEVICES}
           loading={loading && !live}
@@ -366,6 +619,11 @@ export default function AdminOverviewPage() {
           icon={CloudIcon}
           label={t("admin.analytics.driveUsage")}
           value={live ? formatBytes(live.drive_used_bytes) : "—"}
+          badge={
+            trends?.comparison?.drive_upload_bytes?.delta_pct != null ? (
+              <DeltaPill deltaPct={trends.comparison.drive_upload_bytes.delta_pct} />
+            ) : null
+          }
           sublabel={
             live
               ? t("admin.analytics.driveBreakdown", {
@@ -379,92 +637,231 @@ export default function AdminOverviewPage() {
         />
       </div>
 
-      {/* Interactive Daily Trends Chart */}
-      <section className="space-y-4 rounded-card bg-card p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Row 2: Daily Activity Trends + Cumulative Growth Curve */}
+      <div className="grid gap-4 xl:grid-cols-12">
+        <section className="space-y-4 rounded-card bg-card p-5 xl:col-span-7">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-foreground">
+                {t("admin.analytics.trendsTitle")}
+              </h2>
+              <p className="text-xs text-muted-foreground">{t("admin.analytics.trendsDesc")}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+              <div>
+                <span className="text-muted-foreground">{t("admin.analytics.periodTotal")}: </span>
+                <span className="font-semibold text-foreground">
+                  {formatMetricVal(periodTotal)}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">{t("admin.analytics.peakDay")}: </span>
+                <span className="font-semibold text-foreground">{formatMetricVal(peakVal)}</span>
+              </div>
+              {activeMetricComparison?.delta_pct != null && (
+                <DeltaPill
+                  deltaPct={activeMetricComparison.delta_pct}
+                  label={t("admin.analytics.periodDelta", {
+                    days,
+                    delta: formatDeltaLabel(activeMetricComparison.delta_pct) ?? "",
+                  })}
+                />
+              )}
+              {activePoint && (
+                <Badge variant="secondary" className="gap-1.5 font-mono text-[11px] tabular-nums">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: METRIC_COLOR_VARS[metric] }}
+                  />
+                  {activePoint.date} · {formatMetricVal(activePoint.value)}
+                </Badge>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {metrics.map((m) => {
+              const selected = metric === m.key
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => setMetric(m.key)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                    selected
+                      ? "bg-foreground text-background"
+                      : "bg-background text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <span
+                    className="size-1.5 rounded-full"
+                    style={{ backgroundColor: METRIC_COLOR_VARS[m.key] }}
+                  />
+                  {m.label}
+                </button>
+              )
+            })}
+          </div>
+
+          {loading && chartPoints.length === 0 ? (
+            <Skeleton className="h-48 w-full rounded-2xl" />
+          ) : chartPoints.length === 0 ? (
+            <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
+              {t("admin.analytics.noData")}
+            </div>
+          ) : (
+            <UsageTrendsChart
+              points={chartPoints}
+              colorVar={METRIC_COLOR_VARS[metric]}
+              ariaLabel={t("admin.analytics.trendsTitle")}
+              hoveredIdx={hoveredIdx}
+              onHoverIdx={setHoveredIdx}
+              formatValue={formatMetricVal}
+            />
+          )}
+        </section>
+
+        <section className="flex flex-col justify-between gap-4 rounded-card bg-card p-5 xl:col-span-5">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold text-foreground">
+                  {t("admin.analytics.growthTitle")}
+                </h2>
+                <p className="text-xs text-muted-foreground">{t("admin.analytics.growthDesc")}</p>
+              </div>
+              {activeGrowthPoint && (
+                <Badge variant="secondary" className="gap-1.5 font-mono text-[11px] tabular-nums">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{
+                      backgroundColor:
+                        growthMetric === "cumulative_users"
+                          ? "var(--series-5)"
+                          : "var(--series-3)",
+                    }}
+                  />
+                  {activeGrowthPoint.date} · {activeGrowthPoint.value}
+                </Badge>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  ["cumulative_users", t("admin.analytics.growthUsers"), "var(--series-5)"],
+                  ["cumulative_devices", t("admin.analytics.growthDevices"), "var(--series-3)"],
+                ] as const
+              ).map(([key, label, colorVar]) => {
+                const selected = growthMetric === key
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setGrowthMetric(key)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                      selected
+                        ? "bg-foreground text-background"
+                        : "bg-background text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{ backgroundColor: colorVar }}
+                    />
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {loading && growthPoints.length === 0 ? (
+            <Skeleton className="h-44 w-full rounded-2xl" />
+          ) : growthPoints.length === 0 ? (
+            <div className="flex h-44 items-center justify-center text-xs text-muted-foreground">
+              {t("admin.analytics.noData")}
+            </div>
+          ) : (
+            <CumulativeGrowthChart
+              points={growthPoints}
+              colorVar={
+                growthMetric === "cumulative_users" ? "var(--series-5)" : "var(--series-3)"
+              }
+              ariaLabel={t("admin.analytics.growthTitle")}
+              hoveredIdx={hoveredGrowthIdx}
+              onHoverIdx={setHoveredGrowthIdx}
+            />
+          )}
+        </section>
+      </div>
+
+      {/* Row 3: 24-Hour Peak Distribution & Weekly Retention Cohorts */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        <section className="flex flex-col justify-between gap-4 rounded-card bg-card p-5 lg:col-span-6">
           <div className="space-y-0.5">
-            <h2 className="text-sm font-semibold text-foreground">{t("admin.analytics.trendsTitle")}</h2>
-            <p className="text-xs text-muted-foreground">{t("admin.analytics.trendsDesc")}</p>
+            <h3 className="text-sm font-semibold text-foreground">
+              {t("admin.analytics.hourlyTitle")}
+            </h3>
+            <p className="text-xs text-muted-foreground">{t("admin.analytics.hourlyDesc")}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
-            <div>
-              <span className="text-muted-foreground">{t("admin.analytics.periodTotal")}: </span>
-              <span className="font-semibold text-foreground">{periodTotal}</span>
-            </div>
-            <div>
-              <span className="text-muted-foreground">{t("admin.analytics.peakDay")}: </span>
-              <span className="font-semibold text-foreground">{peakVal}</span>
-            </div>
-            {activePoint && (
-              <Badge variant="secondary" className="gap-1.5 font-mono text-[11px] tabular-nums">
-                <span
-                  className="size-2 rounded-full"
-                  style={{ backgroundColor: METRIC_COLOR_VARS[metric] }}
-                />
-                {activePoint.date} · {activePoint.value}
-              </Badge>
-            )}
-          </div>
-        </div>
+          {loading && !trends ? (
+            <Skeleton className="h-36 w-full rounded-2xl" />
+          ) : (
+            <HourlyActivityChart
+              hours={trends?.hourly_activity ?? []}
+              emptyLabel={t("admin.analytics.hourlyEmpty")}
+              ariaLabel={t("admin.analytics.hourlyTitle")}
+              peakSummary={(hour, count) => t("admin.analytics.hourlyPeak", { hour, count })}
+            />
+          )}
+        </section>
 
-        <div className="flex flex-wrap gap-1.5">
-          {metrics.map((m) => {
-            const selected = metric === m.key
-            return (
-              <button
-                key={m.key}
-                type="button"
-                onClick={() => setMetric(m.key)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
-                  selected
-                    ? "bg-foreground text-background"
-                    : "bg-background text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <span
-                  className="size-1.5 rounded-full"
-                  style={{ backgroundColor: METRIC_COLOR_VARS[m.key] }}
-                />
-                {m.label}
-              </button>
-            )
-          })}
-        </div>
-
-        {loading && chartPoints.length === 0 ? (
-          <Skeleton className="h-48 w-full rounded-2xl" />
-        ) : chartPoints.length === 0 ? (
-          <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
-            {t("admin.analytics.noData")}
-          </div>
-        ) : (
-          <UsageTrendsChart
-            points={chartPoints}
-            colorVar={METRIC_COLOR_VARS[metric]}
-            ariaLabel={t("admin.analytics.trendsTitle")}
-            hoveredIdx={hoveredIdx}
-            onHoverIdx={setHoveredIdx}
+        <div className="lg:col-span-6">
+          <RetentionCohortCard
+            title={t("admin.analytics.retentionTitle")}
+            description={t("admin.analytics.retentionDesc")}
+            emptyLabel={t("admin.analytics.noData")}
+            headers={{
+              cohort: t("admin.analytics.retentionCohort"),
+              size: t("admin.analytics.retentionSize"),
+              d1: t("admin.analytics.retentionD1"),
+              d7: t("admin.analytics.retentionD7"),
+              d30: t("admin.analytics.retentionD30"),
+            }}
+            rows={retentionRows}
           />
-        )}
-      </section>
+        </div>
+      </div>
 
-      {/* Balanced 2-Column Bento: Fleet Composition (Donut + Strips) & Ranked Control Actions */}
+      {/* Row 4: Fleet + Client Ecosystem, Top Drive Consumers & Ranked Control Actions */}
       <div className="grid gap-4 md:grid-cols-12">
         <div className="flex md:col-span-5">
           <FleetCompositionCard
             title={t("admin.analytics.fleetDistribution")}
             modeHeading={t("admin.analytics.byMode")}
             platformHeading={t("admin.analytics.byPlatform")}
+            clientPlatformsHeading={t("admin.analytics.clientPlatforms")}
             versionHeading={t("admin.analytics.connectorVersions")}
             totalLabel={t("admin.analytics.fleetTotal")}
             emptyLabel={t("admin.analytics.noData")}
             modes={modeSlices}
             platforms={platformSlices}
+            clientPlatforms={clientPlatformSlices}
             versions={versionSlices}
           />
         </div>
-        <div className="flex md:col-span-7">
+        <div className="flex flex-col gap-4 md:col-span-7">
+          {live?.drive_enabled && (
+            <TopDriveConsumersCard
+              title={t("admin.analytics.topDriveTitle")}
+              description={t("admin.analytics.topDriveDesc")}
+              emptyLabel={t("admin.analytics.topDriveEmpty")}
+              items={topDriveItems}
+            />
+          )}
           <TopActionsCard
             title={t("admin.analytics.topActions")}
             totalSummary={t("admin.analytics.topActionsTotal", { n: topActionsTotal })}
@@ -474,9 +871,9 @@ export default function AdminOverviewPage() {
         </div>
       </div>
 
-      {/* Infrastructure Health Bar */}
+      {/* Row 5: Infrastructure, Push Queues & Prewarmer Health Bar */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card px-5 py-4 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span className="flex items-center gap-1.5 font-semibold text-foreground">
             <ServerIcon className="size-3.5 text-muted-foreground" />
             {t("admin.analytics.systemHealth")}
@@ -501,6 +898,26 @@ export default function AdminOverviewPage() {
               {name}: {ok ? t("admin.analytics.healthy") : t("admin.analytics.degraded")}
             </Badge>
           ))}
+          <Badge
+            variant={pushDead > 0 ? "destructive" : "secondary"}
+            className="gap-1 font-normal tabular-nums"
+          >
+            <BellIcon className="size-3" />
+            {t("admin.analytics.pushQueues")}:{" "}
+            {t("admin.analytics.pushQueueDetail", {
+              ready: pushReady,
+              delayed: pushDelayed,
+              dead: pushDead,
+            })}
+          </Badge>
+          {live && (
+            <Badge variant="outline" className="gap-1 font-normal">
+              <FlameIcon className={cn("size-3", live.prewarm_enabled ? "text-success" : "text-muted-foreground")} />
+              {live.prewarm_enabled
+                ? t("admin.analytics.prewarmStatusOn")
+                : t("admin.analytics.prewarmStatusOff")}
+            </Badge>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-4 text-muted-foreground tabular-nums">
           <span className="flex items-center gap-1">

@@ -272,6 +272,50 @@ function AgentInstallBody({
           </Group>
         )}
 
+        {!launcher && !method && (
+          <Group
+            title={t("install.manualTitle")}
+            action={
+              entry.website && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-muted-foreground"
+                  render={<a href={entry.website} target="_blank" rel="noreferrer" />}
+                  nativeButton={false}
+                >
+                  {t("install.docs")}
+                  <ExternalLinkIcon className="size-3.5" />
+                </Button>
+              )
+            }
+          >
+            <div className="space-y-3 rounded-2xl bg-card p-4">
+              <div className="space-y-1">
+                <p className="text-sm text-foreground">{t("install.manualDesc", { agent: entry.name })}</p>
+                <p className="text-sm text-muted-foreground">{t("install.manualHint")}</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {entry.website && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    render={<a href={entry.website} target="_blank" rel="noreferrer" />}
+                    nativeButton={false}
+                  >
+                    {t("install.docs")}
+                    <ExternalLinkIcon className="size-3.5" />
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" disabled={!online} onClick={onOpenTerminal}>
+                  <TerminalIcon className="size-3.5" />
+                  {t("install.openTerminal")}
+                </Button>
+              </div>
+            </div>
+          </Group>
+        )}
+
         <div className="flex justify-end">
           <Button variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search()}>
             {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" />}

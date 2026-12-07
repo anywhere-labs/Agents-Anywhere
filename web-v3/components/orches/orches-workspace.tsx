@@ -739,7 +739,9 @@ export function OrchesWorkspace({
               void rewindBeforeMessage(conversation.id, idx).then((restored) => {
                 if (restored === null) return
                 if (!conversations.some((c) => c.id === conversation.id) || idx === 0) {
+                  if (restored) writeDraft("orches:new", restored)
                   router.push("/orches")
+                  return
                 }
                 if (restored) injectInput(restored)
               })

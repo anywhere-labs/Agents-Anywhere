@@ -1,5 +1,5 @@
 {
-  "defaultControlUrl": "https://v3.agents-anywhere.com",
+  "defaultControlUrl": "https://v3.agents-anywhere.com/api/control",
   "updates": {
     "feedUrl": "https://www.agents-anywhere.com/api/download/v3/update",
     "prereleaseFeedUrl": "https://www.agents-anywhere.com/api/download/v3/update/prerelease",

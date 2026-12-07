@@ -121,6 +121,8 @@ export interface AuthConfigResponse {
   oauth_enabled: boolean
   oauth_provider_label: string | null
   oidc: OidcPublicConfig | null
+  terms_url?: string | null
+  privacy_url?: string | null
   server_time: string
 }
 
@@ -681,6 +683,8 @@ export interface CompactionPart {
   id: ID
   status: "running" | "completed" | "failed" | "cancelled"
   trigger?: "manual" | "auto"
+  compacted_messages?: number
+  compacted_tokens?: number
   summary?: string
   tokens_before?: number
   tokens_after?: number

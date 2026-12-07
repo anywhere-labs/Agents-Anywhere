@@ -78,6 +78,22 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
     )
     assert good_login.json() == {"reject": False, "unchange": True}
 
+    # Path-secret variant used by frps 0.61 `[[httpPlugins]]` (no custom header support).
+    bad_path_secret = await http_client.post(
+        "/internal/frps/handler/wrong-secret",
+        json={"op": "Login", "content": {}},
+    )
+    assert bad_path_secret.status_code == 403
+    good_path_secret = await http_client.post(
+        "/internal/frps/handler/frps-test-secret",
+        json={
+            "op": "Login",
+            "content": {"metas": {"preview_id": grant["preview_id"], "preview_ticket": grant["preview_ticket"]}},
+        },
+    )
+    assert good_path_secret.status_code == 200
+    assert good_path_secret.json() == {"reject": False, "unchange": True}
+
     # NewProxy rejects non-http or mismatched subdomain, accepts exact match.
     bad_sub = await http_client.post(
         "/internal/frps/handler",
@@ -168,6 +184,36 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
     assert ok_check.status_code == 200
     assert ok_check.headers["X-AA-Preview-Id"] == grant["preview_id"]
 
+    # 3b. Caddy gateway `/__aa/auth` callback exchanges code, sets `__Host-aa_preview` cookie, and 302 redirects.
+    cb_code_res = await http_client.post(
+        f"/previews/{grant['preview_id']}/auth-code",
+        json={"next_path": "/app/settings"},
+        headers=member_hdr,
+    )
+    assert cb_code_res.status_code == 200
+    cb_code = cb_code_res.json()["code"]
+    cb_res = await http_client.get(
+        f"/__aa/auth?code={cb_code}",
+        headers={**frps_hdr, "X-Forwarded-Host": host_header},
+        follow_redirects=False,
+    )
+    assert cb_res.status_code == 302
+    assert cb_res.headers["location"] == "/app/settings"
+    set_cookie = cb_res.headers.get("set-cookie", "")
+    assert "__Host-aa_preview=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "Secure" in set_cookie
+    assert "Path=/" in set_cookie
+    assert "Domain=" not in set_cookie
+
+    # 3c. Caddy on-demand TLS ask endpoint allows active preview hosts and rejects unknown hosts.
+    tls_ok = await http_client.get(f"/internal/previews/tls-ask?domain={host_header}")
+    assert tls_ok.status_code == 200
+    tls_bad = await http_client.get("/internal/previews/tls-ask?domain=unknown.aa-preview.test")
+    assert tls_bad.status_code == 404
+    tls_root = await http_client.get("/internal/previews/tls-ask?domain=aa-preview.test")
+    assert tls_root.status_code == 404
+
     # 4. Admin grants member `allow_public = True`, member switches preview to public -> gateway adds X-Robots-Tag!
     pol = await http_client.put(
         f"/admin/previews/policies/{member['user']['id']}",
@@ -204,3 +250,5 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
         headers={**frps_hdr, "X-Forwarded-Host": host_header},
     )
     assert after_revoke.status_code == 404
+    tls_revoked = await http_client.get(f"/internal/previews/tls-ask?domain={host_header}")
+    assert tls_revoked.status_code == 404

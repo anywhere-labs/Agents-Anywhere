@@ -17,7 +17,7 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 | `android/` | Android 客户端，见 `android/ARCHITECTURE.md` | Kotlin、Gradle、JDK 17 |
 | `ios/` | iOS / iPadOS 客户端，见 `ios/ARCHITECTURE.md` | Swift、Xcode |
 | `dsh-bridge-next/` | **当前** DSH 插件（npm 包，也随 DSH Desktop 分发） | TypeScript、Yarn |
-| `connector-v3/` | **v3 重写**的 Connector：MeshCall 服务、本机配对（SAS）、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md) | TypeScript、Yarn、Node ≥ 22.5 |
+| `connector-v3/` | **v3 重写**的 Connector：MeshCall 服务、本机配对（SAS）、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md)；接手 v3 工作先读[接手指南](docs/v3/agent-handoff.md) | TypeScript、Yarn、Node ≥ 22.5 |
 | `web-v3/` | v3 Web 客户端，同时是 Desktop v3 的界面（静态导出） | Next.js、TypeScript、Yarn |
 | `desktop-v3/` | v3 桌面客户端，托管或接入本机 `connector-v3` | Electron、TypeScript、Yarn |
 | `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 `anywhere-labs/anywhere-agent-protocol`），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |

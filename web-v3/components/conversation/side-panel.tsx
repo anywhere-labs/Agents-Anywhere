@@ -9,7 +9,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   BotIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
+  CloudUploadIcon,
+  CopyIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
   FileDiffIcon,
   FilesIcon,
   FileTextIcon,
@@ -33,8 +38,16 @@ import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
+import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
@@ -393,6 +406,7 @@ export function SidePanel({
                 tunnelManager={tunnelManager}
                 device={device}
                 initialPath={cwd}
+                onOpenFile={onOpenPath}
                 onMissingInitialPath={onMissingCwd}
                 layout="stack"
                 className="min-h-0 flex-1"
@@ -502,16 +516,20 @@ function Counts({ add, del }: { add: number; del: number }) {
 
 function FileRow({
   file,
+  device,
   cwd,
   defaultOpen,
   onOpenPath,
 }: {
   file: DiffFile
+  device?: TunnelDevice | null
   cwd?: string
   defaultOpen?: boolean
   onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
+  const driveTransfers = useOptionalDriveTransfers()
+  const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [open, setOpen] = useState(Boolean(defaultOpen))
   const fullPath =
     file.path.startsWith("/") || file.path.startsWith("~") || !cwd
@@ -519,12 +537,16 @@ function FileRow({
       : cwd.endsWith("/") || cwd.endsWith("\\")
         ? `${cwd}${file.path}`
         : `${cwd}/${file.path}`
+  const fileName = file.path.split(/[\\/]/).pop() ?? file.path
+  const copyVal = (val: string) =>
+    void navigator.clipboard
+      ?.writeText(val)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
   return (
-    <li className="rounded-2xl bg-card">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+    <li className="group/row rounded-2xl bg-card">
+      <div
+        className="flex min-w-0 items-center"
         onContextMenu={(e) =>
           openContextMenu(e, [
             {
@@ -537,8 +559,18 @@ function FileRow({
               ? {
                   id: "open-in-tab",
                   label: t("panel.openInTab"),
-                  icon: "file",
+                  icon: "external-link",
                   onSelect: () => onOpenPath(fullPath),
+                }
+              : null,
+            driveEnabled && device
+              ? {
+                  id: "upload-to-drive",
+                  label: t("drive.uploadToDrive"),
+                  icon: "arrow-up",
+                  onSelect: () => {
+                    driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })
+                  },
                 }
               : null,
             { type: "separator" },
@@ -546,31 +578,73 @@ function FileRow({
               id: "copy-path",
               label: t("panel.copyPath"),
               icon: "copy",
-              onSelect: () =>
-                void navigator.clipboard
-                  ?.writeText(fullPath)
-                  .then(() => toast.success(t("common.copied")))
-                  .catch(() => toast.error(t("common.copyFailed"))),
+              onSelect: () => copyVal(fullPath),
             },
             {
               id: "copy-name",
               label: t("panel.copyName"),
               icon: "copy",
-              onSelect: () =>
-                void navigator.clipboard
-                  ?.writeText(file.path.split(/[\\/]/).pop() ?? file.path)
-                  .then(() => toast.success(t("common.copied")))
-                  .catch(() => toast.error(t("common.copyFailed"))),
+              onSelect: () => copyVal(fileName),
             },
           ])
         }
-        className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
       >
-        <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={file.path}>
-          {file.path}
-        </span>
-        <Counts add={file.additions} del={file.deletions} />
-      </button>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-10 min-w-0 flex-1 items-center gap-2 pl-3 pr-1 text-left text-xs"
+        >
+          <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={file.path}>
+            {file.path}
+          </span>
+          <Counts add={file.additions} del={file.deletions} />
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("drive.moreActions", { name: fileName })}
+                className="mr-1.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+              />
+            }
+          >
+            <EllipsisIcon className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuItem onClick={() => setOpen((v) => !v)}>
+              {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+              {open ? t("wb.collapse") : t("wb.expand")}
+            </DropdownMenuItem>
+            {onOpenPath && (
+              <DropdownMenuItem onClick={() => onOpenPath(fullPath)}>
+                <ExternalLinkIcon />
+                {t("panel.openInTab")}
+              </DropdownMenuItem>
+            )}
+            {driveEnabled && device && (
+              <DropdownMenuItem
+                onClick={() => driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })}
+              >
+                <CloudUploadIcon />
+                {t("drive.uploadToDrive")}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => copyVal(fullPath)}>
+              <CopyIcon />
+              {t("panel.copyPath")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => copyVal(fileName)}>
+              <CopyIcon />
+              {t("panel.copyName")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       {open && file.lines.length > 0 && (
         <div className="px-2 pb-2">
           <DiffLines lines={file.lines} />
@@ -643,11 +717,19 @@ function UntrackedRow({
   onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
+  const driveTransfers = useOptionalDriveTransfers()
+  const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [open, setOpen] = useState(false)
   const [content, setContent] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fullPath = cwd.endsWith("/") || cwd.endsWith("\\") ? `${cwd}${relPath}` : `${cwd}/${relPath}`
+  const fileName = relPath.split(/[\\/]/).pop() ?? relPath
+  const copyVal = (val: string) =>
+    void navigator.clipboard
+      ?.writeText(val)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
 
   const toggle = async () => {
     const next = !open
@@ -666,11 +748,9 @@ function UntrackedRow({
   }
 
   return (
-    <li className="rounded-2xl bg-card">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => void toggle()}
+    <li className="group/row rounded-2xl bg-card">
+      <div
+        className="flex min-w-0 items-center"
         onContextMenu={(e) =>
           openContextMenu(e, [
             {
@@ -683,8 +763,18 @@ function UntrackedRow({
               ? {
                   id: "open-in-tab",
                   label: t("panel.openInTab"),
-                  icon: "file",
+                  icon: "external-link",
                   onSelect: () => onOpenPath(fullPath),
+                }
+              : null,
+            driveEnabled && device
+              ? {
+                  id: "upload-to-drive",
+                  label: t("drive.uploadToDrive"),
+                  icon: "arrow-up",
+                  onSelect: () => {
+                    driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })
+                  },
                 }
               : null,
             { type: "separator" },
@@ -692,31 +782,73 @@ function UntrackedRow({
               id: "copy-path",
               label: t("panel.copyPath"),
               icon: "copy",
-              onSelect: () =>
-                void navigator.clipboard
-                  ?.writeText(fullPath)
-                  .then(() => toast.success(t("common.copied")))
-                  .catch(() => toast.error(t("common.copyFailed"))),
+              onSelect: () => copyVal(fullPath),
             },
             {
               id: "copy-name",
               label: t("panel.copyName"),
               icon: "copy",
-              onSelect: () =>
-                void navigator.clipboard
-                  ?.writeText(relPath.split(/[\\/]/).pop() ?? relPath)
-                  .then(() => toast.success(t("common.copied")))
-                  .catch(() => toast.error(t("common.copyFailed"))),
+              onSelect: () => copyVal(fileName),
             },
           ])
         }
-        className="flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left text-xs"
       >
-        <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={relPath}>
-          {relPath}
-        </span>
-        <span className="shrink-0 font-mono text-xs text-success">U</span>
-      </button>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => void toggle()}
+          className="flex h-10 min-w-0 flex-1 items-center gap-2 pl-3 pr-1 text-left text-xs"
+        >
+          <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={relPath}>
+            {relPath}
+          </span>
+          <span className="shrink-0 font-mono text-xs text-success">U</span>
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("drive.moreActions", { name: fileName })}
+                className="mr-1.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+              />
+            }
+          >
+            <EllipsisIcon className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuItem onClick={() => void toggle()}>
+              {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+              {open ? t("wb.collapse") : t("wb.expand")}
+            </DropdownMenuItem>
+            {onOpenPath && (
+              <DropdownMenuItem onClick={() => onOpenPath(fullPath)}>
+                <ExternalLinkIcon />
+                {t("panel.openInTab")}
+              </DropdownMenuItem>
+            )}
+            {driveEnabled && device && (
+              <DropdownMenuItem
+                onClick={() => driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })}
+              >
+                <CloudUploadIcon />
+                {t("drive.uploadToDrive")}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => copyVal(fullPath)}>
+              <CopyIcon />
+              {t("panel.copyPath")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => copyVal(fileName)}>
+              <CopyIcon />
+              {t("panel.copyName")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       {open && (
         <div className="px-2 pb-2">
           {loading ? (
@@ -845,7 +977,7 @@ function ChangesTab({
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>
           <ul className="space-y-1.5">
             {edits.map((f) => (
-              <FileRow key={f.path} file={f} cwd={activeCwd} onOpenPath={onOpenPath} />
+              <FileRow key={f.path} file={f} device={device} cwd={activeCwd} onOpenPath={onOpenPath} />
             ))}
           </ul>
         </section>
@@ -915,7 +1047,7 @@ function ChangesTab({
             </p>
             <ul className="space-y-1.5">
               {git.staged.map((f) => (
-                <FileRow key={`staged:${f.path}`} file={f} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
+                <FileRow key={`staged:${f.path}`} file={f} device={device} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
               ))}
             </ul>
           </div>
@@ -927,7 +1059,7 @@ function ChangesTab({
             </p>
             <ul className="space-y-1.5">
               {git.unstaged.map((f) => (
-                <FileRow key={`unstaged:${f.path}`} file={f} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
+                <FileRow key={`unstaged:${f.path}`} file={f} device={device} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
               ))}
             </ul>
           </div>

@@ -461,3 +461,30 @@ test("Bundled build/connector/desktop-entry.mjs strips ELECTRON_RUN_AS_NODE and 
   assert.ok(state.localConnection);
   assert.match(state.localConnection.credential, /^mtun_/);
 });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("ConnectorSupervisor.restart() restarts a managed Connector with a fresh PID and local tunnel", { timeout: 60_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-dsk-restart-");
+  const supervisor = new ConnectorSupervisor({
+    entry: CONNECTOR_CLI,
+    execPath: process.execPath,
+    dataDir,
+    env: () => ({ ...process.env }),
+    autoRestart: false,
+  });
+
+  const started = await supervisor.start();
+  await using _stop = { [Symbol.asyncDispose]: () => supervisor.stopForQuit() };
+
+  assert.equal(started.ownership, "managed");
+  const firstPid = started.status?.pid;
+  assert.ok(firstPid && firstPid > 0);
+
+  const restarted = await supervisor.restart();
+  assert.equal(restarted.ownership, "managed");
+  assert.ok(restarted.status?.pid && restarted.status.pid > 0);
+  assert.notEqual(restarted.status.pid, firstPid);
+  assert.ok(restarted.localConnection);
+  assert.match(restarted.localConnection.credential, /^mtun_/);
+});

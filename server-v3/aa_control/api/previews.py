@@ -3,8 +3,8 @@ from __future__ import annotations
 import hmac
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from aa_control.api.deps import (
     current_user,
@@ -125,6 +125,46 @@ async def internal_verify_preview_auth_code(
     return await previews.verify_auth_code(code=payload.code, subdomain=payload.subdomain)
 
 
+@router.get("/__aa/auth", include_in_schema=False)
+async def gateway_exchange_preview_auth_code(
+    request: Request,
+    previews: Annotated[PreviewService, Depends(get_preview_service)],
+    code: Annotated[str, Query(min_length=8, max_length=256)],
+    x_forwarded_host: Annotated[str | None, Header(alias="X-Forwarded-Host")] = None,
+    x_aa_preview_secret: Annotated[str | None, Header(alias="X-AA-Frps-Secret")] = None,
+) -> Response:
+    """Reverse-proxy callback for ``https://<sub.preview_domain>/__aa/auth?code=...`` (spec §5)."""
+    _verify_internal_secret(request, x_aa_preview_secret)
+    host = x_forwarded_host or request.headers.get("host") or ""
+    verified, max_age = await previews.exchange_auth_code_for_host(host=host, code=code)
+    resp = RedirectResponse(
+        url=verified.next_path,
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+    resp.set_cookie(
+        key=verified.cookie_name,
+        value=verified.cookie_value,
+        max_age=max_age,
+        path="/",
+        httponly=True,
+        secure=request.app.state.settings.previews.scheme == "https",
+        samesite="lax",
+    )
+    return resp
+
+
+@router.get("/internal/previews/tls-ask")
+async def internal_preview_tls_ask(
+    previews: Annotated[PreviewService, Depends(get_preview_service)],
+    domain: Annotated[str, Query(min_length=1, max_length=255)] = "",
+) -> Response:
+    """Caddy on-demand TLS check: allow cert issuance strictly for active preview subdomains."""
+    if domain and await previews.is_active_preview_host(host=domain):
+        return Response(status_code=200)
+    return Response(status_code=404)
+
+
 @router.get("/internal/previews/check")
 async def internal_check_preview_access(
     request: Request,
@@ -164,6 +204,21 @@ async def internal_frps_handler(
     return JSONResponse(status_code=200, content=decision)
 
 
+@router.post("/internal/frps/handler/{plugin_secret}", include_in_schema=False)
+async def internal_frps_handler_path_secret(
+    plugin_secret: str,
+    request: Request,
+    previews: Annotated[PreviewService, Depends(get_preview_service)],
+) -> JSONResponse:
+    """Variant for frps ``[[httpPlugins]]`` (frps 0.61 does not support custom HTTP plugin headers)."""
+    _verify_internal_secret(request, plugin_secret)
+    body: dict[str, Any] = await request.json()
+    op = str(body.get("op") or request.query_params.get("op") or "")
+    content = body.get("content") if isinstance(body.get("content"), dict) else {}
+    decision = await previews.handle_frps_plugin(op=op, content=content)
+    return JSONResponse(status_code=200, content=decision)
+
+
 # ---------------------------------------------------------------------------
 # Admin Port Previews & Per-User Policies (`/admin/previews*`)
 # ---------------------------------------------------------------------------
@@ -173,8 +228,12 @@ async def internal_frps_handler(
 async def list_admin_previews(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     previews: Annotated[PreviewService, Depends(get_preview_service)],
+    user_id: Annotated[str | None, Query(max_length=128)] = None,
+    q: Annotated[str | None, Query(max_length=128)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminPreviewListResponse:
-    return await previews.admin_list_previews()
+    return await previews.admin_list_previews(user_id=user_id, query=q, limit=limit, offset=offset)
 
 
 @router.delete("/admin/previews/{preview_id}", response_model=OkResponse)
@@ -191,8 +250,12 @@ async def revoke_admin_preview(
 async def list_admin_preview_policies(
     _admin: Annotated[UserView, Depends(require_admin_user)],
     previews: Annotated[PreviewService, Depends(get_preview_service)],
+    user_id: Annotated[str | None, Query(max_length=128)] = None,
+    q: Annotated[str | None, Query(max_length=128)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminPreviewPolicyListResponse:
-    return await previews.admin_list_policies()
+    return await previews.admin_list_policies(user_id=user_id, query=q, limit=limit, offset=offset)
 
 
 @router.put("/admin/previews/policies/{user_id}", response_model=AdminPreviewPolicyRecord)

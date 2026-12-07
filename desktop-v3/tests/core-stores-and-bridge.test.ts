@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { isCompatibleConnectorVersion } from "../src/main/connector-supervisor.js";
 import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
+import { resolveTrayIconPath } from "../src/main/paths.js";
 import {
   createElectronKeychainCipher,
   SecureStore,
@@ -131,20 +132,20 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
 
 test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(
-    deepLinkRoute("agents-anywhere://oauth/tokens/callback?code=abc&state=1"),
+    deepLinkRoute("dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=abc&state=1"),
     "/oauth/tokens/callback?code=abc&state=1",
   );
-  assert.equal(deepLinkRoute("agents-anywhere://settings#encryption"), "/settings#encryption");
-  assert.equal(deepLinkRoute("agents-anywhere://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
-  assert.equal(deepLinkRoute("agents-anywhere://orches"), "/orches");
-  assert.equal(deepLinkRoute("agents-anywhere://orches/conv-1"), "/orches/conv-1");
-  assert.equal(deepLinkRoute("agents-anywhere://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
-  assert.equal(deepLinkRoute("agents-anywhere://devices/dev-1"), "/devices/dev-1");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://settings#encryption"), "/settings#encryption");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches"), "/orches");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches/conv-1"), "/orches/conv-1");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/dev-1"), "/devices/dev-1");
   assert.equal(deepLinkRoute("https://evil.test/settings"), null);
-  assert.equal(deepLinkRoute("agents-anywhere://unknown/route"), null);
-  assert.equal(deepLinkRoute("agents-anywhere://devices/.."), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://unknown/route"), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/.."), null);
   assert.equal(
-    deepLinkFromArgv(["electron", ".", "agents-anywhere://settings"]),
+    deepLinkFromArgv(["electron", ".", "dev.agentsanywhere.desktop.v3://settings"]),
     "/settings",
   );
 
@@ -165,4 +166,19 @@ test("preload.cts IPC channel map matches src/shared/bridge.ts verbatim", () => 
   const pairs = [...match[1]!.matchAll(/(\w+):\s*"([^"]+)"/gu)].map((m) => [m[1]!, m[2]!]);
   const preloadIpc = Object.fromEntries(pairs);
   assert.deepEqual(preloadIpc, IPC);
+  assert.ok("connectorRestart" in IPC);
+  assert.ok(!("connectorStop" in IPC));
+});
+
+test("resolveTrayIconPath uses macOS monochrome Template icons (1x + 2x) matching AA v2", () => {
+  const macTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "darwin" });
+  assert.equal(path.basename(macTray), "trayTemplate.png");
+  assert.equal(existsSync(macTray), true, "trayTemplate.png must exist");
+  assert.equal(
+    existsSync(path.join(path.dirname(macTray), "trayTemplate@2x.png")),
+    true,
+    "trayTemplate@2x.png must exist for Retina menu bars",
+  );
+  const winTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32" });
+  assert.equal(path.basename(winTray), "icon.ico");
 });
