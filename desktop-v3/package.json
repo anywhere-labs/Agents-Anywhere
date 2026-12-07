@@ -38,6 +38,7 @@
     "@types/node": "^22.15.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.8.3"
   },
   "build": {
@@ -52,6 +53,7 @@
       "dist/src/**",
       "dist/generated/**",
       "!dist/**/*.map",
+      "!node_modules/meshcall-router-*/**",
       "build/web/**",
       "build/build-info.json",
       "resources/icon.png",
@@ -103,6 +105,9 @@
       "gatekeeperAssess": false,
       "notarize": false,
       "x64ArchFiles": "Contents/Resources/{connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,connector/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
+      "signIgnore": [
+        "\\.(?:pak|dat|bin|nib|icns|ico|png|asar|wasm|pyc|pickle|whl)$"
+      ],
       "target": [
         "dmg",
         "zip"
