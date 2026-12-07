@@ -39,6 +39,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  RadioIcon,
   SearchIcon,
   SettingsIcon,
   ShieldIcon,
@@ -1502,6 +1503,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarMenuItem>
   )
 
+  const previewsRow = (
+    <SidebarMenuItem>
+      <SidebarMenuButton isActive={pathname === "/previews"} render={<Link href="/previews" scroll={false} onClick={closeOnMobile} />}>
+        <RadioIcon />
+        <span className="min-w-0 flex-1 truncate">{t("shell.navPreviews")}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+
   const renderOrchesConversationItems = () => (
     <SidebarMenu>
       {conversations.length === 0 && (
@@ -2010,6 +2020,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               </SidebarMenuButton>
             </SidebarMenuItem>
             {driveEnabled && driveRow}
+            {previewsRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -2027,6 +2038,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {newConversationRow()}
             {orchesEnabled && orchesRow}
             {driveEnabled && driveRow}
+            {previewsRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>

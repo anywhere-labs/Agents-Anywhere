@@ -142,14 +142,16 @@ async def gateway_exchange_preview_auth_code(
         status_code=302,
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
+    is_https = request.app.state.settings.previews.scheme == "https"
     resp.set_cookie(
         key=verified.cookie_name,
         value=verified.cookie_value,
         max_age=max_age,
         path="/",
         httponly=True,
-        secure=request.app.state.settings.previews.scheme == "https",
-        samesite="lax",
+        secure=is_https,
+        # Allow private previews to authenticate seamlessly inside embedded Web iframes over HTTPS.
+        samesite="none" if is_https else "lax",
     )
     return resp
 

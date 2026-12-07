@@ -151,6 +151,7 @@ export function SidePanel({
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const [browserReloadNonces, setBrowserReloadNonces] = useState<Record<string, number>>({})
   const closeMany = useCallback(
     (ids: readonly string[]) => {
       if (ids.length === 0) return
@@ -237,10 +238,17 @@ export function SidePanel({
                             id: "browser-reload",
                             label: t("panel.browserReload"),
                             icon: "refresh" as const,
-                            disabled: !bridge?.browser,
+                            disabled: !bridge?.browser && !hasBrowserUrl,
                             onSelect: () => {
                               onActivate(tab.id)
-                              void bridge?.browser?.reload(tab.id, false)
+                              if (bridge?.browser) {
+                                void bridge.browser.reload(tab.id, false)
+                              } else {
+                                setBrowserReloadNonces((prev) => ({
+                                  ...prev,
+                                  [tab.id]: (prev[tab.id] ?? 0) + 1,
+                                }))
+                              }
                             },
                           },
                           hasBrowserUrl
@@ -398,6 +406,25 @@ export function SidePanel({
               </div>
             )
           }
+          if (tab.kind === "browser") {
+            // Keep open browser tabs mounted so Web iframes preserve state across tab switches;
+            // Desktop WebContentsView syncs layout only while `active` is true.
+            return (
+              <div key={tab.id} className={cn("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
+                <SideBrowserView
+                  tabId={tab.id}
+                  initialUrl={tab.url}
+                  active={active}
+                  reloadNonce={browserReloadNonces[tab.id] ?? 0}
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  onMetaChange={(patch) => onBrowserMeta?.(tab.id, patch)}
+                  onOpenNewTab={(url) => onOpenBrowserUrl?.(url)}
+                  className="min-h-0 flex-1"
+                />
+              </div>
+            )
+          }
           if (!active) return null
           if (tab.kind === "files") {
             return (
@@ -420,20 +447,6 @@ export function SidePanel({
                 tunnelManager={tunnelManager}
                 device={device}
                 path={tab.path ?? cwd ?? ""}
-                className="min-h-0 flex-1"
-              />
-            )
-          }
-          if (tab.kind === "browser") {
-            return (
-              <SideBrowserView
-                key={tab.id}
-                tabId={tab.id}
-                initialUrl={tab.url}
-                tunnelManager={tunnelManager}
-                device={device}
-                onMetaChange={(patch) => onBrowserMeta?.(tab.id, patch)}
-                onOpenNewTab={(url) => onOpenBrowserUrl?.(url)}
                 className="min-h-0 flex-1"
               />
             )

@@ -105,6 +105,93 @@ export const PreviewListResponseSchema: JsonSchema = {
   }
 };
 
+export interface PreviewsServiceListPortsRequest {
+  min_port?: number;
+  max_port?: number;
+}
+
+export interface ListeningPortInfo {
+  port: number;
+  host: string;
+  bind_address: string;
+  pid: number | null;
+  process_name: string | null;
+}
+
+export interface ListeningPortsResponse {
+  ports: Array<ListeningPortInfo>;
+  min_port: number;
+  max_port: number;
+}
+
+export const ListeningPortsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "ports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ListeningPortInfo"
+      }
+    },
+    "min_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "max_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    }
+  },
+  "required": [
+    "ports",
+    "min_port",
+    "max_port"
+  ],
+  "$defs": {
+    "ListeningPortInfo": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "host": {
+          "type": "string"
+        },
+        "bind_address": {
+          "type": "string"
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "process_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port",
+        "host",
+        "bind_address",
+        "pid",
+        "process_name"
+      ]
+    }
+  }
+};
+
 export interface PreviewsServiceOpenRequest {
   local_port: number;
   local_host?: string;
@@ -361,6 +448,25 @@ export class PreviewsClient {
       "list",
       {},
       { idempotent: true, ...options, instance: this.#instance, responseSchema: PreviewListResponseSchema },
+    );
+  }
+
+  /**
+   * Discover real TCP ports currently listening on this device within an optional inclusive port range (defaults to 3000-9999).
+   */
+  public list_ports(
+    min_port?: number,
+    max_port?: number,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ListeningPortsResponse> {
+    return this.rpc.unary<PreviewsServiceListPortsRequest, ListeningPortsResponse>(
+      "aa.v3.Previews",
+      "list_ports",
+      {
+        min_port: min_port,
+        max_port: max_port,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ListeningPortsResponseSchema },
     );
   }
 

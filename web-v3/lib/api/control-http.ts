@@ -253,6 +253,29 @@ export interface AdminPreviewPolicyRecord {
   max_ttl_minutes: number | null
 }
 
+export interface PreviewAuthCodeResponse {
+  code: string
+  redirect_url: string
+  expires_in: number
+}
+
+export function createPreviewAuthCode(
+  serverUrl: string,
+  token: string,
+  previewId: string,
+  nextPath = "/"
+): Promise<PreviewAuthCodeResponse> {
+  return requestJson<PreviewAuthCodeResponse>(
+    serverUrl,
+    `/previews/${encodeURIComponent(previewId)}/auth-code`,
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify({ next_path: nextPath }),
+    }
+  )
+}
+
 export function listAdminPreviews(
   serverUrl: string,
   token: string,

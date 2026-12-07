@@ -31,7 +31,6 @@ import { useSlotWatch } from "@/lib/aap/use-slot-watch"
 import type { SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
-import { getDesktopBridge } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -88,17 +87,16 @@ export function PanelNewTab({
   className?: string
 }) {
   const { t, locale } = useI18n()
-  const hasDesktopBrowser = Boolean(getDesktopBridge()?.browser)
   const [query, setQuery] = useState("")
   const q = query.trim()
-  const urlLike = hasDesktopBrowser && isUrlLikeQuery(q)
+  const urlLike = isUrlLikeQuery(q)
   const pathLike =
     !urlLike && q !== "" && (q.startsWith("/") || q.startsWith("~") || q.startsWith("./") || q.includes("/"))
   const entries = [
     { kind: "files" as const, label: t("panel.files"), Icon: FilesIcon },
     { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
     { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
-    ...(hasDesktopBrowser ? [{ kind: "browser" as const, label: t("panel.browser"), Icon: GlobeIcon }] : []),
+    { kind: "browser" as const, label: t("panel.browser"), Icon: GlobeIcon },
   ]
   const tabIcon = (kind: PanelViewKind) =>
     kind === "blank"

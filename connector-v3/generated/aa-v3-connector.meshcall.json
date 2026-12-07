@@ -10987,6 +10987,118 @@
           "duplex_reason": null
         },
         {
+          "name": "list_ports",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "PreviewsServiceListPortsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "min_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "max_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            }
+          },
+          "parameters": [
+            "min_port",
+            "max_port"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "ListeningPortsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ListeningPortInfo"
+                  }
+                },
+                "min_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "max_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "ports",
+                "min_port",
+                "max_port"
+              ],
+              "$defs": {
+                "ListeningPortInfo": {
+                  "type": "object",
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "bind_address": {
+                      "type": "string"
+                    },
+                    "pid": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "process_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "port",
+                    "host",
+                    "bind_address",
+                    "pid",
+                    "process_name"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Discover real TCP ports currently listening on this device within an optional inclusive port range (defaults to 3000-9999).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "open",
           "stream": "unary",
           "request": {

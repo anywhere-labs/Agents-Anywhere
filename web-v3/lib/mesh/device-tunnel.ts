@@ -60,6 +60,8 @@ import {
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
 import {
   PreviewsClient,
+  type ListeningPortInfo,
+  type ListeningPortsResponse,
   type PreviewEvent,
   type PreviewInfo,
   type PreviewListResponse,
@@ -129,6 +131,8 @@ export type {
   FsReadResponse,
   FsWriteResponse,
   InstallAgentResponse,
+  ListeningPortInfo,
+  ListeningPortsResponse,
   LogEntry,
   LogsListResponse,
   PreviewEvent,
@@ -2031,6 +2035,15 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
   ): Promise<PreviewListResponse> {
     return this.withRefresh(device, (mesh) => new PreviewsClient(mesh, device.id).list())
+  }
+
+  listListeningPorts(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    params?: { min_port?: number; max_port?: number }
+  ): Promise<ListeningPortsResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new PreviewsClient(mesh, device.id).list_ports(params?.min_port, params?.max_port)
+    )
   }
 
   openPreview(
