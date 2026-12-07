@@ -13,7 +13,6 @@ import httpx
 from loguru import logger
 
 from aa_control.core.assistant import is_first_party_oidc_session
-from aa_control.core.oidc import sanitize_avatar_url
 from aa_control.core.auth import (
     AccessLevel,
     create_access_token,
@@ -55,6 +54,7 @@ from aa_control.core.models import (
     RegisterRequest,
     UserView,
 )
+from aa_control.core.oidc import sanitize_avatar_url
 from aa_control.core.utc import unix_ms_to_iso, utc_now_iso
 from aa_control.infra.db.repositories import ControlRepository, DeviceRow, UserRow
 from aa_control.infra.oidc import OidcVerifierPort
