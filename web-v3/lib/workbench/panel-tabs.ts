@@ -3,6 +3,7 @@
 // tab carries the device terminal it is bound to, so the binding can be saved with the conversation on the device.
 
 import type { SessionLayout } from "@/lib/generated/device"
+import { canonicalFileTabPathKey, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
 
 export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser"
 
@@ -69,7 +70,9 @@ function parseTab(raw: unknown): PanelTabSpec | null {
   }
   if (typeof id !== "string" || id === "" || !isPanelViewKind(kind)) return null
   if (kind === "file") {
-    return typeof path === "string" && path !== "" ? { id, kind, path } : null
+    if (typeof path !== "string" || path === "") return null
+    const repaired = stripWindowsUriLeadingSlash(path)
+    return repaired ? { id, kind, path: repaired } : null
   }
   if (kind === "subagent") {
     if (typeof subagentId !== "string" || subagentId === "") return null
@@ -102,6 +105,13 @@ export function normalizePanelTabs(
       const tab = parseTab(raw)
       if (!tab || tabs.some((t) => t.id === tab.id)) continue
       if (SINGLETON_KINDS.has(tab.kind) && tabs.some((t) => t.kind === tab.kind)) continue
+      if (
+        tab.kind === "file" &&
+        tab.path &&
+        tabs.some((t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === canonicalFileTabPathKey(tab.path!))
+      ) {
+        continue
+      }
       tabs.push(tab)
     }
     if (tabs.length === 0) return { tabs: [], active: null }
@@ -125,10 +135,14 @@ export function addFileTab(
   path: string,
   newId: () => string
 ): { tabs: PanelTabSpec[]; active: string } {
-  const existing = tabs.find((t) => t.kind === "file" && t.path === path)
+  const repaired = stripWindowsUriLeadingSlash(path)
+  const targetKey = canonicalFileTabPathKey(repaired)
+  const existing = tabs.find(
+    (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
+  )
   if (existing) return { tabs: [...tabs], active: existing.id }
   const id = newId()
-  return { tabs: [...tabs, { id, kind: "file", path }], active: id }
+  return { tabs: [...tabs, { id, kind: "file", path: repaired }], active: id }
 }
 
 /** Open a subagent in a new tab, or focus the tab already showing it. */
@@ -305,7 +319,13 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
   const tabs: PanelTabSpec[] = []
   for (const tab of layout.tabs) {
     if (tab.kind === "file") {
-      if (tab.path) tabs.push({ id: tab.id, kind: "file", path: tab.path })
+      const repaired = tab.path ? stripWindowsUriLeadingSlash(tab.path) : ""
+      if (
+        repaired &&
+        !tabs.some((t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === canonicalFileTabPathKey(repaired))
+      ) {
+        tabs.push({ id: tab.id, kind: "file", path: repaired })
+      }
       continue
     }
     if (tab.kind === "subagent") {

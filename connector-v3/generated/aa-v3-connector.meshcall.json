@@ -7046,6 +7046,412 @@
           "duplex_reason": null
         },
         {
+          "name": "exec_command",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "TerminalsServiceExecCommandRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "timeout_ms": {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 120000
+                },
+                "max_output_chars": {
+                  "type": "integer",
+                  "minimum": 512,
+                  "maximum": 128000
+                },
+                "shell": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "env": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          },
+          "parameters": [
+            "command",
+            "cwd",
+            "timeout_ms",
+            "max_output_chars",
+            "shell",
+            "env"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "TerminalExecResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "exit_code": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "signal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timed_out": {
+                  "type": "boolean"
+                },
+                "stdout": {
+                  "type": "string"
+                },
+                "stderr": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "duration_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "command",
+                "cwd",
+                "exit_code",
+                "signal",
+                "timed_out",
+                "stdout",
+                "stderr",
+                "truncated",
+                "duration_ms"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Execute a one-shot non-interactive shell command on this device with bounded output capture, timeout enforcement, and process-tree cleanup.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "read_output",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "TerminalsServiceReadOutputRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "terminal_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "screen",
+                    "delta"
+                  ]
+                },
+                "after_seq": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "max_chars": {
+                  "type": "integer",
+                  "minimum": 512,
+                  "maximum": 64000
+                },
+                "wait_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15000
+                }
+              },
+              "required": [
+                "terminal_id"
+              ]
+            }
+          },
+          "parameters": [
+            "terminal_id",
+            "mode",
+            "after_seq",
+            "max_chars",
+            "wait_ms"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "TerminalReadOutputResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "terminal_id": {
+                  "type": "string"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "exit_code": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "signal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "screen",
+                    "delta"
+                  ]
+                },
+                "resumed": {
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "next_seq": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "cols": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "cursor": {
+                  "$ref": "#/$defs/TerminalCursor"
+                },
+                "alt_screen": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "terminal_id",
+                "running",
+                "exit_code",
+                "signal",
+                "mode",
+                "resumed",
+                "text",
+                "next_seq",
+                "truncated",
+                "cols",
+                "rows",
+                "cursor",
+                "alt_screen"
+              ],
+              "$defs": {
+                "TerminalCursor": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Read plain-text output from a persistent terminal (rendered screen snapshot or ANSI-stripped delta since after_seq), optionally waiting briefly for new output.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "write_input",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "TerminalsServiceWriteInputRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "terminal_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "data": {
+                  "type": "string"
+                },
+                "press_enter": {
+                  "type": "boolean"
+                },
+                "wait_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15000
+                },
+                "max_chars": {
+                  "type": "integer",
+                  "minimum": 512,
+                  "maximum": 64000
+                }
+              },
+              "required": [
+                "terminal_id",
+                "data"
+              ]
+            }
+          },
+          "parameters": [
+            "terminal_id",
+            "data",
+            "press_enter",
+            "wait_ms",
+            "max_chars"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "TerminalWriteInputResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "terminal_id": {
+                  "type": "string"
+                },
+                "written_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "exit_code": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "signal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "delta_text": {
+                  "type": "string"
+                },
+                "next_seq": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "terminal_id",
+                "written_bytes",
+                "running",
+                "exit_code",
+                "signal",
+                "text",
+                "delta_text",
+                "next_seq",
+                "truncated"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Write text or control keystrokes into a running persistent terminal and optionally wait briefly to return the updated plain-text screen and delta output.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "resize",
           "stream": "unary",
           "request": {
@@ -9905,6 +10311,100 @@
           "duplex_reason": null
         },
         {
+          "name": "fs_stat",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceFsStatRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "file_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "include_sha256": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "file_path"
+              ]
+            }
+          },
+          "parameters": [
+            "file_path",
+            "include_sha256"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "FsStatResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "dir",
+                    "file",
+                    "symlink",
+                    "other"
+                  ]
+                },
+                "is_dir": {
+                  "type": "boolean"
+                },
+                "is_file": {
+                  "type": "boolean"
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "mtime": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "kind",
+                "is_dir",
+                "is_file",
+                "size_bytes",
+                "mtime",
+                "sha256"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Inspect basic metadata (type, size, mtime, and optional streaming SHA-256) for a path on this device without returning its contents.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "fs_read",
           "stream": "unary",
           "request": {
@@ -10484,6 +10984,90 @@
           "duplex_reason": null
         },
         {
+          "name": "push_drive_file",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServicePushDriveFileRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "file_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "upload_url": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "file_path",
+                "upload_url"
+              ]
+            }
+          },
+          "parameters": [
+            "file_path",
+            "upload_url",
+            "headers"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "PushedDriveFileResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "etag": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "size_bytes",
+                "sha256",
+                "etag"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Upload a local regular file directly to a presigned cloud drive PUT URL and return its size, SHA-256, and ETag.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "list_paired_clients",
           "stream": "unary",
           "request": {
@@ -10978,6 +11562,118 @@
             "key": null
           },
           "description": "List active port previews currently hosted by this Connector.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "list_ports",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "PreviewsServiceListPortsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "min_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "max_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            }
+          },
+          "parameters": [
+            "min_port",
+            "max_port"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "ListeningPortsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ListeningPortInfo"
+                  }
+                },
+                "min_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "max_port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "ports",
+                "min_port",
+                "max_port"
+              ],
+              "$defs": {
+                "ListeningPortInfo": {
+                  "type": "object",
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "bind_address": {
+                      "type": "string"
+                    },
+                    "pid": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "process_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "port",
+                    "host",
+                    "bind_address",
+                    "pid",
+                    "process_name"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Discover real TCP ports currently listening on this device within an optional inclusive port range (defaults to 3000-9999).",
           "annotations": {
             "idempotent": true,
             "read_only": true,

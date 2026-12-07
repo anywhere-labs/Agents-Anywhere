@@ -30,6 +30,10 @@ export interface ThreadEnv {
   open: (target: OpenTarget) => void
   /** Open a subagent's timeline in the host's side panel (when omitted, e.g. mobile embed, it expands inline). */
   openSubagent?: (subagentId: string, title?: string) => void
+  /** Insert or submit a Codex `:codex-followup` prompt into the conversation composer. */
+  sendFollowup?: (prompt: string) => void
+  /** Navigate to another thread on the same device (e.g. from Codex `::created-thread`). */
+  openThread?: (threadId: string) => void
   copy: (text: string) => void
   rewind?: (message_id: string, filesRestorable?: boolean) => void
   /** Ask for the last reply again: the host resends the prompt `message_id` (a rewind with the same text). */

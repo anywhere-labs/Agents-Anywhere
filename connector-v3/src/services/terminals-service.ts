@@ -9,11 +9,13 @@ import {
 } from "meshcall";
 
 import { defaultResolveCaller, mcpForbiddenError, notControllerError, type CallerIdentity } from "../common/caller.js";
+import { execCommand } from "../runtime/terminal/exec-command.js";
 import {
   TerminalError,
   TerminalManager,
   type AttachMode,
   type TerminalOwner,
+  type TerminalReadMode,
 } from "../runtime/terminal/terminal-manager.js";
 import type { StateDb } from "../storage/state-db.js";
 
@@ -77,6 +79,54 @@ export const TerminalCloseResponseSchema = z
     closed: z.boolean(),
   })
   .meta({ id: "TerminalCloseResponse" });
+
+export const TerminalExecResponseSchema = z
+  .object({
+    command: z.string(),
+    cwd: z.string(),
+    exit_code: z.number().int().nullable(),
+    signal: z.string().nullable(),
+    timed_out: z.boolean(),
+    stdout: z.string(),
+    stderr: z.string(),
+    truncated: z.boolean(),
+    duration_ms: z.number().int().nonnegative(),
+  })
+  .meta({ id: "TerminalExecResponse" });
+
+export const TerminalReadModeSchema = z.enum(["screen", "delta"]);
+
+export const TerminalReadOutputResponseSchema = z
+  .object({
+    terminal_id: z.string(),
+    running: z.boolean(),
+    exit_code: z.number().int().nullable(),
+    signal: z.string().nullable(),
+    mode: TerminalReadModeSchema,
+    resumed: z.boolean(),
+    text: z.string(),
+    next_seq: SeqSchema,
+    truncated: z.boolean(),
+    cols: DimensionSchema,
+    rows: DimensionSchema,
+    cursor: TerminalCursorSchema,
+    alt_screen: z.boolean(),
+  })
+  .meta({ id: "TerminalReadOutputResponse" });
+
+export const TerminalWriteInputResponseSchema = z
+  .object({
+    terminal_id: z.string(),
+    written_bytes: z.number().int().nonnegative(),
+    running: z.boolean(),
+    exit_code: z.number().int().nullable(),
+    signal: z.string().nullable(),
+    text: z.string(),
+    delta_text: z.string(),
+    next_seq: SeqSchema,
+    truncated: z.boolean(),
+  })
+  .meta({ id: "TerminalWriteInputResponse" });
 
 export const TerminalInputFrameSchema = z
   .discriminatedUnion("type", [
@@ -222,6 +272,14 @@ export class TerminalsService {
     return caller;
   }
 
+  private assertClientOrMcpAllowed(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Terminals");
+    }
+    return caller;
+  }
+
   private resolveDisplayLabel(caller: CallerIdentity, requestedLabel?: string): string {
     if (caller.e2ePeerKey) {
       const activeProfileId = this.stateDb?.getActiveProfileId();
@@ -238,7 +296,7 @@ export class TerminalsService {
     output: TerminalListResponseSchema,
   })
   async list(ctx: RpcContext) {
-    this.assertAllowed(ctx);
+    this.assertClientOrMcpAllowed(ctx);
     return { terminals: this.terminals.list() };
   }
 
@@ -268,7 +326,7 @@ export class TerminalsService {
     args: string[] | undefined,
     ctx: RpcContext,
   ) {
-    this.assertAllowed(ctx);
+    this.assertClientOrMcpAllowed(ctx);
     try {
       return await this.terminals.create({
         ...(args !== undefined ? { args } : {}),
@@ -279,6 +337,112 @@ export class TerminalsService {
         ...(env !== undefined ? { env } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(owner !== undefined ? { owner } : {}),
+      });
+    } catch (err) {
+      throw toTerminalRpcError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Execute a one-shot non-interactive shell command on this device with bounded output capture, timeout enforcement, and process-tree cleanup.",
+    input: {
+      command: z.string().min(1),
+      cwd: z.string().optional(),
+      timeout_ms: z.number().int().min(1000).max(120000).optional(),
+      max_output_chars: z.number().int().min(512).max(128000).optional(),
+      shell: z.string().min(1).optional(),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: TerminalExecResponseSchema,
+  })
+  async exec_command(
+    command: string,
+    cwd: string | undefined,
+    timeout_ms: number | undefined,
+    max_output_chars: number | undefined,
+    shell: string | undefined,
+    env: Record<string, string> | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertClientOrMcpAllowed(ctx);
+    try {
+      return await execCommand({
+        command,
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
+        ...(max_output_chars !== undefined ? { maxOutputChars: max_output_chars } : {}),
+        ...(shell !== undefined ? { shell } : {}),
+        ...(env !== undefined ? { env } : {}),
+        signal: ctx.signal,
+      });
+    } catch (err) {
+      throw toTerminalRpcError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Read plain-text output from a persistent terminal (rendered screen snapshot or ANSI-stripped delta since after_seq), optionally waiting briefly for new output.",
+    input: {
+      terminal_id: z.string().min(1),
+      mode: TerminalReadModeSchema.optional(),
+      after_seq: SeqSchema.optional(),
+      max_chars: z.number().int().min(512).max(64000).optional(),
+      wait_ms: z.number().int().min(0).max(15000).optional(),
+    },
+    output: TerminalReadOutputResponseSchema,
+  })
+  async read_output(
+    terminal_id: string,
+    mode: TerminalReadMode | undefined,
+    after_seq: number | undefined,
+    max_chars: number | undefined,
+    wait_ms: number | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertClientOrMcpAllowed(ctx);
+    try {
+      return await this.terminals.readOutput(terminal_id, {
+        ...(mode !== undefined ? { mode } : {}),
+        ...(after_seq !== undefined ? { afterSeq: after_seq } : {}),
+        ...(max_chars !== undefined ? { maxChars: max_chars } : {}),
+        ...(wait_ms !== undefined ? { waitMs: wait_ms } : {}),
+        signal: ctx.signal,
+      });
+    } catch (err) {
+      throw toTerminalRpcError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Write text or control keystrokes into a running persistent terminal and optionally wait briefly to return the updated plain-text screen and delta output.",
+    input: {
+      terminal_id: z.string().min(1),
+      data: z.string(),
+      press_enter: z.boolean().optional(),
+      wait_ms: z.number().int().min(0).max(15000).optional(),
+      max_chars: z.number().int().min(512).max(64000).optional(),
+    },
+    output: TerminalWriteInputResponseSchema,
+  })
+  async write_input(
+    terminal_id: string,
+    data: string,
+    press_enter: boolean | undefined,
+    wait_ms: number | undefined,
+    max_chars: number | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertClientOrMcpAllowed(ctx);
+    try {
+      return await this.terminals.writeInput(terminal_id, {
+        data,
+        ...(press_enter !== undefined ? { pressEnter: press_enter } : {}),
+        ...(wait_ms !== undefined ? { waitMs: wait_ms } : {}),
+        ...(max_chars !== undefined ? { maxChars: max_chars } : {}),
+        signal: ctx.signal,
       });
     } catch (err) {
       throw toTerminalRpcError(err);
@@ -314,7 +478,7 @@ export class TerminalsService {
     output: TerminalCloseResponseSchema,
   })
   async close(terminal_id: string, ctx: RpcContext) {
-    this.assertAllowed(ctx);
+    this.assertClientOrMcpAllowed(ctx);
     try {
       await this.terminals.close(terminal_id);
       return { terminal_id, closed: true };

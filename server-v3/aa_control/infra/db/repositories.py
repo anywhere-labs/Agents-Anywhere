@@ -36,6 +36,7 @@ class UserRow:
     display_name: str
     created_at: str
     updated_at: str
+    avatar: str | None = None
 
 
 @dataclass(frozen=True)
@@ -540,6 +541,8 @@ class ControlRepository:
         email: str | None,
         display_name: str,
         allow_create: bool,
+        avatar: str | None = None,
+        sync_avatar: bool = False,
     ) -> UserRow | None:
         now = utc_now_iso()
         normalized_email = email.strip().lower() if email else None
@@ -556,7 +559,18 @@ class ControlRepository:
                 user_row = (
                     await conn.execute(select(schema.users).where(schema.users.c.id == acct["user_id"]))
                 ).mappings().first()
-                return _to_user(user_row) if user_row else None
+                if user_row is None:
+                    return None
+                if sync_avatar and user_row["avatar"] != avatar:
+                    await conn.execute(
+                        update(schema.users)
+                        .where(schema.users.c.id == user_row["id"])
+                        .values(avatar=avatar, updated_at=now)
+                    )
+                    user_row = (
+                        await conn.execute(select(schema.users).where(schema.users.c.id == user_row["id"]))
+                    ).mappings().one()
+                return _to_user(user_row)
 
             user_row = None
             if normalized_email:
@@ -579,13 +593,22 @@ class ControlRepository:
                         email=normalized_email,
                         email_verified_at=now if normalized_email else None,
                         display_name=display_name or (normalized_email.split("@")[0] if normalized_email else subject),
-                        avatar=None,
+                        avatar=avatar if sync_avatar else None,
                         created_at=now,
                         updated_at=now,
                     )
                 )
                 user_row = (
                     await conn.execute(select(schema.users).where(schema.users.c.id == user_id))
+                ).mappings().one()
+            elif sync_avatar and user_row["avatar"] != avatar:
+                await conn.execute(
+                    update(schema.users)
+                    .where(schema.users.c.id == user_row["id"])
+                    .values(avatar=avatar, updated_at=now)
+                )
+                user_row = (
+                    await conn.execute(select(schema.users).where(schema.users.c.id == user_row["id"]))
                 ).mappings().one()
 
             await conn.execute(
@@ -610,6 +633,9 @@ class ControlRepository:
         email_verified: bool,
         display_name: str,
         role: str,
+        avatar: str | None = None,
+        sync_avatar: bool = False,
+        sync_display_name: bool = True,
     ) -> UserRow:
         """Resolve or JIT-provision the local shadow user for a verified OIDC subject.
 
@@ -628,19 +654,23 @@ class ControlRepository:
         if existing is not None:
             if existing.disabled:
                 return existing
-            needs_name = existing.display_name != cleaned_name
+            needs_name = sync_display_name and existing.display_name != cleaned_name
             needs_role = existing.role != cleaned_role
             needs_email = normalized_email is not None and existing.email != normalized_email
-            if not (needs_name or needs_role or needs_email):
+            needs_avatar = sync_avatar and existing.avatar != avatar
+            if not (needs_name or needs_role or needs_email or needs_avatar):
                 return existing
 
             now = utc_now_iso()
             async with self._engine.begin() as conn:
                 values: dict[str, Any] = {
-                    "display_name": cleaned_name,
                     "role": cleaned_role,
                     "updated_at": now,
                 }
+                if needs_name:
+                    values["display_name"] = cleaned_name
+                if needs_avatar:
+                    values["avatar"] = avatar
                 if needs_email and normalized_email is not None:
                     owner = (
                         await conn.execute(
@@ -677,7 +707,7 @@ class ControlRepository:
                         email=stored_email,
                         email_verified_at=now if (stored_email and email_verified) else None,
                         display_name=cleaned_name,
-                        avatar=None,
+                        avatar=avatar if sync_avatar else None,
                         created_at=now,
                         updated_at=now,
                     )
@@ -701,6 +731,51 @@ class ControlRepository:
             if raced is not None:
                 return raced
             raise
+
+    async def update_user_oidc_profile(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        email: str | None = None,
+        email_verified: bool = False,
+        avatar: str | None = None,
+        sync_avatar: bool = False,
+    ) -> UserRow | None:
+        """Persist fresh upstream OIDC profile fields (display_name, verified email, avatar) only when changed."""
+        existing = await self.get_user_by_id(user_id)
+        if existing is None:
+            return None
+        cleaned_name = display_name.strip() if display_name and display_name.strip() else None
+        normalized_email = email.strip().lower() if (email and email.strip() and email_verified) else None
+
+        needs_name = cleaned_name is not None and existing.display_name != cleaned_name
+        needs_email = normalized_email is not None and existing.email != normalized_email
+        needs_avatar = sync_avatar and existing.avatar != avatar
+        if not (needs_name or needs_email or needs_avatar):
+            return existing
+
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            values: dict[str, Any] = {"updated_at": now}
+            if needs_name and cleaned_name is not None:
+                values["display_name"] = cleaned_name
+            if needs_avatar:
+                values["avatar"] = avatar
+            if needs_email and normalized_email is not None:
+                owner = (
+                    await conn.execute(
+                        select(schema.users.c.id).where(func.lower(schema.users.c.email) == normalized_email)
+                    )
+                ).scalar_one_or_none()
+                if owner is None or str(owner) == existing.id:
+                    values["email"] = normalized_email
+                    values["email_verified_at"] = now
+            if len(values) == 1:
+                return existing
+            await conn.execute(update(schema.users).where(schema.users.c.id == existing.id).values(**values))
+            row = (await conn.execute(select(schema.users).where(schema.users.c.id == existing.id))).mappings().one()
+            return _to_user(row)
 
     async def _find_oidc_user(self, *, issuer: str, subject: str) -> UserRow | None:
         async with self._engine.connect() as conn:
@@ -2640,6 +2715,7 @@ def _to_user(row: Any) -> UserRow:
         display_name=str(row["display_name"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        avatar=row["avatar"],
     )
 
 

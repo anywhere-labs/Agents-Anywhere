@@ -356,6 +356,7 @@ class UserView(BaseModel):
     id: str
     email: str | None = None
     display_name: str
+    avatar: str | None = None
     role: str
     created_at: str
     plan: str | None = None
@@ -1046,6 +1047,7 @@ class AdminUserSummaryView(BaseModel):
     id: str
     email: str | None = None
     display_name: str
+    avatar: str | None = None
     role: str
     disabled: bool
     created_at: str
@@ -1067,6 +1069,7 @@ class AdminUserSearchHit(BaseModel):
     id: str
     email: str | None = None
     display_name: str
+    avatar: str | None = None
     role: str
     disabled: bool
     matched_via: AdminUserMatchField = "email"

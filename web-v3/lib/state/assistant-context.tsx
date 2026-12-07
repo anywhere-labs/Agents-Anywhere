@@ -29,6 +29,7 @@ import {
   wrapDekWithPassword,
 } from "@/lib/assistant/crypto"
 import type { AssistantApprovalMode, AssistantModelChoice } from "@/lib/assistant/runtime"
+import { buildOrchesSystemPrompt } from "@/lib/assistant/system-prompt"
 import {
   newConversationId,
   pullConversationFromCloud,
@@ -219,9 +220,6 @@ export interface AssistantContextValue {
 }
 
 const AssistantContext = createContext<AssistantContextValue | null>(null)
-
-const DEFAULT_SYSTEM_PROMPT =
-  "You are Orches, the orchestration assistant in Agents Anywhere. Be concise, helpful, and transparent when invoking Cloud VFS or MCP tools."
 
 function extractMessageText(msg: Record<string, unknown>): AssistantChatEntry | null {
   const role = msg.role
@@ -1309,16 +1307,24 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         const { createPiLiteAgent } = await import("@/lib/assistant/runtime")
         const vfs = makeVfs() ?? undefined
         const effectiveMcpServers = [...preferences.assistantMcpServers]
+        let localDeviceName: string | null = null
         if (isOrchesLocalMcpEnabled(preferences, desktopState?.status)) {
-          const localName = desktopState?.status?.device_name || t("desktop.thisComputer")
-          const localSrv = await resolveOrchesLocalMcpServer(getDesktopBridge(), localName)
+          localDeviceName = desktopState?.status?.device_name || t("desktop.thisComputer")
+          const localSrv = await resolveOrchesLocalMcpServer(getDesktopBridge(), localDeviceName)
           if (localSrv) {
             effectiveMcpServers.unshift(localSrv)
           }
         }
+        const systemPrompt = buildOrchesSystemPrompt({
+          mcpServers: effectiveMcpServers,
+          hasVfs: Boolean(vfs),
+          hasJsRun: Boolean(vfs && preferences.assistantExperimental.jsExecution),
+          approvalMode,
+          localDeviceName,
+        })
         const { agent, mcpErrors } = await createPiLiteAgent({
           choice,
-          systemPrompt: DEFAULT_SYSTEM_PROMPT,
+          systemPrompt,
           messages: priorMessages as never,
           vfs,
           mcpServers: effectiveMcpServers,

@@ -13,21 +13,23 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle }
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { useThreadEnv } from './env'
 import { commandOf, cwdOf } from './text'
+import { formatApprovalTitle } from './tool-summary'
 
 const ORDER = { reject_always: 0, reject_once: 1, allow_always: 2, allow_once: 3 } as const
 
 export function Confirmation({ request, tool }: { request: PendingRequest; tool: ToolPart }) {
   const env = useThreadEnv()
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const command = tool.kind === 'execute' ? commandOf(tool) : undefined
   const cwd = cwdOf(tool)
+  const displayTitle = formatApprovalTitle(tool, request.title, locale)
   const options = request.options.toSorted((a, b) => ORDER[a.kind] - ORDER[b.kind])
   return (
     <Item variant="outline" size="sm" className="flex-wrap" data-request-id={request.request_id}>
       <ItemMedia variant="icon">{command ? <TerminalIcon /> : <ShieldQuestionIcon />}</ItemMedia>
       <ItemContent className="min-w-48">
         <ItemTitle className="block">
-          {command ? t('conv.confirmRun', { command }) : t('conv.confirmAllow', { title: request.title })}
+          {command ? t('conv.confirmRun', { command }) : t('conv.confirmAllow', { title: displayTitle })}
         </ItemTitle>
         <ItemDescription>
           {cwd ? t('conv.confirmCwd', { cwd }) : t('conv.confirmWaitingDesc')}

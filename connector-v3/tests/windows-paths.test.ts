@@ -28,6 +28,39 @@ describe("Windows multi-drive and path handling", () => {
     assert.equal(normalizeProjectCwd("d:", "win32"), "D:\\");
   });
 
+  it("strips single URI-style leading slash before Windows drive letters without altering UNC paths", () => {
+    assert.equal(
+      normalizeWindowsInputPath("/D:/qwq/DSHPLU/probe_results.json", "win32"),
+      "D:/qwq/DSHPLU/probe_results.json",
+    );
+    assert.equal(
+      normalizeWindowsInputPath("\\d:\\qwq\\DSHPLU\\probe_results.json", "win32"),
+      "D:\\qwq\\DSHPLU\\probe_results.json",
+    );
+    assert.equal(normalizeWindowsInputPath("/d:", "win32"), "D:\\");
+    assert.equal(normalizeWindowsInputPath("//server/share/file.json", "win32"), "//server/share/file.json");
+    assert.equal(normalizeWindowsInputPath("\\\\server\\share\\file.json", "win32"), "\\\\server\\share\\file.json");
+
+    assert.equal(
+      resolveUserPath("/D:/qwq/DSHPLU/probe_results.json", "C:\\Users\\alice", "win32"),
+      "D:\\qwq\\DSHPLU\\probe_results.json",
+    );
+    assert.equal(
+      resolveUserPath("\\d:\\qwq\\DSHPLU\\probe_results.json", "C:\\Users\\alice", "win32"),
+      "D:\\qwq\\DSHPLU\\probe_results.json",
+    );
+    assert.equal(
+      normalizeProjectCwd("/d:/qwq/DSHPLU/", "win32"),
+      "D:\\qwq\\DSHPLU",
+    );
+    assert.equal(
+      normalizeProjectCwd("\\d:\\qwq\\DSHPLU\\", "win32"),
+      "D:\\qwq\\DSHPLU",
+    );
+    // On POSIX, /D:/... stays untouched.
+    assert.equal(normalizeWindowsInputPath("/D:/qwq/file.json", "darwin"), "/D:/qwq/file.json");
+  });
+
   it("maps Windows drive roots upward to the virtual drives root and lists available drives", async () => {
     assert.equal(isWindowsDrivesRootInput("/", "win32"), true);
     assert.equal(isWindowsDrivesRootInput("\\", "win32"), true);

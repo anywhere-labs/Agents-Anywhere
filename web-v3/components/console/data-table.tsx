@@ -1,6 +1,7 @@
 "use client"
 
 import { EmptyState } from "@/components/console/page-header"
+import { Notice } from "@/components/field"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   Table,
@@ -66,9 +67,9 @@ export function DataTable<T>({
   }
   if (error) {
     return (
-      <p className="py-10 text-center text-sm text-muted-foreground">
-        {formatError(error)}
-      </p>
+      <div className="p-2">
+        <Notice tone="error">{formatError(error)}</Notice>
+      </div>
     )
   }
   if (rows.length === 0) return <EmptyState {...empty} />
@@ -76,9 +77,12 @@ export function DataTable<T>({
   return (
     <Table className={className}>
       <TableHeader>
-        <TableRow>
+        <TableRow className="hover:bg-transparent">
           {columns.map((column) => (
-            <TableHead key={column.id} className={column.className}>
+            <TableHead
+              key={column.id}
+              className={cn("text-xs font-medium text-muted-foreground", column.className)}
+            >
               {column.header}
             </TableHead>
           ))}

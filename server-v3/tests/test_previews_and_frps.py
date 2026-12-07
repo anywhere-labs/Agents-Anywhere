@@ -203,6 +203,7 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
     assert "__Host-aa_preview=" in set_cookie
     assert "HttpOnly" in set_cookie
     assert "Secure" in set_cookie
+    assert "samesite=none" in set_cookie.lower()
     assert "Path=/" in set_cookie
     assert "Domain=" not in set_cookie
 

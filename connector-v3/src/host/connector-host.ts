@@ -384,6 +384,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         connectorVersion: this.connectorVersion,
         stateDb: this.#stateDb,
         hub: this.#hub,
+        terminals: this.#terminals,
         getDeviceId: () => this.#activeInstanceId(),
         getDeviceName: () => this.#activeDeviceName(),
         getMode: () => this.#activeProfile()?.binding?.mode ?? null,
@@ -532,7 +533,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });
     const logs = new LogsService({ logStore: this.#logStore, resolveCaller });
-    const previews = new PreviewsService({ previews: this.#previews, resolveCaller });
+    const previews = new PreviewsService({
+      previews: this.#previews,
+      resolveCaller,
+      getExcludedPorts: () => this.#internalListeningPorts(),
+    });
     this.#businessServices = [aapAgents, aapSessions, agents, terminals, device, logs, previews];
 
     this.#localAdminService = new LocalAdminService({
@@ -563,6 +568,28 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   #effectiveAllowMcp(): boolean {
     return this.#stateDb.getEffectiveAllowMcp(this.#activeProfile()?.binding ?? null);
+  }
+
+  #internalListeningPorts(): number[] {
+    const ports: number[] = [];
+    const urls = [
+      (this.#router as LocalRouterHost | undefined)?.url,
+      (this.#router as LocalRouterHost | undefined)?.httpUrl,
+      this.#localMcp?.url,
+    ];
+    for (const raw of urls) {
+      if (!raw) continue;
+      try {
+        const parsed = new URL(raw);
+        if (parsed.port) {
+          const n = Number.parseInt(parsed.port, 10);
+          if (Number.isInteger(n) && n >= 1 && n <= 65535) ports.push(n);
+        }
+      } catch {
+        // ignore unparseable URLs
+      }
+    }
+    return ports;
   }
 
   #resolveLocalMcpPort(): number {

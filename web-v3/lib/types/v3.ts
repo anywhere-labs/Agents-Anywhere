@@ -130,6 +130,7 @@ export interface UserView {
   id: string
   email: string | null
   display_name: string
+  avatar?: string | null
   role: string
   created_at: string
   plan: string | null

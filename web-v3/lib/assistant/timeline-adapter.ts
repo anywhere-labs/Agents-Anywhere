@@ -68,22 +68,58 @@ const INTERNAL_HIDDEN_TOOLS = new Set(["set_conversation_title"])
 
 function inferToolKind(name: string): ToolKind {
   const n = name.toLowerCase()
-  if (n.includes("read") || n === "vfs_ls" || n.includes("list_")) return "read"
+  const bare = n.includes("__") ? n.slice(n.indexOf("__") + 2) : n
+  if (bare === "vfs_read" || bare === "vfs_ls") return "read"
+  if (bare === "vfs_grep") return "search"
+  if (bare === "vfs_write" || bare === "vfs_edit") return "edit"
+  if (bare === "vfs_delete") return "delete"
+  if (bare === "js_run") return "execute"
+  if (
+    bare === "list_devices" ||
+    bare === "list_agents" ||
+    bare === "list_projects" ||
+    bare === "list_sessions" ||
+    bare === "read_session" ||
+    bare === "wait_session" ||
+    bare === "create_session" ||
+    bare === "send_message" ||
+    bare === "stop_session" ||
+    bare === "answer_approval"
+  ) {
+    return "other"
+  }
+  if (n.includes("read") || n.includes("list_")) return "read"
   if (n.includes("grep") || n.includes("search") || n.includes("find")) return "search"
   if (n.includes("write") || n.includes("edit") || n.includes("patch")) return "edit"
   if (n.includes("delete") || n.includes("remove") || n.includes("rm")) return "delete"
   if (n.includes("fetch") || n.includes("http")) return "fetch"
-  if (
-    n === "js_run" ||
-    n.includes("exec") ||
-    n.includes("run") ||
-    n.includes("session") ||
-    n.includes("send_message") ||
-    n.includes("approval")
-  ) {
-    return "execute"
-  }
+  if (n.includes("exec") || n.includes("run")) return "execute"
   return "other"
+}
+
+function buildOrchesToolExtras(
+  name: string,
+  args: unknown
+): Pick<ToolPart, "diffs" | "locations"> {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return {}
+  const a = args as Record<string, unknown>
+  const path = typeof a.path === "string" && a.path.trim() ? a.path.trim() : undefined
+  if (name === "vfs_edit" && path && typeof a.new_text === "string") {
+    return {
+      locations: [{ path }],
+      diffs: [{ path, old_text: typeof a.old_text === "string" ? a.old_text : "", new_text: a.new_text }],
+    }
+  }
+  if (name === "vfs_write" && path && typeof a.content === "string") {
+    return {
+      locations: [{ path }],
+      diffs: [{ path, old_text: "", new_text: a.content }],
+    }
+  }
+  if (path && (name === "vfs_read" || name === "vfs_delete")) {
+    return { locations: [{ path }] }
+  }
+  return {}
 }
 
 /** True when a Pi assistant message carries at least one non-empty text, thinking, or toolCall block. */
@@ -401,6 +437,7 @@ export function buildOrchesTimelineState(options: {
             title: block.name,
             kind: inferToolKind(block.name),
             status,
+            ...buildOrchesToolExtras(block.name, block.arguments),
             ...(block.arguments !== undefined ? { input: block.arguments } : {}),
             ...(result ? { output: result.text } : {}),
           }

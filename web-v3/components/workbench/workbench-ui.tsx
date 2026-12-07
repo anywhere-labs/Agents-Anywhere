@@ -2,12 +2,13 @@
 
 import { createContext, useContext } from "react"
 
+import type { RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
 import type { SettingsSection } from "@/components/workbench/settings-dialog"
 
 /** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, Orches sheet, device dialogs, settings, sign-in). */
 export interface WorkbenchUi {
   openPalette: () => void
-  openRegisterDevice: () => void
+  openRegisterDevice: (method?: RegisterDeviceMethod) => void
   openSettings: (section?: SettingsSection) => void
   openSignIn: (opts?: { addAccount?: boolean }) => void
   openOnboarding: () => void

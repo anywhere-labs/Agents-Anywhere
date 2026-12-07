@@ -3,11 +3,14 @@
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useEffect, useRef, useState } from "react"
+import { CircleAlertIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import { AuthHeaderActions, ResultCard, SignInShell } from "@/components/sign-in/sign-in-shell"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
 import { completeOidcCallback } from "@/lib/auth/oidc"
+import { APP_CONFIG } from "@/lib/config"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 function OidcCallbackInner() {
@@ -45,13 +48,18 @@ function OidcCallbackInner() {
   const visibleError = staticError ?? error
   if (visibleError) {
     return (
-      <div className="flex min-h-svh flex-col items-center justify-center gap-4 px-6 text-center">
-        <p className="text-base font-medium">{t("signIn.callbackFailed")}</p>
-        <p className="max-w-md text-sm text-muted-foreground">{visibleError}</p>
-        <Button nativeButton={false} render={<Link href="/sign-in" />}>
-          {t("signIn.switchToLogin")}
-        </Button>
-      </div>
+      <SignInShell brandName={APP_CONFIG.brandName} homeHref="/sign-in" headerEnd={<AuthHeaderActions />}>
+        <ResultCard
+          icon={CircleAlertIcon}
+          tone="destructive"
+          title={t("signIn.callbackFailed")}
+          description={visibleError}
+        >
+          <Button size="lg" className="w-full" nativeButton={false} render={<Link href="/sign-in" />}>
+            {t("signIn.switchToLogin")}
+          </Button>
+        </ResultCard>
+      </SignInShell>
     )
   }
 

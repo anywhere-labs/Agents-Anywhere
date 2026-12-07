@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import jwt
 
@@ -36,6 +37,25 @@ class OidcDiscoveryDocument:
     end_session_endpoint: str | None = None
 
 
+MAX_AVATAR_URL_LENGTH = 2048
+
+
+def sanitize_avatar_url(raw: Any) -> str | None:
+    """Accept only safe http(s) avatar URLs up to 2048 chars (aligned with Tokens Anywhere)."""
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed or len(trimmed) > MAX_AVATAR_URL_LENGTH:
+        return None
+    try:
+        parsed = urlsplit(trimmed)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return None
+    return trimmed
+
+
 @dataclass(frozen=True)
 class VerifiedOidcIdentity:
     """Normalized identity and entitlement claims extracted from a verified OIDC JWT."""
@@ -50,6 +70,8 @@ class VerifiedOidcIdentity:
     entitlements: EntitlementMap
     active_context: dict[str, Any] | None
     raw_claims: dict[str, Any]
+    avatar: str | None = None
+    has_avatar_claim: bool = False
 
 
 def inspect_jwt_header(
@@ -181,6 +203,9 @@ def verify_oidc_jwt_with_keys(
         raw_entitlements if isinstance(raw_entitlements, Mapping) else None,
     )
     active_context = _extract_active_context(claims.get("active_context"))
+    has_avatar_claim = "picture" in claims or "avatar_url" in claims
+    raw_avatar = claims.get("picture") if "picture" in claims else claims.get("avatar_url")
+    avatar = sanitize_avatar_url(raw_avatar) if has_avatar_claim else None
 
     return VerifiedOidcIdentity(
         issuer=str(claims.get("iss") or issuer),
@@ -193,6 +218,8 @@ def verify_oidc_jwt_with_keys(
         entitlements=entitlements,
         active_context=active_context,
         raw_claims=dict(claims),
+        avatar=avatar,
+        has_avatar_claim=has_avatar_claim,
     )
 
 

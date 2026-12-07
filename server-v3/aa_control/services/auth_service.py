@@ -4,7 +4,7 @@ import asyncio
 import hmac
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
@@ -13,6 +13,7 @@ import httpx
 from loguru import logger
 
 from aa_control.core.assistant import is_first_party_oidc_session
+from aa_control.core.oidc import sanitize_avatar_url
 from aa_control.core.auth import (
     AccessLevel,
     create_access_token,
@@ -67,6 +68,7 @@ class AuthenticatedUserSession:
     access_level: AccessLevel
     is_first_party_session: bool
     client_id: str | None = None
+    raw_oidc_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,8 @@ def _user_view(
     *,
     email_override: str | None = None,
     display_name_override: str | None = None,
+    avatar_override: str | None = None,
+    has_avatar_override: bool = False,
     role_override: str | None = None,
     plan: str | None = None,
     entitlements: Mapping[str, Any] | None = None,
@@ -90,6 +94,7 @@ def _user_view(
         id=row.id,
         email=email_override if email_override is not None else row.email,
         display_name=display_name_override if display_name_override is not None else row.display_name,
+        avatar=avatar_override if has_avatar_override else row.avatar,
         role=role_override if role_override is not None else row.role,
         created_at=row.created_at,
         plan=plan,
@@ -107,6 +112,7 @@ class AuthService:
         redis_store: RedisControlStore,
         router_pool: RouterPoolPort,
         oidc_verifier: OidcVerifierPort | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if settings.auth_mode == "oidc" and oidc_verifier is None:
             raise ValueError("oidc_verifier is required when auth_mode='oidc'")
@@ -115,6 +121,9 @@ class AuthService:
         self._redis = redis_store
         self._routers = router_pool
         self._oidc = oidc_verifier
+        self._clock = clock
+        self._profile_synced_at: dict[str, float] = {}
+        self._profile_sync_inflight: dict[str, asyncio.Task[UserRow | None]] = {}
 
     def _require_local_mode(self) -> None:
         if self._settings.auth_mode != "local":
@@ -467,6 +476,8 @@ class AuthService:
         assert self._oidc is not None
         assert self._settings.oidc_auth is not None
         identity = await self._oidc.verify_token(token)
+        # Once authoritative /oauth/userinfo or status-sync has updated the profile, don't let stale JWT claims revert it.
+        prefer_synced_profile = identity.subject in self._profile_synced_at
         user = await self._repo.upsert_oidc_user(
             issuer=identity.issuer,
             subject=identity.subject,
@@ -474,6 +485,9 @@ class AuthService:
             email_verified=identity.email_verified,
             display_name=identity.display_name,
             role=identity.role,
+            avatar=identity.avatar,
+            sync_avatar=identity.has_avatar_claim,
+            sync_display_name=not prefer_synced_profile,
         )
         if user.disabled:
             raise UnauthenticatedError("account is unavailable")
@@ -491,8 +505,10 @@ class AuthService:
         return AuthenticatedUserSession(
             user=_user_view(
                 user,
-                email_override=identity.email or user.email,
-                display_name_override=identity.display_name or user.display_name,
+                email_override=user.email if prefer_synced_profile else (identity.email or user.email),
+                display_name_override=(
+                    user.display_name if prefer_synced_profile else (identity.display_name or user.display_name)
+                ),
                 role_override=identity.role,
                 plan=identity.plan,
                 entitlements=identity.entitlements,
@@ -501,10 +517,96 @@ class AuthService:
             access_level="full",
             is_first_party_session=first_party,
             client_id=client_id,
+            raw_oidc_token=token,
         )
 
+    async def get_me(self, session: AuthenticatedUserSession) -> UserView:
+        """Return the caller's profile, refreshing upstream OIDC avatar/profile with coalesced throttling."""
+        if self._settings.auth_mode != "oidc" or self._oidc is None or self._settings.oidc_auth is None:
+            return session.user
+        can_userinfo = bool(session.raw_oidc_token)
+        can_status_sync = bool(self._settings.oidc_auth.status_sync_endpoint)
+        if not can_userinfo and not can_status_sync:
+            return session.user
+
+        user_id = session.user.id
+        now = self._clock()
+        interval = self._settings.oidc_auth.profile_sync_interval_seconds
+        last_synced = self._profile_synced_at.get(user_id)
+        if last_synced is not None and interval > 0 and (now - last_synced) < interval:
+            return session.user
+
+        task = self._profile_sync_inflight.get(user_id)
+        if task is None:
+            task = asyncio.create_task(
+                self._refresh_oidc_profile(
+                    user_id=user_id,
+                    oidc_token=session.raw_oidc_token,
+                )
+            )
+            self._profile_sync_inflight[user_id] = task
+            task.add_done_callback(lambda _t, uid=user_id: self._profile_sync_inflight.pop(uid, None))
+
+        try:
+            updated = await asyncio.shield(task)
+        except UnauthenticatedError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("OIDC profile refresh failed for user={}: {}", user_id, exc)
+            return session.user
+
+        if updated is None:
+            return session.user
+        return session.user.model_copy(
+            update={
+                "display_name": updated.display_name or session.user.display_name,
+                "email": updated.email if updated.email is not None else session.user.email,
+                "avatar": updated.avatar,
+            }
+        )
+
+    async def _refresh_oidc_profile(self, *, user_id: str, oidc_token: str | None) -> UserRow | None:
+        assert self._oidc is not None
+        assert self._settings.oidc_auth is not None
+        if oidc_token:
+            profile = await self._oidc.fetch_userinfo(oidc_token)
+            if profile is None or profile.subject != user_id:
+                return None
+            updated = await self._repo.update_user_oidc_profile(
+                user_id,
+                display_name=profile.display_name,
+                email=profile.email,
+                email_verified=profile.email_verified,
+                avatar=profile.avatar,
+                sync_avatar=profile.has_avatar,
+            )
+            self._profile_synced_at[user_id] = self._clock()
+            return updated
+
+        if self._settings.oidc_auth.status_sync_endpoint:
+            status = await self._oidc.fetch_user_status(user_id)
+            if status is None:
+                return None
+            self._profile_synced_at[user_id] = self._clock()
+            if status.disabled:
+                await self._repo.set_user_disabled(user_id, True)
+                await self._repo.revoke_all_refresh_tokens_for_user(user_id)
+                await self._repo.close_all_previews_for_user(user_id)
+                raise UnauthenticatedError("account is unavailable")
+            if status.entitlements is not None:
+                await self._redis.set_user_entitlements(user_id, status.entitlements)
+            return await self._repo.update_user_oidc_profile(
+                user_id,
+                display_name=status.display_name,
+                email=status.email,
+                email_verified=status.email_verified,
+                avatar=status.avatar,
+                sync_avatar=status.has_avatar,
+            )
+        return None
+
     async def sync_oidc_user_status(self, user_id: str) -> None:
-        """Re-check one user's ban state and entitlements from upstream OIDC when configured."""
+        """Re-check one user's ban state, profile (avatar/name/email), and entitlements from upstream OIDC."""
         if self._settings.auth_mode != "oidc" or self._oidc is None:
             return
         status = await self._oidc.fetch_user_status(user_id)
@@ -518,8 +620,17 @@ class AuthService:
             existing = await self._repo.get_user_by_id(user_id)
             if existing is not None and existing.disabled:
                 await self._repo.set_user_disabled(user_id, False)
+            await self._repo.update_user_oidc_profile(
+                user_id,
+                display_name=status.display_name,
+                email=status.email,
+                email_verified=status.email_verified,
+                avatar=status.avatar,
+                sync_avatar=status.has_avatar,
+            )
         if status.entitlements is not None:
             await self._redis.set_user_entitlements(user_id, status.entitlements)
+        self._profile_synced_at[user_id] = self._clock()
 
     async def run_oidc_status_sync_loop(self) -> None:
         """Periodic background loop syncing upstream OIDC ban state & entitlements snapshots (spec §3)."""
@@ -699,12 +810,17 @@ class AuthService:
             raise UpstreamUnavailableError("OAuth userinfo missing subject")
         email = info.get("email")
         display_name = str(info.get("name") or info.get("preferred_username") or "")
+        has_avatar = "picture" in info or "avatar_url" in info
+        avatar_raw = info.get("picture") if "picture" in info else info.get("avatar_url")
+        avatar = sanitize_avatar_url(avatar_raw) if has_avatar else None
         user = await self._repo.get_or_create_oauth_user(
             provider=provider.name,
             subject=subject,
             email=str(email) if email else None,
             display_name=display_name,
             allow_create=await self._is_registration_open(),
+            avatar=avatar,
+            sync_avatar=has_avatar,
         )
         if user is None:
             raise ForbiddenError("OAuth registration is closed", code="registration_closed")

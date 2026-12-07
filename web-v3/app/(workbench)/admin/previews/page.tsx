@@ -9,6 +9,7 @@ import { AdminUserPicker } from "@/components/admin/admin-user-picker"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { DropdownSelect } from "@/components/dropdown-select"
+import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -25,6 +26,7 @@ import {
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { resolvePreviewOpenUrl } from "@/lib/workbench/preview-auth"
 
 type TriValue = "inherit" | "allow" | "deny"
 
@@ -106,8 +108,10 @@ function PolicyRow({
       </div>
       <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1">
-          <span className="text-xs text-muted-foreground">{t("previews.private")}</span>
+          <span className="block text-xs text-muted-foreground">{t("previews.private")}</span>
           <DropdownSelect
+            size="default"
+            className="w-full justify-between"
             value={allowPrivate}
             options={triOptions}
             label={t("previews.private")}
@@ -115,8 +119,10 @@ function PolicyRow({
           />
         </div>
         <div className="space-y-1">
-          <span className="text-xs text-muted-foreground">{t("previews.public")}</span>
+          <span className="block text-xs text-muted-foreground">{t("previews.public")}</span>
           <DropdownSelect
+            size="default"
+            className="w-full justify-between"
             value={allowPublic}
             options={triOptions}
             label={t("previews.public")}
@@ -281,7 +287,7 @@ export default function AdminPreviewsPage() {
                 setFilterUserId(hit?.id ?? "")
               }}
             />
-            <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
+            <Button variant="outline" size="default" disabled={loading} onClick={() => void load()}>
               <RefreshCwIcon className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
               {t("common.refresh")}
             </Button>
@@ -289,7 +295,7 @@ export default function AdminPreviewsPage() {
         }
       />
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <Notice tone="error">{error}</Notice>}
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-foreground">{t("admin.activePreviews")}</h2>
@@ -312,9 +318,24 @@ export default function AdminPreviewsPage() {
                       label: t("previews.visit"),
                       icon: "external-link",
                       onSelect: () => {
-                        const bridge = getDesktopBridge()
-                        if (bridge) void bridge.openExternal(p.url)
-                        else window.open(p.url, "_blank", "noopener,noreferrer")
+                        void (async () => {
+                          try {
+                            const targetUrl = await resolvePreviewOpenUrl({
+                              preview: {
+                                preview_id: p.preview_id,
+                                url: p.url,
+                                visibility: p.visibility,
+                              },
+                              serverUrl: activeAccount?.serverUrl,
+                              getFreshAccessToken,
+                            })
+                            const bridge = getDesktopBridge()
+                            if (bridge) void bridge.openExternal(targetUrl)
+                            else window.open(targetUrl, "_blank", "noopener,noreferrer")
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : String(err))
+                          }
+                        })()
                       },
                     },
                     {
@@ -380,7 +401,7 @@ export default function AdminPreviewsPage() {
                 setNewUserId(hit?.id ?? "")
               }}
             />
-            <Button type="submit" variant="outline" size="sm" disabled={!newUserId.trim()}>
+            <Button type="submit" variant="outline" size="default" disabled={!newUserId.trim()}>
               <PlusIcon className="size-3.5" />
               {t("admin.previews.addPolicyTitle")}
             </Button>

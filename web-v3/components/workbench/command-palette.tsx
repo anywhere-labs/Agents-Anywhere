@@ -14,6 +14,7 @@ import {
   LockIcon,
   MessageSquareIcon,
   PlusIcon,
+  RadioIcon,
   SearchIcon,
   SparklesIcon,
   SquarePenIcon,
@@ -151,6 +152,14 @@ export function CommandPalette({
               run: () => openSignIn(),
             },
           ]),
+      {
+        key: "act:previews",
+        group: gActions,
+        icon: <RadioIcon />,
+        label: t("shell.navPreviews"),
+        haystack: `${t("shell.navPreviews")} ${t("previews.pageTitle")} port forwarding preview frp 端口 转发`,
+        run: () => router.push("/previews"),
+      },
       {
         key: "act:shortcuts",
         group: gActions,

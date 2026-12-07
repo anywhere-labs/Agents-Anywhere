@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from aa_control.api.deps import (
     current_user,
+    current_user_session,
     get_auth_service,
     public_origin,
     require_full_user,
@@ -32,7 +33,7 @@ from aa_control.core.models import (
     RegisterRequest,
     UserView,
 )
-from aa_control.services.auth_service import AuthService
+from aa_control.services.auth_service import AuthenticatedUserSession, AuthService
 
 router = APIRouter(tags=["auth"])
 
@@ -90,8 +91,11 @@ async def logout(
 
 
 @router.get("/auth/me", response_model=UserView)
-async def me(user: Annotated[UserView, Depends(current_user)]) -> UserView:
-    return user
+async def me(
+    session: Annotated[AuthenticatedUserSession, Depends(current_user_session)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> UserView:
+    return await auth.get_me(session)
 
 
 # ---------------------------------------------------------------------------

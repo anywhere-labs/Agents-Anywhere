@@ -328,6 +328,285 @@ export const TerminalInfoSchema: JsonSchema = {
   ]
 };
 
+export interface TerminalsServiceExecCommandRequest {
+  command: string;
+  cwd?: string;
+  timeout_ms?: number;
+  max_output_chars?: number;
+  shell?: string;
+  env?: Record<string, string>;
+}
+
+export interface TerminalExecResponse {
+  command: string;
+  cwd: string;
+  exit_code: number | null;
+  signal: string | null;
+  timed_out: boolean;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  duration_ms: number;
+}
+
+export const TerminalExecResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "command": {
+      "type": "string"
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timed_out": {
+      "type": "boolean"
+    },
+    "stdout": {
+      "type": "string"
+    },
+    "stderr": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "command",
+    "cwd",
+    "exit_code",
+    "signal",
+    "timed_out",
+    "stdout",
+    "stderr",
+    "truncated",
+    "duration_ms"
+  ]
+};
+
+export interface TerminalsServiceReadOutputRequest {
+  terminal_id: string;
+  mode?: "screen" | "delta";
+  after_seq?: number;
+  max_chars?: number;
+  wait_ms?: number;
+}
+
+export interface TerminalCursor {
+  x: number;
+  y: number;
+}
+
+export interface TerminalReadOutputResponse {
+  terminal_id: string;
+  running: boolean;
+  exit_code: number | null;
+  signal: string | null;
+  mode: "screen" | "delta";
+  resumed: boolean;
+  text: string;
+  next_seq: number;
+  truncated: boolean;
+  cols: number;
+  rows: number;
+  cursor: TerminalCursor;
+  alt_screen: boolean;
+}
+
+export const TerminalReadOutputResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "terminal_id": {
+      "type": "string"
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "screen",
+        "delta"
+      ]
+    },
+    "resumed": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    },
+    "next_seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "cols": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "cursor": {
+      "$ref": "#/$defs/TerminalCursor"
+    },
+    "alt_screen": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "terminal_id",
+    "running",
+    "exit_code",
+    "signal",
+    "mode",
+    "resumed",
+    "text",
+    "next_seq",
+    "truncated",
+    "cols",
+    "rows",
+    "cursor",
+    "alt_screen"
+  ],
+  "$defs": {
+    "TerminalCursor": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ]
+    }
+  }
+};
+
+export interface TerminalsServiceWriteInputRequest {
+  terminal_id: string;
+  data: string;
+  press_enter?: boolean;
+  wait_ms?: number;
+  max_chars?: number;
+}
+
+export interface TerminalWriteInputResponse {
+  terminal_id: string;
+  written_bytes: number;
+  running: boolean;
+  exit_code: number | null;
+  signal: string | null;
+  text: string;
+  delta_text: string;
+  next_seq: number;
+  truncated: boolean;
+}
+
+export const TerminalWriteInputResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "terminal_id": {
+      "type": "string"
+    },
+    "written_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "delta_text": {
+      "type": "string"
+    },
+    "next_seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "terminal_id",
+    "written_bytes",
+    "running",
+    "exit_code",
+    "signal",
+    "text",
+    "delta_text",
+    "next_seq",
+    "truncated"
+  ]
+};
+
 export interface TerminalsServiceResizeRequest {
   terminal_id: string;
   cols: number;
@@ -393,11 +672,6 @@ export interface TerminalInputFrame4 {
 }
 
 export type TerminalInputFrame = TerminalInputFrame1 | TerminalInputFrame2 | TerminalInputFrame3 | TerminalInputFrame4;
-
-export interface TerminalCursor {
-  x: number;
-  y: number;
-}
 
 export interface TerminalModes {
   mouse_tracking: "none" | "x10" | "vt200" | "drag" | "any";
@@ -725,6 +999,83 @@ export class TerminalsClient {
         args: args,
       },
       { ...options, instance: this.#instance, responseSchema: TerminalInfoSchema },
+    );
+  }
+
+  /**
+   * Execute a one-shot non-interactive shell command on this device with bounded output capture, timeout enforcement, and process-tree cleanup.
+   */
+  public exec_command(
+    command: string,
+    cwd?: string,
+    timeout_ms?: number,
+    max_output_chars?: number,
+    shell?: string,
+    env?: Record<string, string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<TerminalExecResponse> {
+    return this.rpc.unary<TerminalsServiceExecCommandRequest, TerminalExecResponse>(
+      "aa.v3.Terminals",
+      "exec_command",
+      {
+        command: command,
+        cwd: cwd,
+        timeout_ms: timeout_ms,
+        max_output_chars: max_output_chars,
+        shell: shell,
+        env: env,
+      },
+      { ...options, instance: this.#instance, responseSchema: TerminalExecResponseSchema },
+    );
+  }
+
+  /**
+   * Read plain-text output from a persistent terminal (rendered screen snapshot or ANSI-stripped delta since after_seq), optionally waiting briefly for new output.
+   */
+  public read_output(
+    terminal_id: string,
+    mode?: "screen" | "delta",
+    after_seq?: number,
+    max_chars?: number,
+    wait_ms?: number,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<TerminalReadOutputResponse> {
+    return this.rpc.unary<TerminalsServiceReadOutputRequest, TerminalReadOutputResponse>(
+      "aa.v3.Terminals",
+      "read_output",
+      {
+        terminal_id: terminal_id,
+        mode: mode,
+        after_seq: after_seq,
+        max_chars: max_chars,
+        wait_ms: wait_ms,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: TerminalReadOutputResponseSchema },
+    );
+  }
+
+  /**
+   * Write text or control keystrokes into a running persistent terminal and optionally wait briefly to return the updated plain-text screen and delta output.
+   */
+  public write_input(
+    terminal_id: string,
+    data: string,
+    press_enter?: boolean,
+    wait_ms?: number,
+    max_chars?: number,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<TerminalWriteInputResponse> {
+    return this.rpc.unary<TerminalsServiceWriteInputRequest, TerminalWriteInputResponse>(
+      "aa.v3.Terminals",
+      "write_input",
+      {
+        terminal_id: terminal_id,
+        data: data,
+        press_enter: press_enter,
+        wait_ms: wait_ms,
+        max_chars: max_chars,
+      },
+      { ...options, instance: this.#instance, responseSchema: TerminalWriteInputResponseSchema },
     );
   }
 

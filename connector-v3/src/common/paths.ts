@@ -68,10 +68,15 @@ export function writeAtomicFileSync(
 
 const WINDOWS_DRIVE_ONLY_RE = /^[A-Za-z]:$/;
 const WINDOWS_DRIVE_PREFIX_RE = /^([A-Za-z]):([\\/])/;
+const WINDOWS_URI_DRIVE_RE = /^[\\/]([A-Za-z]:(?:[\\/]|$).*)$/;
 
 export function normalizeProjectCwd(cwd: string, platform: NodeJS.Platform = process.platform): string {
   let input = cwd.trim();
   if (platform === "win32") {
+    const uriDrive = WINDOWS_URI_DRIVE_RE.exec(input);
+    if (uriDrive) {
+      input = uriDrive[1]!;
+    }
     if (WINDOWS_DRIVE_ONLY_RE.test(input)) {
       input = `${input[0]!.toUpperCase()}:\\`;
     } else {

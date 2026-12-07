@@ -1241,6 +1241,24 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   await assert.rejects(
     () =>
       remoteInterceptor(
+        makeMockCtx({ service: "aa.v3.Terminals", method: "exec_command", tokenPrincipal: "mcp:client-1" }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && err.reason === "mcp_disabled",
+  );
+  await assert.rejects(
+    () =>
+      remoteInterceptor(
+        makeMockCtx({ service: "aa.v3.Device", method: "fs_write", tokenPrincipal: "mcp:client-1" }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && err.reason === "mcp_disabled",
+  );
+  await assert.rejects(
+    () =>
+      remoteInterceptor(
         makeMockCtx({ service: "aa.v3.Agents", method: "list", tokenPrincipal: "mcp:client-1" }),
         {},
         okNext,
@@ -1255,55 +1273,66 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     allowMcp: true,
   });
 
-  // MCP now allowed on AAP Agents/Sessions & read-only Device
-  assert.equal(
-    await remoteInterceptor(
-      makeMockCtx({
-        service: AAP_MESHCALL_SESSIONS_SERVICE,
-        method: "send",
-        tokenPrincipal: "mcp:client-1",
-      }),
-      {},
-      okNext,
-    ),
-    "ok",
-  );
-  assert.equal(
-    await remoteInterceptor(
-      makeMockCtx({
-        service: AAP_MESHCALL_AGENTS_SERVICE,
-        method: "get_agents",
-        tokenPrincipal: "mcp:client-1",
-      }),
-      {},
-      okNext,
-    ),
-    "ok",
-  );
-  assert.equal(
-    await remoteInterceptor(
-      makeMockCtx({ service: "aa.v3.Device", method: "list_projects", metadata: { "aa-caller": "mcp" } }),
-      {},
-      okNext,
-    ),
-    "ok",
-  );
+  // MCP now allowed on AAP Agents/Sessions, permitted Device file/drive methods, and non-stream Terminal methods
+  for (const [svc, method] of [
+    [AAP_MESHCALL_SESSIONS_SERVICE, "send"],
+    [AAP_MESHCALL_AGENTS_SERVICE, "get_agents"],
+    ["aa.v3.Device", "list_projects"],
+    ["aa.v3.Device", "fs_stat"],
+    ["aa.v3.Device", "fs_read"],
+    ["aa.v3.Device", "fs_write"],
+    ["aa.v3.Device", "push_drive_file"],
+    ["aa.v3.Terminals", "list"],
+    ["aa.v3.Terminals", "create"],
+    ["aa.v3.Terminals", "exec_command"],
+    ["aa.v3.Terminals", "read_output"],
+    ["aa.v3.Terminals", "write_input"],
+    ["aa.v3.Terminals", "close"],
+  ] as const) {
+    assert.equal(
+      await remoteInterceptor(
+        makeMockCtx({ service: svc, method, tokenPrincipal: "mcp:client-1" }),
+        {},
+        okNext,
+      ),
+      "ok",
+    );
+  }
 
-  // Even with allowMcp = true, aa.v3.{Agents,Terminals,Logs,Previews} & mutating Device STILL throw mcp_forbidden!
+  // Even with allowMcp = true, aa.v3.{Agents,Logs,Previews}, stream-only Terminals, and admin Device methods STILL throw mcp_forbidden!
   for (const [svc, method] of [
     ["aa.v3.Agents", "list"],
-    ["aa.v3.Terminals", "create"],
+    ["aa.v3.Terminals", "attach"],
+    ["aa.v3.Terminals", "resize"],
     ["aa.v3.Logs", "list"],
     ["aa.v3.Previews", "open"],
     ["aa.v3.Device", "update_settings"],
     ["aa.v3.Device", "set_session_pinned"],
-    ["aa.v3.Device", "fs_write"],
     ["aa.v3.Device", "revoke_paired_client"],
+    ["aa.v3.Device", "fetch_drive_file"],
   ] as const) {
     await assert.rejects(
       () =>
         remoteInterceptor(
           makeMockCtx({ service: svc, method, tokenPrincipal: "mcp:client-1" }),
+          {},
+          okNext,
+        ),
+      (err: unknown) => err instanceof MeshCallError && err.reason === "mcp_forbidden",
+    );
+  }
+
+  // Non-MCP control_plane callers remain forbidden on Terminals and Device write/drive methods even when allowMcp = true
+  for (const [svc, method] of [
+    ["aa.v3.Terminals", "exec_command"],
+    ["aa.v3.Terminals", "list"],
+    ["aa.v3.Device", "fs_write"],
+    ["aa.v3.Device", "push_drive_file"],
+  ] as const) {
+    await assert.rejects(
+      () =>
+        remoteInterceptor(
+          makeMockCtx({ service: svc, method, tokenPrincipal: "control:server-v3" }),
           {},
           okNext,
         ),

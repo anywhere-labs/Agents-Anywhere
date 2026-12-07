@@ -130,6 +130,17 @@ describe("addFileTab", () => {
     const raw = [{ id: "tab:x", kind: "file" }, { id: "tab:y", kind: "file", path: "/a/two.ts" }]
     expect(normalizePanelTabs(raw).tabs).toEqual([{ id: "tab:y", kind: "file", path: "/a/two.ts" }])
   })
+
+  it("deduplicates Windows file tabs across slash style, drive letter case, and legacy /D:/ prefix", () => {
+    let n = 0
+    const nextId = () => `tab:w${++n}`
+    const initial = normalizePanelTabs([{ id: "tab:legacy", kind: "file", path: "/D:/qwq/DSHPLU/probe_results.json" }])
+    expect(initial.tabs).toEqual([{ id: "tab:legacy", kind: "file", path: "D:/qwq/DSHPLU/probe_results.json" }])
+
+    const again = addFileTab(initial.tabs, null, "d:\\qwq\\DSHPLU\\probe_results.json", nextId)
+    expect(again.tabs).toEqual(initial.tabs)
+    expect(again.active).toBe("tab:legacy")
+  })
 })
 
 describe("addSubagentTab", () => {

@@ -1,8 +1,35 @@
 "use client"
 
 import Link from "next/link"
+import { MoonIcon, SunIcon } from "lucide-react"
+import { useTheme } from "next-themes"
 
 import { BrandWordmark } from "@/components/brand-wordmark"
+import { useI18n } from "@/components/i18n-provider"
+import { LanguageButton } from "@/components/language-menu"
+import { Button } from "@/components/ui/button"
+
+/** Consistent top-right controls shared across `/sign-in`, `/claim`, `/oauth/authorize`, and OIDC callback. */
+export function AuthHeaderActions({ children }: { children?: React.ReactNode }) {
+  const { t } = useI18n()
+  const { resolvedTheme, setTheme } = useTheme()
+  return (
+    <div className="flex items-center gap-1.5">
+      {children}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={t("signIn.toggleTheme")}
+        onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
+      >
+        <SunIcon className="hidden size-4 dark:block" />
+        <MoonIcon className="block size-4 dark:hidden" />
+      </Button>
+      <LanguageButton />
+    </div>
+  )
+}
 
 /**
  * The sign-in pages' frame: brand wordmark at the top left (hover-free),

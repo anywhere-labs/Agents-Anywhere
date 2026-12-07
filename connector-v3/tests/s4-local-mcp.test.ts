@@ -212,7 +212,9 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
     params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
   });
   assert.equal(initRes.status, 200);
-  assert.equal((initRes.json?.result as { protocolVersion?: string })?.protocolVersion, "2025-06-18");
+  const initResult = initRes.json?.result as { protocolVersion?: string; instructions?: string };
+  assert.equal(initResult?.protocolVersion, "2025-06-18");
+  assert.ok(typeof initResult?.instructions === "string" && initResult.instructions.includes("wait_session"));
 
   const notifRes = await postJsonRpc(cfg.url!, cfg.token!, {
     jsonrpc: "2.0",
@@ -231,12 +233,26 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   for (const required of [
     "list_devices",
     "list_agents",
+    "list_projects",
     "list_sessions",
     "read_session",
+    "wait_session",
     "create_session",
     "send_message",
     "stop_session",
     "answer_approval",
+    "list_files",
+    "search_files",
+    "read_file",
+    "write_file",
+    "list_drive_files",
+    "save_to_drive",
+    "run_shell",
+    "list_terminals",
+    "open_terminal",
+    "terminal_read",
+    "terminal_write",
+    "close_terminal",
   ]) {
     assert.ok(toolNames.includes(required), `missing tool ${required}`);
   }
@@ -295,7 +311,66 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
     method: "tools/call",
     params: { name: "read_session", arguments: { session_id: sid } },
   });
-  assert.equal((readRes.json?.result as { isError: boolean }).isError, false);
+  const readResult = readRes.json?.result as {
+    isError: boolean;
+    structuredContent: {
+      session?: { id?: string };
+      turns: unknown[];
+      returned_turns: number;
+      has_more: boolean;
+      truncated: boolean;
+      max_chars: number;
+    };
+  };
+  assert.equal(readResult.isError, false);
+  assert.equal(readResult.structuredContent.session?.id, sid);
+  assert.equal(typeof readResult.structuredContent.has_more, "boolean");
+  assert.equal(readResult.structuredContent.max_chars, 24_000);
+
+  // Create two more sessions to verify `list_sessions` pagination & filtering.
+  await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 61,
+    method: "tools/call",
+    params: { name: "create_session", arguments: { device_id: localDevId, agent: "claude", cwd: workDir, title: "Alpha Bug" } },
+  });
+  await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 62,
+    method: "tools/call",
+    params: { name: "create_session", arguments: { device_id: localDevId, agent: "claude", cwd: workDir, title: "Beta Feature" } },
+  });
+
+  const page1Res = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 63,
+    method: "tools/call",
+    params: { name: "list_sessions", arguments: { limit: 2, offset: 0 } },
+  });
+  const page1 = (page1Res.json?.result as {
+    isError: boolean;
+    structuredContent: { sessions: Array<{ title: string }>; total: number; limit: number; offset: number; has_more: boolean; next_offset?: number };
+  });
+  assert.equal(page1.isError, false);
+  assert.equal(page1.structuredContent.sessions.length, 2);
+  assert.ok(page1.structuredContent.total >= 3);
+  assert.equal(page1.structuredContent.has_more, true);
+  assert.equal(page1.structuredContent.next_offset, 2);
+
+  const filteredRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 64,
+    method: "tools/call",
+    params: { name: "list_sessions", arguments: { query: "alpha", agent: "claude" } },
+  });
+  const filtered = (filteredRes.json?.result as {
+    isError: boolean;
+    structuredContent: { sessions: Array<{ title: string }>; total: number; has_more: boolean };
+  });
+  assert.equal(filtered.isError, false);
+  assert.equal(filtered.structuredContent.total, 1);
+  assert.equal(filtered.structuredContent.sessions[0]!.title, "Alpha Bug");
+  assert.equal(filtered.structuredContent.has_more, false);
 
   const stopRes = await postJsonRpc(cfg.url!, cfg.token!, {
     jsonrpc: "2.0",
@@ -304,6 +379,243 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
     params: { name: "stop_session", arguments: { session_id: sid } },
   });
   assert.equal((stopRes.json?.result as { isError: boolean }).isError, false);
+
+  // Register a project explicitly (os.tmpdir() is ignored by auto-discovery) and verify list_projects + query filtering.
+  host.stateDb.ensureProjectForCwd(workDir, "Demo Project", { manual: true });
+  const projRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 71,
+    method: "tools/call",
+    params: { name: "list_projects", arguments: { query: "demo" } },
+  });
+  const projPayload = projRes.json?.result as {
+    isError: boolean;
+    structuredContent: { projects: Array<{ name: string; cwd: string }>; total: number };
+  };
+  assert.equal(projPayload.isError, false);
+  assert.equal(projPayload.structuredContent.total, 1);
+  assert.equal(projPayload.structuredContent.projects[0]!.name, "Demo Project");
+
+  const createPromptRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 72,
+    method: "tools/call",
+    params: {
+      name: "create_session",
+      arguments: { device_id: localDevId, agent: "claude", cwd: workDir, title: "Prompted", prompt: "Say ok" },
+    },
+  });
+  const createPromptPayload = createPromptRes.json?.result as {
+    isError: boolean;
+    structuredContent: { session_id: string; send_result?: { outcome?: string } };
+  };
+  assert.equal(createPromptPayload.isError, false);
+  const promptedSid = createPromptPayload.structuredContent.session_id;
+  assert.ok(createPromptPayload.structuredContent.send_result);
+
+  const waitRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 73,
+    method: "tools/call",
+    params: { name: "wait_session", arguments: { session_id: promptedSid, after_turn_seq: 0, timeout_seconds: 5 } },
+  });
+  const waitPayload = waitRes.json?.result as {
+    isError: boolean;
+    structuredContent: { settled: boolean; timed_out: boolean; status: string; turns: Array<{ items: Array<{ text?: string }> }> };
+  };
+  assert.equal(waitPayload.isError, false);
+  assert.equal(waitPayload.structuredContent.settled, true);
+  assert.equal(waitPayload.structuredContent.timed_out, false);
+  assert.equal(waitPayload.structuredContent.status, "idle");
+  assert.ok(JSON.stringify(waitPayload.structuredContent.turns).includes("LOCAL-MCP-OK"));
+
+  // 3b. Local MCP file tools (write_file, list_files, search_files, read_file text + binary guard) & offline Drive error.
+  const testFilePath = path.join(workDir, "notes", "hello.txt");
+  const writeRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 74,
+    method: "tools/call",
+    params: { name: "write_file", arguments: { path: testFilePath, content: "line-1\nline-2\nhello-mcp" } },
+  });
+  const writePayload = writeRes.json?.result as {
+    isError: boolean;
+    structuredContent: { path: string; size_bytes: number; sha256: string };
+  };
+  assert.equal(writePayload.isError, false);
+  assert.equal(writePayload.structuredContent.size_bytes, Buffer.byteLength("line-1\nline-2\nhello-mcp"));
+
+  const listFilesRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 75,
+    method: "tools/call",
+    params: { name: "list_files", arguments: { path: path.join(workDir, "notes"), query: "hello" } },
+  });
+  const listFilesPayload = listFilesRes.json?.result as {
+    isError: boolean;
+    structuredContent: { entries: Array<{ name: string }>; total: number };
+  };
+  assert.equal(listFilesPayload.isError, false);
+  assert.equal(listFilesPayload.structuredContent.total, 1);
+  assert.equal(listFilesPayload.structuredContent.entries[0]!.name, "hello.txt");
+
+  const searchRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 76,
+    method: "tools/call",
+    params: { name: "search_files", arguments: { cwd: workDir, query: "hello.txt" } },
+  });
+  const searchPayload = searchRes.json?.result as {
+    isError: boolean;
+    structuredContent: { entries: Array<{ name: string }> };
+  };
+  assert.equal(searchPayload.isError, false);
+  assert.ok(searchPayload.structuredContent.entries.some((e) => e.name === "hello.txt"));
+
+  const readFileRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 77,
+    method: "tools/call",
+    params: { name: "read_file", arguments: { path: testFilePath } },
+  });
+  const readFilePayload = readFileRes.json?.result as {
+    isError: boolean;
+    structuredContent: { is_binary: boolean; content: string; eof: boolean };
+  };
+  assert.equal(readFilePayload.isError, false);
+  assert.equal(readFilePayload.structuredContent.is_binary, false);
+  assert.equal(readFilePayload.structuredContent.content, "line-1\nline-2\nhello-mcp");
+  assert.equal(readFilePayload.structuredContent.eof, true);
+
+  // Write a binary file via base64 and verify read_file omits raw bytes.
+  const binPath = path.join(workDir, "notes", "blob.bin");
+  await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 78,
+    method: "tools/call",
+    params: {
+      name: "write_file",
+      arguments: { path: binPath, content: Buffer.from([0x00, 0x01, 0x02, 0xff]).toString("base64"), encoding: "base64" },
+    },
+  });
+  const readBinRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 79,
+    method: "tools/call",
+    params: { name: "read_file", arguments: { path: binPath } },
+  });
+  const readBinPayload = readBinRes.json?.result as {
+    isError: boolean;
+    structuredContent: { is_binary: boolean; content: string; size_bytes: number };
+  };
+  assert.equal(readBinPayload.isError, false);
+  assert.equal(readBinPayload.structuredContent.is_binary, true);
+  assert.equal(readBinPayload.structuredContent.content, "");
+  assert.equal(readBinPayload.structuredContent.size_bytes, 4);
+
+  // Offline local MCP returns explicit error on Cloud Drive tools.
+  const offlineDriveRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 80,
+    method: "tools/call",
+    params: { name: "save_to_drive", arguments: { file_path: testFilePath } },
+  });
+  assert.equal((offlineDriveRes.json?.result as { isError?: boolean })?.isError, true);
+
+  // 3c. One-shot shell (run_shell) + persistent interactive terminal lifecycle.
+  const shellRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 81,
+    method: "tools/call",
+    params: {
+      name: "run_shell",
+      arguments: { command: "echo SHELL-OK && echo ERR-LINE >&2", cwd: workDir, timeout_seconds: 10 },
+    },
+  });
+  const shellPayload = shellRes.json?.result as {
+    isError: boolean;
+    structuredContent: { exit_code: number | null; stdout: string; stderr: string; timed_out: boolean };
+  };
+  assert.equal(shellPayload.isError, false);
+  assert.equal(shellPayload.structuredContent.exit_code, 0);
+  assert.equal(shellPayload.structuredContent.timed_out, false);
+  assert.ok(shellPayload.structuredContent.stdout.includes("SHELL-OK"));
+  assert.ok(shellPayload.structuredContent.stderr.includes("ERR-LINE"));
+
+  const openTermRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 82,
+    method: "tools/call",
+    params: {
+      name: "open_terminal",
+      arguments: { cwd: workDir, title: "MCP Smoke Shell", wait_ms: 500 },
+    },
+  });
+  const openTermPayload = openTermRes.json?.result as {
+    isError: boolean;
+    structuredContent: { terminal_id: string; terminal: { running: boolean; title: string } };
+  };
+  assert.equal(openTermPayload.isError, false);
+  const termId = openTermPayload.structuredContent.terminal_id;
+  assert.ok(termId);
+  assert.equal(openTermPayload.structuredContent.terminal.running, true);
+
+  const listTermsRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 83,
+    method: "tools/call",
+    params: { name: "list_terminals", arguments: {} },
+  });
+  const listTermsPayload = listTermsRes.json?.result as {
+    isError: boolean;
+    structuredContent: { terminals: Array<{ id: string }> };
+  };
+  assert.equal(listTermsPayload.isError, false);
+  assert.ok(listTermsPayload.structuredContent.terminals.some((x) => x.id === termId));
+
+  const writeTermRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 84,
+    method: "tools/call",
+    params: {
+      name: "terminal_write",
+      arguments: { terminal_id: termId, data: "echo PERSISTENT-TERM-42", press_enter: true, wait_ms: 1500 },
+    },
+  });
+  const writeTermPayload = writeTermRes.json?.result as {
+    isError: boolean;
+    structuredContent: { text: string; delta_text: string; next_seq: number };
+  };
+  assert.equal(writeTermPayload.isError, false);
+  assert.ok(
+    writeTermPayload.structuredContent.text.includes("PERSISTENT-TERM-42") ||
+      writeTermPayload.structuredContent.delta_text.includes("PERSISTENT-TERM-42"),
+  );
+
+  const readTermRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 85,
+    method: "tools/call",
+    params: { name: "terminal_read", arguments: { terminal_id: termId, mode: "screen" } },
+  });
+  const readTermPayload = readTermRes.json?.result as {
+    isError: boolean;
+    structuredContent: { text: string; running: boolean };
+  };
+  assert.equal(readTermPayload.isError, false);
+  assert.ok(readTermPayload.structuredContent.text.includes("PERSISTENT-TERM-42"));
+
+  const closeTermRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 86,
+    method: "tools/call",
+    params: { name: "close_terminal", arguments: { terminal_id: termId } },
+  });
+  const closeTermPayload = closeTermRes.json?.result as {
+    isError: boolean;
+    structuredContent: { terminal_id: string; closed: boolean };
+  };
+  assert.equal(closeTermPayload.isError, false);
+  assert.equal(closeTermPayload.structuredContent.closed, true);
 
   // 4. Token rotation invalidates old token and refreshes discovery file.
   const rotated = await la<LocalAdminLocalMcpConfig>("rotate_local_mcp_token");

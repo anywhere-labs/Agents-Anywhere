@@ -1618,6 +1618,17 @@
       },
       "AdminUserSearchHit": {
         "properties": {
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar"
+          },
           "disabled": {
             "title": "Disabled",
             "type": "boolean"
@@ -1693,6 +1704,17 @@
             "default": 0,
             "title": "Active Previews",
             "type": "integer"
+          },
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar"
           },
           "created_at": {
             "title": "Created At",
@@ -5225,6 +5247,17 @@
               }
             ],
             "title": "Active Context"
+          },
+          "avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar"
           },
           "created_at": {
             "title": "Created At",

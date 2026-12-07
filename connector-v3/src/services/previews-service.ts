@@ -2,6 +2,13 @@ import { MeshCallError, mutates, query, service, stream, z, type RpcContext } fr
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import {
+  DEFAULT_LISTENING_PORT_MAX,
+  DEFAULT_LISTENING_PORT_MIN,
+  discoverListeningPorts,
+  type DiscoverListeningPortsOptions,
+  type ListeningPortInfo,
+} from "../runtime/preview/listening-ports.js";
+import {
   PreviewError,
   PreviewManager,
   type PreviewEvent,
@@ -50,9 +57,29 @@ export const PreviewEventSchema = z
   })
   .meta({ id: "PreviewEvent" });
 
+export const ListeningPortInfoSchema = z
+  .object({
+    port: z.number().int().min(1).max(65535),
+    host: z.string(),
+    bind_address: z.string(),
+    pid: z.number().int().nullable(),
+    process_name: z.string().nullable(),
+  })
+  .meta({ id: "ListeningPortInfo" });
+
+export const ListeningPortsResponseSchema = z
+  .object({
+    ports: z.array(ListeningPortInfoSchema),
+    min_port: z.number().int().min(1).max(65535),
+    max_port: z.number().int().min(1).max(65535),
+  })
+  .meta({ id: "ListeningPortsResponse" });
+
 export interface PreviewsServiceOptions {
   previews: PreviewManager;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
+  listListeningPorts?: (options: DiscoverListeningPortsOptions) => Promise<ListeningPortInfo[]>;
+  getExcludedPorts?: () => Iterable<number>;
 }
 
 function toPreviewRpcError(err: unknown): MeshCallError {
@@ -102,14 +129,22 @@ function toPreviewRpcError(err: unknown): MeshCallError {
 export class PreviewsService {
   private readonly previews: PreviewManager;
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
+  private readonly listListeningPortsFn: (
+    options: DiscoverListeningPortsOptions,
+  ) => Promise<ListeningPortInfo[]>;
+  private readonly getExcludedPortsFn: (() => Iterable<number>) | undefined;
 
   constructor(options: PreviewsServiceOptions | PreviewManager) {
     if (options instanceof PreviewManager) {
       this.previews = options;
       this.resolveCaller = defaultResolveCaller;
+      this.listListeningPortsFn = discoverListeningPorts;
+      this.getExcludedPortsFn = undefined;
     } else {
       this.previews = options.previews;
       this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
+      this.listListeningPortsFn = options.listListeningPorts ?? discoverListeningPorts;
+      this.getExcludedPortsFn = options.getExcludedPorts;
     }
   }
 
@@ -128,6 +163,43 @@ export class PreviewsService {
   async list(ctx: RpcContext) {
     this.assertAllowed(ctx);
     return { previews: this.previews.list() };
+  }
+
+  @query({
+    description:
+      "Discover real TCP ports currently listening on this device within an optional inclusive port range (defaults to 3000-9999).",
+    input: {
+      min_port: z.number().int().min(1).max(65535).optional(),
+      max_port: z.number().int().min(1).max(65535).optional(),
+    },
+    output: ListeningPortsResponseSchema,
+  })
+  async list_ports(
+    min_port: number | undefined,
+    max_port: number | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const resolvedMin = min_port ?? DEFAULT_LISTENING_PORT_MIN;
+    const resolvedMax = max_port ?? DEFAULT_LISTENING_PORT_MAX;
+    if (resolvedMin > resolvedMax) {
+      throw new MeshCallError("invalid_argument", "min_port must be less than or equal to max_port", {
+        retryable: false,
+        details: { reason: "invalid_port_range" },
+      });
+    }
+    const excludePorts = this.getExcludedPortsFn ? this.getExcludedPortsFn() : [];
+    const ports = await this.listListeningPortsFn({
+      minPort: resolvedMin,
+      maxPort: resolvedMax,
+      excludePorts,
+      signal: ctx.signal,
+    });
+    return {
+      ports,
+      min_port: resolvedMin,
+      max_port: resolvedMax,
+    };
   }
 
   @mutates({

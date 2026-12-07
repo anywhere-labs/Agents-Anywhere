@@ -7,6 +7,7 @@ import { toast } from "sonner"
 
 import { DetailList } from "@/components/console/detail-list"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
+import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
@@ -115,11 +116,7 @@ export default function AdminSettingsPage() {
         }
       />
 
-      {error && (
-        <div className="rounded-card border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {/* Feature switches */}
       <section className="space-y-4 rounded-card bg-card p-6">

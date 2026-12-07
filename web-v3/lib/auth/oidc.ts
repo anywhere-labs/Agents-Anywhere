@@ -1,13 +1,15 @@
 // Browser OAuth 2.1 / OIDC PKCE S256 client for consuming `anywhere-auth` or any standard OIDC IdP.
 // AA v3 is strictly an OAuth/OIDC client — it does NOT provide IdP/OAuth provider services.
 
-import { fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
+import { fetchAuthConfig, fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
 import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { StoredAccountSession } from "@/lib/storage/idb"
 import type { OidcPublicConfig } from "@/lib/types/v3"
 import { SessionExpiredError } from "@/lib/auth/session"
 
 const PENDING_OIDC_KEY = "aa.v3.oidc.pending"
+const AUTO_OIDC_ATTEMPT_KEY = "aa.v3.oidc.auto_attempted"
+const AUTO_OIDC_COOLDOWN_MS = 30_000
 
 interface PendingOidcFlow {
   serverUrl: string
@@ -91,6 +93,11 @@ export async function completeOidcCallback(params: {
 }): Promise<{ session: StoredAccountSession; returnTo: string }> {
   const raw = sessionStorage.getItem(PENDING_OIDC_KEY)
   sessionStorage.removeItem(PENDING_OIDC_KEY)
+  try {
+    sessionStorage.removeItem(AUTO_OIDC_ATTEMPT_KEY)
+  } catch {
+    // Ignore storage failures
+  }
   if (!raw) throw new Error("Missing OIDC login state; please start sign-in again")
 
   const pending = JSON.parse(raw) as PendingOidcFlow
@@ -185,5 +192,45 @@ export async function refreshOidcSession(
     expiresAt: Date.now() + (typeof json.expires_in === "number" ? json.expires_in : 3600) * 1000,
     user,
     lastUsedAt: Date.now(),
+  }
+}
+
+/**
+ * When an unauthenticated Web user arrives at an authorization route (`/claim`, `/oauth/authorize`)
+ * on an OIDC-backed control plane, skip the single-button `/sign-in` interstitial and jump straight
+ * to the unified login provider (`account.agents-anywhere.com`).
+ *
+ * Uses a short-lived one-shot sessionStorage guard per `returnTo` so pressing browser Back or
+ * cancelling at the IdP never causes a redirect loop — it falls back cleanly to `/sign-in`.
+ */
+export async function tryDirectOidcRedirect(returnTo: string): Promise<boolean> {
+  if (typeof window === "undefined" || isDesktopApp()) return false
+  const now = Date.now()
+  try {
+    const raw = sessionStorage.getItem(AUTO_OIDC_ATTEMPT_KEY)
+    if (raw) {
+      const prev = JSON.parse(raw) as { returnTo?: string; at?: number }
+      if (prev.returnTo === returnTo && typeof prev.at === "number" && now - prev.at < AUTO_OIDC_COOLDOWN_MS) {
+        return false
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  try {
+    const serverUrl = normalizeServerUrl()
+    const cfg = await fetchAuthConfig(serverUrl)
+    if (cfg.auth_mode !== "oidc" || !cfg.oidc) return false
+    try {
+      sessionStorage.setItem(AUTO_OIDC_ATTEMPT_KEY, JSON.stringify({ returnTo, at: now }))
+    } catch {
+      // Ignore storage write errors
+    }
+    const authorizeUrl = await startOidcLogin({ serverUrl, oidc: cfg.oidc, returnTo })
+    window.location.assign(authorizeUrl)
+    return true
+  } catch {
+    return false
   }
 }

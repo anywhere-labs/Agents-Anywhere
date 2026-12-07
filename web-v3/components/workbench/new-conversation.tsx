@@ -18,7 +18,6 @@ import {
   LaptopIcon,
   LoaderCircleIcon,
   MessageSquareDashedIcon,
-  PlusIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -42,6 +41,7 @@ import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/age
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceStatusIcon } from "@/components/workbench/device-status"
+import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
 import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
@@ -307,30 +307,14 @@ function NewConversationInner() {
     return list
   }, [prep, start])
 
-  if (devices.length === 0) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-6">
-        <div className="max-w-md space-y-4 text-center">
-          <LaptopIcon className="mx-auto size-8 stroke-[1.5] text-muted-foreground" />
-          <div className="space-y-1.5">
-            <h1 className="font-heading text-xl font-semibold tracking-tight">{t("newConv.noDevices")}</h1>
-            <p className="text-sm leading-relaxed text-muted-foreground">{t("newConv.noDevicesHint")}</p>
-          </div>
-          <Button onClick={openRegisterDevice}>
-            <PlusIcon className="size-4" />
-            {t("devices.register")}
-          </Button>
-        </div>
-      </div>
-    )
-  }
+  const noDevices = devices.length === 0
 
   let notice: string | null = null
   let onRetry: (() => void) | null = null
   let signInMethods: SignInMethod[] = []
   if (meshError && !meshConnected) notice = `MeshCall Router: ${meshError}`
-  else if (device && !online) notice = t("newConv.offline")
-  else if (info.error) {
+  else if (!noDevices && device && !online) notice = t("newConv.offline")
+  else if (!noDevices && info.error) {
     notice = info.error.code === "e2e_not_paired" ? t("devices.unpairedHint") : info.error.message
     onRetry = () => void reload()
   } else if (loadingAgents) notice = t("newConv.loadingAgents")
@@ -359,7 +343,16 @@ function NewConversationInner() {
         <div className="flex flex-wrap items-center justify-center gap-2">
           {/* Device */}
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="outline" className={CHIP} aria-label={t("newConv.device")} />}>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="outline"
+                  className={CHIP}
+                  disabled={noDevices}
+                  aria-label={t("newConv.device")}
+                />
+              }
+            >
               {device ? (
                 <DeviceStatusIcon device={device} />
               ) : (
@@ -389,7 +382,7 @@ function NewConversationInner() {
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
-                <Button variant="outline" className={CHIP} disabled={!runtimes.length} aria-label={t("newConv.agent")} />
+                <Button variant="outline" className={CHIP} disabled={noDevices || !runtimes.length} aria-label={t("newConv.agent")} />
               }
             >
               {loadingAgents ? (
@@ -423,19 +416,21 @@ function NewConversationInner() {
           {/* Directory */}
           <Popover open={dirMenuOpen} onOpenChange={setDirMenuOpen}>
             <PopoverTrigger
-              render={<Button variant="outline" className={CHIP} disabled={!online} aria-label={t("newConv.directory")} />}
+              render={<Button variant="outline" className={CHIP} disabled={noDevices || !online} aria-label={t("newConv.directory")} />}
             >
-              {cwd === null ? (
+              {noDevices ? (
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : cwd === null ? (
                 <MessageSquareDashedIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : isHomeDirectory(cwd) ? (
                 <HomeIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : (
                 <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
               )}
-              <span className="truncate" title={cwd ?? t("newConv.noProject")}>
-                {cwd === null ? t("newConv.noProject") : selectedProjectName}
+              <span className="truncate" title={noDevices ? t("newConv.chooseDirectory") : (cwd ?? t("newConv.noProject"))}>
+                {noDevices ? t("newConv.chooseDirectory") : cwd === null ? t("newConv.noProject") : selectedProjectName}
               </span>
-              {cwd && !isHomeDirectory(cwd) && (
+              {!noDevices && cwd && !isHomeDirectory(cwd) && (
                 <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">{tildePath(cwd)}</span>
               )}
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
@@ -460,6 +455,32 @@ function NewConversationInner() {
             </PopoverContent>
           </Popover>
         </div>
+
+        {noDevices && (
+          <div className="flex flex-col items-center gap-1 text-center text-sm leading-relaxed text-muted-foreground">
+            <p className="font-medium text-foreground/85">{t("newConv.noDevices")}</p>
+            <p>
+              {t("newConv.connectPrefix")}
+              <a
+                href={DESKTOP_DOWNLOAD_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:decoration-foreground"
+              >
+                {t("newConv.downloadDesktop")}
+              </a>
+              {t("newConv.connectOr")}
+              <button
+                type="button"
+                onClick={() => openRegisterDevice("cli")}
+                className="font-medium text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:decoration-foreground"
+              >
+                {t("newConv.cliLogin")}
+              </button>
+              {t("newConv.connectSuffix")}
+            </p>
+          </div>
+        )}
 
         {notice && (
           <div className="flex flex-col items-center gap-2 text-center">

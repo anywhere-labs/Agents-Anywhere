@@ -132,6 +132,17 @@ function withWebSearch(payload: unknown, api: string): unknown {
   return undefined
 }
 
+const MAX_ORCHES_TOOL_RESULT_CHARS = 32_000
+
+/** Hard client-side guard so external MCP servers or oversized VFS reads never blow up Orches' context window. */
+function capToolOutputText(text: string, maxChars = MAX_ORCHES_TOOL_RESULT_CHARS): string {
+  if (text.length <= maxChars) return text
+  const head = Math.floor(maxChars * 0.7)
+  const tail = Math.max(0, maxChars - head)
+  const omitted = text.length - head - tail
+  return `${text.slice(0, head)}\n\n… [output truncated: ${omitted} chars omitted to protect context window] …\n\n${text.slice(text.length - tail)}`
+}
+
 function buildVfsTools(vfs: AssistantVfsManager, onWorkspaceChanged?: () => void): AgentTool[] {
   return [
     {
@@ -147,7 +158,7 @@ function buildVfsTools(vfs: AssistantVfsManager, onWorkspaceChanged?: () => void
         const prefix = typeof (params as { prefix?: string })?.prefix === "string" ? (params as { prefix?: string }).prefix : "/workspace"
         const files = await vfs.listFiles(prefix)
         const text = files.length
-          ? files.map((f) => `${f.path} (${f.size} B, ${f.synced ? "synced" : "local"})`).join("\n")
+          ? capToolOutputText(files.map((f) => `${f.path} (${f.size} B, ${f.synced ? "synced" : "local"})`).join("\n"))
           : "(empty workspace)"
         return { content: [{ type: "text", text }], details: { count: files.length } }
       },
@@ -164,7 +175,7 @@ function buildVfsTools(vfs: AssistantVfsManager, onWorkspaceChanged?: () => void
       executionMode: "sequential",
       async execute(_id, params) {
         const path = String((params as { path: string }).path)
-        const text = await vfs.readText(path)
+        const text = capToolOutputText(await vfs.readText(path))
         return { content: [{ type: "text", text }], details: { path } }
       },
     },
@@ -236,7 +247,7 @@ function buildVfsTools(vfs: AssistantVfsManager, onWorkspaceChanged?: () => void
         const { pattern, prefix } = params as { pattern: string; prefix?: string }
         const hits = await vfs.grep(pattern, prefix)
         const text = hits.length
-          ? hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join("\n")
+          ? capToolOutputText(hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join("\n"))
           : "(no matches)"
         return { content: [{ type: "text", text }], details: { count: hits.length } }
       },
@@ -371,8 +382,11 @@ function extractAaSessionHit(
     (typeof args.session_id === "string" && args.session_id) ||
     ""
   if (!deviceId || !sessionId) return null
+  const sessionObj =
+    parsed?.session && typeof parsed.session === "object" ? (parsed.session as Record<string, unknown>) : null
   const title =
     (typeof parsed?.title === "string" && parsed.title.trim()) ||
+    (typeof sessionObj?.title === "string" && sessionObj.title.trim()) ||
     (typeof args.title === "string" && args.title.trim()) ||
     undefined
   return { deviceId, sessionId, title, method: toolName }
@@ -420,13 +434,13 @@ async function buildMcpTools(
         async execute(_id, params, signal) {
           const toolArgs = (params ?? {}) as Record<string, unknown>
           const res = await callMcpServerTool(server, spec.name, toolArgs, signal)
-          const text = res.content.map((c) => c.text ?? "").join("\n")
+          const rawText = res.content.map((c) => c.text ?? "").join("\n")
           if (server.isBuiltInAA && !res.isError && onAaDeviceSession) {
-            const hit = extractAaSessionHit(spec.name, toolArgs, text)
+            const hit = extractAaSessionHit(spec.name, toolArgs, rawText)
             if (hit) onAaDeviceSession(hit)
           }
           return {
-            content: [{ type: "text", text }],
+            content: [{ type: "text", text: capToolOutputText(rawText) }],
             details: { server: server.name, tool: spec.name, isError: res.isError },
           }
         },

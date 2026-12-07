@@ -89,6 +89,7 @@ export function ConversationHeader({
   reloading = false,
   pendingCount,
   readOnly,
+  canReload = !readOnly,
   overlay = true,
   actions,
 }: {
@@ -111,6 +112,7 @@ export function ConversationHeader({
   reloading?: boolean
   pendingCount: number
   readOnly: boolean
+  canReload?: boolean
   /** Float over the conversation scroller with a progressive gradient blur behind the bar. */
   overlay?: boolean
   actions: HeaderActions
@@ -141,7 +143,7 @@ export function ConversationHeader({
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
   const sessionActive = state === "running" || state === "waiting" || pendingCount > 0
-  const reloadDisabled = readOnly || sessionActive || reloading || !actions.reload
+  const reloadDisabled = !canReload || sessionActive || reloading || !actions.reload
   const reloadLabel = reloading
     ? t("conv.reloading")
     : sessionActive

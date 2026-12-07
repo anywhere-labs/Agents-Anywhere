@@ -215,7 +215,7 @@ export default function AdminDevicesPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <SearchInput
           label={t("admin.devices.search")}
           placeholder={t("admin.devices.search")}
@@ -235,36 +235,34 @@ export default function AdminDevicesPage() {
             setPage(1)
           }}
         />
-        <div className="w-36">
-          <DropdownSelect
-            value={presenceFilter}
-            label={t("admin.devices.allPresence")}
-            options={[
-              { value: "all", label: t("admin.devices.allPresence") },
-              { value: "online", label: t("devices.online") },
-              { value: "offline", label: t("devices.offline") },
-            ]}
-            onChange={(val) => {
-              setPresenceFilter(val)
-              setPage(1)
-            }}
-          />
-        </div>
-        <div className="w-40">
-          <DropdownSelect
-            value={modeFilter}
-            label={t("admin.devices.allModes")}
-            options={[
-              { value: "all", label: t("admin.devices.allModes") },
-              { value: "encrypted", label: t("devices.modeEncrypted") },
-              { value: "normal", label: t("devices.modeNormal") },
-            ]}
-            onChange={(val) => {
-              setModeFilter(val)
-              setPage(1)
-            }}
-          />
-        </div>
+        <DropdownSelect
+          size="default"
+          value={presenceFilter}
+          label={t("admin.devices.allPresence")}
+          options={[
+            { value: "all", label: t("admin.devices.allPresence") },
+            { value: "online", label: t("devices.online") },
+            { value: "offline", label: t("devices.offline") },
+          ]}
+          onChange={(val) => {
+            setPresenceFilter(val)
+            setPage(1)
+          }}
+        />
+        <DropdownSelect
+          size="default"
+          value={modeFilter}
+          label={t("admin.devices.allModes")}
+          options={[
+            { value: "all", label: t("admin.devices.allModes") },
+            { value: "encrypted", label: t("devices.modeEncrypted") },
+            { value: "normal", label: t("devices.modeNormal") },
+          ]}
+          onChange={(val) => {
+            setModeFilter(val)
+            setPage(1)
+          }}
+        />
       </div>
 
       <div

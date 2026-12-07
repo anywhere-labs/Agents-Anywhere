@@ -134,6 +134,7 @@ def create_app(
         redis_store=redis_store,
         router_pool=pool,
         fanout_service=fanout_service,
+        drive_service=drive_service,
     )
     preview_service = PreviewService(
         settings=cfg,
