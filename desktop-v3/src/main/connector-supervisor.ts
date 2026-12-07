@@ -919,6 +919,66 @@ export class ConnectorSupervisor extends EventEmitter {
     await this.stop();
   }
 
+  /**
+   * Stops the local Connector completely for Factory Reset so every SQLite/lock file handle
+   * on `dataDir` is released before deletion (macOS & Windows safe):
+   * 1. Best-effort `logout(unbind: true)` (bounded 4s) if currently logged in.
+   * 2. Stops managed child OR shuts down an attached external Connector via `LocalAdmin/shutdown`.
+   * 3. Verifies no live process still holds `connector.lock` on `dataDir`, refusing to proceed
+   *    if a stubborn external process cannot be stopped (prevents half-reset state).
+   */
+  async stopForFactoryReset(): Promise<void> {
+    return this.#exclusive(async () => {
+      // Best-effort remote unbind before tearing down local state.
+      if (this.#localAdmin && this.#status?.logged_in) {
+        const logoutWork = this.#localAdmin.logout(true).catch(() => undefined);
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 4_000);
+        });
+        try {
+          await Promise.race([logoutWork, timeout]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
+      this.#stopping = true;
+      this.#generation += 1;
+      this.#clearTimers();
+      const prevMode = this.#ownership;
+      const child = this.#child;
+      this.#child = null;
+
+      await this.#teardownStreamsAndMesh();
+      if (prevMode === "managed" && child) {
+        await this.#terminateChild(child);
+      }
+
+      // If attached to an external Connector (or a lock still exists), request clean LocalAdmin shutdown.
+      if (prevMode === "attached" || existsSync(path.join(this.dataDir, "connector.lock"))) {
+        await this.#shutdownExistingForReplace();
+      }
+
+      const remainingLock = readLock(this.dataDir);
+      if (remainingLock && remainingLock.pid !== process.pid && isPidAlive(remainingLock.pid)) {
+        throw new Error(
+          `A local Connector process (PID ${remainingLock.pid}) is still running and holding ${this.dataDir}. Close it first and try again.`,
+        );
+      }
+
+      this.#ownership = "stopped";
+      this.#conflict = null;
+      this.#status = null;
+      this.#localConnection = null;
+      this.#pendingPairings = [];
+      this.#lastError = null;
+      this.#lastObservedDeviceId = undefined;
+      this.#emitLocalConnection();
+      this.#emitState();
+    });
+  }
+
   #clearTimers(): void {
     if (this.#refreshTimer) {
       clearTimeout(this.#refreshTimer);

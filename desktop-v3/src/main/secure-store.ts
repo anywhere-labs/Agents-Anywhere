@@ -6,7 +6,7 @@
  * because it uses a hard-coded key rather than a real keyring (spec §2).
  */
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
 export interface SecretCipher {
@@ -143,6 +143,25 @@ export class SecureStore {
 
   keys(): string[] {
     return Object.keys(this.#load());
+  }
+
+  /** Thoroughly deletes all secrets from memory and removes the sealed store file and any stale temp files. */
+  async clearAll(): Promise<void> {
+    return this.#serial(async () => {
+      this.#cache = {};
+      rmSync(this.file, { force: true });
+      const dir = path.dirname(this.file);
+      const prefix = `${path.basename(this.file)}.`;
+      try {
+        for (const entry of readdirSync(dir)) {
+          if (entry.startsWith(prefix) && entry.endsWith(".tmp")) {
+            rmSync(path.join(dir, entry), { force: true });
+          }
+        }
+      } catch {
+        // Directory may not exist yet.
+      }
+    });
   }
 
   #serial<T>(fn: () => Promise<T>): Promise<T> {

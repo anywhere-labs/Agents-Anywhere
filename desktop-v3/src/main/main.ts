@@ -49,6 +49,10 @@ import {
   type DesktopUpdateState,
   type DesktopWindowBounds,
   type DeviceMode,
+  type FactoryResetBackupPayload,
+  type FactoryResetExportResult,
+  type FactoryResetProgressEvent,
+  type FactoryResetResult,
   type LocalAdminPairing,
   type LocalAdminPairingEvent,
   type NativeContextMenuPosition,
@@ -66,6 +70,7 @@ import {
 } from "./app-protocol.js";
 import { ConnectorSupervisor } from "./connector-supervisor.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
+import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
   resolveBuildInfoPath,
@@ -81,6 +86,7 @@ import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
 import { SideBrowserManager } from "./side-browser.js";
+import { SIDE_BROWSER_PARTITION } from "./side-browser-utils.js";
 import {
   createElectronAutoUpdaterAdapter,
   DesktopUpdateService,
@@ -129,6 +135,7 @@ let secrets: SecureStore;
 let sideBrowser: SideBrowserManager;
 let updates: DesktopUpdateService | null = null;
 let lastMenuUpdateSignature = "";
+let factoryResetRunning = false;
 
 // ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
 
@@ -981,6 +988,108 @@ function installIpc(): void {
   });
   handleIpc(IPC.browserHideAll, () => {
     sideBrowser.hideAll();
+  });
+
+  // Desktop Factory Reset (optional non-secret backup export + full local wipe to first-launch state)
+  handleIpc(
+    IPC.factoryResetExportBackup,
+    async (rawPayload): Promise<FactoryResetExportResult> => {
+      const payload = (rawPayload ?? { exportedAt: new Date().toISOString() }) as FactoryResetBackupPayload;
+      const sanitized = sanitizeBackupPayload(payload, settings.get());
+      const stamp = new Date().toISOString().replace(/[:.]/gu, "-").slice(0, 19);
+      const defaultPath = path.join(app.getPath("documents"), `agents-anywhere-backup-${stamp}.json`);
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const res = targetWin
+        ? await dialog.showSaveDialog(targetWin, {
+            title: tr("导出备份文件", "Export Backup File"),
+            defaultPath,
+            filters: [{ name: "JSON", extensions: ["json"] }],
+          })
+        : await dialog.showSaveDialog({
+            title: tr("导出备份文件", "Export Backup File"),
+            defaultPath,
+            filters: [{ name: "JSON", extensions: ["json"] }],
+          });
+      if (res.canceled || !res.filePath) {
+        return { canceled: true };
+      }
+      const content = `${JSON.stringify(sanitized, null, 2)}\n`;
+      await fsPromises.writeFile(res.filePath, content, { encoding: "utf8", mode: 0o600 });
+      if (process.platform !== "win32") {
+        await fsPromises.chmod(res.filePath, 0o600).catch(() => undefined);
+      }
+      return {
+        canceled: false,
+        filePath: res.filePath,
+        bytes: Buffer.byteLength(content, "utf8"),
+      };
+    },
+  );
+
+  handleIpc(IPC.factoryResetExecute, async (): Promise<FactoryResetResult> => {
+    if (factoryResetRunning) {
+      return { ok: false, error: "Factory reset is already in progress", clearedPaths: [] };
+    }
+    factoryResetRunning = true;
+    try {
+      const updatesDir = path.join(app.getPath("userData"), "updates");
+      return await executeFactoryReset({
+        connectorDataDir: supervisor.dataDir,
+        updatesDir,
+        disposeSideBrowser: () => {
+          sideBrowser.disposeAll();
+        },
+        stopConnector: async () => {
+          await supervisor.stopForFactoryReset();
+        },
+        clearSecrets: async () => {
+          await secrets.clearAll();
+          allowedRemoteOrigins.clear();
+          allowedWsHosts.clear();
+          pendingDeepLinks.length = 0;
+        },
+        clearBrowserStorage: async () => {
+          const defaultSes = session.defaultSession;
+          await defaultSes.clearStorageData();
+          await defaultSes.clearCache();
+          await defaultSes.clearCodeCaches({});
+          await defaultSes.clearAuthCache();
+          defaultSes.flushStorageData();
+
+          const sideSes = session.fromPartition(SIDE_BROWSER_PARTITION, { cache: true });
+          await sideSes.clearStorageData();
+          await sideSes.clearCache();
+          sideSes.flushStorageData();
+        },
+        resetSettings: () => {
+          if (boundsSaveTimer) {
+            clearTimeout(boundsSaveTimer);
+            boundsSaveTimer = null;
+          }
+          const defaults = settings.reset();
+          applyTheme(defaults.theme);
+          createMenu();
+          refreshTray(undefined, true);
+        },
+        restartFresh: async () => {
+          await supervisor.start();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.navigationHistory.clear();
+            // Schedule reload right after IPC resolves so the renderer receives 100% completion cleanly.
+            setTimeout(() => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                void mainWindow.loadURL(appUrl("/"));
+              }
+            }, 150);
+          }
+        },
+        onProgress: (event: FactoryResetProgressEvent) => {
+          broadcast(IPC.factoryResetProgressEvent, event);
+        },
+      });
+    } finally {
+      factoryResetRunning = false;
+    }
   });
 
   // Push events from ConnectorSupervisor to tray & renderer windows

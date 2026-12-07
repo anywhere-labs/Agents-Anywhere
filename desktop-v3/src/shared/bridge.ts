@@ -115,6 +115,11 @@ export const IPC = {
   browserClose: "aa:browser:close",
   browserHideAll: "aa:browser:hide-all",
   browserEvent: "aa:browser:event",
+
+  // Desktop factory reset (backup export + full local wipe to first-launch state)
+  factoryResetExportBackup: "aa:factory-reset:export-backup",
+  factoryResetExecute: "aa:factory-reset:execute",
+  factoryResetProgressEvent: "aa:factory-reset:progress-event",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -292,6 +297,49 @@ export interface NativeContextMenuPosition {
   usePosition?: boolean;
 }
 
+export type FactoryResetStepId =
+  | "stopping_services"
+  | "clearing_secrets"
+  | "clearing_browser_data"
+  | "clearing_connector_data"
+  | "restarting";
+
+export interface FactoryResetProgressEvent {
+  step: FactoryResetStepId;
+  percent: number;
+  status: "running" | "done" | "error";
+  error?: string;
+}
+
+export interface FactoryResetBackupPayload {
+  exportedAt: string;
+  preferences?: Record<string, unknown> | null;
+  projects?: Array<{
+    deviceId: string;
+    cwd: string;
+    name: string;
+    pinned?: boolean;
+  }>;
+  assistantConversations?: Array<{
+    id: string;
+    title: string;
+    updatedAt: number;
+    messages: Record<string, unknown>[];
+  }>;
+}
+
+export interface FactoryResetExportResult {
+  canceled: boolean;
+  filePath?: string;
+  bytes?: number;
+}
+
+export interface FactoryResetResult {
+  ok: boolean;
+  error?: string;
+  clearedPaths: string[];
+}
+
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
@@ -374,6 +422,11 @@ export interface DesktopBridge {
     close(tabId: string): Promise<void>;
     hideAll(): Promise<void>;
     onEvent(listener: (event: SideBrowserEvent) => void): () => void;
+  };
+  readonly factoryReset: {
+    exportBackup(payload: FactoryResetBackupPayload): Promise<FactoryResetExportResult>;
+    execute(): Promise<FactoryResetResult>;
+    onProgress(listener: (event: FactoryResetProgressEvent) => void): () => void;
   };
   openExternal(url: string): Promise<void>;
   showContextMenu(

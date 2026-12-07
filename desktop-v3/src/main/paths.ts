@@ -94,3 +94,16 @@ export function resolveBuildInfoPath(appRoot: string): string {
 export function resolveConnectorLogsDir(dataDir: string): string {
   return path.join(dataDir, "logs");
 }
+
+/**
+ * Matches `connector-v3`'s scratch workspace root:
+ * - Default production `dataDir` (`~/.agents-anywhere/connector-v3`) -> `~/.agents-anywhere/workspaces`
+ * - Isolated / custom `dataDir` -> `<dataDir>/workspaces`
+ */
+export function resolveScratchWorkspacesDir(dataDir: string): string {
+  const resolved = path.resolve(dataDir);
+  if (path.basename(resolved) === "connector-v3") {
+    return path.join(path.dirname(resolved), "workspaces");
+  }
+  return path.join(resolved, "workspaces");
+}
