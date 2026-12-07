@@ -657,7 +657,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     const mesh = this.#localAdminMesh;
     this.#localAdminServing = null;
     this.#localAdminMesh = null;
-    await serving?.close().catch(() => undefined);
+    await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);
   }
 
@@ -674,7 +674,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     });
     const serving = await mesh.startServing({ instanceId, accessLog: false, strict: true });
     if (this.#stopping || generation !== this.#localGeneration) {
-      await serving.close().catch(() => undefined);
+      await serving.close({ drain: false }).catch(() => undefined);
       await mesh.close().catch(() => undefined);
       return;
     }
@@ -689,7 +689,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#localBusinessServing = null;
     this.#localBusinessMesh = null;
     this.#localInstanceId = null;
-    await serving?.close().catch(() => undefined);
+    await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);
   }
 
@@ -1294,7 +1294,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       });
       const serving = await mesh.startServing({ instanceId: binding.deviceId, accessLog: false, strict: true });
       if (this.#stopping || generation !== this.#remoteGeneration) {
-        await serving.close().catch(() => undefined);
+        await serving.close({ drain: false }).catch(() => undefined);
         await mesh.close().catch(() => undefined);
         return;
       }
@@ -1364,7 +1364,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteProfileId = null;
     this.#remoteMode = null;
     await presence?.stop().catch(() => undefined);
-    await serving?.close().catch(() => undefined);
+    await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);
     if (presence || serving || mesh) this.#emitStatus();
   }
