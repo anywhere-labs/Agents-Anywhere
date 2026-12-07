@@ -56,6 +56,7 @@
 
 ### 本机连接
 
+- 修复 Windows 上通过 npm 安装的 Pi 在启动时出现「ACP connection is closed」的问题。
 - 修复 Desktop 登录账号后开启远程控制、切换加密/普通模式、下线或退出登录时，因旧订阅流触发 30 秒等待而长时间卡住的问题，并将上线弹窗的设备列表刷新改为后台执行，启用远程控制可在 1 秒内完成。（[#920](https://github.com/anywhere-labs/Agents-Anywhere/pull/920)）
 - 修复 Windows 下通过 npm 或 `.cmd`/`.bat` 封装安装的 Claude Code、Codex、Pi、Cursor 等 Agent 因优先命中无后缀脚本或缺少命令行解析而无法探测与启动的问题，停止时同步清理子进程树；Windows 设备概览页中未安装的内置 Agent（如 Amp、goose、DSH）现已正确归入「未安装」折叠区，点击后展示手动安装指引。（[#909](https://github.com/anywhere-labs/Agents-Anywhere/pull/909)）
 - 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）

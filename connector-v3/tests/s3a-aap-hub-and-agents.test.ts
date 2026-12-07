@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -1328,6 +1328,69 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
     custom: null,
   });
   assert.equal(bad.ok, false);
+});
+
+test("Pi launch passes the scanned Windows npm package directory to the ACP adapter", (t) => {
+  const envKey = "PI_ACP_PI_PACKAGE_DIR";
+  const prefix = makeTempDir(t, "pi npm install ");
+  const nodeModules = path.join(prefix, "node_modules");
+  const npxEntry = path.join(nodeModules, "npm", "bin", "npx-cli.js");
+  const nodeExe = path.join(prefix, "node.exe");
+  mkdirSync(path.dirname(npxEntry), { recursive: true });
+  writeFileSync(npxEntry, "");
+  writeFileSync(nodeExe, "");
+  writeFileSync(path.join(prefix, "npx.cmd"), '%~dp0\\node_modules\\npm\\bin\\npm-prefix.js\n%~dp0\\node_modules\\npm\\bin\\npx-cli.js\n');
+  const bin = path.join(nodeModules, ".bin");
+  const packageName = "@earendil-works/pi-coding-agent";
+  const packageDir = path.join(nodeModules, packageName);
+  mkdirSync(packageDir, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(packageDir, "package.json"), JSON.stringify({ name: packageName, version: "1.8.0" }));
+
+  const options = {
+    agentId: "pi", catalog: AGENT_CATALOG, custom: null, config: null, platform: "windows", env: { PATH: prefix },
+  } as const;
+  for (const program of [path.join(prefix, "pi.cmd"), path.join(prefix, "pi"), path.join(bin, "pi.cmd")]) {
+    const launch = resolveAgentLaunchSpec({ ...options, program });
+    assert.ok(launch.ok);
+    assert.equal(launch.spec.command, nodeExe);
+    assert.deepEqual(launch.spec.args, [npxEntry, "-y", "@openma/pi-acp", "--quiet-startup"]);
+    assert.equal(launch.spec.env[envKey], packageDir);
+  }
+
+  for (const other of [
+    { ...options, program: path.join(prefix, "missing", "pi.cmd") },
+    { ...options, program: path.join(prefix, "pi.exe") },
+    { ...options, program: path.join(prefix, "pi"), platform: "linux" as const },
+  ]) {
+    const launch = resolveAgentLaunchSpec(other);
+    assert.ok(launch.ok);
+    assert.equal(launch.spec.env[envKey], undefined);
+  }
+
+  const program = path.join(prefix, "pi.cmd");
+  const config = {
+    agentId: "pi", enabled: true, command: null, args: null, env: { [envKey]: "chosen-install" },
+    gateway: null, providerId: null, scratchDirs: null, updatedAt: "",
+  };
+  const configured = resolveAgentLaunchSpec({ ...options, program, config });
+  assert.ok(configured.ok);
+  assert.equal(configured.spec.env[envKey], "chosen-install");
+
+  const inherited = resolveAgentLaunchSpec({ ...options, program, env: { ...options.env, [envKey]: "inherited-install" } });
+  assert.ok(inherited.ok);
+  assert.equal(inherited.spec.env[envKey], undefined);
+
+  const fallback = resolveAgentLaunchSpec({ ...options, program, env: {} });
+  assert.ok(fallback.ok);
+  assert.equal(fallback.spec.command, "npx");
+  assert.equal(fallback.spec.env[envKey], packageDir);
+
+  const override = resolveAgentLaunchSpec({ ...options, program, config: { ...config, command: "custom-adapter", args: ["--custom"], env: {} } });
+  assert.ok(override.ok);
+  assert.equal(override.spec.command, "custom-adapter");
+  assert.deepEqual(override.spec.args, ["--custom"]);
+  assert.equal(override.spec.env[envKey], undefined);
 });
 
 // ── 6. native AAP child over NDJSON stdio + unread overlay ───────────────────────────────────────────────────────
