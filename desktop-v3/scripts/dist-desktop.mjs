@@ -105,7 +105,7 @@ function resolveBuilderFlags({ platform, archFlag }) {
     const arch = archFlag === "--arm64" ? "arm64" : archFlag === "--x64" ? "x64" : process.arch;
     return [`--${arch}`];
   }
-  if (archFlag === "--universal") return ["--universal"];
+  if (archFlag === "--universal" || !archFlag) return ["--universal"];
   const arch = archFlag === "--x64" || archFlag === "--arm64" ? archFlag.slice(2) : process.arch;
   if (arch !== "arm64" && arch !== "x64") fail(`Unsupported macOS architecture: ${arch}`);
   return [`--${arch}`];
@@ -177,13 +177,30 @@ function findMachOBinaries(rootDir) {
   return results.sort();
 }
 
-function verifyMac({ signed, notarized, dmgArtifact }) {
-  const app = readdirSync(OUTPUT_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac"))
-    .map((entry) => join(OUTPUT_DIR, entry.name, "Agents Anywhere.app"))
+function verifyMac({ signed, notarized, universal, dmgArtifact }) {
+  const macDirs = readdirSync(OUTPUT_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac") && !entry.name.endsWith("-temp"))
+    .map((entry) => entry.name)
+    .sort((a, b) => {
+      if (a === "mac-universal") return -1;
+      if (b === "mac-universal") return 1;
+      return a.localeCompare(b);
+    });
+  const app = macDirs
+    .map((name) => join(OUTPUT_DIR, name, "Agents Anywhere.app"))
     .find((candidate) => existsSync(candidate));
   if (!app) {
     fail("The packaged application was not found under release/, so it could not be verified.");
+  }
+
+  if (universal) {
+    const mainBinary = join(app, "Contents", "MacOS", "Agents Anywhere");
+    const lipo = spawnSync("lipo", ["-info", mainBinary], { encoding: "utf8" });
+    const out = `${lipo.stdout ?? ""}${lipo.stderr ?? ""}`.trim();
+    log(`Universal binary check: ${out}`);
+    if (lipo.status !== 0 || !out.includes("x86_64") || !out.includes("arm64")) {
+      fail(`Expected a Universal (x86_64 + arm64) main binary at ${mainBinary}, got: ${out}`);
+    }
   }
 
   const connectorDir = join(app, "Contents", "Resources", "connector");
@@ -248,6 +265,11 @@ async function main() {
     log(`Signing: ${describeSigning(credentials, "no signing certificate")}`);
   }
 
+  const universalMac = platform === "mac" && builderFlags.includes("--universal");
+  const buildEnvironment = universalMac
+    ? { ...cleanEnvironment, AA_DESKTOP_MAC_UNIVERSAL: "1" }
+    : cleanEnvironment;
+
   if (skipBuild) {
     const required = [
       "dist/src/main/main.js",
@@ -262,7 +284,7 @@ async function main() {
     }
     log("Reusing compiled main, web-v3 static export, and connector-v3 bundle (--skip-build)");
   } else {
-    yarn(["build"], cleanEnvironment);
+    yarn(["build"], buildEnvironment);
   }
 
   rmSync(OUTPUT_DIR, { recursive: true, force: true });
@@ -318,7 +340,7 @@ async function main() {
       // Stapling modifies DMG bytes, invalidating the pre-staple blockmap.
       rmSync(`${dmgArtifact}.blockmap`, { force: true });
     }
-    verifyMac({ signed, notarized, dmgArtifact });
+    verifyMac({ signed, notarized, universal: universalMac, dmgArtifact });
   }
 }
 

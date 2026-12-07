@@ -46,6 +46,7 @@
 
 ### Desktop
 
+- 修复 Desktop 点击「退出账号」后因未清理旧云端状态、未释放活跃订阅流或静默吞错而看似无反应的问题；左下角账号菜单现已新增「下线本机（暂停远程控制）」/「上线本机（开启远程控制）」快捷操作，未开启远程控制的已登录账号也可在「设置 › 本机」直接退出；macOS 默认发布包改为 Universal（原生兼容 Apple Silicon 与 Intel Mac）。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
 - 修复桌面端连接本机 Connector 失败后一直显示「启动中」的问题，现在会显示错误并自动重试。（[5380aab7](https://github.com/anywhere-labs/Agents-Anywhere/commit/5380aab7c93c9683f65c649a5c20b17f78c862cd)）
 - Desktop 登录后改为弹出居中的远程访问设置窗口，直接选择是否允许其他设备控制本机以及是否开启端到端加密，首页与设备概览页不再展示底层进程信息；开启上线时自动同步本机已设置的设备名称到远端（未自定义时采用系统设备名）。
 - Desktop 的 macOS 状态栏托盘图标改为与 AA v2 一致的单色 `>_` 模板图标（支持 Retina 及明暗状态栏自适应），同时设置页与系统托盘不再提供「停止 Connector」入口，改为仅允许重启或重连本机 Connector，避免意外断开本地连接。
@@ -63,7 +64,7 @@
 
 ### Web 与 Desktop 界面
 
-- Web 端 Orches「连接 Tokens Anywhere」支持选择国际站（`tokens-anywhere.com`）与中国站（`tokens-anywhere.cn`），并在服务端按用户所选站点持久化与自动续期/撤销授权。（[#921](https://github.com/anywhere-labs/Agents-Anywhere/pull/921)）
+- Web 端 Orches「连接 Tokens Anywhere」支持选择国际站（`tokens-anywhere.com`）与中国站（`tokens-anywhere.cn`），并在服务端按用户所选站点持久化与自动续期/撤销授权；同步修复授权回调页因首帧账号引用尚未同步而误报「Not signed in」的问题。（[#921](https://github.com/anywhere-labs/Agents-Anywhere/pull/921)、[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
 - 修复回溯或重连期间加载更早消息时，已经移除的消息可能重新出现在时间线的问题。（[fcdeebea](https://github.com/anywhere-labs/Agents-Anywhere/commit/fcdeebea40f56a38c4e48a0ef4f0d76c535f4ee8)）
 - 修复 Windows 设备上同一目录因盘符大小写或斜杠写法不同而重复出现在侧边栏的问题，旧项目记录会合并并保留置顶和自定义名称。（[27aaccb9](https://github.com/anywhere-labs/Agents-Anywhere/commit/27aaccb961224edde17e7d7b7730b41a6242cdf8)）
 - 支持解析并渲染 Codex 桌面端内置的 Markdown DSL 组件：将 `:codex-file-citation`（独立输出文件卡片与行内引用徽章）、`:codex-followup`（可点击填入输入框的后续建议）、`::code-comment`（带优先级与文件定位的代码评审卡片）、`::created-thread`、`::artifact-template`、`::browser-complete`、`::codex-inline-vis` 及 `codex://review` 链接渲染为原生交互组件，不再暴露原始指令文本。

@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -153,6 +154,8 @@ function withCrossTabLock<T>(name: string, task: () => Promise<T>): Promise<T> {
   if (!locks?.request) return task()
   return locks.request(name, task) as Promise<T>
 }
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null)
 
@@ -317,11 +320,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     [allAccounts, activeAccountId, desktopSsoAccount]
   )
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     activeAccountRef.current = activeAccount
   }, [activeAccount])
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     deviceTrustsRef.current = deviceTrusts
   }, [deviceTrusts])
 
@@ -368,11 +371,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [cloudDevices, localDevice])
 
   const devicesRef = useRef<DeviceRecord[]>([])
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     devicesRef.current = devices
   }, [devices])
   const deviceProjectsMapRef = useRef<Record<string, ProjectRecordView[]>>({})
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     deviceProjectsMapRef.current = deviceProjectsMap
   }, [deviceProjectsMap])
 
@@ -393,9 +396,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           vault.getPreferences(),
         ])
         if (!alive) return
+        const resolvedActiveId = savedActiveId ?? savedAccounts[0]?.accountId ?? null
+        const resolvedActive =
+          savedAccounts.find((a) => a.accountId === resolvedActiveId) ?? savedAccounts[0] ?? null
+        if (!activeAccountRef.current && resolvedActive) {
+          activeAccountRef.current = resolvedActive
+        }
         setClientIdentity(identity)
         setAccounts(savedAccounts)
-        setActiveAccountId(savedActiveId ?? savedAccounts[0]?.accountId ?? null)
+        setActiveAccountId(resolvedActiveId)
         setPreferences(prefs)
       } finally {
         if (alive) setReady(true)
@@ -726,20 +735,29 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       }
       setMergeState(createSessionMergeState(initialCache))
 
-      // If offline Desktop (no cloud account), hydrate local device sessions immediately.
+      // If offline Desktop (no cloud account), clear stale cloud state and hydrate local device sessions immediately.
       if (!acct || !control) {
         setCloudDevices([])
+        deviceSnapshotKeyRef.current = ""
         setMeshConnected(Boolean(localConnRef.current))
         setMeshError(null)
+        setDeviceProjectsMap((prev) => {
+          if (!localIdNow) return Object.keys(prev).length === 0 ? prev : {}
+          const localOnly = prev[localIdNow]
+          const keys = Object.keys(prev)
+          if (keys.length === 0 || (keys.length === 1 && keys[0] === localIdNow)) return prev
+          return localOnly ? { [localIdNow]: localOnly } : {}
+        })
         if (localIdNow) {
           void vault.pruneDeviceSessionCaches(effectiveAccountId, [localIdNow])
         }
-        if (devicesRef.current.length > 0) {
+        const localOnlyDevices = devicesRef.current.filter((d) => d.is_local || (localIdNow && d.id === localIdNow))
+        if (localOnlyDevices.length > 0) {
           void refreshSessionsInternal(
             effectiveAccountId,
             null,
             tunnels,
-            devicesRef.current,
+            localOnlyDevices,
             trustMap
           )
         }
@@ -1343,30 +1361,57 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const id = accountId ?? activeAccountRef.current?.accountId
       if (!id) return
       const target = allAccounts.find((a) => a.accountId === id)
-      if (target?.authMode === "desktop_sso") {
+      const isDesktopSsoMatch =
+        target?.authMode === "desktop_sso" ||
+        (desktopSsoAccount !== null && desktopSsoAccount.accountId === id)
+      const hasStoredSession = accounts.some((a) => a.accountId === id)
+
+      if (isDesktopSsoMatch) {
         const bridge = getDesktopBridge()
         if (bridge) {
-          await bridge.auth.logout({ unbind: false }).catch(() => undefined)
+          // Close open local business streams first so even an older attached Connector drains immediately.
+          const localId = localConnRef.current?.deviceId
+          if (localId) {
+            await tunnelsRef.current?.closeDevice(localId).catch(() => undefined)
+          }
+          try {
+            await bridge.auth.logout({ unbind: false })
+          } catch (err) {
+            await refreshDesktopState()
+            throw err
+          }
           await refreshDesktopState()
         }
         setDesktopSsoUser(null)
-        return
       }
-      if (target?.authMode === "local" && target.refreshToken) {
-        await logoutLocalSession(target.serverUrl, target.refreshToken).catch(() => undefined)
+
+      if (hasStoredSession) {
+        const stored = accounts.find((a) => a.accountId === id)
+        if (stored?.authMode === "local" && stored.refreshToken) {
+          await logoutLocalSession(stored.serverUrl, stored.refreshToken).catch(() => undefined)
+        }
+        await vault.removeAccountSession(id)
+        const rest = await vault.listAccounts()
+        setAccounts(rest)
+        setActiveAccountId(rest[0]?.accountId ?? null)
       }
-      await vault.removeAccountSession(id)
-      const rest = await vault.listAccounts()
-      setAccounts(rest)
-      setActiveAccountId(rest[0]?.accountId ?? null)
     },
-    [allAccounts, refreshDesktopState]
+    [accounts, allAccounts, desktopSsoAccount, refreshDesktopState]
   )
 
   const signOutAllAccounts = useCallback(async () => {
     const bridge = getDesktopBridge()
     if (bridge && desktopState?.status?.logged_in) {
-      await bridge.auth.logout({ unbind: false }).catch(() => undefined)
+      const localId = localConnRef.current?.deviceId
+      if (localId) {
+        await tunnelsRef.current?.closeDevice(localId).catch(() => undefined)
+      }
+      try {
+        await bridge.auth.logout({ unbind: false })
+      } catch (err) {
+        await refreshDesktopState()
+        throw err
+      }
       await refreshDesktopState()
       setDesktopSsoUser(null)
     }

@@ -41,7 +41,7 @@ import { deviceInfoCache } from "@/lib/workbench/device-info"
 
 export function DesktopThisComputer() {
   const { t } = useI18n()
-  const { desktopState, devices, tunnelManager, refreshDesktopState, refreshDevices } = useWorkbench()
+  const { desktopState, devices, tunnelManager, refreshDesktopState, refreshDevices, signOutAccount } = useWorkbench()
   const encryptedId = useId()
   const normalId = useId()
 
@@ -103,12 +103,22 @@ export function DesktopThisComputer() {
 
   if (!bridge) return null
 
-  const runAction = async (key: string, task: () => Promise<unknown>, okMsg?: string) => {
+  const runAction = async (
+    key: string,
+    task: () => Promise<unknown>,
+    okMsg?: string,
+    opts?: { closeLocalStreamsFirst?: boolean; skipDeviceRefresh?: boolean }
+  ) => {
     setBusy(key)
     try {
+      if (opts?.closeLocalStreamsFirst && localConn?.deviceId && tunnelManager) {
+        await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
+      }
       await task()
       await refreshDesktopState()
-      await refreshDevices()
+      if (!opts?.skipDeviceRefresh) {
+        void refreshDevices()
+      }
       const localId = localConn?.deviceId
       const localDev = localId ? devices.find((d) => d.id === localId) : null
       if (tunnelManager && localDev && localDev.presence === "online") {
@@ -138,7 +148,9 @@ export function DesktopThisComputer() {
       setLocalOnlyProfiles(next)
       await bridge.settings.update?.({ localOnlyProfiles: next }).catch(() => undefined)
     }
-    await runAction("enroll", () => bridge.auth.enrollOnline(choice), t("desktop.enrollDone"))
+    await runAction("enroll", () => bridge.auth.enrollOnline(choice), t("desktop.enrollDone"), {
+      closeLocalStreamsFirst: true,
+    })
   }
 
   const ownershipBadge = () => {
@@ -258,7 +270,15 @@ export function DesktopThisComputer() {
         destructive
         pending={busy === "unbind"}
         onConfirm={async () => {
-          await runAction("unbind", () => bridge.auth.logout({ unbind: true }), t("desktop.unbound"))
+          await runAction(
+            "unbind",
+            async () => {
+              await bridge.auth.logout({ unbind: true })
+              await signOutAccount()
+            },
+            t("desktop.unbound"),
+            { closeLocalStreamsFirst: true, skipDeviceRefresh: true }
+          )
           setConfirmUnbind(false)
         }}
       />
@@ -629,22 +649,34 @@ export function DesktopThisComputer() {
                 )}
               </Card>
             </Group>
+          </>
+        )}
 
-            <Group>
-              <Card>
-                <Row label={t("desktop.unbindDevice")} hint={t("desktop.unbindConfirmDesc")}>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void runAction("logout", () => bridge.auth.logout({ unbind: false }), t("shell.signOut"))
-                      }
-                    >
-                      <LogOutIcon className="size-3.5" />
-                      {t("shell.signOut")}
-                    </Button>
+        {(ownership === "managed" || ownership === "attached") && loggedIn && (
+          <Group>
+            <Card>
+              <Row
+                label={enrolled ? t("desktop.unbindDevice") : t("shell.signOut")}
+                hint={enrolled ? t("desktop.unbindConfirmDesc") : status?.user?.email || status?.server_url || undefined}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void runAction(
+                        "logout",
+                        () => signOutAccount(),
+                        t("desktop.signedOutOffline"),
+                        { closeLocalStreamsFirst: true, skipDeviceRefresh: true }
+                      )
+                    }
+                  >
+                    <LogOutIcon className="size-3.5" />
+                    {t("shell.signOut")}
+                  </Button>
+                  {enrolled && (
                     <Button
                       variant="destructive"
                       size="sm"
@@ -654,11 +686,11 @@ export function DesktopThisComputer() {
                       <UnlinkIcon className="size-3.5" />
                       {t("desktop.unbindDevice")}
                     </Button>
-                  </div>
-                </Row>
-              </Card>
-            </Group>
-          </>
+                  )}
+                </div>
+              </Row>
+            </Card>
+          </Group>
         )}
 
         <DesktopUpdateSettingsGroup />
