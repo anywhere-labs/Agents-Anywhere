@@ -105,6 +105,7 @@ export interface AssistantMcpServerConfig {
   enabled: boolean
   isBuiltInAA?: boolean
   grantId?: string
+  tokenExpiresAt?: number
 }
 
 export interface OrchesConnection {

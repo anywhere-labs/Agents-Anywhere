@@ -16,6 +16,8 @@ import { useI18n } from "@/components/i18n-provider"
 import {
   deleteAssistantEncryption,
   fetchAssistantEncryption,
+  normalizeServerUrl,
+  provisionBuiltInAssistantMcpToken,
   putAssistantKeyEnvelope,
   resetAssistantEncryption,
   streamAssistantEvents,
@@ -66,10 +68,12 @@ import {
 } from "@/lib/assistant/tokens"
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
 import { isOrchesLocalMcpEnabled, resolveOrchesLocalMcpServer } from "@/lib/assistant/local-mcp"
+import { resetMcpSessions } from "@/lib/assistant/mcp-client"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
   vault,
+  type AssistantMcpServerConfig,
   type AssistantModelPref,
   type LocalAssistantConversation,
   type OrchesConnection,
@@ -982,6 +986,75 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveAccountId, activeAccount?.accountId, orchesEnabled, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
 
+  const builtInMcpProvisionRef = useRef<{ key: string; promise: Promise<AssistantMcpServerConfig[]> } | null>(null)
+  const builtInMcpAutoCheckedKeyRef = useRef<string | null>(null)
+
+  const ensureBuiltInCloudMcp = useCallback(
+    async (servers: AssistantMcpServerConfig[]): Promise<AssistantMcpServerConfig[]> => {
+      if (!activeAccount) return servers
+      const expectedUrl = `${normalizeServerUrl(activeAccount.serverUrl)}/mcp`
+      const existingAa = servers.find((s) => s.isBuiltInAA)
+      const urlMismatch = Boolean(
+        existingAa && normalizeServerUrl(existingAa.url) !== normalizeServerUrl(expectedUrl)
+      )
+      const needsProvision = !existingAa || urlMismatch
+      const needsRefresh =
+        Boolean(existingAa && existingAa.enabled) &&
+        (!existingAa!.token ||
+          !existingAa!.tokenExpiresAt ||
+          Date.now() >= existingAa!.tokenExpiresAt - 5 * 60_000)
+
+      if (!needsProvision && !needsRefresh) return servers
+
+      const key = `${activeAccount.accountId}:${expectedUrl}`
+      if (builtInMcpProvisionRef.current?.key === key) {
+        return builtInMcpProvisionRef.current.promise
+      }
+
+      const work = (async () => {
+        try {
+          const userToken = await getFreshAccessToken()
+          const provisioned = await provisionBuiltInAssistantMcpToken(activeAccount.serverUrl, userToken, {
+            scopes: ["devices:read", "sessions:read", "sessions:write"],
+            deviceIds: [],
+          })
+          const nextAa: AssistantMcpServerConfig = {
+            id: existingAa?.id ?? `aa-mcp-${Date.now()}`,
+            name: existingAa?.name || "Agents Anywhere /mcp",
+            url: provisioned.mcpUrl,
+            token: provisioned.accessToken,
+            tokenExpiresAt: Date.now() + provisioned.expiresIn * 1000,
+            enabled: existingAa ? existingAa.enabled : true,
+            isBuiltInAA: true,
+          }
+          const rest = servers.filter((s) => !s.isBuiltInAA)
+          const nextServers = [nextAa, ...rest]
+          await updatePreferences({ assistantMcpServers: nextServers }).catch(() => undefined)
+          resetMcpSessions()
+          return nextServers
+        } catch {
+          return servers
+        } finally {
+          if (builtInMcpProvisionRef.current?.key === key) {
+            builtInMcpProvisionRef.current = null
+          }
+        }
+      })()
+
+      builtInMcpProvisionRef.current = { key, promise: work }
+      return work
+    },
+    [activeAccount, getFreshAccessToken, updatePreferences]
+  )
+
+  useEffect(() => {
+    if (!orchesEnabled || !activeAccount) return
+    const key = `${activeAccount.accountId}:${normalizeServerUrl(activeAccount.serverUrl)}`
+    if (builtInMcpAutoCheckedKeyRef.current === key) return
+    builtInMcpAutoCheckedKeyRef.current = key
+    void ensureBuiltInCloudMcp(preferences.assistantMcpServers)
+  }, [activeAccount, ensureBuiltInCloudMcp, orchesEnabled, preferences.assistantMcpServers])
+
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
     [conversations, activeConversationId]
@@ -1306,9 +1379,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         // Dynamically lazy-load Pi Lite runtime only when actually chatting!
         const { createPiLiteAgent } = await import("@/lib/assistant/runtime")
         const vfs = makeVfs() ?? undefined
-        const effectiveMcpServers = [...preferences.assistantMcpServers]
+        const isSignedIn = Boolean(activeAccount || desktopState?.status?.logged_in)
+        let effectiveMcpServers = [...preferences.assistantMcpServers]
         let localDeviceName: string | null = null
-        if (isOrchesLocalMcpEnabled(preferences, desktopState?.status)) {
+        if (isSignedIn) {
+          effectiveMcpServers = await ensureBuiltInCloudMcp(effectiveMcpServers)
+        } else if (isOrchesLocalMcpEnabled(preferences, desktopState?.status, false)) {
           localDeviceName = desktopState?.status?.device_name || t("desktop.thisComputer")
           const localSrv = await resolveOrchesLocalMcpServer(getDesktopBridge(), localDeviceName)
           if (localSrv) {
@@ -1559,6 +1635,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       approvalMode,
       desktopState?.status,
       effectiveAccountId,
+      ensureBuiltInCloudMcp,
       makeVfs,
       maybeGenerateAutoTitle,
       preferences,

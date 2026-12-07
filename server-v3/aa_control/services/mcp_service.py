@@ -1345,7 +1345,7 @@ class McpService:
                 on_behalf_of=f"user:{grant.user_id}",
                 via="mcp",
                 mcp_client=grant.client_name,
-                timeout=30.0,
+                timeout=120.0,
             )
             if not isinstance(stat_res, dict) or not stat_res.get("is_file"):
                 raise ValidationError(f"path is not a regular file: {file_path}")
@@ -1386,7 +1386,7 @@ class McpService:
                     on_behalf_of=f"user:{grant.user_id}",
                     via="mcp",
                     mcp_client=grant.client_name,
-                    timeout=120.0,
+                    timeout=max(120.0, min(1800.0, 120.0 + (size_bytes / (1024 * 1024)) * 2.0)),
                 )
                 etag = push_res.get("etag") if isinstance(push_res, dict) and isinstance(push_res.get("etag"), str) else None
                 sha256 = push_res.get("sha256") if isinstance(push_res, dict) and isinstance(push_res.get("sha256"), str) else None

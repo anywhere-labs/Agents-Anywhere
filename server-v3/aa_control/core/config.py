@@ -211,8 +211,8 @@ class S3ObjectStoreConfig:
 class DriveConfig:
     """Quota-limited cloud drive & large-file relay defaults."""
 
-    default_quota_bytes: int = 512 * MIB
-    default_max_file_bytes: int = 100 * MIB
+    default_quota_bytes: int = 2048 * MIB
+    default_max_file_bytes: int = 2048 * MIB
     default_ttl_seconds: int = 7 * DAY_SECONDS
     max_ttl_seconds: int = 30 * DAY_SECONDS
     rpc_direct_max_bytes: int = 8 * MIB
@@ -616,8 +616,8 @@ def _parse_preview_env() -> PreviewConfig:
 
 
 def _parse_drive_env() -> DriveConfig:
-    quota_mb = int(os.environ.get("AA_CONTROL_DRIVE_DEFAULT_QUOTA_MB", "512"))
-    max_file_mb = int(os.environ.get("AA_CONTROL_DRIVE_MAX_FILE_MB", "100"))
+    quota_mb = int(os.environ.get("AA_CONTROL_DRIVE_DEFAULT_QUOTA_MB", "2048"))
+    max_file_mb = int(os.environ.get("AA_CONTROL_DRIVE_MAX_FILE_MB", "2048"))
     ttl_days = int(os.environ.get("AA_CONTROL_DRIVE_DEFAULT_TTL_DAYS", "7"))
     max_ttl_days = int(os.environ.get("AA_CONTROL_DRIVE_MAX_TTL_DAYS", "30"))
     rpc_max_bytes = int(os.environ.get("AA_CONTROL_DRIVE_RPC_MAX_BYTES", str(8 * MIB)))
