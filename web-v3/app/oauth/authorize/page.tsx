@@ -6,12 +6,12 @@ import { Suspense, useEffect, useMemo, useState } from "react"
 import { CircleAlertIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
-import { LanguageButton } from "@/components/language-menu"
 import { McpConsentForm } from "@/components/oauth/mcp-consent-form"
-import { ResultCard, SignInShell } from "@/components/sign-in/sign-in-shell"
+import { AuthHeaderActions, ResultCard, SignInShell } from "@/components/sign-in/sign-in-shell"
 import { FullPageSpinner, Spinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
 import { fetchMcpConsentPreview } from "@/lib/api/control-http"
+import { tryDirectOidcRedirect } from "@/lib/auth/oidc"
 import { APP_CONFIG } from "@/lib/config"
 import type { MessageKey } from "@/lib/i18n"
 import {
@@ -118,13 +118,22 @@ function AuthorizeInner() {
   const returnTo = query ? `${CONSENT_PATH}?${query}` : CONSENT_PATH
 
   useEffect(() => {
-    if (ready && !activeAccount && parsed.ok) router.replace(buildSignInHref(returnTo))
+    if (!ready || activeAccount || !parsed.ok) return
+    let alive = true
+    void tryDirectOidcRedirect(returnTo).then((redirected) => {
+      if (alive && !redirected) {
+        router.replace(buildSignInHref(returnTo))
+      }
+    })
+    return () => {
+      alive = false
+    }
   }, [activeAccount, parsed.ok, ready, returnTo, router])
 
   if (!ready || (!activeAccount && parsed.ok)) return <FullPageSpinner label={t("oauth.loading")} />
 
   return (
-    <SignInShell brandName={APP_CONFIG.brandName} homeHref="/" headerEnd={<LanguageButton />}>
+    <SignInShell brandName={APP_CONFIG.brandName} homeHref="/" headerEnd={<AuthHeaderActions />}>
       {parsed.ok ? (
         <ConsentFlow
           // Switching accounts restarts the flow with a fresh preview.

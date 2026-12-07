@@ -20,6 +20,7 @@ import { DataTable, type DataColumn } from "@/components/console/data-table"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { Pagination } from "@/components/console/pagination"
 import { SearchInput } from "@/components/console/search-input"
+import { UserAvatar } from "@/components/console/user-avatar"
 import { formatBytes } from "@/components/conversation/text"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
@@ -210,16 +211,19 @@ export default function AdminUsersPage() {
         <button
           type="button"
           onClick={() => setInspectUserId(u.id)}
-          className="group min-w-0 max-w-[210px] text-left outline-none"
+          className="group flex min-w-0 max-w-[240px] items-center gap-2.5 text-left outline-none"
         >
-          <div
-            className="truncate font-medium text-foreground transition-colors group-hover:text-primary"
-            title={u.display_name || u.email || u.id}
-          >
-            {u.display_name || u.email || u.id}
-          </div>
-          <div className="truncate font-mono text-xs text-muted-foreground" title={u.email ? `${u.email} · ${u.id}` : u.id}>
-            {u.email ? `${u.email} · ${u.id}` : u.id}
+          <UserAvatar user={u} className="size-7 text-xs" />
+          <div className="min-w-0 flex-1">
+            <div
+              className="truncate font-medium text-foreground transition-colors group-hover:text-primary"
+              title={u.display_name || u.email || u.id}
+            >
+              {u.display_name || u.email || u.id}
+            </div>
+            <div className="truncate font-mono text-xs text-muted-foreground" title={u.email ? `${u.email} · ${u.id}` : u.id}>
+              {u.email ? `${u.email} · ${u.id}` : u.id}
+            </div>
           </div>
         </button>
       ),
@@ -334,7 +338,7 @@ export default function AdminUsersPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <SearchInput
           label={t("admin.users.search")}
           placeholder={t("admin.users.search")}
@@ -343,53 +347,50 @@ export default function AdminUsersPage() {
             setPage(1)
           }}
         />
-        <div className="w-36">
-          <DropdownSelect
-            value={roleFilter}
-            label={t("admin.users.colRole")}
-            options={[
-              { value: "all", label: t("admin.users.allRoles") },
-              { value: "admin", label: t("admin.users.roleAdmin") },
-              { value: "member", label: t("admin.users.roleMember") },
-            ]}
-            onChange={(val) => {
-              setRoleFilter(val)
-              setPage(1)
-            }}
-          />
-        </div>
-        <div className="w-36">
-          <DropdownSelect
-            value={statusFilter}
-            label={t("admin.users.colStatus")}
-            options={[
-              { value: "all", label: t("admin.users.allStatus") },
-              { value: "active", label: t("admin.users.active") },
-              { value: "disabled", label: t("admin.users.disabled") },
-            ]}
-            onChange={(val) => {
-              setStatusFilter(val)
-              setPage(1)
-            }}
-          />
-        </div>
-        <div className="w-44">
-          <DropdownSelect
-            value={sortBy}
-            label={t("admin.users.sortLabel")}
-            options={[
-              { value: "created_desc", label: t("admin.users.sortCreatedDesc") },
-              { value: "last_active_desc", label: t("admin.users.sortLastActive") },
-              { value: "devices_desc", label: t("admin.users.sortDevicesDesc") },
-              { value: "drive_desc", label: t("admin.users.sortDriveDesc") },
-              { value: "created_asc", label: t("admin.users.sortCreatedAsc") },
-            ]}
-            onChange={(val) => {
-              setSortBy(val as AdminUserSortField)
-              setPage(1)
-            }}
-          />
-        </div>
+        <DropdownSelect
+          size="default"
+          value={roleFilter}
+          label={t("admin.users.colRole")}
+          options={[
+            { value: "all", label: t("admin.users.allRoles") },
+            { value: "admin", label: t("admin.users.roleAdmin") },
+            { value: "member", label: t("admin.users.roleMember") },
+          ]}
+          onChange={(val) => {
+            setRoleFilter(val)
+            setPage(1)
+          }}
+        />
+        <DropdownSelect
+          size="default"
+          value={statusFilter}
+          label={t("admin.users.colStatus")}
+          options={[
+            { value: "all", label: t("admin.users.allStatus") },
+            { value: "active", label: t("admin.users.active") },
+            { value: "disabled", label: t("admin.users.disabled") },
+          ]}
+          onChange={(val) => {
+            setStatusFilter(val)
+            setPage(1)
+          }}
+        />
+        <DropdownSelect
+          size="default"
+          value={sortBy}
+          label={t("admin.users.sortLabel")}
+          options={[
+            { value: "created_desc", label: t("admin.users.sortCreatedDesc") },
+            { value: "last_active_desc", label: t("admin.users.sortLastActive") },
+            { value: "devices_desc", label: t("admin.users.sortDevicesDesc") },
+            { value: "drive_desc", label: t("admin.users.sortDriveDesc") },
+            { value: "created_asc", label: t("admin.users.sortCreatedAsc") },
+          ]}
+          onChange={(val) => {
+            setSortBy(val as AdminUserSortField)
+            setPage(1)
+          }}
+        />
       </div>
 
       <div
@@ -518,6 +519,8 @@ export default function AdminUsersPage() {
             </Field>
             <Field label={t("admin.users.colRole")}>
               <DropdownSelect
+                size="default"
+                className="w-full justify-between"
                 value={newRole}
                 label={t("admin.users.colRole")}
                 options={[

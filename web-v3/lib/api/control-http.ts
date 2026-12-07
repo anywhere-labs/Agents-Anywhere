@@ -352,6 +352,7 @@ export interface AdminUserSearchHit {
   id: string
   email: string | null
   display_name: string
+  avatar?: string | null
   role: string
   disabled: boolean
   matched_via: AdminUserMatchField
@@ -539,6 +540,7 @@ export interface AdminUserSummary {
   id: string
   email: string | null
   display_name: string
+  avatar?: string | null
   role: string
   disabled: boolean
   created_at: string

@@ -18,7 +18,9 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { UserAvatar } from "@/components/console/user-avatar"
 import { formatBytes } from "@/components/conversation/text"
+import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -95,16 +97,17 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
     <Sheet open={userId !== null} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full overflow-y-auto p-0 sm:max-w-lg">
         <SheetHeader className="border-b border-border/60 p-5">
-          <SheetTitle className="flex items-center gap-2">
+          <SheetTitle className="flex flex-wrap items-center gap-2">
+            {detail?.user && <UserAvatar user={detail.user} className="size-7 text-xs" />}
             <span>{detail?.user.display_name || detail?.user.email || t("admin.users.detailTitle")}</span>
             {detail?.user.role === "admin" && (
-              <Badge variant="outline" className="gap-1 text-[11px]">
+              <Badge variant="outline" className="gap-1">
                 <ShieldIcon className="size-3" />
                 Admin
               </Badge>
             )}
             {detail?.user.disabled && (
-              <Badge variant="destructive" className="text-[11px]">
+              <Badge variant="destructive">
                 {t("admin.userPicker.disabledBadge")}
               </Badge>
             )}
@@ -115,7 +118,7 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
               <button
                 type="button"
                 onClick={() => void copyId(userId)}
-                className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted/80"
+                className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-muted/80"
               >
                 {userId}
                 <CopyIcon className="size-3 text-muted-foreground" />
@@ -131,79 +134,102 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
               <span>{t("admin.users.detailLoading")}</span>
             </div>
           ) : error ? (
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-              <span className="flex items-center gap-2">
-                <AlertCircleIcon className="size-4 shrink-0" />
-                {error}
-              </span>
-              <Button variant="outline" size="sm" onClick={() => void load()}>
-                {t("admin.retry")}
-              </Button>
-            </div>
+            <Notice tone="error" icon={<AlertCircleIcon />}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>{error}</span>
+                <Button variant="outline" size="xs" onClick={() => void load()}>
+                  {t("admin.retry")}
+                </Button>
+              </div>
+            </Notice>
           ) : detail ? (
             <>
               {/* Quick cross-page navigation */}
               <div className="flex flex-wrap gap-2">
-                <Link
-                  href={`${ADMIN_DEVICES}?user_id=${encodeURIComponent(detail.user.id)}`}
-                  onClick={() => onOpenChange(false)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                <Button
+                  variant="outline"
+                  size="xs"
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={`${ADMIN_DEVICES}?user_id=${encodeURIComponent(detail.user.id)}`}
+                      onClick={() => onOpenChange(false)}
+                    />
+                  }
                 >
                   <LaptopIcon className="size-3.5 text-muted-foreground" />
                   {t("admin.users.jumpDevices")}
                   <ExternalLinkIcon className="size-3 text-muted-foreground" />
-                </Link>
-                <Link
-                  href={`${ADMIN_DRIVE}?user_id=${encodeURIComponent(detail.user.id)}`}
-                  onClick={() => onOpenChange(false)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={`${ADMIN_DRIVE}?user_id=${encodeURIComponent(detail.user.id)}`}
+                      onClick={() => onOpenChange(false)}
+                    />
+                  }
                 >
                   <HardDriveIcon className="size-3.5 text-muted-foreground" />
                   {t("admin.users.jumpDrive")}
                   <ExternalLinkIcon className="size-3 text-muted-foreground" />
-                </Link>
-                <Link
-                  href={`${ADMIN_PREVIEWS}?user_id=${encodeURIComponent(detail.user.id)}`}
-                  onClick={() => onOpenChange(false)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={`${ADMIN_PREVIEWS}?user_id=${encodeURIComponent(detail.user.id)}`}
+                      onClick={() => onOpenChange(false)}
+                    />
+                  }
                 >
                   <GlobeIcon className="size-3.5 text-muted-foreground" />
                   {t("admin.users.jumpPreviews")}
                   <ExternalLinkIcon className="size-3 text-muted-foreground" />
-                </Link>
-                <Link
-                  href={`${ADMIN_AUDIT}?user_id=${encodeURIComponent(detail.user.id)}`}
-                  onClick={() => onOpenChange(false)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={`${ADMIN_AUDIT}?user_id=${encodeURIComponent(detail.user.id)}`}
+                      onClick={() => onOpenChange(false)}
+                    />
+                  }
                 >
                   <ScrollTextIcon className="size-3.5 text-muted-foreground" />
                   {t("admin.users.jumpAudit")}
                   <ExternalLinkIcon className="size-3 text-muted-foreground" />
-                </Link>
+                </Button>
               </div>
 
               {/* Resource metrics summary */}
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-2xl border border-border/70 bg-muted/25 p-3">
-                  <div className="text-[11px] text-muted-foreground">{t("admin.nav.devices")}</div>
+                <div className="rounded-2xl bg-card p-3.5">
+                  <div className="text-xs text-muted-foreground">{t("admin.nav.devices")}</div>
                   <div className="mt-1 text-lg font-semibold tabular-nums">
                     {detail.user.online_device_count} / {detail.user.device_count}
                   </div>
                 </div>
-                <div className="rounded-2xl border border-border/70 bg-muted/25 p-3">
-                  <div className="text-[11px] text-muted-foreground">{t("admin.nav.drive")}</div>
+                <div className="rounded-2xl bg-card p-3.5">
+                  <div className="text-xs text-muted-foreground">{t("admin.nav.drive")}</div>
                   <div className="mt-1 text-lg font-semibold tabular-nums">
                     {formatBytes(detail.user.drive_used_bytes)}
                   </div>
                 </div>
-                <div className="rounded-2xl border border-border/70 bg-muted/25 p-3">
-                  <div className="text-[11px] text-muted-foreground">{t("admin.nav.previews")}</div>
+                <div className="rounded-2xl bg-card p-3.5">
+                  <div className="text-xs text-muted-foreground">{t("admin.nav.previews")}</div>
                   <div className="mt-1 text-lg font-semibold tabular-nums">
                     {detail.user.active_previews}
                   </div>
                 </div>
-                <div className="rounded-2xl border border-border/70 bg-muted/25 p-3">
-                  <div className="text-[11px] text-muted-foreground">MCP</div>
+                <div className="rounded-2xl bg-card p-3.5">
+                  <div className="text-xs text-muted-foreground">MCP</div>
                   <div className="mt-1 text-lg font-semibold tabular-nums">
                     {detail.user.active_mcp_grants}
                   </div>
@@ -211,7 +237,7 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
               </div>
 
               {/* Timestamps */}
-              <div className="grid grid-cols-2 gap-3 rounded-2xl border border-border/60 p-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3 rounded-2xl bg-card p-4 text-xs">
                 <div>
                   <div className="text-muted-foreground">{t("admin.users.detailCreatedAt")}</div>
                   <div className="mt-0.5 font-medium tabular-nums">
@@ -228,18 +254,18 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
 
               {/* OAuth identities & Client platforms */}
               <section className="space-y-2">
-                <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <KeyRoundIcon className="size-3.5" />
                   {t("admin.users.detailOAuth")}
                 </h4>
                 {detail.oauth_accounts.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t("admin.users.detailNoOAuth")}</p>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="divide-y divide-border/60 rounded-2xl bg-card px-3.5">
                     {detail.oauth_accounts.map((oa) => (
                       <div
                         key={`${oa.provider}:${oa.subject}`}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-border/60 px-3 py-2 text-xs"
+                        className="flex items-center justify-between gap-2 py-2.5 text-xs"
                       >
                         <div className="min-w-0">
                           <span className="font-medium capitalize">{oa.provider}</span>
@@ -247,7 +273,7 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
                             <span className="ml-2 text-muted-foreground">{oa.email}</span>
                           )}
                         </div>
-                        <span className="truncate font-mono text-[11px] text-muted-foreground">
+                        <span className="truncate font-mono text-xs text-muted-foreground">
                           {oa.subject}
                         </span>
                       </div>
@@ -257,7 +283,7 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
               </section>
 
               <section className="space-y-2">
-                <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <SmartphoneIcon className="size-3.5" />
                   {t("admin.users.detailClients")}
                 </h4>
@@ -277,11 +303,11 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
 
               {/* Policy overrides */}
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="text-xs font-medium text-muted-foreground">
                   {t("admin.users.detailPolicies")}
                 </h4>
-                <div className="grid gap-2 text-xs">
-                  <div className="flex items-center justify-between rounded-xl border border-border/60 px-3 py-2">
+                <div className="divide-y divide-border/60 rounded-2xl bg-card px-3.5 text-xs">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">{t("admin.users.detailDriveOverride")}</span>
                     {detail.drive_policy ? (
                       <span className="font-medium tabular-nums">
@@ -295,7 +321,7 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
                       <span className="text-muted-foreground">{t("admin.users.detailDefaultPolicy")}</span>
                     )}
                   </div>
-                  <div className="flex items-center justify-between rounded-xl border border-border/60 px-3 py-2">
+                  <div className="flex items-center justify-between py-2.5">
                     <span className="text-muted-foreground">{t("admin.users.detailPreviewOverride")}</span>
                     {detail.preview_policy ? (
                       <span className="font-medium tabular-nums">
@@ -315,17 +341,17 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
 
               {/* Recent devices */}
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="text-xs font-medium text-muted-foreground">
                   {t("admin.users.detailDevices")}
                 </h4>
                 {detail.recent_devices.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t("admin.users.detailNoDevices")}</p>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="divide-y divide-border/60 rounded-2xl bg-card px-3.5">
                     {detail.recent_devices.map((dev) => (
                       <div
                         key={dev.id}
-                        className="flex items-start gap-2.5 rounded-xl border border-border/60 px-3 py-2 text-xs"
+                        className="flex items-start gap-2.5 py-2.5 text-xs"
                       >
                         <span
                           className={
@@ -342,11 +368,11 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
                                 <LockIcon className="size-3 shrink-0 text-primary" />
                               )}
                             </div>
-                            <span className="shrink-0 text-[11px] text-muted-foreground">
+                            <span className="shrink-0 text-xs text-muted-foreground">
                               {dev.platform} · v{dev.connector_version}
                             </span>
                           </div>
-                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          <div className="truncate font-mono text-xs text-muted-foreground">
                             {dev.id}
                           </div>
                         </div>
@@ -358,25 +384,25 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
 
               {/* Recent audit logs */}
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h4 className="text-xs font-medium text-muted-foreground">
                   {t("admin.users.detailRecentAudit")}
                 </h4>
                 {detail.recent_audit_logs.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t("admin.users.detailNoAudit")}</p>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="divide-y divide-border/60 rounded-2xl bg-card px-3.5">
                     {detail.recent_audit_logs.map((log) => (
                       <div
                         key={log.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-border/60 px-3 py-2 text-xs"
+                        className="flex items-center justify-between gap-2 py-2.5 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-mono text-[11px] font-medium text-foreground">
+                          <div className="truncate font-mono text-xs font-medium text-foreground">
                             {log.action}
                           </div>
-                          <div className="truncate text-[11px] text-muted-foreground">{log.actor}</div>
+                          <div className="truncate text-xs text-muted-foreground">{log.actor}</div>
                         </div>
-                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                           {formatIso(log.created_at, locale)}
                         </span>
                       </div>

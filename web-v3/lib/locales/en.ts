@@ -65,6 +65,7 @@ export const en = {
   "shell.dateWeek": "Previous 7 days",
   "shell.dateOlder": "Older",
   "shell.navSettings": "Settings",
+  "shell.openWebApp": "Open Web App",
   "shell.navAdmin": "Admin console",
   "shell.navDrive": "Drive",
   "admin.navGroup": "Overview",
@@ -245,7 +246,7 @@ export const en = {
 
   // Devices & E2EE (Grey Lock)
   "devices.title": "Work devices",
-  "devices.empty": "No devices registered yet.",
+  "devices.empty": "No connected devices.",
   "devices.online": "Online",
   "devices.offline": "Offline",
   "devices.stateLocked": "Online, encrypted, not paired yet",

@@ -18,25 +18,45 @@ from aa_control.core.oidc import (
     VerifiedOidcIdentity,
     inspect_jwt_header,
     parse_jwk_set,
+    sanitize_avatar_url,
     verify_oidc_jwt_with_keys,
 )
 
 
 @dataclass(frozen=True)
+class UpstreamOidcProfile:
+    """Profile snapshot returned by OIDC ``/oauth/userinfo`` (including versioned ``picture`` URL)."""
+
+    subject: str
+    display_name: str | None = None
+    email: str | None = None
+    email_verified: bool = False
+    avatar: str | None = None
+    has_avatar: bool = False
+
+
+@dataclass(frozen=True)
 class UpstreamOidcUserStatus:
-    """Snapshot returned by periodic upstream OIDC status sync (ban + entitlements)."""
+    """Snapshot returned by periodic upstream OIDC status/profile pull-sync (ban, profile, entitlements)."""
 
     subject: str
     disabled: bool
     role: str | None = None
     plan: str | None = None
     entitlements: EntitlementMap | None = None
+    display_name: str | None = None
+    email: str | None = None
+    email_verified: bool = False
+    avatar: str | None = None
+    has_avatar: bool = False
 
 
 class OidcVerifierPort(Protocol):
     async def verify_token(self, token: str) -> VerifiedOidcIdentity: ...
 
     async def public_config(self) -> OidcPublicConfig: ...
+
+    async def fetch_userinfo(self, token: str) -> UpstreamOidcProfile | None: ...
 
     async def fetch_user_status(self, subject: str) -> UpstreamOidcUserStatus | None: ...
 
@@ -90,17 +110,65 @@ class OidcJwksVerifier:
             end_session_endpoint=self._config.end_session_endpoint or (doc.end_session_endpoint if doc else None),
         )
 
+    async def fetch_userinfo(self, token: str) -> UpstreamOidcProfile | None:
+        """Query standard OIDC UserInfo endpoint with the caller's Bearer token for fresh profile & picture."""
+        endpoint = await self._resolve_userinfo_endpoint()
+        if not endpoint:
+            return None
+        try:
+            resp = await self._http.get(
+                endpoint,
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                timeout=5.0,
+            )
+            if resp.status_code >= 400:
+                logger.warning("OIDC userinfo HTTP {} from {}", resp.status_code, endpoint)
+                return None
+            raw = resp.json()
+            if not isinstance(raw, dict):
+                return None
+            subject = _opt_str(raw.get("sub")) or _opt_str(raw.get("userid"))
+            if not subject:
+                return None
+            display_name = (
+                _opt_str(raw.get("name"))
+                or _opt_str(raw.get("preferred_username"))
+                or _opt_str(raw.get("nickname"))
+            )
+            raw_email = _opt_str(raw.get("email"))
+            email = raw_email.lower() if raw_email else None
+            email_verified = bool(raw.get("email_verified") is True)
+            has_avatar = "picture" in raw or "avatar_url" in raw
+            avatar_raw = raw.get("picture") if "picture" in raw else raw.get("avatar_url")
+            avatar = sanitize_avatar_url(avatar_raw) if has_avatar else None
+            return UpstreamOidcProfile(
+                subject=subject,
+                display_name=display_name,
+                email=email,
+                email_verified=email_verified,
+                avatar=avatar,
+                has_avatar=has_avatar,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("OIDC userinfo fetch error from {}: {}", endpoint, exc)
+            return None
+
     async def fetch_user_status(self, subject: str) -> UpstreamOidcUserStatus | None:
-        """Query optional upstream OIDC status endpoint for ban state & entitlements snapshot."""
+        """Query optional upstream OIDC status/profile endpoint for ban state, avatar, display name & entitlements."""
         endpoint = self._config.status_sync_endpoint
         if not endpoint:
             return None
         url = endpoint.replace("{sub}", subject) if "{sub}" in endpoint else f"{endpoint.rstrip('/')}/{subject}"
         headers = {"Accept": "application/json"}
+        auth: httpx.BasicAuth | None = None
+        basic_id = self._config.status_sync_client_id or self._config.client_id
+        basic_secret = self._config.status_sync_client_secret or self._config.client_secret
         if self._config.status_sync_api_key:
             headers["Authorization"] = f"Bearer {self._config.status_sync_api_key}"
+        elif basic_id and basic_secret:
+            auth = httpx.BasicAuth(basic_id, basic_secret)
         try:
-            resp = await self._http.get(url, headers=headers)
+            resp = await self._http.get(url, headers=headers, auth=auth, timeout=5.0)
             if resp.status_code == 404:
                 return UpstreamOidcUserStatus(subject=subject, disabled=True)
             if resp.status_code >= 400:
@@ -118,12 +186,28 @@ class OidcJwksVerifier:
             )
             role = _opt_str(raw.get("role"))
             plan = _opt_str(raw.get("plan"))
+            display_name = (
+                _opt_str(raw.get("name"))
+                or _opt_str(raw.get("preferred_username"))
+                or _opt_str(raw.get("nickname"))
+            )
+            raw_email = _opt_str(raw.get("email"))
+            email = raw_email.lower() if raw_email else None
+            email_verified = bool(raw.get("email_verified") is True)
+            has_avatar = "picture" in raw or "avatar_url" in raw
+            avatar_raw = raw.get("picture") if "picture" in raw else raw.get("avatar_url")
+            avatar = sanitize_avatar_url(avatar_raw) if has_avatar else None
             return UpstreamOidcUserStatus(
                 subject=subject,
                 disabled=disabled,
                 role=role,
                 plan=plan,
                 entitlements=entitlements,
+                display_name=display_name,
+                email=email,
+                email_verified=email_verified,
+                avatar=avatar,
+                has_avatar=has_avatar,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("OIDC status sync error for sub={}: {}", subject, exc)
@@ -218,6 +302,15 @@ class OidcJwksVerifier:
                     logger.warning("OIDC discovery refresh failed (serving stale cache): {}", exc)
                     return self._discovery
                 raise UpstreamUnavailableError(f"failed to fetch OIDC discovery document: {exc}") from exc
+
+    async def _resolve_userinfo_endpoint(self) -> str | None:
+        if self._config.userinfo_endpoint:
+            return self._config.userinfo_endpoint
+        try:
+            doc = await self._get_discovery()
+        except UpstreamUnavailableError:
+            return None
+        return doc.userinfo_endpoint
 
     async def _resolve_jwks_uri(self) -> str:
         if self._config.jwks_uri:

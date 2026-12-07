@@ -5,7 +5,7 @@
 // chip — an icon for how much the agent may do unasked (amber when it asks nothing) and the mode's name. Each choice
 // goes through set_config (before the conversation exists: kept and passed to create).
 import type * as React from "react"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ClipboardListIcon,
@@ -15,6 +15,7 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
   ShieldIcon,
+  SparklesIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -70,6 +71,58 @@ function switchValues(o: ConfigOption) {
   return on && off && on !== off ? { on: on.value, off: off.value } : null
 }
 
+export interface ChipLayoutInput {
+  availableWidth: number
+  hasModel: boolean
+  modelFullWidth: number
+  hasMode: boolean
+  modeFullWidth: number
+  iconWidth?: number
+}
+
+export interface ChipLayoutResult {
+  compactModel: boolean
+  compactMode: boolean
+}
+
+/**
+ * Decides whether the model chip and/or permission mode chip should collapse cleanly to a single circular icon button
+ * instead of truncating half-way with an ellipsis.
+ *
+ * Priority:
+ *  1. Both full if both fit completely.
+ *  2. Collapse permission mode to its semantic shield/lock/eye/plan icon first if the full model label fits.
+ *  3. Otherwise collapse model to an icon if the full permission label fits.
+ *  4. Collapse both to circular icons when space is tightest so right-side Stop/Send buttons never overflow.
+ */
+export function resolveChipLayout({
+  availableWidth,
+  hasModel,
+  modelFullWidth,
+  hasMode,
+  modeFullWidth,
+  iconWidth = 32,
+}: ChipLayoutInput): ChipLayoutResult {
+  if (availableWidth <= 0) {
+    return { compactModel: false, compactMode: false }
+  }
+  const mFull = hasModel ? modelFullWidth : 0
+  const mIcon = hasModel ? Math.min(iconWidth, mFull || iconWidth) : 0
+  const pFull = hasMode ? modeFullWidth : 0
+  const pIcon = hasMode ? Math.min(iconWidth, pFull || iconWidth) : 0
+
+  if (mFull + pFull <= availableWidth) {
+    return { compactModel: false, compactMode: false }
+  }
+  if (hasMode && mFull + pIcon <= availableWidth) {
+    return { compactModel: false, compactMode: true }
+  }
+  if (hasModel && mIcon + pFull <= availableWidth) {
+    return { compactModel: true, compactMode: false }
+  }
+  return { compactModel: hasModel, compactMode: hasMode }
+}
+
 const TRIGGER =
   "h-8 min-w-0 gap-1 rounded-full px-2.5 text-sm font-normal text-muted-foreground hover:text-foreground aria-expanded:bg-surface-hover aria-expanded:text-foreground"
 
@@ -108,58 +161,72 @@ function ModePicker({
   agent,
   onChange,
   disabled,
+  compact = false,
 }: {
   option: ConfigOption
   agent: string
   onChange: (id: string, value: SelectionValue) => void
   disabled?: boolean
+  compact?: boolean
 }) {
   const { t } = useI18n()
   const cur = option.options.find((x) => x.value === option.current) ?? { value: option.current, name: option.current }
   const level = modeLevel(cur.value)
   const isDisabled = disabled || option.disabled
+  const ariaLabel = `${option.name}: ${cur.name}`
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
           <InputGroupButton
-            size="sm"
+            size={compact ? "icon-sm" : "sm"}
             variant="ghost"
             disabled={isDisabled}
-            title={option.disabled_reason}
-            aria-label={`${option.name}: ${cur.name}`}
-            className={cn(TRIGGER, "shrink-0 [&_svg]:size-[15px]", level === "all" && "text-warning hover:text-warning")}
+            data-compact={compact ? "true" : "false"}
+            title={option.disabled_reason ?? (compact ? ariaLabel : undefined)}
+            aria-label={ariaLabel}
+            className={cn(
+              TRIGGER,
+              compact ? "size-8 shrink-0 p-0 [&_svg]:size-4" : "shrink-0 whitespace-nowrap [&_svg]:size-[15px]",
+              level === "all" && "text-warning hover:text-warning"
+            )}
           />
         }
       >
         {LEVEL_ICON[level]}
-        <span className="max-w-28 truncate max-sm:sr-only">{cur.name}</span>
-        <ChevronDownIcon className="size-3.5! shrink-0 opacity-60" />
+        {!compact && (
+          <>
+            <span className="whitespace-nowrap">{cur.name}</span>
+            <ChevronDownIcon className="size-3.5! shrink-0 opacity-60" />
+          </>
+        )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="w-72">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t("composer.permissions", { agent })}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={option.current}
-            onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
-          >
-            {option.options.map((o) => (
-              <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick className="items-start py-2">
-                <span
-                  className={cn("mt-0.5 flex [&_svg]:size-4", modeLevel(o.value) === "all" && "text-warning")}
-                >
-                  {LEVEL_ICON[modeLevel(o.value)]}
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span>{o.name}</span>
-                  {o.description && (
-                    <span className="text-xs whitespace-normal text-muted-foreground">{o.description}</span>
-                  )}
-                </span>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
+      <DropdownMenuContent align="end" side="top" className="w-72 overflow-hidden p-0">
+        <div className="aa-picker-scroll max-h-[min(28rem,calc(var(--available-height)-12px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>{t("composer.permissions", { agent })}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={option.current}
+              onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
+            >
+              {option.options.map((o) => (
+                <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick className="items-start py-2">
+                  <span
+                    className={cn("mt-0.5 flex [&_svg]:size-4", modeLevel(o.value) === "all" && "text-warning")}
+                  >
+                    {LEVEL_ICON[modeLevel(o.value)]}
+                  </span>
+                  <span className="flex min-w-0 flex-col">
+                    <span>{o.name}</span>
+                    {o.description && (
+                      <span className="text-xs whitespace-normal text-muted-foreground">{o.description}</span>
+                    )}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuGroup>
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -167,17 +234,103 @@ function ModePicker({
 
 const modelName = (c: Choice) => c.name.replace(/\s*\((recommended|latest)\)\s*$/i, "")
 
+export interface ConfigPickerSummary {
+  hasModelPicker: boolean
+  modelLabel: string
+  levelText: string | null
+  hasModePicker: boolean
+  modeLabel: string
+  modeLevel: Level
+}
+
+export function resolveConfigPickerSummary(
+  config: ConfigOption[] | undefined,
+  agent: string,
+  defaultModelLabel: string
+): ConfigPickerSummary {
+  const options = config ?? []
+  const mode = options.find(isModeOption)
+  const model = options.find(isModelOption)
+  const thought = options.find((o) => o !== model && o !== mode && isThoughtOption(o))
+  const rest = options.filter((o) => o !== mode && o !== model && o !== thought)
+
+  const curModel = model?.options.find((x) => x.value === model.current)
+  const modelLabel = model ? (curModel ? modelName(curModel) : model.current || defaultModelLabel) : agent
+  const level = thought?.options.find((x) => x.value === thought.current)
+  const levelText = level && level.value !== "default" ? level.name : null
+
+  const curMode = mode
+    ? (mode.options.find((x) => x.value === mode.current) ?? { value: mode.current, name: mode.current })
+    : null
+
+  return {
+    hasModelPicker: Boolean(model || thought || rest.length > 0),
+    modelLabel,
+    levelText,
+    hasModePicker: Boolean(mode),
+    modeLabel: curMode?.name ?? "",
+    modeLevel: curMode ? modeLevel(curMode.value) : "ask",
+  }
+}
+
+/**
+ * Hidden off-flow measurement spans rendered inside the composer bottom bar so the bar can measure the exact natural
+ * pixel widths of both full chips without ever triggering a collapse/expand feedback loop.
+ */
+export function ConfigPickerProbes({
+  config,
+  agent,
+  modelProbeRef,
+  modeProbeRef,
+}: {
+  config?: ConfigOption[]
+  agent: string
+  modelProbeRef: React.RefObject<HTMLSpanElement | null>
+  modeProbeRef: React.RefObject<HTMLSpanElement | null>
+}) {
+  const { t } = useI18n()
+  const summary = resolveConfigPickerSummary(config, agent, t("composer.defaultModel"))
+  if (!summary.hasModelPicker && !summary.hasModePicker) return null
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none invisible absolute top-0 left-0 -z-10 flex w-max items-center whitespace-nowrap select-none"
+    >
+      {summary.hasModelPicker && (
+        <span
+          ref={modelProbeRef}
+          className={cn(TRIGGER, "inline-flex shrink-0 items-center border border-transparent whitespace-nowrap")}
+        >
+          <span>{summary.modelLabel}</span>
+          {summary.levelText && <span className="opacity-70">{summary.levelText}</span>}
+          <ChevronDownIcon className="size-3.5! shrink-0" />
+        </span>
+      )}
+      {summary.hasModePicker && (
+        <span
+          ref={modeProbeRef}
+          className={cn(
+            TRIGGER,
+            "inline-flex shrink-0 items-center border border-transparent whitespace-nowrap [&_svg]:size-[15px]"
+          )}
+        >
+          {LEVEL_ICON[summary.modeLevel]}
+          <span>{summary.modeLabel}</span>
+          <ChevronDownIcon className="size-3.5! shrink-0" />
+        </span>
+      )}
+    </div>
+  )
+}
+
 function Radio({
   option,
   onChange,
   label,
-  scrollable = false,
 }: {
   option: ConfigOption
   onChange: (id: string, value: SelectionValue) => void
   label?: string
-  /** Keep the label pinned while scrolling long option lists (e.g. agents with many models). */
-  scrollable?: boolean
 }) {
   // Choices with a group (a model's provider) are listed under it, so the names keep the whole row.
   const groups: { name: string | undefined; items: Choice[] }[] = []
@@ -186,41 +339,32 @@ function Radio({
     if (last && last.name === o.group) last.items.push(o)
     else groups.push({ name: o.group, items: [o] })
   }
-  const radioGroup = (
-    <DropdownMenuRadioGroup
-      value={option.current}
-      onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
-    >
-      {groups.map((g, i) => (
-        <div key={`${g.name ?? ""}-${i}`} role="presentation">
-          {g.name && groups.length > 1 && (
-            <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
-          )}
-          {g.items.map((o) => (
-            <DropdownMenuRadioItem
-              key={o.value}
-              value={o.value}
-              disabled={option.disabled}
-              closeOnClick
-              title={option.disabled_reason ?? o.description}
-            >
-              <span className="min-w-0 truncate">{modelName(o)}</span>
-            </DropdownMenuRadioItem>
-          ))}
-        </div>
-      ))}
-    </DropdownMenuRadioGroup>
-  )
   return (
-    <DropdownMenuGroup className={scrollable ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      {label && <DropdownMenuLabel className={scrollable ? "shrink-0" : undefined}>{label}</DropdownMenuLabel>}
-      {scrollable ? (
-        <div className="aa-picker-scroll max-h-[min(16rem,38dvh)] min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {radioGroup}
-        </div>
-      ) : (
-        radioGroup
-      )}
+    <DropdownMenuGroup>
+      {label && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
+      <DropdownMenuRadioGroup
+        value={option.current}
+        onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
+      >
+        {groups.map((g, i) => (
+          <div key={`${g.name ?? ""}-${i}`} role="presentation">
+            {g.name && groups.length > 1 && (
+              <div className="truncate px-2 pt-2 pb-1 text-xs text-muted-foreground">{g.name}</div>
+            )}
+            {g.items.map((o) => (
+              <DropdownMenuRadioItem
+                key={o.value}
+                value={o.value}
+                disabled={option.disabled}
+                closeOnClick
+                title={option.disabled_reason ?? o.description}
+              >
+                <span className="min-w-0 truncate">{modelName(o)}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </div>
+        ))}
+      </DropdownMenuRadioGroup>
     </DropdownMenuGroup>
   )
 }
@@ -392,6 +536,13 @@ function EffortSlider({
   const levels = option.options
   const trackRef = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<number | null>(null)
+  // Defer tabIndex={0} by one animation frame so FloatingFocusManager focuses the menu popup on open
+  // instead of jumping focus (and scrolling long model lists) down to the thinking slider.
+  const [focusable, setFocusable] = useState(false)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setFocusable(true))
+    return () => cancelAnimationFrame(frame)
+  }, [])
   const last = Math.max(0, levels.length - 1)
   const index = Math.max(
     0,
@@ -433,7 +584,7 @@ function EffortSlider({
       <div
         ref={trackRef}
         role="slider"
-        tabIndex={option.disabled ? -1 : 0}
+        tabIndex={option.disabled || !focusable ? -1 : 0}
         aria-label={label}
         aria-valuemin={0}
         aria-valuemax={last}
@@ -498,6 +649,7 @@ export function ConfigPickers({
   disabled,
   loading,
   place,
+  compact = false,
   usageContext,
 }: {
   config?: ConfigOption[]
@@ -506,58 +658,93 @@ export function ConfigPickers({
   disabled?: boolean
   loading?: boolean
   place: "model" | "mode"
+  /** When true, collapses the chip cleanly to a single circular icon button (zero half-truncated ellipsis). */
+  compact?: boolean
   usageContext?: ModelUsageContext
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const menuContentRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => {
+      const el = menuContentRef.current
+      if (!el) return
+      const checked = el.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
+      if (checked && checked.offsetTop > el.clientHeight * 0.6) {
+        checked.scrollIntoView({ block: "center" })
+      } else {
+        el.scrollTop = 0
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open])
+
   const options = config ?? []
   const mode = options.find(isModeOption)
   const model = options.find(isModelOption)
   const thought = options.find((o) => o !== model && o !== mode && isThoughtOption(o))
   const rest = options.filter((o) => o !== mode && o !== model && o !== thought)
   if (place === "mode") {
-    return mode ? <ModePicker option={mode} agent={agent} onChange={onChange} disabled={disabled} /> : null
+    return mode ? <ModePicker option={mode} agent={agent} onChange={onChange} disabled={disabled} compact={compact} /> : null
   }
   if (loading && !options.length) {
     return (
-      <span className="flex h-8 items-center gap-1.5 px-2 text-sm text-muted-foreground">
-        <LoaderCircleIcon className="size-3 animate-spin" />
-        {agent}
+      <span className="flex h-8 min-w-0 shrink items-center gap-1.5 truncate px-2 text-sm text-muted-foreground">
+        <LoaderCircleIcon className="size-3 shrink-0 animate-spin" />
+        <span className="min-w-0 truncate">{agent}</span>
       </span>
     )
   }
   if (!model && !thought && !rest.length) {
-    return <span className="flex h-8 items-center px-2 text-sm text-muted-foreground">{agent}</span>
+    return <span className="flex h-8 min-w-0 shrink items-center truncate px-2 text-sm text-muted-foreground">{agent}</span>
   }
-  const cur = model?.options.find((x) => x.value === model.current)
-  const name = model ? (cur ? modelName(cur) : model.current || t("composer.defaultModel")) : agent
-  const level = thought?.options.find((x) => x.value === thought.current)
-  const levelText = level && level.value !== "default" ? level.name : null
+  const summary = resolveConfigPickerSummary(config, agent, t("composer.defaultModel"))
+  const name = summary.modelLabel
+  const levelText = summary.levelText
+  const tooltipText = levelText ? `${name} · ${levelText}` : name
+  const ariaLabel = `${t("composer.model")}: ${name}${levelText ? `, ${levelText}` : ""}`
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         render={
           <InputGroupButton
-            size="sm"
+            size={compact ? "icon-sm" : "sm"}
             variant="ghost"
             disabled={disabled}
-            className={cn(TRIGGER, "max-w-56")}
-            aria-label={`${t("composer.model")}: ${name}${levelText ? `, ${levelText}` : ""}`}
+            data-compact={compact ? "true" : "false"}
+            title={compact ? tooltipText : undefined}
+            className={cn(
+              TRIGGER,
+              compact ? "size-8 shrink-0 p-0" : "shrink-0 whitespace-nowrap"
+            )}
+            aria-label={ariaLabel}
           />
         }
       >
-        <span className="truncate">{name}</span>
-        {levelText && <span className="shrink-0 opacity-70">{levelText}</span>}
-        <ChevronDownIcon className="size-3.5! shrink-0 opacity-60" />
+        {compact ? (
+          <SparklesIcon className="size-4" />
+        ) : (
+          <>
+            <span className="whitespace-nowrap">{name}</span>
+            {levelText && <span className="whitespace-nowrap opacity-70">{levelText}</span>}
+            <ChevronDownIcon className="size-3.5! shrink-0 opacity-60" />
+          </>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
         side="top"
-        className="flex max-h-[min(38rem,var(--available-height))] w-72 flex-col overflow-hidden"
+        className="w-72 overflow-hidden p-0"
       >
-        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} scrollable />}
+        <div
+          ref={menuContentRef}
+          className="aa-picker-scroll max-h-[min(36rem,calc(var(--available-height)-12px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5"
+        >
+        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} />}
         {thought && (
-          <div className="shrink-0">
+          <div>
             {model && <DropdownMenuSeparator />}
             <EffortSlider option={thought} label={t("composer.thinking")} onChange={onChange} />
           </div>
@@ -566,7 +753,7 @@ export function ConfigPickers({
           <PickerUsageSection usageContext={usageContext} open={open} withSeparator={Boolean(model || thought)} />
         )}
         {rest.length > 0 && (
-          <div className="shrink-0">
+          <div>
             {(model || thought || usageContext?.supported) && <DropdownMenuSeparator />}
             {rest.map((o) => {
               if (o.kind === "multi") {
@@ -612,6 +799,7 @@ export function ConfigPickers({
             })}
           </div>
         )}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   )

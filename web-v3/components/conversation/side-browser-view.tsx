@@ -27,7 +27,6 @@ import {
   RefreshCwIcon,
   RotateCwIcon,
   ShieldAlertIcon,
-  ShieldCheckIcon,
   SmartphoneIcon,
   TabletIcon,
   Trash2Icon,
@@ -233,6 +232,7 @@ export function SideBrowserView({
 
   // ── Start-Page Data: Real Listening Ports & Active FRP Previews ──
   const [portRange, setPortRange] = useState<PortRange>(() => readSavedPortRange())
+  const [showPortRange, setShowPortRange] = useState(false)
   const [minPortDraft, setMinPortDraft] = useState(() => String(readSavedPortRange().min))
   const [maxPortDraft, setMaxPortDraft] = useState(() => String(readSavedPortRange().max))
   const [listeningPorts, setListeningPorts] = useState<ListeningPortInfo[]>([])
@@ -828,9 +828,9 @@ export function SideBrowserView({
       : null
 
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col gap-2", className)}>
-      {/* Compact Browser Navigation Bar */}
-      <div className="flex shrink-0 items-center gap-1 rounded-2xl bg-card px-2 py-1.5">
+    <div className={cn("flex min-h-0 flex-1 flex-col gap-2 px-3 pt-2 pb-2", className)}>
+      {/* Flat, sleek Browser Navigation Bar aligned with PanelNewTab */}
+      <div className="flex shrink-0 items-center gap-1">
         <Button
           type="button"
           variant="ghost"
@@ -888,13 +888,13 @@ export function SideBrowserView({
             void navigateTo(addressInput)
           }}
         >
-          <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground">
+          <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
             {activeLoading ? (
-              <LoaderCircleIcon className="size-3 animate-spin" />
+              <LoaderCircleIcon className="size-3.5 animate-spin" />
             ) : isSecure ? (
-              <LockIcon className="size-3 text-success" />
+              <LockIcon className="size-3.5 text-success" />
             ) : (
-              <GlobeIcon className="size-3" />
+              <GlobeIcon className="size-3.5" />
             )}
           </span>
           <input
@@ -917,7 +917,7 @@ export function SideBrowserView({
             spellCheck={false}
             autoCapitalize="none"
             autoCorrect="off"
-            className="h-7 w-full rounded-full bg-background pr-3 pl-7 font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/30"
+            className="h-8 w-full rounded-full bg-secondary/50 pr-3 pl-8 font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
           />
         </form>
 
@@ -962,7 +962,7 @@ export function SideBrowserView({
 
       {/* Subtle address-bar syntax hint */}
       {inputError && (
-        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-card px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-secondary/50 px-3 py-1.5 text-xs text-muted-foreground">
           <div className="flex min-w-0 items-center gap-2">
             <AlertCircleIcon className="size-3.5 shrink-0" />
             <span className="truncate">{inputError}</span>
@@ -978,10 +978,13 @@ export function SideBrowserView({
         </div>
       )}
 
-      {/* Viewport host box */}
+      {/* Viewport host: framed surface when rendering a live page, borderless canvas on start page */}
       <div
         ref={viewportRef}
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-card"
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col overflow-hidden",
+          hasLoadedPage && "rounded-2xl bg-card"
+        )}
       >
         {activeLoading && (
           <div
@@ -1088,35 +1091,33 @@ export function SideBrowserView({
             </div>
           )
         ) : (
-          // Shared Start Page: Real Running Local Ports + Manually Opened FRP Previews
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-5">
-            <div className="mx-auto flex w-full max-w-md flex-col gap-5">
-              {/* Compact header */}
-              <div className="flex items-center gap-3 px-0.5">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-2xl bg-background text-muted-foreground">
-                  <GlobeIcon className="size-4 stroke-[1.75]" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-foreground">{t("panel.browser")}</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {t("panel.browserEmptyHint")}
-                  </p>
-                </div>
-              </div>
-
-              {/* Section 1: Real Running Local Ports within configurable range */}
-              <section className="space-y-2">
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-xs font-medium text-foreground">
-                      {t("panel.browserRunningPorts")}
-                    </p>
-                    {!portsLoading && !portsError && !portsUnsupported && online && (
-                      <span className="rounded-full bg-background px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
-                        {listeningPorts.length}
-                      </span>
+          // Clean Start Page aligned with PanelNewTab: hairline-divided flat lists, zero nested cards.
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pt-2 pb-1">
+            {/* Section 1: Real Running Local Ports within configurable range */}
+            <section className="space-y-1">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <span>{t("panel.browserRunningPorts")}</span>
+                  {!portsLoading && !portsError && !portsUnsupported && online && (
+                    <span className="tabular-nums text-muted-foreground/60">
+                      {listeningPorts.length}
+                    </span>
+                  )}
+                </p>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-expanded={showPortRange}
+                    onClick={() => setShowPortRange((v) => !v)}
+                    className={cn(
+                      "rounded-full px-2 py-0.5 font-mono text-[11px] tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
+                      showPortRange
+                        ? "bg-secondary text-foreground"
+                        : "text-muted-foreground/80 hover:bg-surface-hover/60 hover:text-foreground"
                     )}
-                  </div>
+                  >
+                    {portRange.min}–{portRange.max}
+                  </button>
                   <Button
                     type="button"
                     variant="ghost"
@@ -1128,10 +1129,12 @@ export function SideBrowserView({
                     <RefreshCwIcon className={cn("size-3", portsLoading && "animate-spin")} />
                   </Button>
                 </div>
+              </div>
 
-                {/* Port range controls */}
+              {/* Collapsible inline port range controls */}
+              {showPortRange && (
                 <form
-                  className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-background px-2.5 py-2"
+                  className="flex flex-wrap items-center gap-1.5 border-b border-border/60 px-1 pt-1 pb-2.5"
                   onSubmit={(e) => {
                     e.preventDefault()
                     applyPortRange(
@@ -1140,9 +1143,6 @@ export function SideBrowserView({
                     )
                   }}
                 >
-                  <span className="text-[11px] text-muted-foreground">
-                    {t("previews.portRangeLabel")}
-                  </span>
                   <input
                     value={minPortDraft}
                     onChange={(e) => setMinPortDraft(e.target.value)}
@@ -1158,7 +1158,7 @@ export function SideBrowserView({
                     }}
                     inputMode="numeric"
                     aria-label={t("previews.portRangeMin")}
-                    className="h-6 w-16 rounded-lg bg-card px-2 font-mono text-xs tabular-nums text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                    className="h-7 w-16 rounded-lg bg-secondary/50 px-2 font-mono text-xs tabular-nums text-foreground outline-none focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
                   />
                   <span className="text-xs text-muted-foreground">–</span>
                   <input
@@ -1176,7 +1176,7 @@ export function SideBrowserView({
                     }}
                     inputMode="numeric"
                     aria-label={t("previews.portRangeMax")}
-                    className="h-6 w-16 rounded-lg bg-card px-2 font-mono text-xs tabular-nums text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                    className="h-7 w-16 rounded-lg bg-secondary/50 px-2 font-mono text-xs tabular-nums text-foreground outline-none focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
                   />
                   <div className="ml-auto flex items-center gap-1">
                     {PORT_RANGE_PRESETS.map((preset) => {
@@ -1188,10 +1188,10 @@ export function SideBrowserView({
                           type="button"
                           onClick={() => applyPortRange(preset.min, preset.max)}
                           className={cn(
-                            "rounded-full px-2 py-0.5 text-[10px] transition-colors",
+                            "rounded-full px-2 py-0.5 text-[11px] transition-colors",
                             selected
                               ? "bg-secondary font-medium text-foreground"
-                              : "text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                              : "text-muted-foreground hover:bg-surface-hover/60 hover:text-foreground"
                           )}
                         >
                           {preset.id === "dev"
@@ -1202,66 +1202,65 @@ export function SideBrowserView({
                     })}
                   </div>
                 </form>
+              )}
 
-                {/* Running ports list / states */}
-                {!online ? (
-                  <div className="rounded-2xl bg-background px-3.5 py-4 text-xs text-muted-foreground">
-                    {t("newConv.offline")}
-                  </div>
-                ) : portsLoading && listeningPorts.length === 0 ? (
-                  <div className="flex items-center gap-2 rounded-2xl bg-background px-3.5 py-4 text-xs text-muted-foreground">
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    <span>{t("common.loading")}</span>
-                  </div>
-                ) : portsUnsupported ? (
-                  <div className="rounded-2xl bg-background px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-                    {t("previews.runningPortsUnsupported")}
-                  </div>
-                ) : portsError ? (
-                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-background px-3.5 py-3 text-xs text-destructive">
-                    <span className="min-w-0 truncate">
-                      {t("previews.runningPortsLoadFailed", { error: portsError })}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => void loadListeningPorts(portRange)}
-                    >
-                      {t("panel.browserRetry")}
-                    </Button>
-                  </div>
-                ) : listeningPorts.length === 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-background px-3.5 py-3.5 text-xs text-muted-foreground">
-                    <span>
-                      {t("previews.runningPortsEmpty", {
-                        min: portRange.min,
-                        max: portRange.max,
-                      })}
-                    </span>
-                    {portRange.min === DEFAULT_PORT_RANGE.min &&
-                      portRange.max === DEFAULT_PORT_RANGE.max && (
-                        <button
-                          type="button"
-                          onClick={() => applyPortRange(1024, 49151)}
-                          className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline"
-                        >
-                          {t("previews.portRangeAll")}
-                        </button>
-                      )}
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border/60 rounded-2xl bg-background">
-                    {listeningPorts.map((p) => {
-                      const matched = previewByPort.get(p.port)
-                      const busy =
-                        connectingPort === p.port ||
-                        (matched !== undefined && openingPreviewId === matched.preview_id)
-                      return (
-                        <div
-                          key={p.port}
-                          className="flex items-center gap-2 px-3 py-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl hover:bg-surface-hover/60"
-                        >
+              {/* Running ports list / states */}
+              {!online ? (
+                <p className="px-1 py-1.5 text-xs text-muted-foreground/80">
+                  {t("newConv.offline")}
+                </p>
+              ) : portsLoading && listeningPorts.length === 0 ? (
+                <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  <span>{t("common.loading")}</span>
+                </div>
+              ) : portsUnsupported ? (
+                <p className="px-1 py-1.5 text-xs leading-relaxed text-muted-foreground/80">
+                  {t("previews.runningPortsUnsupported")}
+                </p>
+              ) : portsError ? (
+                <div className="flex items-center justify-between gap-2 px-1 py-1.5 text-xs text-destructive">
+                  <span className="min-w-0 truncate">
+                    {t("previews.runningPortsLoadFailed", { error: portsError })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void loadListeningPorts(portRange)}
+                  >
+                    {t("panel.browserRetry")}
+                  </Button>
+                </div>
+              ) : listeningPorts.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
+                  <span>
+                    {t("previews.runningPortsEmpty", {
+                      min: portRange.min,
+                      max: portRange.max,
+                    })}
+                  </span>
+                  {portRange.min === DEFAULT_PORT_RANGE.min &&
+                    portRange.max === DEFAULT_PORT_RANGE.max && (
+                      <button
+                        type="button"
+                        onClick={() => applyPortRange(1024, 49151)}
+                        className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline"
+                      >
+                        {t("previews.portRangeAll")}
+                      </button>
+                    )}
+                </div>
+              ) : (
+                <ul className="flex flex-col divide-y divide-border/60">
+                  {listeningPorts.map((p) => {
+                    const matched = previewByPort.get(p.port)
+                    const busy =
+                      connectingPort === p.port ||
+                      (matched !== undefined && openingPreviewId === matched.preview_id)
+                    return (
+                      <li key={p.port} className="group/row">
+                        <div className="flex h-9 items-center gap-1.5 transition-colors hover:bg-surface-hover/60">
                           <button
                             type="button"
                             disabled={busy}
@@ -1271,18 +1270,18 @@ export function SideBrowserView({
                                 ? t("panel.browserClickToConnectLocal")
                                 : t("panel.browserClickToConnectFrp")
                             }
-                            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+                            className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
                           >
                             {busy ? (
                               <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
                             ) : (
                               <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
                             )}
-                            <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-foreground">
+                            <span className="shrink-0 font-mono text-[13px] font-medium tabular-nums text-foreground">
                               :{p.port}
                             </span>
                             {p.process_name && (
-                              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                                 {p.process_name}
                               </span>
                             )}
@@ -1300,7 +1299,7 @@ export function SideBrowserView({
                               size="xs"
                               disabled={forwardingPort === p.port}
                               onClick={() => void handleQuickForwardPort(p)}
-                              className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
+                              className="mr-0.5 shrink-0 text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 hover:text-foreground focus-visible:opacity-100"
                             >
                               {forwardingPort === p.port ? (
                                 <LoaderCircleIcon className="size-3 animate-spin" />
@@ -1311,142 +1310,131 @@ export function SideBrowserView({
                             </Button>
                           )}
                         </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
 
-              {/* Section 2: Manually Opened FRP Port Previews */}
-              <section className="space-y-2">
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-xs font-medium text-foreground">
-                      {t("panel.browserFrpPorts")}
-                    </p>
-                    {frpAvailable && (
-                      <span className="rounded-full bg-background px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
-                        {activePreviews.length}
-                      </span>
-                    )}
-                  </div>
+            {/* Section 2: Manually Opened FRP Port Previews */}
+            <section className="space-y-1">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <span>{t("panel.browserFrpPorts")}</span>
                   {frpAvailable && (
-                    <Button
-                      type="button"
-                      variant={showAddFrp ? "secondary" : "ghost"}
-                      size="xs"
-                      onClick={() => setShowAddFrp((v) => !v)}
-                    >
-                      <PlusIcon className="size-3" />
-                      {t("panel.browserAddFrp")}
-                    </Button>
+                    <span className="tabular-nums text-muted-foreground/60">
+                      {activePreviews.length}
+                    </span>
                   )}
-                </div>
-
-                {showAddFrp && frpAvailable && (
-                  <form
-                    className="space-y-2 rounded-2xl bg-background p-3"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      void handleCreateManualFrp()
-                    }}
+                </p>
+                {frpAvailable && (
+                  <Button
+                    type="button"
+                    variant={showAddFrp ? "secondary" : "ghost"}
+                    size="xs"
+                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => setShowAddFrp((v) => !v)}
                   >
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        value={frpPortInput}
-                        onChange={(e) => setFrpPortInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (guardImeFormEnter(e)) return
-                        }}
-                        placeholder={t("previews.portPlaceholder")}
-                        aria-label={t("previews.port")}
-                        inputMode="numeric"
-                        className="h-8 w-28 font-mono text-xs"
-                      />
-                      <Input
-                        value={frpTitleInput}
-                        onChange={(e) => setFrpTitleInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (guardImeFormEnter(e)) return
-                        }}
-                        placeholder={t("previews.titlePlaceholder")}
-                        aria-label={t("previews.titlePlaceholder")}
-                        className="h-8 min-w-0 flex-1 text-xs"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 rounded-xl bg-card p-0.5">
-                        <Button
-                          type="button"
-                          variant={frpVisibility === "private" ? "secondary" : "ghost"}
-                          size="xs"
-                          onClick={() => setFrpVisibility("private")}
-                        >
-                          <LockIcon className="size-3" />
-                          {t("previews.private")}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={frpVisibility === "public" ? "secondary" : "ghost"}
-                          size="xs"
-                          onClick={() => setFrpVisibility("public")}
-                        >
-                          <GlobeIcon className="size-3" />
-                          {t("previews.public")}
-                        </Button>
-                      </div>
+                    <PlusIcon className="size-3" />
+                    {t("panel.browserAddFrp")}
+                  </Button>
+                )}
+              </div>
+
+              {showAddFrp && frpAvailable && (
+                <form
+                  className="mt-1 space-y-2.5 rounded-2xl bg-card p-3"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void handleCreateManualFrp()
+                  }}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={frpPortInput}
+                      onChange={(e) => setFrpPortInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (guardImeFormEnter(e)) return
+                      }}
+                      placeholder={t("previews.portPlaceholder")}
+                      aria-label={t("previews.port")}
+                      inputMode="numeric"
+                      className="h-8 w-28 font-mono text-xs"
+                    />
+                    <Input
+                      value={frpTitleInput}
+                      onChange={(e) => setFrpTitleInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (guardImeFormEnter(e)) return
+                      }}
+                      placeholder={t("previews.titlePlaceholder")}
+                      aria-label={t("previews.titlePlaceholder")}
+                      className="h-8 min-w-0 flex-1 text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-0.5 rounded-full bg-secondary/50 p-0.5">
                       <Button
-                        type="submit"
+                        type="button"
+                        variant={frpVisibility === "private" ? "secondary" : "ghost"}
                         size="xs"
-                        disabled={frpSubmitting || !frpPortInput.trim()}
+                        onClick={() => setFrpVisibility("private")}
                       >
-                        {frpSubmitting ? (
-                          <LoaderCircleIcon className="size-3 animate-spin" />
-                        ) : (
-                          <PlusIcon className="size-3" />
-                        )}
-                        {t("previews.open")}
+                        <LockIcon className="size-3" />
+                        {t("previews.private")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={frpVisibility === "public" ? "secondary" : "ghost"}
+                        size="xs"
+                        onClick={() => setFrpVisibility("public")}
+                      >
+                        <GlobeIcon className="size-3" />
+                        {t("previews.public")}
                       </Button>
                     </div>
-                  </form>
-                )}
+                    <Button
+                      type="submit"
+                      size="xs"
+                      disabled={frpSubmitting || !frpPortInput.trim()}
+                    >
+                      {frpSubmitting ? (
+                        <LoaderCircleIcon className="size-3 animate-spin" />
+                      ) : (
+                        <PlusIcon className="size-3" />
+                      )}
+                      {t("previews.open")}
+                    </Button>
+                  </div>
+                </form>
+              )}
 
-                {!frpAvailable ? (
-                  <div className="rounded-2xl bg-background px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-                    {!online ? t("newConv.offline") : t("previews.needsCloudForFrp")}
-                  </div>
-                ) : previewsLoading && activePreviews.length === 0 ? (
-                  <div className="flex items-center gap-2 rounded-2xl bg-background px-3.5 py-4 text-xs text-muted-foreground">
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    <span>{t("common.loading")}</span>
-                  </div>
-                ) : activePreviews.length === 0 ? (
-                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-background px-3.5 py-3.5 text-xs text-muted-foreground">
-                    <span>{t("previews.empty")}</span>
-                    {!showAddFrp && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAddFrp(true)}
-                        className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline"
-                      >
-                        {t("panel.browserAddFrp")}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border/60 rounded-2xl bg-background">
-                    {activePreviews.map((p) => {
-                      const opening = openingPreviewId === p.preview_id
-                      return (
-                        <div
-                          key={p.preview_id}
-                          className="flex items-center gap-2 px-3 py-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl hover:bg-surface-hover/60"
-                        >
+              {!frpAvailable ? (
+                <p className="px-1 py-1.5 text-xs leading-relaxed text-muted-foreground/80">
+                  {!online ? t("newConv.offline") : t("previews.needsCloudForFrp")}
+                </p>
+              ) : previewsLoading && activePreviews.length === 0 ? (
+                <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  <span>{t("common.loading")}</span>
+                </div>
+              ) : activePreviews.length === 0 ? (
+                <p className="px-1 py-1.5 text-xs text-muted-foreground/80">
+                  {t("previews.empty")}
+                </p>
+              ) : (
+                <ul className="flex flex-col divide-y divide-border/60">
+                  {activePreviews.map((p) => {
+                    const opening = openingPreviewId === p.preview_id
+                    return (
+                      <li key={p.preview_id} className="group/row">
+                        <div className="flex h-9 items-center gap-1 transition-colors hover:bg-surface-hover/60">
                           <button
                             type="button"
                             disabled={opening}
                             onClick={() => void openPreviewInBrowser(p)}
-                            className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+                            className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
                           >
                             {opening ? (
                               <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -1455,14 +1443,14 @@ export function SideBrowserView({
                             ) : (
                               <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />
                             )}
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                            <span className="min-w-0 flex-1 truncate text-foreground">
                               {p.title || `${p.local_host}:${p.local_port}`}
                             </span>
-                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                               :{p.local_port}
                             </span>
                           </button>
-                          <div className="flex shrink-0 items-center gap-0.5">
+                          <div className="mr-0.5 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
                             <Button
                               type="button"
                               variant="ghost"
@@ -1498,20 +1486,17 @@ export function SideBrowserView({
                             </Button>
                           </div>
                         </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
 
-              {/* Subtle mode note */}
-              <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-muted-foreground/80">
-                <ShieldCheckIcon className="size-3.5 text-success" />
-                <span>
-                  {isNativeDesktop ? t("panel.browserIsolatedNote") : t("panel.browserWebNote")}
-                </span>
-              </div>
-            </div>
+            {/* Quiet footer note matching PanelNewTab's bottom cwd line */}
+            <p className="mt-auto truncate px-1 pt-1 text-[11px] text-muted-foreground/60">
+              {isNativeDesktop ? t("panel.browserIsolatedNote") : t("panel.browserWebNote")}
+            </p>
           </div>
         )}
       </div>

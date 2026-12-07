@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { Composer } from "@/components/conversation/composer"
+import { ConfigPickers, resolveChipLayout } from "@/components/conversation/config-pickers"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { QueuedMessage } from "@/lib/types/v3"
@@ -90,6 +91,125 @@ describe("Composer minimal Codex-style running actions", () => {
     expect(textareaTag).toContain("pointer-coarse:text-reading")
     expect(textareaTag).not.toContain("text-base")
     expect(textareaTag).not.toContain("text-sm")
+  })
+
+  it("renders full model and permission labels without artificial max-w truncation and supports clean icon-only compact mode", () => {
+    const config = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        current: "deepseek-v4.1-flash-ultra-long-preview-edition",
+        options: [
+          {
+            value: "deepseek-v4.1-flash-ultra-long-preview-edition",
+            name: "DeepSeek-V4.1-Flash-Ultra-Long-Preview-Edition",
+          },
+        ],
+      },
+      {
+        id: "effort",
+        name: "Thinking",
+        category: "effort",
+        current: "high",
+        options: [{ value: "high", name: "High" }],
+      },
+      {
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        current: "danger-full-access",
+        options: [{ value: "danger-full-access", name: "danger-full-access" }],
+      },
+    ]
+    const html = renderComposer({ agent: "DSH", config })
+    expect(html).toContain("@container/composer")
+    const modelBtn = html.match(/<button[^>]*aria-label="模型:[^"]*"[^>]*>/)?.[0] ?? ""
+    const modeBtn = html.match(/<button[^>]*aria-label="Mode:[^"]*"[^>]*>/)?.[0] ?? ""
+    // Full mode never applies artificial max-w-56 / max-w-28 truncation caps.
+    expect(modelBtn).toContain('data-compact="false"')
+    expect(modelBtn).not.toContain("max-w-56")
+    expect(modeBtn).toContain('data-compact="false"')
+    expect(modeBtn).not.toContain("max-w-28")
+    expect(html).toContain("DeepSeek-V4.1-Flash-Ultra-Long-Preview-Edition")
+    expect(html).toContain("danger-full-access")
+
+    // Compact mode renders circular icon-only buttons with no half-truncated text.
+    const compactModelHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConfigPickers place="model" agent="DSH" config={config} onChange={noop} compact />
+      </TooltipProvider>
+    )
+    expect(compactModelHtml).toContain('data-compact="true"')
+    expect(compactModelHtml).toContain("size-8")
+    expect(compactModelHtml).not.toContain(">DeepSeek-V4.1-Flash-Ultra-Long-Preview-Edition<")
+
+    const compactModeHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConfigPickers place="mode" agent="DSH" config={config} onChange={noop} compact />
+      </TooltipProvider>
+    )
+    expect(compactModeHtml).toContain('data-compact="true"')
+    expect(compactModeHtml).toContain("size-8")
+    expect(compactModeHtml).toContain("text-warning")
+    expect(compactModeHtml).not.toContain(">danger-full-access<")
+  })
+
+  it("resolves chip layout across all four width tiers without half-truncating either chip", () => {
+    // 1. Wide bar: both chips show full text.
+    expect(
+      resolveChipLayout({
+        availableWidth: 520,
+        hasModel: true,
+        modelFullWidth: 260,
+        hasMode: true,
+        modeFullWidth: 170,
+      })
+    ).toEqual({ compactModel: false, compactMode: false })
+
+    // 2. Medium bar: permission collapses to its semantic icon first so full model name fits.
+    expect(
+      resolveChipLayout({
+        availableWidth: 320,
+        hasModel: true,
+        modelFullWidth: 260,
+        hasMode: true,
+        modeFullWidth: 170,
+      })
+    ).toEqual({ compactModel: false, compactMode: true })
+
+    // 3. Narrow bar where full model doesn't fit even with mode as an icon, but full mode fits with model as an icon.
+    expect(
+      resolveChipLayout({
+        availableWidth: 215,
+        hasModel: true,
+        modelFullWidth: 260,
+        hasMode: true,
+        modeFullWidth: 170,
+      })
+    ).toEqual({ compactModel: true, compactMode: false })
+
+    // 4. Tightest bar: both collapse to circular icons so right-side Stop/Send never overflow.
+    expect(
+      resolveChipLayout({
+        availableWidth: 150,
+        hasModel: true,
+        modelFullWidth: 260,
+        hasMode: true,
+        modeFullWidth: 170,
+      })
+    ).toEqual({ compactModel: true, compactMode: true })
+
+    // Single chip (model only): full when it fits, icon when it doesn't.
+    expect(
+      resolveChipLayout({
+        availableWidth: 200,
+        hasModel: true,
+        modelFullWidth: 240,
+        hasMode: false,
+        modeFullWidth: 0,
+      })
+    ).toEqual({ compactModel: true, compactMode: false })
   })
 })
 

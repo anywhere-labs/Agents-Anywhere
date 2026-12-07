@@ -11,7 +11,7 @@
 //   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes);
 //   - the draft is kept per conversation (localStorage) until it is sent;
 //   - sending waits for attachments to finish uploading and refuses ones that cannot go.
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type * as React from "react"
 import {
   ArrowUpIcon,
@@ -25,7 +25,14 @@ import {
 } from "lucide-react"
 
 import { DraftChips, type DraftAttachments } from "@/components/conversation/attachments"
-import { ConfigPickers, type ModelUsageContext } from "@/components/conversation/config-pickers"
+import {
+  ConfigPickerProbes,
+  ConfigPickers,
+  resolveChipLayout,
+  resolveConfigPickerSummary,
+  type ChipLayoutResult,
+  type ModelUsageContext,
+} from "@/components/conversation/config-pickers"
 import { useI18n } from "@/components/i18n-provider"
 import {
   DropdownMenu,
@@ -68,6 +75,8 @@ export interface ComposerCommand {
 
 const isMac = () =>
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 const draftStorageKey = (key: string) => `aa-v3.draft.${key}`
 
@@ -340,6 +349,78 @@ export function Composer({
   const runningAltLabel = altRunningDelivery === "steer" ? t("composer.steer") : t("composer.queue")
   const sendAriaLabel = running ? runningPrimaryLabel : t("composer.send")
 
+  // Measure natural un-truncated widths of the model and permission chips against the real available bottom-bar width
+  // so they display in full whenever space allows, and collapse cleanly to circular icons (never half-truncated `…`)
+  // when space is tight — guaranteeing right-side Stop/Send buttons always stay inside the composer.
+  const barRef = useRef<HTMLDivElement>(null)
+  const addBtnWrapRef = useRef<HTMLDivElement>(null)
+  const rightFixedRef = useRef<HTMLDivElement>(null)
+  const modelProbeRef = useRef<HTMLSpanElement>(null)
+  const modeProbeRef = useRef<HTMLSpanElement>(null)
+  const [chipLayout, setChipLayout] = useState<ChipLayoutResult>({ compactModel: false, compactMode: false })
+  const hasAddMenu = Boolean(drafts || commands.length > 0 || onAttachDeviceFile)
+  const hasContext = Boolean(context)
+  const pickerSummary = resolveConfigPickerSummary(config, agent, t("composer.defaultModel"))
+
+  useIsomorphicLayoutEffect(() => {
+    let alive = true
+    const measure = () => {
+      const bar = barRef.current
+      if (!bar) return
+      const barWidth = bar.clientWidth
+      if (barWidth <= 0) return
+      const style = window.getComputedStyle(bar)
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+      const addW = addBtnWrapRef.current ? Math.ceil(addBtnWrapRef.current.getBoundingClientRect().width) + 2 : 0
+      const rightW = rightFixedRef.current ? Math.ceil(rightFixedRef.current.getBoundingClientRect().width) : 0
+      const modelFullWidth = modelProbeRef.current
+        ? Math.ceil(modelProbeRef.current.getBoundingClientRect().width)
+        : 0
+      const modeFullWidth = modeProbeRef.current
+        ? Math.ceil(modeProbeRef.current.getBoundingClientRect().width)
+        : 0
+      const availableWidth = barWidth - padX - addW - rightW - 12
+      const next = resolveChipLayout({
+        availableWidth,
+        hasModel: pickerSummary.hasModelPicker,
+        modelFullWidth,
+        hasMode: pickerSummary.hasModePicker,
+        modeFullWidth,
+      })
+      setChipLayout((prev) =>
+        prev.compactModel === next.compactModel && prev.compactMode === next.compactMode ? prev : next
+      )
+    }
+
+    measure()
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null
+    if (ro) {
+      if (barRef.current) ro.observe(barRef.current)
+      if (rightFixedRef.current) ro.observe(rightFixedRef.current)
+      if (addBtnWrapRef.current) ro.observe(addBtnWrapRef.current)
+      if (modelProbeRef.current) ro.observe(modelProbeRef.current)
+      if (modeProbeRef.current) ro.observe(modeProbeRef.current)
+    }
+    const fontsReady = typeof document !== "undefined" ? document.fonts?.ready : undefined
+    void fontsReady?.then(() => {
+      if (alive) measure()
+    })
+    return () => {
+      alive = false
+      ro?.disconnect()
+    }
+  }, [
+    pickerSummary.hasModelPicker,
+    pickerSummary.modelLabel,
+    pickerSummary.levelText,
+    pickerSummary.hasModePicker,
+    pickerSummary.modeLabel,
+    hasAddMenu,
+    showStopButton,
+    showSendButton,
+    hasContext,
+  ])
+
   return (
     <div className={cn("relative", className)}>
       {above}
@@ -411,7 +492,7 @@ export function Composer({
       >
         <InputGroup
           className={cn(
-            "h-auto rounded-card transition-shadow has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/25",
+            "@container/composer h-auto overflow-hidden rounded-card transition-shadow has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/25",
             FLOATING_SURFACE,
             dragging && "ring-2 ring-ring/40"
           )}
@@ -475,157 +556,172 @@ export function Composer({
               }
             }}
           />
-          <InputGroupAddon align="block-end" className="gap-0.5 px-2 pt-0 pb-2">
-            {(drafts || commands.length > 0 || onAttachDeviceFile) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <InputGroupButton
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      className="size-8 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label={t("composer.add")}
-                      disabled={disabled}
-                    />
-                  }
-                >
-                  <PlusIcon className="size-[18px]" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="top" className="w-52">
-                  {drafts && canAttachImage && (
-                    <DropdownMenuItem onClick={() => imageInput.current?.click()}>
-                      <ImageIcon />
-                      {t("composer.uploadImage")}
-                    </DropdownMenuItem>
-                  )}
-                  {drafts && canAttachFile && (
-                    <DropdownMenuItem onClick={() => fileInput.current?.click()}>
-                      <FileIcon />
-                      {t("composer.uploadFile")}
-                    </DropdownMenuItem>
-                  )}
-                  {onAttachDeviceFile && canAttachFile && (
-                    <DropdownMenuItem onClick={onAttachDeviceFile}>
-                      <FolderSearchIcon />
-                      {t("composer.attachDeviceFile")}
-                    </DropdownMenuItem>
-                  )}
-                  {commands.length > 0 && (
-                    <DropdownMenuItem
-                      onClick={() => {
-                        if (!text) setText("/")
-                        else setMenuForced(true)
-                        setMenuClosed(false)
-                        setMenuIndex(0)
-                        requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
-                      }}
+          <InputGroupAddon ref={barRef} align="block-end" className="relative min-w-0 gap-1 px-2 pt-0 pb-2">
+            <ConfigPickerProbes
+              config={config}
+              agent={agent}
+              modelProbeRef={modelProbeRef}
+              modeProbeRef={modeProbeRef}
+            />
+            <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
+              {hasAddMenu && (
+                <div ref={addBtnWrapRef} className="flex shrink-0 items-center">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <InputGroupButton
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="size-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                          aria-label={t("composer.add")}
+                          disabled={disabled}
+                        />
+                      }
                     >
-                      <SlashIcon />
-                      {t("composer.commands")}
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-            <ConfigPickers
-              place="model"
-              config={config}
-              agent={agent}
-              onChange={onConfig}
-              disabled={disabled || !canSetSelections}
-              loading={configLoading}
-              usageContext={usageContext}
-            />
-            <span className="ml-auto" />
-            <ConfigPickers
-              place="mode"
-              config={config}
-              agent={agent}
-              onChange={onConfig}
-              disabled={disabled || !canSetSelections}
-            />
-            {context}
-            <div className="ml-1 flex items-center gap-1.5">
-              {showStopButton && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <InputGroupButton
-                        type="button"
-                        size="icon-sm"
-                        variant={showSendButton ? "secondary" : "default"}
-                        className="size-8 rounded-full"
-                        aria-label={t("composer.stop")}
-                        onClick={onStop}
-                      />
-                    }
-                  >
-                    <SquareIcon className="size-3 fill-current" />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {phone ? (
-                      t("composer.stop")
-                    ) : (
-                      <span className="flex items-center gap-2">
-                        <span>{t("composer.stop")}</span>
-                        <span className="font-mono text-xs opacity-70">Esc</span>
-                      </span>
-                    )}
-                  </TooltipContent>
-                </Tooltip>
+                      <PlusIcon className="size-[18px]" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" side="top" className="w-52">
+                      {drafts && canAttachImage && (
+                        <DropdownMenuItem onClick={() => imageInput.current?.click()}>
+                          <ImageIcon />
+                          {t("composer.uploadImage")}
+                        </DropdownMenuItem>
+                      )}
+                      {drafts && canAttachFile && (
+                        <DropdownMenuItem onClick={() => fileInput.current?.click()}>
+                          <FileIcon />
+                          {t("composer.uploadFile")}
+                        </DropdownMenuItem>
+                      )}
+                      {onAttachDeviceFile && canAttachFile && (
+                        <DropdownMenuItem onClick={onAttachDeviceFile}>
+                          <FolderSearchIcon />
+                          {t("composer.attachDeviceFile")}
+                        </DropdownMenuItem>
+                      )}
+                      {commands.length > 0 && (
+                        <DropdownMenuItem
+                          onClick={() => {
+                            if (!text) setText("/")
+                            else setMenuForced(true)
+                            setMenuClosed(false)
+                            setMenuIndex(0)
+                            requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
+                          }}
+                        >
+                          <SlashIcon />
+                          {t("composer.commands")}
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
               )}
-              {showSendButton && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <InputGroupButton
-                        type="submit"
-                        size="icon-sm"
-                        variant="default"
-                        className={cn(
-                          "size-8 rounded-full",
-                          running && "aa-composer-action-in",
-                          !canSend && "opacity-40"
-                        )}
-                        aria-label={sendAriaLabel}
-                        // Not `disabled`: the input group dims itself when anything inside is disabled.
-                        aria-disabled={!canSend}
-                        onClick={(e) => {
-                          if (running && (e.metaKey || e.ctrlKey) && altRunningDelivery) {
-                            e.preventDefault()
-                            void submit(altRunningDelivery)
-                          }
-                        }}
-                      />
-                    }
-                  >
-                    {sending ? <Loader2Icon className="size-4 animate-spin" /> : <ArrowUpIcon className="size-[18px]" />}
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {drafts?.busy ? (
-                      t("attach.busy")
-                    ) : drafts?.blocked ? (
-                      t("attach.blocked")
-                    ) : running && canSendWhileRunning ? (
-                      <div className="flex flex-col gap-0.5 py-0.5">
-                        <span className="flex items-center justify-between gap-3">
-                          <span>{runningPrimaryLabel}</span>
-                          {!phone && <span className="font-mono text-xs opacity-70">Enter</span>}
+              <ConfigPickers
+                place="model"
+                config={config}
+                agent={agent}
+                onChange={onConfig}
+                disabled={disabled || !canSetSelections}
+                loading={configLoading}
+                compact={chipLayout.compactModel}
+                usageContext={usageContext}
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <ConfigPickers
+                place="mode"
+                config={config}
+                agent={agent}
+                onChange={onConfig}
+                disabled={disabled || !canSetSelections}
+                compact={chipLayout.compactMode}
+              />
+              <div ref={rightFixedRef} className="flex shrink-0 items-center gap-0.5">
+                {context && <div className="flex shrink-0 items-center">{context}</div>}
+                <div className="ml-1 flex shrink-0 items-center gap-1.5">
+                {showStopButton && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <InputGroupButton
+                          type="button"
+                          size="icon-sm"
+                          variant={showSendButton ? "secondary" : "default"}
+                          className="size-8 rounded-full"
+                          aria-label={t("composer.stop")}
+                          onClick={onStop}
+                        />
+                      }
+                    >
+                      <SquareIcon className="size-3 fill-current" />
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {phone ? (
+                        t("composer.stop")
+                      ) : (
+                        <span className="flex items-center gap-2">
+                          <span>{t("composer.stop")}</span>
+                          <span className="font-mono text-xs opacity-70">Esc</span>
                         </span>
-                        {!phone && altRunningDelivery && (
-                          <span className="flex items-center justify-between gap-3 opacity-75">
-                            <span>{runningAltLabel}</span>
-                            <span className="font-mono text-xs">{mod}+Enter</span>
+                      )}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+                {showSendButton && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <InputGroupButton
+                          type="submit"
+                          size="icon-sm"
+                          variant="default"
+                          className={cn(
+                            "size-8 rounded-full",
+                            running && "aa-composer-action-in",
+                            !canSend && "opacity-40"
+                          )}
+                          aria-label={sendAriaLabel}
+                          // Not `disabled`: the input group dims itself when anything inside is disabled.
+                          aria-disabled={!canSend}
+                          onClick={(e) => {
+                            if (running && (e.metaKey || e.ctrlKey) && altRunningDelivery) {
+                              e.preventDefault()
+                              void submit(altRunningDelivery)
+                            }
+                          }}
+                        />
+                      }
+                    >
+                      {sending ? <Loader2Icon className="size-4 animate-spin" /> : <ArrowUpIcon className="size-[18px]" />}
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {drafts?.busy ? (
+                        t("attach.busy")
+                      ) : drafts?.blocked ? (
+                        t("attach.blocked")
+                      ) : running && canSendWhileRunning ? (
+                        <div className="flex flex-col gap-0.5 py-0.5">
+                          <span className="flex items-center justify-between gap-3">
+                            <span>{runningPrimaryLabel}</span>
+                            {!phone && <span className="font-mono text-xs opacity-70">Enter</span>}
                           </span>
-                        )}
-                      </div>
-                    ) : (
-                      t("composer.send")
-                    )}
-                  </TooltipContent>
-                </Tooltip>
-              )}
+                          {!phone && altRunningDelivery && (
+                            <span className="flex items-center justify-between gap-3 opacity-75">
+                              <span>{runningAltLabel}</span>
+                              <span className="font-mono text-xs">{mod}+Enter</span>
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        t("composer.send")
+                      )}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+                </div>
+              </div>
             </div>
           </InputGroupAddon>
         </InputGroup>

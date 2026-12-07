@@ -26,14 +26,32 @@ export function fileRefOfUrl(url: string): FileRef | null {
   return Number.isFinite(line) ? { path, line } : { path }
 }
 
+/** Codex desktop PR diff link: `codex://review?pr=PR_URL&path=FILE_PATH&line=LINE&side=right`. */
+function codexReviewTargetOfUrl(url: string): { file?: FileRef; externalUrl?: string } | null {
+  if (!url.toLowerCase().startsWith("codex://review?")) return null
+  const params = new URLSearchParams(url.slice("codex://review?".length))
+  const path = params.get("path")?.trim()
+  const lineRaw = Number.parseInt(params.get("line") ?? "", 10)
+  const line = Number.isFinite(lineRaw) && lineRaw > 0 ? lineRaw : undefined
+  if (path) {
+    return { file: { path, ...(line ? { line } : {}) } }
+  }
+  const pr = params.get("pr")?.trim()
+  if (pr && /^https?:\/\//i.test(pr)) {
+    return { externalUrl: pr }
+  }
+  return null
+}
+
 /**
  * A relative or absolute path written as a link target (`docs/x.md`, `./a.ts#L4`, `/abs/z.md`). Streamdown's
  * sanitizer blocks these too — a chapter in a preview would show `[blocked]` after every cross-reference — so they
  * open like `file:` links, resolved against the conversation's directory.
  */
 function pathRefOfUrl(url: string): FileRef | null {
-  // Anything with a scheme (http:, mailto:, data:), an in-page anchor or a protocol-relative host is left alone.
+  // Anything with a scheme (http:, mailto:, data:), an in-page anchor, internal codex directive href, or protocol-relative host is left alone.
   if (!url || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(url)) return null
+  if (url.startsWith("/codex-citation?") || url.startsWith("/codex-followup?")) return null
   const hash = url.indexOf("#")
   const target = (hash >= 0 ? url.slice(0, hash) : url).split("?")[0] ?? ""
   if (!target) return null
@@ -79,8 +97,17 @@ export function remarkFileRefs() {
 
 function rewrite(node: MdNode): void {
   if (node.type === "link" || node.type === "definition") {
-    const ref = node.url ? (fileRefOfUrl(node.url) ?? pathRefOfUrl(node.url)) : null
-    if (ref) node.url = fileRefHref(ref.path, ref.line)
+    if (node.url) {
+      const codexReview = codexReviewTargetOfUrl(node.url)
+      if (codexReview?.file) {
+        node.url = fileRefHref(codexReview.file.path, codexReview.file.line)
+      } else if (codexReview?.externalUrl) {
+        node.url = codexReview.externalUrl
+      } else {
+        const ref = fileRefOfUrl(node.url) ?? pathRefOfUrl(node.url)
+        if (ref) node.url = fileRefHref(ref.path, ref.line)
+      }
+    }
   }
   for (const child of node.children ?? []) rewrite(child)
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from datetime import datetime
 from typing import Any
 
 from aa_control.core.auth import (
@@ -30,29 +31,58 @@ from aa_control.services.fanout_service import FanoutService
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
+DEFAULT_DEVICES_LIMIT = 50
+MAX_DEVICES_LIMIT = 200
+DEFAULT_SESSIONS_LIMIT = 20
+MAX_SESSIONS_LIMIT = 100
+DEFAULT_READ_SESSION_TURNS = 6
+MAX_READ_SESSION_TURNS = 50
+DEFAULT_READ_SESSION_MAX_CHARS = 24_000
+MIN_READ_SESSION_MAX_CHARS = 2_000
+MAX_READ_SESSION_MAX_CHARS = 120_000
+SUMMARY_TOOL_PREVIEW_CHARS = 320
+DETAIL_TOOL_PREVIEW_CHARS = 4_000
+MAX_TEXT_ITEM_CHARS = 12_000
+
 MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
     {
         "name": "list_devices",
-        "description": "List online and offline normal-mode devices authorized for this MCP grant (encrypted devices are excluded).",
+        "description": "List online and offline normal-mode devices authorized for this MCP grant (encrypted devices are excluded). Supports filtering and pagination.",
         "required_scope": "devices:read",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional case-insensitive filter matching device name, id, or platform."},
+                "presence": {"type": "string", "enum": ["online", "offline"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_DEVICES_LIMIT, "description": "Max devices to return (default 50)."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Zero-based pagination offset (default 0)."},
+            },
+            "additionalProperties": False,
+        },
     },
     {
         "name": "list_sessions",
-        "description": "List sessions across authorized online normal-mode devices.",
+        "description": "List sessions across authorized online normal-mode devices with filtering and pagination (sorted by updated_at descending, default limit 20). Use offset/limit to paginate instead of dumping all sessions.",
         "required_scope": "sessions:read",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "device_ids": {"type": "array", "items": {"type": "string"}},
-                "limit_per_device": {"type": "integer", "minimum": 1, "maximum": 500},
+                "agent": {"type": "string", "description": "Filter by agent id (case-insensitive, e.g. claude, codex, dsh)."},
+                "cwd": {"type": "string", "description": "Filter by working directory substring (case-insensitive)."},
+                "query": {"type": "string", "description": "Case-insensitive keyword matching title, id, cwd, or agent."},
+                "state": {"type": "string", "enum": ["idle", "running", "waiting", "error"], "description": "Filter by normalized session state."},
+                "updated_after": {"type": "string", "description": "Only include sessions updated at or after this ISO-8601 timestamp (or epoch ms)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SESSIONS_LIMIT, "description": "Page size (default 20, max 100)."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Zero-based offset for pagination (default 0)."},
+                "limit_per_device": {"type": "integer", "minimum": 1, "maximum": MAX_SESSIONS_LIMIT, "description": "Deprecated alias for limit."},
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "read_session",
-        "description": "Read a session snapshot (messages/turns) from an authorized normal-mode device.",
+        "description": "Read a bounded, context-safe slice of a session's recent turns (default 6 turns, <=24k chars, thinking & raw tool payloads summarized). Pass before_turn_seq to paginate older turns, or include_tool_details/include_thinking when deeper inspection is needed.",
         "required_scope": "sessions:read",
         "inputSchema": {
             "type": "object",
@@ -60,8 +90,13 @@ MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
             "properties": {
                 "device_id": {"type": "string"},
                 "session_id": {"type": "string"},
-                "max_turns": {"type": "integer", "minimum": 1, "maximum": 200},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "max_turns": {"type": "integer", "minimum": 1, "maximum": MAX_READ_SESSION_TURNS, "description": "Number of turns to return (default 6, max 50)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_READ_SESSION_TURNS, "description": "Alias for max_turns."},
+                "before_turn_seq": {"type": "integer", "minimum": 1, "description": "Paginate older turns strictly before this turn seq (use next_before_turn_seq from the previous call)."},
+                "role": {"type": "string", "enum": ["all", "user", "assistant"], "description": "Filter returned turn items by role (default all)."},
+                "include_thinking": {"type": "boolean", "description": "Include assistant thinking traces (default false to save context)."},
+                "include_tool_details": {"type": "boolean", "description": "Include fuller tool inputs/outputs instead of compact summaries (default false)."},
+                "max_chars": {"type": "integer", "minimum": MIN_READ_SESSION_MAX_CHARS, "maximum": MAX_READ_SESSION_MAX_CHARS, "description": "Hard character budget for returned turn content (default 24000)."},
             },
             "additionalProperties": False,
         },
@@ -465,6 +500,10 @@ class McpService:
         if tool_name == "list_devices":
             all_devs = await self._repo.list_devices_for_user(grant.user_id)
             presences = await self._redis.get_presences([d.id for d in all_devs])
+            query = str(arguments.get("query") or "").strip().lower()
+            presence_filter = arguments.get("presence") if arguments.get("presence") in ("online", "offline") else None
+            limit = _clamp_int(arguments.get("limit"), DEFAULT_DEVICES_LIMIT, 1, MAX_DEVICES_LIMIT)
+            offset = _clamp_int(arguments.get("offset"), 0, 0, 100_000)
             visible: list[dict[str, Any]] = []
             for d in all_devs:
                 if allowed_ids is not None and d.id not in allowed_ids:
@@ -473,22 +512,59 @@ class McpService:
                 mode = pres.mode_hint if pres is not None else d.mode_hint
                 if mode == "encrypted":
                     continue
+                presence_val = "online" if pres is not None else "offline"
+                if presence_filter and presence_val != presence_filter:
+                    continue
+                platform_val = pres.platform if pres is not None else d.platform
+                if query and query not in f"{d.id} {d.name} {platform_val}".lower():
+                    continue
                 visible.append(
                     {
                         "id": d.id,
                         "name": d.name,
-                        "platform": pres.platform if pres is not None else d.platform,
-                        "presence": "online" if pres is not None else "offline",
+                        "platform": platform_val,
+                        "presence": presence_val,
                         "summary": pres.summary.model_dump() if (pres and pres.summary) else None,
                     }
                 )
+            page = visible[offset : offset + limit]
+            has_more = offset + len(page) < len(visible)
             await self._repo.record_audit(user_id=grant.user_id, actor=actor, action="mcp.list_devices")
-            return {"devices": visible}
+            out: dict[str, Any] = {
+                "devices": page,
+                "total": len(visible),
+                "offset": offset,
+                "limit": limit,
+                "has_more": has_more,
+            }
+            if has_more:
+                out["next_offset"] = offset + len(page)
+            return out
 
         if tool_name == "list_sessions":
+            limit = _clamp_int(
+                arguments.get("limit") if arguments.get("limit") is not None else arguments.get("limit_per_device"),
+                DEFAULT_SESSIONS_LIMIT,
+                1,
+                MAX_SESSIONS_LIMIT,
+            )
+            offset = _clamp_int(arguments.get("offset"), 0, 0, 100_000)
+            agent_filter = str(arguments.get("agent") or "").strip().lower()
+            cwd_filter = str(arguments.get("cwd") or "").strip().lower()
+            query_filter = str(arguments.get("query") or "").strip().lower()
+            state_filter = (
+                str(arguments.get("state")).strip().lower()
+                if arguments.get("state") in ("idle", "running", "waiting", "error")
+                else ""
+            )
+            updated_after_ms = _parse_timestamp_ms(arguments.get("updated_after"))
+
+            # Fetch enough per device to cover filters + offset cleanly without pulling unbounded history.
+            has_filters = bool(agent_filter or cwd_filter or query_filter or state_filter or updated_after_ms is not None)
+            fanout_limit = min(500, max(offset + limit, 100 if has_filters else offset + limit))
             req = ListSessionsRequest(
                 device_ids=arguments.get("device_ids"),
-                limit_per_device=arguments.get("limit_per_device"),
+                limit_per_device=fanout_limit,
             )
             resp = await self._fanout.list_sessions_once(
                 user_id=grant.user_id,
@@ -497,8 +573,69 @@ class McpService:
                 mcp_client=grant.client_name,
                 allowed_device_ids=allowed_ids,
             )
+            all_devs = await self._repo.list_devices_for_user(grant.user_id)
+            dev_names = {d.id: d.name for d in all_devs}
+
+            matched_sessions: list[dict[str, Any]] = []
+            device_statuses: list[dict[str, Any]] = []
+            for r in resp.results:
+                dev_matched = 0
+                if r.value and r.value.sessions:
+                    for s in r.value.sessions:
+                        if agent_filter and s.agent.lower() != agent_filter:
+                            continue
+                        if cwd_filter and cwd_filter not in s.cwd.lower():
+                            continue
+                        if state_filter and s.state.lower() != state_filter:
+                            continue
+                        if updated_after_ms is not None:
+                            ts = _parse_timestamp_ms(s.updated_at)
+                            if ts is None or ts < updated_after_ms:
+                                continue
+                        if query_filter:
+                            hay = f"{s.title} {s.id} {s.cwd} {s.agent}".lower()
+                            if query_filter not in hay:
+                                continue
+                        dev_matched += 1
+                        matched_sessions.append(
+                            {
+                                "id": s.id,
+                                "title": s.title,
+                                "agent": s.agent,
+                                "device_id": s.device_id,
+                                "device_name": dev_names.get(s.device_id, s.device_id),
+                                "cwd": s.cwd,
+                                "state": s.state,
+                                "unread": s.unread,
+                                "pinned": s.pinned,
+                                "updated_at": s.updated_at,
+                            }
+                        )
+                status_entry: dict[str, Any] = {
+                    "device_id": r.device_id,
+                    "name": dev_names.get(r.device_id, r.device_id),
+                    "status": r.status,
+                    "matched_count": dev_matched,
+                }
+                if r.error:
+                    status_entry["error"] = r.error.message
+                device_statuses.append(status_entry)
+
+            matched_sessions.sort(key=lambda item: _parse_timestamp_ms(item.get("updated_at")) or 0, reverse=True)
+            page = matched_sessions[offset : offset + limit]
+            has_more = offset + len(page) < len(matched_sessions)
             await self._repo.record_audit(user_id=grant.user_id, actor=actor, action="mcp.list_sessions")
-            return resp.model_dump(exclude_none=True)
+            out_sessions: dict[str, Any] = {
+                "sessions": page,
+                "total": len(matched_sessions),
+                "offset": offset,
+                "limit": limit,
+                "has_more": has_more,
+                "devices": device_statuses,
+            }
+            if has_more:
+                out_sessions["next_offset"] = offset + len(page)
+            return out_sessions
 
         # Single-device tools: enforce ownership, grant device scope, normal mode, online state.
         device_id = str(arguments.get("device_id") or "")
@@ -530,6 +667,20 @@ class McpService:
             device_id=dev.id,
             session_id=session_id or _extract_session_id(result),
         )
+        if tool_name == "read_session" and isinstance(result, dict):
+            return _compact_read_session_result(
+                device_id=dev.id,
+                session_id=session_id or str(arguments["session_id"]),
+                raw=result,
+                arguments=arguments,
+            )
+        if tool_name == "create_session" and isinstance(result, dict) and isinstance(result.get("session"), dict):
+            compact_sess = _compact_session_header(result["session"], dev.id)
+            return {
+                "device_id": dev.id,
+                "session_id": compact_sess.get("id") if compact_sess else _extract_session_id(result),
+                "session": compact_sess,
+            }
         return result
 
     async def _require_mcp_normal_online_device(
@@ -563,11 +714,29 @@ class McpService:
 
 def _map_tool_to_aap_sessions(tool_name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if tool_name == "read_session":
-        payload: dict[str, Any] = {"session_id": str(arguments["session_id"])}
-        max_turns = arguments.get("max_turns") or arguments.get("limit")
-        if max_turns is not None:
-            payload["max_turns"] = int(max_turns)
-        return "get_snapshot", payload
+        max_turns = _clamp_int(
+            arguments.get("max_turns") if arguments.get("max_turns") is not None else arguments.get("limit"),
+            DEFAULT_READ_SESSION_TURNS,
+            1,
+            MAX_READ_SESSION_TURNS,
+        )
+        before_turn_seq = arguments.get("before_turn_seq")
+        if isinstance(before_turn_seq, int) and not isinstance(before_turn_seq, bool) and before_turn_seq >= 1:
+            return (
+                "get_timeline",
+                {
+                    "session_id": str(arguments["session_id"]),
+                    "before_turn_seq": before_turn_seq,
+                    "max_turns": max_turns,
+                },
+            )
+        return (
+            "get_snapshot",
+            {
+                "session_id": str(arguments["session_id"]),
+                "max_turns": max_turns,
+            },
+        )
 
     if tool_name == "create_session":
         payload = {
@@ -604,6 +773,258 @@ def _map_tool_to_aap_sessions(tool_name: str, arguments: dict[str, Any]) -> tupl
         return "interact", payload
 
     raise NotFoundError(f"unknown MCP tool: {tool_name}")
+
+
+def _clamp_int(raw: Any, fallback: int, lo: int, hi: int) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return fallback
+    return max(lo, min(hi, int(raw)))
+
+
+def _parse_timestamp_ms(raw: Any) -> int | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return int(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.isdigit():
+        return int(text)
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 40:
+        return text[: max(0, max_chars - 1)] + "…"
+    omitted = len(text) - max_chars
+    return f"{text[:max_chars]}… [truncated {omitted} chars]"
+
+
+def _stringify_compact(val: Any, max_chars: int) -> str:
+    if val is None:
+        return ""
+    raw = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+    return _truncate_text(raw, max_chars)
+
+
+def _compact_content_parts(parts: Any) -> str:
+    if not isinstance(parts, list):
+        return ""
+    chunks: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype == "text" and isinstance(part.get("text"), str):
+            chunks.append(part["text"])
+        elif ptype == "snippet" and isinstance(part.get("text"), str):
+            lang = part.get("language") if isinstance(part.get("language"), str) else ""
+            chunks.append(f"```{lang}\n{part['text']}\n```")
+        elif ptype == "file_ref" and isinstance(part.get("path"), str):
+            chunks.append(f"[file: {part['path']}]")
+        elif ptype == "attachment":
+            chunks.append(f"[attachment: {part.get('name') or part.get('path') or 'file'}]")
+    return "\n".join(chunks).strip()
+
+
+def _compact_session_header(session: dict[str, Any] | None, device_id: str) -> dict[str, Any] | None:
+    if not isinstance(session, dict):
+        return None
+    agent_raw = session.get("agent")
+    agent = agent_raw.get("id") if isinstance(agent_raw, dict) else agent_raw
+    out: dict[str, Any] = {
+        "id": session.get("id"),
+        "device_id": device_id,
+        "title": session.get("title"),
+        "agent": agent,
+        "cwd": session.get("cwd") or "",
+        "status": session.get("status") or "idle",
+        "updated_at": session.get("updated_at") or session.get("created_at"),
+    }
+    if session.get("branch"):
+        out["branch"] = session["branch"]
+    if isinstance(session.get("turn_count"), int):
+        out["turn_count"] = session["turn_count"]
+    return out
+
+
+def _compact_turn_for_mcp(
+    turn: dict[str, Any],
+    *,
+    role: str,
+    include_thinking: bool,
+    include_tool_details: bool,
+) -> dict[str, Any]:
+    raw_items = turn.get("items") if isinstance(turn.get("items"), list) else []
+    items: list[dict[str, Any]] = []
+    tool_cap = DETAIL_TOOL_PREVIEW_CHARS if include_tool_details else SUMMARY_TOOL_PREVIEW_CHARS
+
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        itype = item.get("type")
+        if itype == "user":
+            if role == "assistant":
+                continue
+            text = _compact_content_parts(item.get("parts"))
+            cmd_obj = item.get("command")
+            cmd = ""
+            if isinstance(cmd_obj, dict) and cmd_obj.get("name"):
+                cmd_args = f" {cmd_obj['args']}" if cmd_obj.get("args") else ""
+                cmd = f"/{cmd_obj['name']}{cmd_args}"
+            combined = "\n".join(p for p in (cmd, text) if p).strip()
+            items.append({"type": "user", "text": _truncate_text(combined, MAX_TEXT_ITEM_CHARS)})
+        elif itype == "message":
+            if role == "user":
+                continue
+            text = _compact_content_parts(item.get("parts"))
+            if text:
+                items.append({"type": "assistant", "text": _truncate_text(text, MAX_TEXT_ITEM_CHARS)})
+        elif itype == "thinking":
+            if role == "user" or not include_thinking:
+                continue
+            text = item.get("text") if isinstance(item.get("text"), str) else ""
+            if text.strip():
+                items.append(
+                    {
+                        "type": "thinking",
+                        "text": _truncate_text(text, DETAIL_TOOL_PREVIEW_CHARS if include_tool_details else 800),
+                    }
+                )
+        elif itype == "tool":
+            if role == "user":
+                continue
+            entry: dict[str, Any] = {
+                "type": "tool",
+                "title": item.get("title") or "tool",
+                "kind": item.get("kind") or "other",
+                "status": item.get("status") or "completed",
+            }
+            if "input" in item and item["input"] is not None:
+                entry["input" if include_tool_details else "input_summary"] = _stringify_compact(
+                    item["input"], tool_cap
+                )
+            if "output" in item and item["output"] is not None:
+                entry["output" if include_tool_details else "output_preview"] = _stringify_compact(
+                    item["output"], tool_cap
+                )
+            if isinstance(item.get("diffs"), list) and item["diffs"]:
+                entry["changed_files"] = [
+                    d["path"] for d in item["diffs"] if isinstance(d, dict) and isinstance(d.get("path"), str)
+                ][:20]
+            items.append(entry)
+        elif itype == "notice":
+            if role == "user":
+                continue
+            text = item.get("text") if isinstance(item.get("text"), str) else item.get("title")
+            if isinstance(text, str) and text:
+                items.append({"type": "notice", "kind": item.get("kind") or "info", "text": _truncate_text(text, 800)})
+
+    out: dict[str, Any] = {
+        "seq": turn.get("seq"),
+        "id": turn.get("id"),
+        "status": turn.get("status"),
+        "items": items,
+    }
+    if turn.get("started_at"):
+        out["started_at"] = turn["started_at"]
+    if turn.get("ended_at"):
+        out["ended_at"] = turn["ended_at"]
+    return out
+
+
+def _compact_read_session_result(
+    *,
+    device_id: str,
+    session_id: str,
+    raw: dict[str, Any],
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    role = arguments.get("role") if arguments.get("role") in ("user", "assistant") else "all"
+    include_thinking = arguments.get("include_thinking") is True
+    include_tool_details = arguments.get("include_tool_details") is True
+    max_chars = _clamp_int(
+        arguments.get("max_chars"),
+        DEFAULT_READ_SESSION_MAX_CHARS,
+        MIN_READ_SESSION_MAX_CHARS,
+        MAX_READ_SESSION_MAX_CHARS,
+    )
+
+    raw_turns = [t for t in (raw.get("turns") or []) if isinstance(t, dict)]
+    kept = [
+        _compact_turn_for_mcp(
+            t,
+            role=role,
+            include_thinking=include_thinking,
+            include_tool_details=include_tool_details,
+        )
+        for t in raw_turns
+    ]
+
+    has_more = bool(raw.get("has_more"))
+    truncated = False
+    while len(kept) > 1 and len(json.dumps(kept, ensure_ascii=False)) > max_chars:
+        kept = kept[1:]
+        truncated = True
+        has_more = True
+
+    char_count = len(json.dumps(kept, ensure_ascii=False))
+    if len(kept) == 1 and char_count > max_chars:
+        single = dict(kept[0])
+        raw_items = single.get("items") if isinstance(single.get("items"), list) else []
+        per_item_cap = max(240, (max_chars - 400) // max(1, len(raw_items)))
+        trimmed_items: list[dict[str, Any]] = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            nxt = dict(it)
+            for field in ("text", "input", "input_summary", "output", "output_preview"):
+                if isinstance(nxt.get(field), str):
+                    nxt[field] = _truncate_text(nxt[field], per_item_cap)
+            trimmed_items.append(nxt)
+        single["items"] = trimmed_items
+        kept = [single]
+        char_count = len(json.dumps(kept, ensure_ascii=False))
+        truncated = True
+
+    oldest_seq = kept[0].get("seq") if kept and isinstance(kept[0].get("seq"), int) else None
+    hints: list[str] = []
+    if has_more and oldest_seq is not None:
+        hints.append(
+            f"More older turns exist; call read_session with before_turn_seq={oldest_seq} to load earlier history."
+        )
+    if not include_tool_details:
+        hints.append(
+            "Tool payloads are summarized; pass include_tool_details=true with a smaller max_turns to inspect full output."
+        )
+    if truncated:
+        hints.append(f"Response trimmed to stay within max_chars={max_chars}.")
+
+    out: dict[str, Any] = {
+        "device_id": device_id,
+        "session_id": session_id,
+        "turns": kept,
+        "returned_turns": len(kept),
+        "has_more": has_more,
+        "truncated": truncated,
+        "char_count": char_count,
+        "max_chars": max_chars,
+    }
+    compact_sess = _compact_session_header(raw.get("session") if isinstance(raw.get("session"), dict) else None, device_id)
+    if compact_sess is not None:
+        out["session"] = compact_sess
+    if isinstance(raw.get("interactions"), list) and raw["interactions"]:
+        out["pending_interactions"] = raw["interactions"]
+    if has_more and oldest_seq is not None:
+        out["next_before_turn_seq"] = oldest_seq
+    if hints:
+        out["hint"] = " ".join(hints)
+    return out
 
 
 def _extract_session_id(result: dict[str, Any]) -> str | None:

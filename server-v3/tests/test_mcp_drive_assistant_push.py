@@ -143,6 +143,109 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert len(aap_calls) == 1
     assert aap_calls[0].metadata["aa-caller"] == "mcp"
     assert aap_calls[0].metadata["aa-via"] == "mcp"
+    assert aap_calls[0].payload["max_turns"] == 6
+
+    # Verify list_sessions filtering & pagination, plus read_session context-budget truncation & before_turn_seq pagination.
+    router_pool.rpc_handlers[norm["id"]] = lambda svc, method, payload, meta: (
+        {
+            "sessions": [
+                {"id": "claude:1", "title": "Fix login bug", "agent": "claude", "cwd": "/repo/app", "state": "idle", "updated_at": "2026-12-07T03:00:00Z"},
+                {"id": "codex:2", "title": "Refactor API", "agent": "codex", "cwd": "/repo/api", "state": "running", "updated_at": "2026-12-07T02:00:00Z"},
+                {"id": "claude:3", "title": "Docs update", "agent": "claude", "cwd": "/repo/docs", "state": "idle", "updated_at": "2026-12-07T01:00:00Z"},
+            ]
+        }
+        if svc == "aap.v1.Sessions" and method == "get_sessions"
+        else {
+            "session": {"id": "claude:1", "title": "Fix login bug", "agent": {"id": "claude"}, "cwd": "/repo/app", "status": "idle"},
+            "turns": [
+                {
+                    "seq": 10,
+                    "id": "t10",
+                    "status": "completed",
+                    "items": [
+                        {"type": "user", "parts": [{"type": "text", "text": "older " + ("A" * 1800)}]},
+                        {"type": "thinking", "text": "secret reasoning"},
+                        {"type": "tool", "title": "shell", "kind": "execute", "status": "completed", "input": {"command": "ls"}, "output": "X" * 3000},
+                        {"type": "message", "parts": [{"type": "text", "text": "done 10"}]},
+                    ],
+                },
+                {
+                    "seq": 11,
+                    "id": "t11",
+                    "status": "completed",
+                    "items": [
+                        {"type": "user", "parts": [{"type": "text", "text": "latest " + ("B" * 1800)}]},
+                        {"type": "message", "parts": [{"type": "text", "text": "done 11"}]},
+                    ],
+                },
+            ],
+            "has_more": True,
+        }
+        if svc == "aap.v1.Sessions" and method == "get_snapshot"
+        else {"turns": [{"seq": 9, "id": "t9", "status": "completed", "items": [{"type": "user", "parts": [{"type": "text", "text": "turn 9"}]}]}], "has_more": False}
+    )
+
+    page_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "list_sessions", "arguments": {"agent": "claude", "limit": 1, "offset": 0}},
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert page_res["total"] == 2
+    assert len(page_res["sessions"]) == 1
+    assert page_res["sessions"][0]["id"] == "claude:1"
+    assert page_res["has_more"] is True
+    assert page_res["next_offset"] == 1
+
+    budget_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_session",
+                    "arguments": {"device_id": norm["id"], "session_id": "claude:1", "max_chars": 2200},
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert budget_res["truncated"] is True
+    assert budget_res["has_more"] is True
+    assert budget_res["returned_turns"] == 1
+    assert budget_res["turns"][0]["seq"] == 11
+    assert budget_res["next_before_turn_seq"] == 11
+    assert budget_res["char_count"] <= 2200
+
+    # Paginate older turns via before_turn_seq -> calls get_timeline.
+    older_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_session",
+                    "arguments": {"device_id": norm["id"], "session_id": "claude:1", "before_turn_seq": 11, "max_turns": 2},
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert older_res["turns"][0]["seq"] == 9
+    assert older_res["has_more"] is False
+    timeline_calls = [c for c in router_pool.calls if c.service == "aap.v1.Sessions" and c.method == "get_timeline"]
+    assert len(timeline_calls) == 1
+    assert timeline_calls[0].payload["before_turn_seq"] == 11
 
 
 async def test_assistant_sync_tokens_no_store_and_encrypted_push_redline(app, http_client, push_provider) -> None:

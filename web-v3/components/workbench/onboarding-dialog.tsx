@@ -15,12 +15,12 @@ import {
   CheckIcon,
   LaptopIcon,
   PlusIcon,
-  UserCheckIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { BrandWordmark } from "@/components/brand-wordmark"
+import { UserAvatar } from "@/components/console/user-avatar"
 import { useI18n } from "@/components/i18n-provider"
 import { SlideFrame } from "@/components/onboarding/slide-frame"
 import { SignInFlowBody, useSignInController } from "@/components/sign-in/sign-in-flow"
@@ -393,9 +393,7 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                       {signedIn && activeAccount ? (
                         <div className="space-y-4">
                           <div className="flex items-center gap-3">
-                            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary text-foreground">
-                              <UserCheckIcon className="size-5" />
-                            </span>
+                            <UserAvatar user={activeAccount.user} className="size-10 text-sm" />
                             <div className="min-w-0">
                               <div className="truncate text-base font-medium text-foreground">
                                 {activeAccount.user.display_name || activeAccount.user.email}

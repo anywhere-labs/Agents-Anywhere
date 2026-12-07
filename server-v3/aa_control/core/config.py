@@ -65,6 +65,7 @@ class OidcAuthConfig:
     issuer: str
     audiences: tuple[str, ...] = ()
     client_id: str | None = None
+    client_secret: str | None = field(default=None, repr=False)
     verify_audience: bool = True
     jwks_uri: str | None = None
     authorization_endpoint: str | None = None
@@ -73,7 +74,10 @@ class OidcAuthConfig:
     end_session_endpoint: str | None = None
     status_sync_endpoint: str | None = None
     status_sync_api_key: str | None = field(default=None, repr=False)
+    status_sync_client_id: str | None = None
+    status_sync_client_secret: str | None = field(default=None, repr=False)
     status_sync_interval_seconds: int = 300
+    profile_sync_interval_seconds: int = 5
     scopes: str = "openid profile email offline_access entitlements"
     provider_label: str = "Agents Anywhere"
     algorithms: tuple[str, ...] = DEFAULT_OIDC_ALGORITHMS
@@ -118,6 +122,8 @@ class OidcAuthConfig:
             raise ValueError("leeway_seconds must be >= 0")
         if self.status_sync_interval_seconds < 15:
             raise ValueError("status_sync_interval_seconds must be >= 15")
+        if self.profile_sync_interval_seconds < 0:
+            raise ValueError("profile_sync_interval_seconds must be >= 0")
 
     @property
     def effective_audiences(self) -> tuple[str, ...]:
@@ -831,6 +837,7 @@ def _parse_oidc_auth_env(*, required: bool) -> OidcAuthConfig | None:
         issuer=issuer,
         audiences=_env_csv("AA_CONTROL_OIDC_AUDIENCE"),
         client_id=os.environ.get("AA_CONTROL_OIDC_CLIENT_ID") or None,
+        client_secret=os.environ.get("AA_CONTROL_OIDC_CLIENT_SECRET") or None,
         verify_audience=_env_bool("AA_CONTROL_OIDC_VERIFY_AUDIENCE", default=True),
         jwks_uri=os.environ.get("AA_CONTROL_OIDC_JWKS_URI") or None,
         authorization_endpoint=os.environ.get("AA_CONTROL_OIDC_AUTHORIZE_URL") or None,
@@ -839,7 +846,10 @@ def _parse_oidc_auth_env(*, required: bool) -> OidcAuthConfig | None:
         end_session_endpoint=os.environ.get("AA_CONTROL_OIDC_END_SESSION_URL") or None,
         status_sync_endpoint=os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_URL") or None,
         status_sync_api_key=os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_API_KEY") or None,
+        status_sync_client_id=os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_ID") or None,
+        status_sync_client_secret=os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_SECRET") or None,
         status_sync_interval_seconds=int(os.environ.get("AA_CONTROL_OIDC_STATUS_SYNC_INTERVAL", "300")),
+        profile_sync_interval_seconds=int(os.environ.get("AA_CONTROL_OIDC_PROFILE_SYNC_INTERVAL", "5")),
         scopes=os.environ.get("AA_CONTROL_OIDC_SCOPES", "openid profile email offline_access entitlements"),
         provider_label=os.environ.get("AA_CONTROL_OIDC_LABEL", "Agents Anywhere"),
         algorithms=algorithms,

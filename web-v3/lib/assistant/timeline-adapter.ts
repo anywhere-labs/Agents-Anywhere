@@ -86,6 +86,31 @@ function inferToolKind(name: string): ToolKind {
   return "other"
 }
 
+function buildOrchesToolExtras(
+  name: string,
+  args: unknown
+): Pick<ToolPart, "diffs" | "locations"> {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return {}
+  const a = args as Record<string, unknown>
+  const path = typeof a.path === "string" && a.path.trim() ? a.path.trim() : undefined
+  if (name === "vfs_edit" && path && typeof a.new_text === "string") {
+    return {
+      locations: [{ path }],
+      diffs: [{ path, old_text: typeof a.old_text === "string" ? a.old_text : "", new_text: a.new_text }],
+    }
+  }
+  if (name === "vfs_write" && path && typeof a.content === "string") {
+    return {
+      locations: [{ path }],
+      diffs: [{ path, old_text: "", new_text: a.content }],
+    }
+  }
+  if (path && (name === "vfs_read" || name === "vfs_delete")) {
+    return { locations: [{ path }] }
+  }
+  return {}
+}
+
 /** True when a Pi assistant message carries at least one non-empty text, thinking, or toolCall block. */
 export function hasAssistantPayload(msg: Record<string, unknown> | null | undefined): boolean {
   if (!msg || msg.role !== "assistant") return false
@@ -401,6 +426,7 @@ export function buildOrchesTimelineState(options: {
             title: block.name,
             kind: inferToolKind(block.name),
             status,
+            ...buildOrchesToolExtras(block.name, block.arguments),
             ...(block.arguments !== undefined ? { input: block.arguments } : {}),
             ...(result ? { output: result.text } : {}),
           }

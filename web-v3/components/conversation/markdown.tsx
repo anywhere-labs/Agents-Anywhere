@@ -13,12 +13,19 @@ import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceInco
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import { useHighlightedCode } from '@/hooks/use-highlighted-code'
 import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
+import {
+  CODEX_CITATION_HREF_PREFIX,
+  CODEX_DIRECTIVE_FENCE_LANG,
+  CODEX_FOLLOWUP_HREF_PREFIX,
+  preprocessCodexDirectives,
+} from '@/lib/codex-directives'
 import { fileRefOfHref, remarkFileRefs } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { getDesktopBridge } from '@/lib/platform/desktop'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
+import { CodexDirectiveBlock, CodexFileCitationInline, CodexFollowupChip } from './codex-directives'
 import { useThreadEnv } from './env'
 
 /**
@@ -150,6 +157,9 @@ function MarkdownCode(props: React.ComponentProps<'code'> & ExtraProps) {
     )
   }
   const language = /language-(\S+)/.exec(className ?? '')?.[1] ?? ''
+  if (language === CODEX_DIRECTIVE_FENCE_LANG) {
+    return <CodexDirectiveBlock raw={typeof children === 'string' ? children : ''} />
+  }
   if (language === 'mermaid') return <DefaultCode {...props} />
   return <MarkdownCodeBlock code={typeof children === 'string' ? children : ''} language={language} />
 }
@@ -158,6 +168,12 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
   void _node
   const env = useThreadEnv()
   const { t } = useI18n()
+  if (href?.startsWith(CODEX_CITATION_HREF_PREFIX)) {
+    return <CodexFileCitationInline href={href} />
+  }
+  if (href?.startsWith(CODEX_FOLLOWUP_HREF_PREFIX)) {
+    return <CodexFollowupChip href={href}>{children}</CodexFollowupChip>
+  }
   return (
     <a
       {...rest}
@@ -293,7 +309,8 @@ type MarkdownSize = 'reading' | 'compact'
 function MarkdownImpl({ children, streaming = false, className, size = 'reading' }: { children: string; streaming?: boolean; className?: string; size?: MarkdownSize }) {
   const env = useThreadEnv()
   const { locale } = useI18n()
-  const plugins = usePlugins(children)
+  const content = useMemo(() => preprocessCodexDirectives(children, { streaming }), [children, streaming])
+  const plugins = usePlugins(content)
   const controls = useMemo(() => resolveMarkdownControls(env.markdownControls), [env.markdownControls])
   return (
     <Streamdown
@@ -307,7 +324,7 @@ function MarkdownImpl({ children, streaming = false, className, size = 'reading'
       lineNumbers={false}
       controls={controls}
     >
-      {children}
+      {content}
     </Streamdown>
   )
 }

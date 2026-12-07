@@ -283,6 +283,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             id: status.user.id,
             email: status.user.email ?? null,
             display_name: status.user.name || status.device_name || status.user.id,
+            avatar: null,
             role: "user",
             created_at: new Date(0).toISOString(),
             plan: null,
@@ -745,25 +746,43 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      // Refresh user profile & entitlements in background
-      try {
-        const tok = await getFreshAccessToken()
-        const freshUser = await fetchMe(acct.serverUrl, tok)
-        if (!abort.signal.aborted) {
-          if (acct.authMode === "desktop_sso") {
-            setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
-          } else {
-            await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
-              const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
-              if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
-            })
-            const live = activeAccountRef.current
-            if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
-            setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
+      // Refresh user profile (including upstream OIDC avatar) & entitlements on mount and when returning to the tab.
+      let lastMeRefreshAt = 0
+      const refreshProfile = async (force: boolean) => {
+        const nowMs = Date.now()
+        if (!force && nowMs - lastMeRefreshAt < 15_000) return
+        lastMeRefreshAt = nowMs
+        try {
+          const tok = await getFreshAccessToken()
+          const freshUser = await fetchMe(acct.serverUrl, tok)
+          if (!abort.signal.aborted) {
+            if (acct.authMode === "desktop_sso") {
+              setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
+            } else {
+              await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
+                const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
+                if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
+              })
+              const live = activeAccountRef.current
+              if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
+              setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
+            }
           }
+        } catch {
+          // Keep cached user snapshot if control plane temporarily unreachable
         }
-      } catch {
-        // Keep cached user snapshot if control plane temporarily unreachable
+      }
+      await refreshProfile(true)
+      const onVisibilityChange = () => {
+        if (typeof document !== "undefined" && document.visibilityState === "visible") {
+          void refreshProfile(false)
+        }
+      }
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibilityChange)
+        abort.signal.addEventListener("abort", () => {
+          document.removeEventListener("visibilitychange", onVisibilityChange)
+        })
       }
 
       const pause = (ms: number) =>

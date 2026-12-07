@@ -19,6 +19,7 @@ import {
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowUpIcon,
+  BarChart3Icon,
   CheckCheckIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -28,31 +29,46 @@ import {
   CloudIcon,
   CopyIcon,
   EllipsisIcon,
+  ExternalLinkIcon,
   FolderIcon,
   FolderOpenIcon,
   LaptopIcon,
   LoaderCircleIcon,
   LockIcon,
   LogOutIcon,
+  MegaphoneIcon,
   PanelLeftIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
   RadioIcon,
+  ScrollTextIcon,
   SearchIcon,
   SettingsIcon,
   ShieldIcon,
+  SlidersHorizontalIcon,
   SquarePenIcon,
   Trash2Icon,
   UserPlusIcon,
+  UsersIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { isActivePath } from "@/components/console/nav"
 import { SectionSwitcher, type SectionDestination } from "@/components/console/section-switcher"
 import { UserAvatar } from "@/components/console/user-avatar"
-import { ADMIN_HOME } from "@/lib/admin/paths"
+import {
+  ADMIN_ANNOUNCEMENTS,
+  ADMIN_AUDIT,
+  ADMIN_DEVICES,
+  ADMIN_DRIVE,
+  ADMIN_HOME,
+  ADMIN_PREVIEWS,
+  ADMIN_SETTINGS,
+  ADMIN_USERS,
+} from "@/lib/admin/paths"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -96,10 +112,12 @@ import { DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/dev
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
+import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -128,6 +146,19 @@ const PROJECT_SESSION_PREVIEW = 8
 const RECENT_SESSION_PREVIEW = 8
 const PROJECT_PREVIEW = 10
 const OFFLINE_PREFS_KEY = "local::offline"
+
+/** Derive the user-facing Web App URL from an account's control-plane URL (e.g. `https://host/api/control` -> `https://host`). */
+function webAppUrlForServer(serverUrl: string | undefined): string | null {
+  const raw = (serverUrl ?? "").trim()
+  if (!raw || !/^https?:\/\//i.test(raw)) return null
+  try {
+    const parsed = new URL(raw)
+    const strippedPath = parsed.pathname.replace(/\/+$/, "").replace(/\/api\/control$/i, "")
+    return `${parsed.origin}${strippedPath || ""}`
+  } catch {
+    return null
+  }
+}
 
 /** Which calendar-day heading a recent conversation falls under, like a chat history list. */
 function recentDayBucket(iso: string | undefined, now: Date): "today" | "yesterday" | "week" | "older" {
@@ -266,12 +297,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const activeDriveTransfers = driveTransfers?.activeCount ?? 0
 
   // Unified sidebar page-flip state (2-pane horizontal slide track):
-  // - Default mode: clicking Orches or a remote encrypted device slides Pane 1 left and brings Pane 2 in from right.
-  // - Assistant-first mode: clicking any device slides into that device's projects & conversations.
+  // - Default mode: clicking Orches, Admin, or a remote encrypted device slides Pane 1 left and brings Pane 2 in from right.
+  // - Assistant-first mode: clicking Admin or any device slides into that pane.
   // `retained` keeps Pane 2's content populated while sliding back out to the right on "Back".
-  type DrillTarget = { kind: "device"; id: string } | { kind: "orches" }
+  type DrillTarget = { kind: "device"; id: string } | { kind: "orches" } | { kind: "admin" }
+
+  const isAdmin = activeAccount?.user.role === "admin"
+  const onAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/")
 
   const deriveRouteTarget = (path: string, prevTarget: DrillTarget | null): DrillTarget | null => {
+    if (path === "/admin" || path.startsWith("/admin/")) return { kind: "admin" }
     const isOrches = path === "/orches" || path.startsWith("/orches/") || path === "/assistant"
     const m = /^\/(?:sessions|devices)\/([^/]+)/.exec(path)
     const devId = m ? decodeURIComponent(m[1]) : null
@@ -292,8 +327,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     retained: DrillTarget | null
     syncedPathname: string
   }>(() => {
-    const initial: DrillTarget | null =
-      orchesEnabled && !assistantPrimary && onOrchesRoute
+    const initial: DrillTarget | null = onAdminRoute
+      ? { kind: "admin" }
+      : orchesEnabled && !assistantPrimary && onOrchesRoute
         ? { kind: "orches" }
         : routeDeviceId
           ? { kind: "device", id: routeDeviceId }
@@ -312,6 +348,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const resolveValidTarget = (target: DrillTarget | null): DrillTarget | null => {
     if (!target) return null
+    if (target.kind === "admin") return isAdmin || onAdminRoute ? target : null
     if (target.kind === "orches") return !orchesEnabled || assistantPrimary ? null : target
     const dev = devices.find((d) => d.id === target.id)
     if (!dev) return null
@@ -1246,20 +1283,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     )
   }
 
-  const adminDestinations: readonly SectionDestination[] =
-    activeAccount?.user.role === "admin"
-      ? [{ href: ADMIN_HOME, title: t("shell.navAdmin"), icon: ShieldIcon }]
-      : []
+  const adminDestinations: readonly SectionDestination[] = isAdmin
+    ? onAdminRoute
+      ? [{ href: "/", title: t("admin.backToWorkbench"), icon: ArrowLeftIcon }]
+      : [{ href: ADMIN_HOME, title: t("shell.navAdmin"), icon: ShieldIcon }]
+    : []
 
   const header = (
     <SidebarHeader className="desktop-drag desktop-mac-sidebar-header h-14 justify-center px-2 py-0">
       <SectionSwitcher
-        homeHref="/"
-        homeLabel={t("shell.backToWorkbench")}
+        homeHref={onAdminRoute ? ADMIN_HOME : "/"}
+        homeLabel={onAdminRoute ? t("admin.nav.overview") : t("shell.backToWorkbench")}
         switchLabel={t("shell.switchConsole")}
         destinations={adminDestinations}
         onHomeClick={() => {
-          closeDrill(false)
+          if (!onAdminRoute) closeDrill(false)
           closeOnMobile()
         }}
       >
@@ -1421,7 +1459,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               type="button"
               aria-label={t("wb.addDevice")}
               title={t("wb.addDevice")}
-              onClick={openRegisterDevice}
+              onClick={() => openRegisterDevice()}
               className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
             >
               <PlusIcon className="size-3.5" />
@@ -1433,7 +1471,29 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <SidebarMenu>
               {devices.length === 0 ? (
                 <SidebarMenuItem>
-                  <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("wb.noDevicesHint")}</p>
+                  <div className="space-y-1 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                    <p>{t("newConv.noDevices")}</p>
+                    <p>
+                      {t("newConv.connectPrefix")}
+                      <a
+                        href={DESKTOP_DOWNLOAD_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
+                      >
+                        {t("newConv.downloadDesktop")}
+                      </a>
+                      {t("newConv.connectOr")}
+                      <button
+                        type="button"
+                        onClick={() => openRegisterDevice("cli")}
+                        className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
+                      >
+                        {t("newConv.cliLogin")}
+                      </button>
+                      {t("newConv.connectSuffix")}
+                    </p>
+                  </div>
                 </SidebarMenuItem>
               ) : assistantMode ? (
                 flatDeviceRows((dev) => openDeviceDrill(dev.id), true)
@@ -1499,15 +1559,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {activeDriveTransfers}
           </span>
         )}
-      </SidebarMenuButton>
-    </SidebarMenuItem>
-  )
-
-  const previewsRow = (
-    <SidebarMenuItem>
-      <SidebarMenuButton isActive={pathname === "/previews"} render={<Link href="/previews" scroll={false} onClick={closeOnMobile} />}>
-        <RadioIcon />
-        <span className="min-w-0 flex-1 truncate">{t("shell.navPreviews")}</span>
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
@@ -1638,6 +1689,68 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     if (activeProject && !visible.some((g) => g.key === activeProject.key)) visible.push(activeProject)
     return { visible, hiddenCount: regularProjects.length - visible.length }
   }, [activeSessionKey, regularProjects, showAllProjects])
+
+  const renderAdminDetail = () => (
+    <>
+      <SidebarGroup className="pt-0 pb-0">
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                className="text-muted-foreground"
+                onClick={() => closeDrill(onAdminRoute)}
+              >
+                <ArrowLeftIcon />
+                <span>{t("admin.backToWorkbench")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+      <SidebarGroup>
+        <SidebarGroupLabel>{t("admin.navGroup")}</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={<Link href={ADMIN_HOME} scroll={false} onClick={closeOnMobile} />}
+                isActive={isActivePath(pathname, ADMIN_HOME, ADMIN_HOME)}
+              >
+                <BarChart3Icon />
+                <span className="min-w-0 flex-1 truncate">{t("admin.nav.overview")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+      <SidebarGroup>
+        <SidebarGroupLabel>{t("admin.navManageGroup")}</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {[
+              { title: t("admin.nav.users"), href: ADMIN_USERS, icon: UsersIcon },
+              { title: t("admin.nav.devices"), href: ADMIN_DEVICES, icon: LaptopIcon },
+              { title: t("admin.nav.drive"), href: ADMIN_DRIVE, icon: CloudIcon },
+              { title: t("admin.nav.previews"), href: ADMIN_PREVIEWS, icon: RadioIcon },
+              { title: t("admin.nav.announcements"), href: ADMIN_ANNOUNCEMENTS, icon: MegaphoneIcon },
+              { title: t("admin.nav.audit"), href: ADMIN_AUDIT, icon: ScrollTextIcon },
+              { title: t("admin.nav.settings"), href: ADMIN_SETTINGS, icon: SlidersHorizontalIcon },
+            ].map((item) => (
+              <SidebarMenuItem key={item.href}>
+                <SidebarMenuButton
+                  render={<Link href={item.href} scroll={false} onClick={closeOnMobile} />}
+                  isActive={isActivePath(pathname, item.href, ADMIN_HOME)}
+                >
+                  <item.icon />
+                  <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ))}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    </>
+  )
 
   const renderClassicOrchesDetail = () => (
     <>
@@ -2020,7 +2133,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               </SidebarMenuButton>
             </SidebarMenuItem>
             {driveEnabled && driveRow}
-            {previewsRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -2038,7 +2150,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {newConversationRow()}
             {orchesEnabled && orchesRow}
             {driveEnabled && driveRow}
-            {previewsRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -2178,7 +2289,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         </button>
                       </div>
                     ) : (
-                      <p className="px-3 py-1.5 text-xs text-muted-foreground">{t("projects.empty")}</p>
+                      <div className="space-y-1 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                        <p>{t("projects.empty")}</p>
+                        <p>{t("projects.encryptedExcludedHint")}</p>
+                      </div>
                     )}
                   </SidebarMenuItem>
                 ) : (
@@ -2256,12 +2370,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const detailPaneKey =
     renderedTarget === null
       ? "empty"
-      : renderedTarget.kind === "orches"
-        ? "orches"
-        : `${assistantPrimary ? "dev" : "enc"}:${renderedTarget.id}`
+      : renderedTarget.kind === "admin"
+        ? "admin"
+        : renderedTarget.kind === "orches"
+          ? "orches"
+          : `${assistantPrimary ? "dev" : "enc"}:${renderedTarget.id}`
 
   let detailPaneContent: React.ReactNode = null
-  if (renderedTarget?.kind === "orches") {
+  if (renderedTarget?.kind === "admin") {
+    detailPaneContent = renderAdminDetail()
+  } else if (renderedTarget?.kind === "orches") {
     detailPaneContent = renderClassicOrchesDetail()
   } else if (renderedTarget?.kind === "device") {
     const dev = devices.find((d) => d.id === renderedTarget.id) ?? null
@@ -2404,6 +2522,22 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <span className="flex-1">{t("shell.navSettings")}</span>
                 <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
               </DropdownMenuItem>
+              {(() => {
+                const desktopBridge = getDesktopBridge()
+                const webUrl = webAppUrlForServer(activeAccount.serverUrl)
+                if (!desktopBridge || !webUrl) return null
+                return (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      closeOnMobile()
+                      void desktopBridge.openExternal(webUrl)
+                    }}
+                  >
+                    <ExternalLinkIcon />
+                    <span>{t("shell.openWebApp")}</span>
+                  </DropdownMenuItem>
+                )
+              })()}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => {

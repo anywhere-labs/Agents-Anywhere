@@ -932,6 +932,12 @@ export default function SessionWorkspacePage() {
       openSubagent: (subagentId, title) => {
         panelOpenRef.current.openSubagent(subagentId, title)
       },
+      sendFollowup: (prompt) => {
+        setInject({ text: prompt, nonce: Date.now() })
+      },
+      openThread: (threadId) => {
+        router.push(sessionHref(deviceId, threadId))
+      },
       copy,
       rewind: canRewind
         ? (messageId, filesRestorable) => {
@@ -968,7 +974,7 @@ export default function SessionWorkspacePage() {
         ? { id: session.id, agent: session.agent, cwd: session.cwd, title: session.title }
         : undefined,
     }),
-    [call, canFork, canRewind, copy, cwd, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, copy, cwd, deviceId, forkAt, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
   )
 
   const commands = useMemo<ComposerCommand[]>(() => {

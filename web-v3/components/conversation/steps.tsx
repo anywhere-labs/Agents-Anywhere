@@ -33,7 +33,7 @@ import { useThreadEnv } from './env'
 import { threadMemory } from './virtual'
 import { Markdown } from './markdown'
 import { Answered, Confirmation } from './confirmation'
-import { basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
+import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
 import type { Step } from './turns'
 
 /** How much of a turn's steps starts unfolded (设置 › 展开程度), as Effi Cloud has it. */
@@ -357,6 +357,95 @@ function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiti
   }
 }
 
+function scriptCodeOf(part: ToolPart): string | undefined {
+  if (!part.input || typeof part.input !== 'object' || Array.isArray(part.input)) return undefined
+  const code = (part.input as Record<string, unknown>).code
+  return typeof code === 'string' && code.trim() ? code : undefined
+}
+
+function compactInlineSummary(part: ToolPart, output: string, locale: Locale): string {
+  const pieces: string[] = []
+  const en = locale !== 'zh-CN'
+
+  // Compact argument summary for structured calls (MCP tools, js_run, etc.) without repeating file/command headers.
+  const input = part.input
+  if (input && typeof input === 'object' && !Array.isArray(input) && !commandOf(part) && !fileOf(part)) {
+    const obj = input as Record<string, unknown>
+    const code = scriptCodeOf(part)
+    if (code) {
+      const firstLine = code
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l && !l.startsWith('//'))
+      if (firstLine) pieces.push(firstLine.length > 52 ? `${firstLine.slice(0, 51)}…` : firstLine)
+    } else {
+      const priorityKeys = ['session_id', 'agent', 'query', 'cwd', 'pattern', 'prefix', 'text', 'title', 'decision', 'state', 'device_id', 'limit', 'max_turns', 'before_turn_seq', 'offset']
+      const seen = new Set<string>()
+      const entries: [string, unknown][] = []
+      for (const k of priorityKeys) {
+        if (k in obj && obj[k] != null && obj[k] !== '') {
+          entries.push([k, obj[k]])
+          seen.add(k)
+        }
+      }
+      for (const [k, v] of Object.entries(obj)) {
+        if (seen.has(k) || v == null || v === '') continue
+        entries.push([k, v])
+      }
+      for (const [k, v] of entries.slice(0, 3)) {
+        const raw = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : JSON.stringify(v)
+        if (!raw) continue
+        const clipped = raw.length > 34 ? `${raw.slice(0, 33)}…` : raw
+        pieces.push(`${k}=${clipped}`)
+      }
+      if (entries.length > 3) pieces.push(`+${entries.length - 3}`)
+    }
+  }
+
+  // Compact structured JSON result summary (pagination counts, device counts, truncation indicator).
+  const trimmed = output.trim()
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>
+      if (Array.isArray(parsed.sessions)) {
+        const count = parsed.sessions.length
+        const total = typeof parsed.total === 'number' ? parsed.total : count
+        pieces.push(total > count ? `${count}/${total}` : en ? `${count} sessions` : `${count} 条会话`)
+      } else if (Array.isArray(parsed.turns)) {
+        const n = parsed.turns.length
+        const more = parsed.has_more === true ? '+' : ''
+        pieces.push(en ? `${n}${more} turns` : `${n}${more} 轮`)
+      } else if (Array.isArray(parsed.devices)) {
+        const n = parsed.devices.length
+        pieces.push(en ? `${n} devices` : `${n} 台设备`)
+      } else if (Array.isArray(parsed.agents)) {
+        const n = parsed.agents.length
+        pieces.push(en ? `${n} agents` : `${n} 个 Agent`)
+      }
+      if (parsed.truncated === true) {
+        pieces.push(en ? 'trimmed' : '已裁剪')
+      }
+    } catch {
+      // Non-JSON text output; skip JSON summary.
+    }
+  }
+
+  return pieces.join(' · ')
+}
+
+function tryPrettyJson(text: string): { text: string; isJson: boolean } {
+  const trimmed = text.trim()
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      return { text: JSON.stringify(parsed, null, 2), isJson: true }
+    } catch {
+      return { text, isJson: false }
+    }
+  }
+  return { text, isJson: false }
+}
+
 function ToolStep({ message, part, request }: { message: AssistantMessage; part: ToolPart; request?: PendingRequest }) {
   const env = useThreadEnv()
   const { t, locale } = useI18n()
@@ -375,7 +464,9 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
     { additions: 0, deletions: 0 },
   )
   const words = toolWords(part, phase, locale)
-  const hasDetail = !!(output || diffs.length || part.locations?.length || (part.kind === 'execute' && commandOf(part)))
+  const hasParams = Boolean(argumentsText(part))
+  const hasDetail = !!(output || diffs.length || part.locations?.length || hasParams || (part.kind === 'execute' && commandOf(part)))
+  const inlineSummary = useMemo(() => compactInlineSummary(part, output, locale), [locale, output, part])
   const state = useOpen(phase === 'running' && part.kind === 'execute' && output.length > 0)
   const status = phase === 'running' ? 'running' : phase === 'failed' || phase === 'unfinished' ? 'error' : phase === 'waiting' ? 'pending' : undefined
 
@@ -385,11 +476,15 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
         {words.verb && <>{words.verb} </>}
         <span className={cn(words.mono && 'font-mono text-[0.92em]')}>{words.subject}</span>
       </TraceTitle>
-      {diffs.length > 0 && phase === 'done' && (
+      {diffs.length > 0 && phase === 'done' ? (
         <TraceDescription className="tabular-nums">
           <span className="text-success">+{counts.additions}</span> <span className="text-destructive">−{counts.deletions}</span>
         </TraceDescription>
-      )}
+      ) : inlineSummary ? (
+        <TraceDescription className="max-w-xs truncate font-mono text-[11px]">
+          {inlineSummary}
+        </TraceDescription>
+      ) : null}
     </TraceLine>
   )
   const marker = waiting && env.approvals === 'host' && (
@@ -422,10 +517,34 @@ function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
   const { t } = useI18n()
   const diffs = part.diffs ?? []
   const command = part.kind === 'execute' ? commandOf(part) : undefined
+  const scriptCode = !command ? scriptCodeOf(part) : undefined
   // A read's excerpt and a diff name their file in their header: the location line would say it again.
-  const excerpt = !command && !!output && !diffs.length && part.kind === 'read'
+  const excerpt = !command && !scriptCode && !!output && !diffs.length && part.kind === 'read' && Boolean(fileOf(part))
   const shown = new Set([...diffs.map((d) => d.path), ...(excerpt ? [fileOf(part) ?? ''] : [])])
   const locations = (part.locations ?? []).filter((l) => !shown.has(l.path))
+  const showParamsBlock = !command && !diffs.length && !excerpt && !scriptCode && Boolean(argumentsText(part))
+  const paramsText = useMemo(() => {
+    if (!showParamsBlock) return ''
+    if (part.input && typeof part.input === 'object') {
+      try {
+        return JSON.stringify(part.input, null, 2)
+      } catch {
+        return argumentsText(part)
+      }
+    }
+    return argumentsText(part)
+  }, [part, showParamsBlock])
+  const extraScriptInput = useMemo(() => {
+    if (!scriptCode || !part.input || typeof part.input !== 'object' || Array.isArray(part.input)) return ''
+    const rest = { ...(part.input as Record<string, unknown>) }
+    delete rest.code
+    if (Object.keys(rest).length === 0) return ''
+    try {
+      return JSON.stringify(rest, null, 2)
+    } catch {
+      return ''
+    }
+  }, [part.input, scriptCode])
   const tail = useLines(output, 'tail')
   return (
     <>
@@ -468,11 +587,63 @@ function ToolDetail({ part, output }: { part: ToolPart; output: string }) {
           {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="before" onMore={tail.more} />}
         </CodeBlock>
       )}
+      {scriptCode && (
+        <ScriptInputBlock code={scriptCode} extraInput={extraScriptInput} />
+      )}
+      {showParamsBlock && paramsText && (
+        <ParamsBlock text={paramsText} />
+      )}
       {diffs.map((d, i) => (
         <DiffBlock key={i} path={d.path} oldText={d.old_text ?? ''} newText={d.new_text} />
       ))}
       {!command && output && !diffs.length && (excerpt ? <FileExcerpt part={part} text={output} /> : <OutputBlock text={output} />)}
     </>
+  )
+}
+
+function ScriptInputBlock({ code, extraInput }: { code: string; extraInput: string }) {
+  const env = useThreadEnv()
+  const { t } = useI18n()
+  const head = useLines(code, 'head')
+  const highlighted = useHighlightedCode(head.text, 'javascript')
+  return (
+    <>
+      <CodeBlock size="sm">
+        <CodeBlockHeader>
+          <CodeBlockTitle className="font-normal text-muted-foreground">{t('conv.toolCode')}</CodeBlockTitle>
+          <CodeBlockActions>
+            <CodeBlockCopyButton value={code} aria-label={t('conv.copyCode')} onClick={() => env.copy(code)} />
+          </CodeBlockActions>
+        </CodeBlockHeader>
+        <CodeBlockContent lineNumbers className="max-h-64">
+          {highlighted.map((l, i) => (
+            <CodeBlockLine key={i}>{l}</CodeBlockLine>
+          ))}
+        </CodeBlockContent>
+        {head.hidden > 0 && <MoreLines hidden={head.hidden} where="after" onMore={head.more} />}
+      </CodeBlock>
+      {extraInput && <ParamsBlock text={extraInput} />}
+    </>
+  )
+}
+
+function ParamsBlock({ text }: { text: string }) {
+  const env = useThreadEnv()
+  const { t } = useI18n()
+  const head = useLines(text, 'head')
+  return (
+    <CodeBlock size="sm">
+      <CodeBlockHeader>
+        <CodeBlockTitle className="font-normal text-muted-foreground">{t('conv.toolParams')}</CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={text} aria-label={t('conv.copyParams')} onClick={() => env.copy(text)} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CodeBlockContent wrap className="max-h-48">
+        {head.text}
+      </CodeBlockContent>
+      {head.hidden > 0 && <MoreLines hidden={head.hidden} where="after" onMore={head.more} />}
+    </CodeBlock>
   )
 }
 
@@ -517,13 +688,26 @@ function MoreLines({ hidden, where, onMore }: { hidden: number; where: 'before' 
 }
 
 function OutputBlock({ text }: { text: string }) {
-  const tail = useLines(text, 'tail')
+  const env = useThreadEnv()
+  const { t } = useI18n()
+  const formatted = useMemo(() => tryPrettyJson(text), [text])
+  const slice = useLines(formatted.text, formatted.isJson ? 'head' : 'tail')
   return (
     <CodeBlock size="sm">
-      <CodeBlockContent wrap className="max-h-64">
-        {tail.text}
+      <CodeBlockHeader>
+        <CodeBlockTitle className="font-normal text-muted-foreground">
+          {t('conv.toolOutput')}
+        </CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={formatted.text} aria-label={t('conv.copyOutput')} onClick={() => env.copy(formatted.text)} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CodeBlockContent wrap className="max-h-72">
+        {slice.text}
       </CodeBlockContent>
-      {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="before" onMore={tail.more} />}
+      {slice.hidden > 0 && (
+        <MoreLines hidden={slice.hidden} where={formatted.isJson ? 'after' : 'before'} onMore={slice.more} />
+      )}
     </CodeBlock>
   )
 }

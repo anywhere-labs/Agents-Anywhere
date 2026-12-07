@@ -11,6 +11,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { UserAvatar } from "@/components/console/user-avatar"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -22,7 +23,7 @@ export interface AdminUserPickerProps {
   /** Currently selected user ID (`""` when cleared). */
   value: string
   /** Optional pre-populated metadata for the selected user. */
-  selectedUser?: Pick<AdminUserSearchHit, "id" | "email" | "display_name" | "role" | "disabled"> | null
+  selectedUser?: Pick<AdminUserSearchHit, "id" | "email" | "display_name" | "avatar" | "role" | "disabled"> | null
   onChange: (user: AdminUserSearchHit | null) => void
   placeholder?: string
   includeDisabled?: boolean
@@ -209,11 +210,11 @@ export function AdminUserPicker({
       {value && !open ? (
         <div
           className={cn(
-            "flex h-9 w-full items-center gap-2 rounded-full border border-input bg-background px-3 text-sm transition-colors",
-            disabled ? "opacity-60" : "hover:border-foreground/25"
+            "flex h-9 w-full items-center gap-2 rounded-full border border-input bg-input/30 px-3.5 text-sm transition-colors",
+            disabled ? "opacity-50" : "hover:border-foreground/25"
           )}
         >
-          <UserIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <UserIcon className="size-4 shrink-0 text-muted-foreground" />
           <button
             type="button"
             id={id}
@@ -230,7 +231,7 @@ export function AdminUserPicker({
                 {resolvedUser.email}
               </span>
             )}
-            <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+            <span className="shrink-0 font-mono text-xs text-muted-foreground">
               {value.length > 14 ? `${value.slice(0, 12)}…` : value}
             </span>
           </button>
@@ -242,13 +243,13 @@ export function AdminUserPicker({
               title={t("admin.userPicker.clear")}
               className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <XIcon className="size-3" />
+              <XIcon className="size-3.5" />
             </button>
           )}
         </div>
       ) : (
         <div className="relative flex items-center">
-          <SearchIcon className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground" />
+          <SearchIcon className="pointer-events-none absolute left-3.5 size-4 text-muted-foreground" />
           <input
             ref={inputRef}
             id={id}
@@ -270,11 +271,11 @@ export function AdminUserPicker({
             }}
             onKeyDown={handleKeyDown}
             className={cn(
-              "flex h-9 w-full rounded-full border border-input bg-background pr-8 pl-8.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50"
+              "flex h-9 w-full min-w-0 rounded-full border border-input bg-input/30 pr-8 pl-9 text-sm text-foreground placeholder:text-muted-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:text-base"
             )}
           />
           {loading ? (
-            <LoaderCircleIcon className="pointer-events-none absolute right-3 size-3.5 animate-spin text-muted-foreground" />
+            <LoaderCircleIcon className="pointer-events-none absolute right-3 size-4 animate-spin text-muted-foreground" />
           ) : query || value ? (
             <button
               type="button"
@@ -287,9 +288,9 @@ export function AdminUserPicker({
                 }
               }}
               aria-label={t("admin.userPicker.clear")}
-              className="absolute right-2 flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="absolute right-2.5 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <XIcon className="size-3" />
+              <XIcon className="size-3.5" />
             </button>
           ) : null}
         </div>
@@ -299,15 +300,15 @@ export function AdminUserPicker({
         <div
           id={listboxId}
           role="listbox"
-          className="absolute left-0 z-50 mt-1.5 w-full min-w-[290px] overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/5 dark:ring-foreground/10"
+          className="absolute left-0 z-50 mt-1.5 w-full min-w-[290px] overflow-hidden rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 supports-backdrop-filter:bg-popover/82 supports-backdrop-filter:backdrop-blur-xl supports-backdrop-filter:backdrop-saturate-150 dark:ring-foreground/10 dark:supports-backdrop-filter:bg-popover/78"
         >
           {loading && hits.length === 0 ? (
-            <div className="flex items-center gap-2 px-3.5 py-4 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 px-3 py-3.5 text-xs text-muted-foreground">
               <LoaderCircleIcon className="size-3.5 animate-spin" />
               <span>{t("admin.userPicker.loading")}</span>
             </div>
           ) : error ? (
-            <div className="flex items-center justify-between gap-2 px-3.5 py-3 text-xs text-destructive">
+            <div className="flex items-center justify-between gap-2 rounded-2xl bg-destructive/10 px-3 py-2.5 text-xs text-destructive">
               <span className="flex items-center gap-1.5 truncate">
                 <AlertCircleIcon className="size-3.5 shrink-0" />
                 {error}
@@ -322,13 +323,13 @@ export function AdminUserPicker({
               </Button>
             </div>
           ) : hits.length === 0 ? (
-            <div className="px-3.5 py-4 text-center text-xs text-muted-foreground">
+            <div className="px-3 py-4 text-center text-xs text-muted-foreground">
               {t("admin.userPicker.empty")}
             </div>
           ) : (
-            <div className="max-h-68 overflow-y-auto p-1">
+            <div className="max-h-68 overflow-y-auto">
               {!query.trim() && (
-                <div className="px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
+                <div className="px-3 py-1.5 text-xs text-muted-foreground">
                   {t("admin.userPicker.recentHint")}
                 </div>
               )}
@@ -349,38 +350,39 @@ export function AdminUserPicker({
                       selectHit(hit)
                     }}
                     className={cn(
-                      "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors",
+                      "flex w-full items-center gap-2.5 rounded-[18px] px-3 py-2 text-left text-sm transition-colors",
                       isActive ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
                     )}
                   >
+                    <UserAvatar user={hit} className="size-6 text-xs" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate font-medium text-foreground">
                           {hit.display_name || hit.email || hit.id}
                         </span>
                         {hit.role === "admin" && (
-                          <Badge variant="outline" className="h-4 gap-0.5 px-1 text-[10px]">
-                            <ShieldIcon className="size-2.5" />
+                          <Badge variant="outline" className="gap-1 px-1.5 py-0 text-xs">
+                            <ShieldIcon className="size-3" />
                             Admin
                           </Badge>
                         )}
                         {hit.disabled && (
-                          <Badge variant="destructive" className="h-4 px-1 text-[10px]">
+                          <Badge variant="destructive" className="px-1.5 py-0 text-xs">
                             {t("admin.userPicker.disabledBadge")}
                           </Badge>
                         )}
                         {hit.matched_via === "oauth_email" && (
-                          <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                          <Badge variant="secondary" className="px-1.5 py-0 text-xs">
                             {t("admin.userPicker.matchedOAuth")}
                           </Badge>
                         )}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+                      <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
                         {hit.email && <span className="truncate">{hit.email}</span>}
                         <span className="shrink-0 font-mono opacity-80">{hit.id}</span>
                       </div>
                     </div>
-                    {isSelected && <CheckIcon className="size-3.5 shrink-0 text-primary" />}
+                    {isSelected && <CheckIcon className="size-4 shrink-0 text-foreground" />}
                   </button>
                 )
               })}

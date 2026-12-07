@@ -3,15 +3,13 @@
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useEffect } from "react"
-import { ArrowLeftIcon, MoonIcon, SunIcon } from "lucide-react"
-import { useTheme } from "next-themes"
+import { ArrowLeftIcon } from "lucide-react"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { BrandWordmark } from "@/components/brand-wordmark"
 import { useI18n } from "@/components/i18n-provider"
-import { LanguageButton } from "@/components/language-menu"
 import { SignInFlowBody, useSignInController } from "@/components/sign-in/sign-in-flow"
-import { SignInShell, StepHeading } from "@/components/sign-in/sign-in-shell"
+import { AuthHeaderActions, SignInShell, StepHeading } from "@/components/sign-in/sign-in-shell"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
 import { APP_CONFIG } from "@/lib/config"
@@ -21,7 +19,6 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 
 function SignInInner() {
   const { t } = useI18n()
-  const { resolvedTheme, setTheme } = useTheme()
   const router = useRouter()
   const searchParams = useSearchParams()
   const isAddingAccount = searchParams.get("add") === "1"
@@ -67,7 +64,7 @@ function SignInInner() {
       brandName={APP_CONFIG.brandName}
       homeHref={nextPath}
       headerEnd={
-        <div className="flex items-center gap-1.5">
+        <AuthHeaderActions>
           {activeAccount && isAddingAccount && (
             <Button
               variant="ghost"
@@ -79,18 +76,7 @@ function SignInInner() {
               {t("shell.backToWorkbench")}
             </Button>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("signIn.toggleTheme")}
-            onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-          >
-            <SunIcon className="hidden size-4 dark:block" />
-            <MoonIcon className="block size-4 dark:hidden" />
-          </Button>
-          <LanguageButton />
-        </div>
+        </AuthHeaderActions>
       }
     >
       <div className="w-full max-w-sm space-y-4">

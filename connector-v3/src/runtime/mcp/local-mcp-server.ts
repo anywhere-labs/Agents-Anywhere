@@ -36,6 +36,19 @@ export const MCP_PROTOCOL_VERSION = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
 
+const DEFAULT_DEVICES_LIMIT = 50;
+const MAX_DEVICES_LIMIT = 200;
+const DEFAULT_SESSIONS_LIMIT = 20;
+const MAX_SESSIONS_LIMIT = 100;
+const DEFAULT_READ_SESSION_TURNS = 6;
+const MAX_READ_SESSION_TURNS = 50;
+const DEFAULT_READ_SESSION_MAX_CHARS = 24_000;
+const MIN_READ_SESSION_MAX_CHARS = 2_000;
+const MAX_READ_SESSION_MAX_CHARS = 120_000;
+const SUMMARY_TOOL_PREVIEW_CHARS = 320;
+const DETAIL_TOOL_PREVIEW_CHARS = 4_000;
+const MAX_TEXT_ITEM_CHARS = 12_000;
+
 export interface LocalMcpDiscovery {
   v: 1;
   pid: number;
@@ -56,9 +69,19 @@ export interface LocalMcpToolDefinition {
 export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
   {
     name: "list_devices",
-    description: "List this local Agents Anywhere device, its mode, default working directory, and enabled agents.",
+    description:
+      "List this local Agents Anywhere device, its mode, default working directory, and enabled agents. Supports optional search/pagination.",
     annotations: { readOnlyHint: true },
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional case-insensitive filter matching device name, id, or platform." },
+        presence: { type: "string", enum: ["online", "offline"] },
+        limit: { type: "integer", minimum: 1, maximum: MAX_DEVICES_LIMIT, description: "Max devices to return (default 50)." },
+        offset: { type: "integer", minimum: 0, description: "Zero-based pagination offset (default 0)." },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: "list_agents",
@@ -68,22 +91,46 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
   },
   {
     name: "list_sessions",
-    description: "List agent sessions on this local device, optionally filtered by agent or working directory.",
+    description:
+      "List agent sessions on this local device with filtering and pagination (sorted by updated_at descending, default limit 20). Use offset/limit to paginate instead of dumping all sessions.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
         device_ids: { type: "array", items: { type: "string" } },
-        agent: { type: "string" },
-        cwd: { type: "string" },
-        limit_per_device: { type: "integer", minimum: 1, maximum: 500 },
+        agent: { type: "string", description: "Filter by agent id (case-insensitive, e.g. claude, codex, dsh)." },
+        cwd: { type: "string", description: "Filter by working directory substring (case-insensitive)." },
+        query: { type: "string", description: "Case-insensitive keyword matching title, id, cwd, or agent." },
+        state: {
+          type: "string",
+          enum: ["idle", "running", "waiting", "error"],
+          description: "Filter by normalized session state.",
+        },
+        updated_after: {
+          type: "string",
+          description: "Only include sessions updated at or after this ISO-8601 timestamp (or epoch ms).",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_SESSIONS_LIMIT,
+          description: "Page size (default 20, max 100).",
+        },
+        offset: { type: "integer", minimum: 0, description: "Zero-based offset for pagination (default 0)." },
+        limit_per_device: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_SESSIONS_LIMIT,
+          description: "Deprecated alias for limit.",
+        },
       },
       additionalProperties: false,
     },
   },
   {
     name: "read_session",
-    description: "Read a session snapshot (messages/turns and status) from this local device.",
+    description:
+      "Read a bounded, context-safe slice of a session's recent turns (default 6 turns, <=24k chars, thinking & raw tool payloads summarized). Pass before_turn_seq to paginate older turns, or include_tool_details/include_thinking when deeper inspection is needed.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -91,8 +138,42 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
       properties: {
         device_id: { type: "string" },
         session_id: { type: "string" },
-        max_turns: { type: "integer", minimum: 1, maximum: 200 },
-        limit: { type: "integer", minimum: 1, maximum: 200 },
+        max_turns: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_READ_SESSION_TURNS,
+          description: "Number of turns to return (default 6, max 50).",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_READ_SESSION_TURNS,
+          description: "Alias for max_turns.",
+        },
+        before_turn_seq: {
+          type: "integer",
+          minimum: 1,
+          description: "Paginate older turns strictly before this turn seq (use next_before_turn_seq from the previous call).",
+        },
+        role: {
+          type: "string",
+          enum: ["all", "user", "assistant"],
+          description: "Filter returned turn items by role (default all).",
+        },
+        include_thinking: {
+          type: "boolean",
+          description: "Include assistant thinking traces (default false to save context).",
+        },
+        include_tool_details: {
+          type: "boolean",
+          description: "Include fuller tool inputs/outputs instead of compact summaries (default false).",
+        },
+        max_chars: {
+          type: "integer",
+          minimum: MIN_READ_SESSION_MAX_CHARS,
+          maximum: MAX_READ_SESSION_MAX_CHARS,
+          description: "Hard character budget for returned turn content (default 24000).",
+        },
       },
       additionalProperties: false,
     },
@@ -340,6 +421,213 @@ export async function handleLocalMcpJsonRpc(
   return rpcError(reqId, -32601, `method not found: ${method}`);
 }
 
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(raw)));
+}
+
+function parseTimestampMs(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function normalizeSessionState(raw: unknown): "idle" | "running" | "waiting" | "error" {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "idle";
+  if (s === "running" || s === "active" || s === "streaming" || s === "busy") return "running";
+  if (s === "waiting" || s === "waiting_interaction" || s === "waiting_approval" || s === "paused") return "waiting";
+  if (s === "error" || s === "failed") return "error";
+  return "idle";
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 40) return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+  const omitted = text.length - maxChars;
+  return `${text.slice(0, maxChars)}… [truncated ${omitted} chars]`;
+}
+
+function stringifyCompactValue(val: unknown, maxChars: number): string {
+  if (val === undefined || val === null) return "";
+  const raw = typeof val === "string" ? val : JSON.stringify(val);
+  return truncateText(raw ?? "", maxChars);
+}
+
+function compactContentParts(parts: unknown): string {
+  if (!Array.isArray(parts)) return "";
+  const chunks: string[] = [];
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue;
+    const p = part as Record<string, unknown>;
+    if (p.type === "text" && typeof p.text === "string") chunks.push(p.text);
+    else if (p.type === "snippet" && typeof p.text === "string") {
+      const lang = typeof p.language === "string" ? p.language : "";
+      chunks.push(`\`\`\`${lang}\n${p.text}\n\`\`\``);
+    } else if (p.type === "file_ref" && typeof p.path === "string") {
+      chunks.push(`[file: ${p.path}]`);
+    } else if (p.type === "attachment") {
+      chunks.push(`[attachment: ${String(p.name ?? p.path ?? "file")}]`);
+    }
+  }
+  return chunks.join("\n").trim();
+}
+
+function compactSessionHeader(session: Record<string, unknown> | undefined, deviceId: string): Record<string, unknown> | undefined {
+  if (!session) return undefined;
+  const agent = session.agent && typeof session.agent === "object"
+    ? (session.agent as Record<string, unknown>).id ?? session.agent
+    : session.agent;
+  return {
+    id: session.id,
+    device_id: deviceId,
+    title: session.title,
+    agent,
+    cwd: session.cwd ?? "",
+    ...(session.branch ? { branch: session.branch } : {}),
+    status: session.status ?? "idle",
+    ...(typeof session.turn_count === "number" ? { turn_count: session.turn_count } : {}),
+    updated_at: session.updated_at ?? session.created_at,
+  };
+}
+
+function compactTurnForMcp(
+  turn: Record<string, unknown>,
+  opts: {
+    role: "all" | "user" | "assistant";
+    includeThinking: boolean;
+    includeToolDetails: boolean;
+  },
+): Record<string, unknown> {
+  const rawItems = Array.isArray(turn.items) ? (turn.items as Record<string, unknown>[]) : [];
+  const items: Record<string, unknown>[] = [];
+  const toolCap = opts.includeToolDetails ? DETAIL_TOOL_PREVIEW_CHARS : SUMMARY_TOOL_PREVIEW_CHARS;
+
+  for (const item of rawItems) {
+    if (!item || typeof item !== "object") continue;
+    const kind = typeof item.type === "string" ? item.type : "";
+    if (kind === "user") {
+      if (opts.role === "assistant") continue;
+      const text = compactContentParts(item.parts);
+      const cmd = item.command && typeof item.command === "object"
+        ? `/${String((item.command as Record<string, unknown>).name ?? "")}${
+            (item.command as Record<string, unknown>).args ? ` ${String((item.command as Record<string, unknown>).args)}` : ""
+          }`
+        : "";
+      const combined = [cmd, text].filter(Boolean).join("\n").trim();
+      items.push({
+        type: "user",
+        text: truncateText(combined, MAX_TEXT_ITEM_CHARS),
+      });
+    } else if (kind === "message") {
+      if (opts.role === "user") continue;
+      const text = compactContentParts(item.parts);
+      if (!text) continue;
+      items.push({
+        type: "assistant",
+        text: truncateText(text, MAX_TEXT_ITEM_CHARS),
+      });
+    } else if (kind === "thinking") {
+      if (opts.role === "user" || !opts.includeThinking) continue;
+      const text = typeof item.text === "string" ? item.text : "";
+      if (!text.trim()) continue;
+      items.push({
+        type: "thinking",
+        text: truncateText(text, opts.includeToolDetails ? DETAIL_TOOL_PREVIEW_CHARS : 800),
+      });
+    } else if (kind === "tool") {
+      if (opts.role === "user") continue;
+      const compactTool: Record<string, unknown> = {
+        type: "tool",
+        title: item.title ?? "tool",
+        kind: item.kind ?? "other",
+        status: item.status ?? "completed",
+      };
+      if (item.input !== undefined) {
+        compactTool[opts.includeToolDetails ? "input" : "input_summary"] = stringifyCompactValue(item.input, toolCap);
+      }
+      if (item.output !== undefined) {
+        compactTool[opts.includeToolDetails ? "output" : "output_preview"] = stringifyCompactValue(item.output, toolCap);
+      }
+      if (Array.isArray(item.diffs) && item.diffs.length > 0) {
+        compactTool.changed_files = (item.diffs as Array<{ path?: string }>)
+          .map((d) => d.path)
+          .filter((p): p is string => typeof p === "string")
+          .slice(0, 20);
+      }
+      items.push(compactTool);
+    } else if (kind === "notice") {
+      if (opts.role === "user") continue;
+      const text = typeof item.text === "string" ? item.text : typeof item.title === "string" ? item.title : "";
+      if (text) {
+        items.push({
+          type: "notice",
+          kind: item.kind ?? "info",
+          text: truncateText(text, 800),
+        });
+      }
+    }
+  }
+
+  return {
+    seq: turn.seq,
+    id: turn.id,
+    status: turn.status,
+    ...(turn.started_at ? { started_at: turn.started_at } : {}),
+    ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),
+    items,
+  };
+}
+
+function fitTurnsToBudget(
+  turns: Record<string, unknown>[],
+  maxChars: number,
+  initialHasMore: boolean,
+): {
+  turns: Record<string, unknown>[];
+  hasMore: boolean;
+  truncated: boolean;
+  charCount: number;
+} {
+  let kept = turns.slice();
+  let truncated = false;
+  let hasMore = initialHasMore;
+
+  // Drop oldest turns first until the serialized turns fit inside `maxChars`.
+  while (kept.length > 1 && JSON.stringify(kept).length > maxChars) {
+    kept = kept.slice(1);
+    truncated = true;
+    hasMore = true;
+  }
+
+  let charCount = JSON.stringify(kept).length;
+  if (kept.length === 1 && charCount > maxChars) {
+    // Even a single turn exceeds the budget: trim text fields inside that turn proportionally.
+    const single = { ...kept[0]! };
+    const rawItems = Array.isArray(single.items) ? (single.items as Record<string, unknown>[]) : [];
+    const perItemCap = Math.max(240, Math.floor((maxChars - 400) / Math.max(1, rawItems.length)));
+    single.items = rawItems.map((it) => {
+      const next = { ...it };
+      for (const field of ["text", "input", "input_summary", "output", "output_preview"]) {
+        if (typeof next[field] === "string") {
+          next[field] = truncateText(next[field] as string, perItemCap);
+        }
+      }
+      return next;
+    });
+    kept = [single];
+    charCount = JSON.stringify(kept).length;
+    truncated = true;
+  }
+
+  return { turns: kept, hasMore, truncated, charCount };
+}
+
 function assertOptionalLocalDeviceId(ctx: LocalMcpContext, rawDeviceId: unknown): string {
   const localId = ctx.getDeviceId();
   if (rawDeviceId === undefined || rawDeviceId === null || rawDeviceId === "") {
@@ -366,19 +654,39 @@ async function executeLocalMcpTool(
       const settings = ctx.stateDb.getSettings();
       const { agents } = await ctx.hub.getAgents({}, {});
       const mode = ctx.getMode();
+      const allDevices = [
+        {
+          id: deviceId,
+          name: deviceName,
+          platform: devicePlatform(),
+          presence: "online" as const,
+          mode: mode ?? "local",
+          is_local: true,
+          default_cwd: settings.defaultCwd,
+          agents: agents.map((a) => ({ id: a.id, name: a.title })),
+        },
+      ];
+      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const presenceFilter = args.presence === "online" || args.presence === "offline" ? args.presence : null;
+      const filtered = allDevices.filter((d) => {
+        if (presenceFilter && d.presence !== presenceFilter) return false;
+        if (query) {
+          const hay = `${d.id} ${d.name} ${d.platform}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+      const limit = clampInt(args.limit, DEFAULT_DEVICES_LIMIT, 1, MAX_DEVICES_LIMIT);
+      const offset = clampInt(args.offset, 0, 0, 100_000);
+      const page = filtered.slice(offset, offset + limit);
+      const hasMore = offset + page.length < filtered.length;
       return {
-        devices: [
-          {
-            id: deviceId,
-            name: deviceName,
-            platform: devicePlatform(),
-            presence: "online",
-            mode: mode ?? "local",
-            is_local: true,
-            default_cwd: settings.defaultCwd,
-            agents: agents.map((a) => ({ id: a.id, name: a.title })),
-          },
-        ],
+        devices: page,
+        total: filtered.length,
+        offset,
+        limit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: offset + page.length } : {}),
       };
     }
 
@@ -402,35 +710,83 @@ async function executeLocalMcpTool(
     }
 
     case "list_sessions": {
+      const limit = clampInt(args.limit ?? args.limit_per_device, DEFAULT_SESSIONS_LIMIT, 1, MAX_SESSIONS_LIMIT);
+      const offset = clampInt(args.offset, 0, 0, 100_000);
       const rawIds = args.device_ids;
       if (Array.isArray(rawIds) && rawIds.length > 0) {
         const machineId = ctx.stateDb.getMachineId();
         const matchesLocal = rawIds.some((id) => String(id) === deviceId || String(id) === machineId);
         if (!matchesLocal) {
-          return { sessions: [], total: 0 };
+          return { sessions: [], total: 0, offset, limit, has_more: false };
         }
       }
-      const limit =
-        typeof args.limit_per_device === "number" && Number.isFinite(args.limit_per_device)
-          ? Math.max(1, Math.min(500, Math.floor(args.limit_per_device)))
+      const agentFilter = typeof args.agent === "string" && args.agent.trim() ? args.agent.trim() : undefined;
+      const cwdFilter = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+      const queryFilter = typeof args.query === "string" && args.query.trim() ? args.query.trim().toLowerCase() : undefined;
+      const stateFilter =
+        args.state === "idle" || args.state === "running" || args.state === "waiting" || args.state === "error"
+          ? args.state
           : undefined;
-      const agent = typeof args.agent === "string" && args.agent.trim() ? args.agent.trim() : undefined;
-      const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+      const updatedAfterMs = parseTimestampMs(args.updated_after);
+
       const res = await ctx.hub.getSessions(
         {
-          ...(agent ? { agent } : {}),
-          ...(cwd ? { cwd } : {}),
-          ...(limit !== undefined ? { limit } : {}),
+          ...(agentFilter ? { agent: agentFilter } : {}),
         },
         {},
       );
+      const normalized = res.sessions
+        .map((s) => {
+          const raw = s as unknown as Record<string, unknown>;
+          const ext = raw.ext && typeof raw.ext === "object" ? (raw.ext as Record<string, unknown>) : {};
+          const agentObj = raw.agent && typeof raw.agent === "object" ? (raw.agent as Record<string, unknown>) : null;
+          const agentId =
+            typeof agentObj?.id === "string"
+              ? agentObj.id
+              : typeof raw.agent === "string"
+                ? raw.agent
+                : String(s.id).split(":")[0] ?? "agent";
+          const cwd = typeof raw.cwd === "string" ? raw.cwd : "";
+          const state = normalizeSessionState(raw.status ?? raw.state);
+          const updatedAt = String(raw.updated_at ?? raw.created_at ?? "");
+          return {
+            id: s.id,
+            title: String(raw.title ?? s.id),
+            agent: agentId,
+            device_id: deviceId,
+            device_name: deviceName,
+            cwd,
+            state,
+            unread: Boolean(raw.unread ?? ext["aa/unread"]),
+            pinned: Boolean(raw.pinned ?? ext["aa/pinned"]),
+            updated_at: updatedAt,
+          };
+        })
+        .filter((s) => {
+          if (agentFilter && s.agent.toLowerCase() !== agentFilter.toLowerCase()) return false;
+          if (cwdFilter && !s.cwd.toLowerCase().includes(cwdFilter.toLowerCase())) return false;
+          if (stateFilter && s.state !== stateFilter) return false;
+          if (updatedAfterMs !== null) {
+            const ts = parseTimestampMs(s.updated_at);
+            if (ts === null || ts < updatedAfterMs) return false;
+          }
+          if (queryFilter) {
+            const hay = `${s.title} ${s.id} ${s.cwd} ${s.agent}`.toLowerCase();
+            if (!hay.includes(queryFilter)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => (parseTimestampMs(b.updated_at) ?? 0) - (parseTimestampMs(a.updated_at) ?? 0));
+
+      const page = normalized.slice(offset, offset + limit);
+      const hasMore = offset + page.length < normalized.length;
       return {
-        sessions: res.sessions.map((s) => ({
-          ...s,
-          device_id: deviceId,
-          device_name: deviceName,
-        })),
-        total: res.sessions.length,
+        sessions: page,
+        total: normalized.length,
+        offset,
+        limit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: offset + page.length } : {}),
       };
     }
 
@@ -438,21 +794,77 @@ async function executeLocalMcpTool(
       assertOptionalLocalDeviceId(ctx, args.device_id);
       const sessionId = typeof args.session_id === "string" ? args.session_id.trim() : "";
       if (!sessionId) throw new Error("session_id is required");
-      const rawMax = args.max_turns ?? args.limit;
-      const maxTurns =
-        typeof rawMax === "number" && Number.isFinite(rawMax)
-          ? Math.max(1, Math.min(200, Math.floor(rawMax)))
+      const maxTurns = clampInt(args.max_turns ?? args.limit, DEFAULT_READ_SESSION_TURNS, 1, MAX_READ_SESSION_TURNS);
+      const beforeTurnSeq =
+        typeof args.before_turn_seq === "number" && Number.isFinite(args.before_turn_seq) && args.before_turn_seq >= 1
+          ? Math.floor(args.before_turn_seq)
           : undefined;
-      const snap = await ctx.hub.getSnapshot(
-        {
-          session_id: sessionId,
-          ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
-        },
-        {},
+      const role = args.role === "user" || args.role === "assistant" ? args.role : "all";
+      const includeThinking = args.include_thinking === true;
+      const includeToolDetails = args.include_tool_details === true;
+      const maxChars = clampInt(
+        args.max_chars,
+        DEFAULT_READ_SESSION_MAX_CHARS,
+        MIN_READ_SESSION_MAX_CHARS,
+        MAX_READ_SESSION_MAX_CHARS,
       );
+
+      let rawTurns: Record<string, unknown>[];
+      let initialHasMore = false;
+      let compactSession: Record<string, unknown> | undefined;
+      let pendingInteractions: unknown[] | undefined;
+
+      if (beforeTurnSeq !== undefined) {
+        const slice = await ctx.hub.getTimeline(
+          { session_id: sessionId, before_turn_seq: beforeTurnSeq, max_turns: maxTurns },
+          {},
+        );
+        rawTurns = (slice.turns ?? []) as unknown as Record<string, unknown>[];
+        initialHasMore = Boolean(slice.has_more);
+      } else {
+        const snap = await ctx.hub.getSnapshot({ session_id: sessionId, max_turns: maxTurns }, {});
+        const rawSnap = snap as unknown as Record<string, unknown>;
+        compactSession = compactSessionHeader(rawSnap.session as Record<string, unknown> | undefined, deviceId);
+        rawTurns = (rawSnap.turns ?? []) as Record<string, unknown>[];
+        initialHasMore = Boolean(rawSnap.has_more);
+        if (Array.isArray(rawSnap.interactions) && rawSnap.interactions.length > 0) {
+          pendingInteractions = rawSnap.interactions;
+        }
+      }
+
+      const compactedTurns = rawTurns.map((t) =>
+        compactTurnForMcp(t, { role, includeThinking, includeToolDetails }),
+      );
+      const fitted = fitTurnsToBudget(compactedTurns, maxChars, initialHasMore);
+      const oldestSeq =
+        fitted.turns.length > 0 && typeof fitted.turns[0]?.seq === "number"
+          ? (fitted.turns[0].seq as number)
+          : undefined;
+
+      const hints: string[] = [];
+      if (fitted.hasMore && oldestSeq !== undefined) {
+        hints.push(`More older turns exist; call read_session with before_turn_seq=${oldestSeq} to load earlier history.`);
+      }
+      if (!includeToolDetails) {
+        hints.push("Tool payloads are summarized; pass include_tool_details=true with a smaller max_turns to inspect full output.");
+      }
+      if (fitted.truncated) {
+        hints.push(`Response trimmed to stay within max_chars=${maxChars}.`);
+      }
+
       return {
         device_id: deviceId,
-        ...snap,
+        session_id: sessionId,
+        ...(compactSession ? { session: compactSession } : {}),
+        ...(pendingInteractions ? { pending_interactions: pendingInteractions } : {}),
+        turns: fitted.turns,
+        returned_turns: fitted.turns.length,
+        has_more: fitted.hasMore,
+        ...(fitted.hasMore && oldestSeq !== undefined ? { next_before_turn_seq: oldestSeq } : {}),
+        truncated: fitted.truncated,
+        char_count: fitted.charCount,
+        max_chars: maxChars,
+        ...(hints.length > 0 ? { hint: hints.join(" ") } : {}),
       };
     }
 
@@ -486,7 +898,7 @@ async function executeLocalMcpTool(
         device_id: deviceId,
         session_id: session.id,
         id: session.id,
-        session,
+        session: compactSessionHeader(session as unknown as Record<string, unknown>, deviceId),
       };
     }
 

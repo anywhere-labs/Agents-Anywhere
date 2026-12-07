@@ -23,6 +23,7 @@ import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
+import { UserAvatar } from "@/components/console/user-avatar"
 import { DriveUsage } from "@/components/drive/drive-usage"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
@@ -421,7 +422,8 @@ function SettingsBody({
         <>
           <Group
             action={
-              activeAccount.authMode === "oidc" && oidcIssuer ? (
+              (activeAccount.authMode === "oidc" || activeAccount.authMode === "desktop_sso") &&
+              oidcIssuer ? (
                 <Button
                   variant="outline"
                   size="sm"
@@ -435,6 +437,17 @@ function SettingsBody({
             }
           >
             <Card>
+              <div className="flex items-center gap-3 py-3.5">
+                <UserAvatar user={activeAccount.user} className="size-10 text-sm" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium text-foreground">
+                    {activeAccount.user.display_name || activeAccount.user.email || "—"}
+                  </div>
+                  {activeAccount.user.email && (
+                    <div className="truncate text-xs text-muted-foreground">{activeAccount.user.email}</div>
+                  )}
+                </div>
+              </div>
               <Row label={t("settings.accountName")}>
                 <span className="text-sm text-muted-foreground">{activeAccount.user.display_name || "—"}</span>
               </Row>
@@ -448,7 +461,9 @@ function SettingsBody({
               </Row>
               <Row label={t("settings.authMode")}>
                 <span className="text-sm text-muted-foreground">
-                  {activeAccount.authMode === "oidc" ? t("settings.authModeOidc") : t("settings.authModeLocal")}
+                  {activeAccount.authMode === "oidc" || (activeAccount.authMode === "desktop_sso" && oidcIssuer)
+                    ? t("settings.authModeOidc")
+                    : t("settings.authModeLocal")}
                 </span>
               </Row>
             </Card>

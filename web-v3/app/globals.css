@@ -574,6 +574,19 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
   right: 10rem;
 }
 
+/* Keep right-edge floating drawers & sheets below Windows' 56px native titleBarOverlay (— □ ×). */
+html[data-desktop-platform="win32"] [data-orches-sheet][data-swipe-direction="right"] {
+  top: 3.5rem;
+  margin-top: 0.25rem;
+  height: auto;
+  max-height: calc(100dvh - 3.75rem - var(--drawer-inset, 0.75rem));
+}
+
+html[data-desktop-platform="win32"] [data-slot="sheet-content"][data-side="right"] {
+  top: 3.5rem;
+  height: calc(100% - 3.5rem);
+}
+
 /* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
 * {
   scrollbar-width: thin;

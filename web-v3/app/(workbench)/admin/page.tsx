@@ -40,6 +40,7 @@ import {
 } from "@/components/admin/analytics-charts"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { formatBytes } from "@/components/conversation/text"
+import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -469,7 +470,7 @@ export default function AdminOverviewPage() {
                   className={cn(
                     "rounded-full px-3 py-1 text-xs font-medium transition-colors",
                     days === w
-                      ? "bg-primary text-primary-foreground"
+                      ? "bg-secondary text-foreground"
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
@@ -496,7 +497,7 @@ export default function AdminOverviewPage() {
 
       {/* Cache Freshness & Rollup Performance Strip */}
       {(live || trends) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/60 bg-card/60 px-4 py-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-4 py-2.5 text-xs text-muted-foreground">
           <div className="flex flex-wrap items-center gap-2">
             <Badge
               variant={
@@ -516,7 +517,7 @@ export default function AdminOverviewPage() {
             </span>
           </div>
           {trends && (
-            <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+            <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
               <DatabaseIcon className="size-3 text-muted-foreground/80" />
               {t("admin.analytics.rollupHint", {
                 reused: trends.rollup_days_reused,
@@ -528,11 +529,7 @@ export default function AdminOverviewPage() {
         </div>
       )}
 
-      {error && (
-        <div className="rounded-card border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {/* Row 1: Primary KPI Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

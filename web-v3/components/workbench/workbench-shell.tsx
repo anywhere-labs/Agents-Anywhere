@@ -33,7 +33,7 @@ import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { RegisterDeviceDialog } from "@/components/workbench/register-device-dialog"
+import { RegisterDeviceDialog, type RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
 import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
@@ -80,6 +80,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   } = useAssistant()
 
   const [registerOpen, setRegisterOpen] = useState(false)
+  const [registerMethod, setRegisterMethod] = useState<RegisterDeviceMethod>("choose")
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -266,7 +267,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const ui = useMemo<WorkbenchUi>(
     () => ({
       openPalette: () => setPaletteOpen(true),
-      openRegisterDevice: () => setRegisterOpen(true),
+      openRegisterDevice: (method?: RegisterDeviceMethod) => {
+        setRegisterMethod(method === "desktop" || method === "cli" ? method : "choose")
+        setRegisterOpen(true)
+      },
       openSettings: (section?: SettingsSection) => {
         setSettingsSection(section ?? null)
         setSettingsOpen(true)
@@ -462,7 +466,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           </DialogContent>
         </Dialog>
 
-        <RegisterDeviceDialog open={registerOpen} onOpenChange={setRegisterOpen} />
+        <RegisterDeviceDialog
+          open={registerOpen}
+          onOpenChange={setRegisterOpen}
+          initialMethod={registerMethod}
+        />
         <AnnouncementGate serverUrl={activeAccount?.serverUrl ?? null} />
       </SidebarProvider>
       </DesktopUpdateProvider>

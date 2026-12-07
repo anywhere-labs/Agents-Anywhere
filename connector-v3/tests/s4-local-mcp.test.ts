@@ -295,7 +295,66 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
     method: "tools/call",
     params: { name: "read_session", arguments: { session_id: sid } },
   });
-  assert.equal((readRes.json?.result as { isError: boolean }).isError, false);
+  const readResult = readRes.json?.result as {
+    isError: boolean;
+    structuredContent: {
+      session?: { id?: string };
+      turns: unknown[];
+      returned_turns: number;
+      has_more: boolean;
+      truncated: boolean;
+      max_chars: number;
+    };
+  };
+  assert.equal(readResult.isError, false);
+  assert.equal(readResult.structuredContent.session?.id, sid);
+  assert.equal(typeof readResult.structuredContent.has_more, "boolean");
+  assert.equal(readResult.structuredContent.max_chars, 24_000);
+
+  // Create two more sessions to verify `list_sessions` pagination & filtering.
+  await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 61,
+    method: "tools/call",
+    params: { name: "create_session", arguments: { device_id: localDevId, agent: "claude", cwd: workDir, title: "Alpha Bug" } },
+  });
+  await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 62,
+    method: "tools/call",
+    params: { name: "create_session", arguments: { device_id: localDevId, agent: "claude", cwd: workDir, title: "Beta Feature" } },
+  });
+
+  const page1Res = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 63,
+    method: "tools/call",
+    params: { name: "list_sessions", arguments: { limit: 2, offset: 0 } },
+  });
+  const page1 = (page1Res.json?.result as {
+    isError: boolean;
+    structuredContent: { sessions: Array<{ title: string }>; total: number; limit: number; offset: number; has_more: boolean; next_offset?: number };
+  });
+  assert.equal(page1.isError, false);
+  assert.equal(page1.structuredContent.sessions.length, 2);
+  assert.ok(page1.structuredContent.total >= 3);
+  assert.equal(page1.structuredContent.has_more, true);
+  assert.equal(page1.structuredContent.next_offset, 2);
+
+  const filteredRes = await postJsonRpc(cfg.url!, cfg.token!, {
+    jsonrpc: "2.0",
+    id: 64,
+    method: "tools/call",
+    params: { name: "list_sessions", arguments: { query: "alpha", agent: "claude" } },
+  });
+  const filtered = (filteredRes.json?.result as {
+    isError: boolean;
+    structuredContent: { sessions: Array<{ title: string }>; total: number; has_more: boolean };
+  });
+  assert.equal(filtered.isError, false);
+  assert.equal(filtered.structuredContent.total, 1);
+  assert.equal(filtered.structuredContent.sessions[0]!.title, "Alpha Bug");
+  assert.equal(filtered.structuredContent.has_more, false);
 
   const stopRes = await postJsonRpc(cfg.url!, cfg.token!, {
     jsonrpc: "2.0",

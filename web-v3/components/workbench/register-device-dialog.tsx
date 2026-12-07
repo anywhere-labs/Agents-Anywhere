@@ -6,7 +6,7 @@
 //       2) Connector CLI (servers / SSH — copy login command & enter the 8-char code inline without leaving workbench)
 //   - Collapsible headless/scripted registration (`POST /devices/register`) tucked at the bottom of the CLI step.
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   ArrowLeftIcon,
   CheckCircle2Icon,
@@ -52,21 +52,29 @@ import type {
 } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
-const DESKTOP_DOWNLOAD_URL = "https://github.com/anywhere-labs/Agents-Anywhere/releases/latest"
+export const DESKTOP_DOWNLOAD_URL = "https://github.com/anywhere-labs/Agents-Anywhere/releases/latest"
 
-type Method = "choose" | "desktop" | "cli"
+export type RegisterDeviceMethod = "choose" | "desktop" | "cli"
 
 export function RegisterDeviceDialog({
   open,
   onOpenChange,
+  initialMethod = "choose",
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialMethod?: RegisterDeviceMethod
 }) {
   const { t } = useI18n()
   const { activeAccount, getFreshAccessToken, refreshDevices } = useWorkbench()
 
-  const [method, setMethod] = useState<Method>("choose")
+  const [method, setMethod] = useState<RegisterDeviceMethod>(initialMethod)
+
+  useEffect(() => {
+    if (open) {
+      setMethod(initialMethod)
+    }
+  }, [open, initialMethod])
 
   // Inline CLI 8-character Device Flow claim
   const [codeInput, setCodeInput] = useState("")

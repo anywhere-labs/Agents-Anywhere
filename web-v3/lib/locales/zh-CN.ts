@@ -66,6 +66,7 @@ export const zhCN: Messages = {
   "shell.dateWeek": "过去 7 天",
   "shell.dateOlder": "更早",
   "shell.navSettings": "设置",
+  "shell.openWebApp": "打开网页版",
   "shell.navAdmin": "管理后台",
   "shell.navDrive": "云盘",
   "admin.navGroup": "概览与分析",
@@ -246,7 +247,7 @@ export const zhCN: Messages = {
 
   // Devices & E2EE (灰锁分级)
   "devices.title": "工作设备",
-  "devices.empty": "暂未注册工作设备。",
+  "devices.empty": "没有已连接的设备。",
   "devices.online": "在线",
   "devices.offline": "离线",
   "devices.stateLocked": "在线，已加密，还没有配对",
