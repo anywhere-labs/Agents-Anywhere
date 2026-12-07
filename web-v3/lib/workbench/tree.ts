@@ -297,16 +297,20 @@ const WORKTREE_PATH_RE = /^(.*)\/\.[a-z0-9-]+\/worktrees\/[^/]+(?:\/.*)?$/i
 export function projectCwdOf(cwd: string): string {
   const trimmed = cwd.trim()
   if (!trimmed) return ""
+  const windowsDrive = /^([a-z]):(?:[\\/]|$)/i.exec(trimmed)
   const slashPreservingCase = trimmed
     .replace(/[\\/]+/g, "/")
     .replace(/\/+$/, "")
     .replace(/^\/private\/(tmp|var)(?=\/|$)/, "/$1")
   const match = WORKTREE_PATH_RE.exec(slashPreservingCase)
-  if (match?.[1]) {
-    const useBackslash = /^[A-Za-z]:\\/.test(trimmed) && !trimmed.includes("/")
-    return useBackslash ? match[1].replace(/\//g, "\\") : match[1]
+  if (windowsDrive) {
+    const parent = match?.[1] || slashPreservingCase
+    return windowsDrive[1].toUpperCase() + ":" + (parent.slice(2).replace(/\//g, "\\") || "\\")
   }
-  if (trimmed === "/" || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed
+  if (match?.[1]) {
+    return match[1]
+  }
+  if (trimmed === "/") return trimmed
   return trimmed.replace(/[\\/]+$/, "")
 }
 

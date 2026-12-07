@@ -20,6 +20,8 @@ import type {
 installSqliteWarningFilter();
 
 const STATE_SCHEMA_VERSION = 1;
+const WINDOWS_PROJECT_PATHS_MIGRATION = "migration:windows_project_paths";
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:(?:[\\/]|$)/;
 
 const FORBIDDEN_SIDECAR_KEYS = new Set([
   "text",
@@ -354,6 +356,61 @@ export class StateDb {
         dismissed_at TEXT NOT NULL
       );
     `);
+    if (!this.getKv<boolean>(WINDOWS_PROJECT_PATHS_MIGRATION)) {
+      this.transaction(() => {
+        this.normalizeStoredWindowsPaths();
+        this.setKv(WINDOWS_PROJECT_PATHS_MIGRATION, true);
+      });
+    }
+  }
+
+  private normalizeStoredWindowsPaths(): void {
+    const groups = new Map<string, ProjectRecord[]>();
+    const projects = this.db.prepare("SELECT * FROM projects ORDER BY updated_at DESC, id ASC").all() as SqlRow[];
+    for (const row of projects) {
+      const project = this.mapProject(row);
+      if (!WINDOWS_DRIVE_PATH.test(project.cwd)) continue;
+      const cwd = normalizeProjectCwd(project.cwd, "win32");
+      const group = groups.get(cwd) ?? [];
+      group.push(project);
+      groups.set(cwd, group);
+    }
+    const remove = this.db.prepare("DELETE FROM projects WHERE id = ?");
+    const update = this.db.prepare(
+      "UPDATE projects SET cwd = ?, name = ?, pinned = ?, sort_key = ?, archived = ?, manual = ?, created_at = ?, updated_at = ? WHERE id = ?",
+    );
+    for (const [cwd, group] of groups) {
+      const latest = group[0]!;
+      if (group.length === 1 && latest.cwd === cwd) continue;
+      const survivor = group.find((project) => project.cwd === cwd) ?? latest;
+      const custom = group.find((project) => project.name !== (path.win32.basename(project.cwd) || project.cwd));
+      const pinned = group.find((project) => project.pinned);
+      const manual = group.find((project) => project.manual);
+      const createdAt = group.reduce((oldest, project) => project.created_at < oldest ? project.created_at : oldest, latest.created_at);
+      for (const project of group) {
+        if (project.id !== survivor.id) remove.run(project.id);
+      }
+      update.run(
+        cwd,
+        custom?.name ?? (path.win32.basename(cwd) || cwd),
+        pinned ? 1 : 0,
+        (pinned ?? manual ?? survivor).sort_key,
+        group.every((project) => project.archived) ? 1 : 0,
+        manual ? 1 : 0,
+        createdAt,
+        latest.updated_at,
+        survivor.id,
+      );
+    }
+
+    const updateSession = this.db.prepare("UPDATE sessions_meta SET cwd = ? WHERE cwd = ?");
+    const sessions = this.db.prepare("SELECT DISTINCT cwd FROM sessions_meta").all() as SqlRow[];
+    for (const row of sessions) {
+      const cwd = String(row.cwd);
+      if (!WINDOWS_DRIVE_PATH.test(cwd)) continue;
+      const normalized = normalizeProjectCwd(cwd, "win32");
+      if (normalized !== cwd) updateSession.run(normalized, cwd);
+    }
   }
 
   private ensureMachineId(): void {

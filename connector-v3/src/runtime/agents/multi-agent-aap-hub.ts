@@ -1273,6 +1273,7 @@ export class MultiAgentAapHub implements AapHandler {
     return {
       ...rest,
       id: composite,
+      cwd: meta?.cwd ?? canonicalizePath(s.cwd ?? this.defaultCwd()),
       title: meta?.title || s.title,
       agent: { ...s.agent, id: agentId },
       native_session_id: s.native_session_id ?? s.id,

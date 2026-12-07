@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { CacheDb, computeProfileId, StateDb } from "../src/index.js";
@@ -77,6 +78,49 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
   assert.equal(db2.getMachineId(), machineId);
   assert.equal(db2.getSettings().sortMode, "manual");
   assert.equal(db2.getSettings().idleSleepSeconds, 600);
+});
+
+test("StateDb merges legacy Windows drive spellings without dropping project preferences or sessions", (t) => {
+  const dir = makeTempDir(t);
+  const initial = new StateDb(dir);
+  const session = initial.upsertSessionMeta({ nativeSessionId: "ide", agentId: "agy", cwd: "/old", title: "IDE session" });
+  initial.close();
+
+  const canonicalCwd = "D:\\anywhere-labs";
+  const legacyCwd = "d:/anywhere-labs/";
+  const raw = new DatabaseSync(initial.dbPath);
+  try {
+    raw.prepare("DELETE FROM kv WHERE key = ?").run("migration:windows_project_paths");
+    const insert = raw.prepare(
+      "INSERT INTO projects (id, cwd, name, pinned, sort_key, archived, manual, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    insert.run("canonical", canonicalCwd, "anywhere-labs", 0, "b", 0, 0, "2026-12-01", "2026-12-03");
+    insert.run("legacy", legacyCwd, "My workspace", 1, "a", 1, 1, "2026-12-02", "2026-12-02");
+    raw.prepare("UPDATE sessions_meta SET cwd = ? WHERE id = ?").run(legacyCwd, session.id);
+  } finally {
+    raw.close();
+  }
+
+  const db = new StateDb(dir);
+  try {
+    assert.deepEqual(db.listProjects({ includeArchived: true }), [{
+      id: "canonical",
+      cwd: canonicalCwd,
+      name: "My workspace",
+      pinned: true,
+      manual: true,
+      sort_key: "a",
+      archived: false,
+      created_at: "2026-12-01",
+      updated_at: "2026-12-03",
+    }]);
+    assert.deepEqual(db.getSessionMeta(session.id), { ...session, cwd: canonicalCwd });
+  } finally {
+    db.close();
+  }
+  const reopened = new StateDb(dir);
+  t.after(() => reopened.close());
+  assert.equal(reopened.listProjects({ includeArchived: true }).length, 1);
 });
 
 test("StateDb enforces zero-message-body sidecar guard and profile logout vs unbind semantics", (t) => {
