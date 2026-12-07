@@ -310,12 +310,20 @@ export class ConnectorSupervisor extends EventEmitter {
     this.#lastError = null;
     this.#emitState();
 
-    // Step 1: Probe any already-running Connector via local-admin.json.
-    const attachedOrConflicted = await this.#tryAttachExisting(generation);
-    if (attachedOrConflicted || this.#stopping || generation !== this.#generation) return;
-
-    // Step 2: Spawn managed Connector via `serve --rpc --shutdown-on-stdin-close`.
-    await this.#spawnManaged(generation);
+    try {
+      const attachedOrConflicted = await this.#tryAttachExisting(generation);
+      if (attachedOrConflicted || this.#stopping || generation !== this.#generation) return;
+      await this.#spawnManaged(generation);
+    } catch (err) {
+      if (this.#stopping || generation !== this.#generation) return;
+      const child = this.#child;
+      this.#child = null;
+      this.#ownership = "error";
+      this.#lastError = err instanceof Error ? err.message : String(err);
+      this.#emitState();
+      if (child) await this.#terminateChild(child);
+      this.#scheduleBackoffRestart(generation);
+    }
   }
 
   async #tryAttachExisting(generation: number): Promise<boolean> {
@@ -344,23 +352,23 @@ export class ConnectorSupervisor extends EventEmitter {
       return true;
     }
 
-    const mesh = await Mesh.connect(new Router(discovery.router_url), {
+    const mesh = new Mesh(new Router(discovery.router_url), {
       token: discovery.admin_token,
       retry: false,
     });
-    if (this.#stopping || generation !== this.#generation) {
-      await mesh.close().catch(() => undefined);
-      return true;
-    }
     const admin = new LocalAdminClient(mesh);
-    const tun = await admin.open_local_tunnel(undefined, LOCAL_TUNNEL_TTL_SECONDS, "desktop");
-    if (this.#stopping || generation !== this.#generation) {
-      await mesh.close().catch(() => undefined);
-      return true;
+    let tun: Awaited<ReturnType<LocalAdminClient["open_local_tunnel"]>>;
+    try {
+      await mesh.connect();
+      if (this.#stopping || generation !== this.#generation) return true;
+      tun = await admin.open_local_tunnel(undefined, LOCAL_TUNNEL_TTL_SECONDS, "desktop");
+      if (this.#stopping || generation !== this.#generation) return true;
+      this.#adminMesh = mesh;
+      this.#localAdmin = admin;
+    } finally {
+      if (this.#adminMesh !== mesh) await mesh.close().catch(() => undefined);
     }
 
-    this.#adminMesh = mesh;
-    this.#localAdmin = admin;
     this.#ownership = "attached";
     this.#conflict = null;
     this.#status = probed;
@@ -519,11 +527,7 @@ export class ConnectorSupervisor extends EventEmitter {
         return;
       }
 
-      this.#ownership = "error";
-      this.#lastError = e.message;
-      this.#emitState();
-      this.#scheduleBackoffRestart(generation);
-      return;
+      throw err;
     }
 
     if (this.#stopping || generation !== this.#generation) {
@@ -531,26 +535,26 @@ export class ConnectorSupervisor extends EventEmitter {
       return;
     }
 
-    const mesh = await Mesh.connect(new Router(ready.router_url), {
+    const mesh = new Mesh(new Router(ready.router_url), {
       token: ready.admin_token,
       retry: false,
     });
-    if (this.#stopping || generation !== this.#generation) {
-      await mesh.close().catch(() => undefined);
-      await this.#terminateChild(child);
-      return;
-    }
-
     const admin = new LocalAdminClient(mesh);
-    const status = await admin.status();
-    if (this.#stopping || generation !== this.#generation) {
-      await mesh.close().catch(() => undefined);
-      await this.#terminateChild(child);
-      return;
+    let status: LocalAdminStatus;
+    try {
+      await mesh.connect();
+      status = await admin.status();
+      if (this.#stopping || generation !== this.#generation) {
+        await this.#terminateChild(child);
+        return;
+      }
+      if (this.#child !== child) throw new Error("Connector exited during startup");
+      this.#adminMesh = mesh;
+      this.#localAdmin = admin;
+    } finally {
+      if (this.#adminMesh !== mesh) await mesh.close().catch(() => undefined);
     }
 
-    this.#adminMesh = mesh;
-    this.#localAdmin = admin;
     this.#ownership = "managed";
     this.#conflict = null;
     this.#status = status;
