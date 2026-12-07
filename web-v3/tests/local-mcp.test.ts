@@ -50,22 +50,22 @@ describe("local MCP availability & Orches auto-enablement", () => {
 
     // Default ON offline when preference is unset
     expect(isOrchesLocalMcpEnabled({ assistantMcpServers: [] }, offlineOn)).toBe(true)
-    // Respects explicit opt-out
+    // Respects explicit opt-out offline
     expect(
       isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: false, assistantMcpServers: [] }, offlineOn)
     ).toBe(false)
-    // Avoids duplicating AA tools by default when cloud AA /mcp is already enabled
+    // Signed-in sessions ALWAYS use the remote Cloud MCP endpoint (never offline Local MCP),
+    // even if assistantLocalMcpEnabled was previously turned on offline.
+    expect(isOrchesLocalMcpEnabled({ assistantMcpServers: [] }, normalOn)).toBe(false)
     expect(
       isOrchesLocalMcpEnabled(
         {
-          assistantMcpServers: [
-            { id: "aa-1", name: "AA /mcp", url: "https://aa.test/mcp", enabled: true, isBuiltInAA: true },
-          ],
+          assistantLocalMcpEnabled: true,
+          assistantMcpServers: [],
         },
         normalOn
       )
     ).toBe(false)
-    // Explicit opt-in overrides default suppression
     expect(
       isOrchesLocalMcpEnabled(
         {
@@ -76,7 +76,10 @@ describe("local MCP availability & Orches auto-enablement", () => {
         },
         normalOn
       )
-    ).toBe(true)
+    ).toBe(false)
+    expect(isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, offlineOn, true)).toBe(
+      false
+    )
     // Encrypted mode always blocks local MCP even if preference is true
     expect(
       isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, encrypted)

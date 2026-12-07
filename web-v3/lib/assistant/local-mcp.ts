@@ -15,16 +15,21 @@ export function isLocalMcpAvailable(status: LocalAdminStatus | null | undefined)
   return Boolean(status && status.allow_mcp && status.mode !== "encrypted")
 }
 
-/** Whether Orches should attach this machine's local MCP endpoint on the next run. */
+/**
+ * Whether Orches should attach this machine's offline local MCP endpoint on the next run.
+ * Signed-in sessions ALWAYS use the remote Cloud MCP endpoint instead of local MCP.
+ */
 export function isOrchesLocalMcpEnabled(
   preferences: Pick<UserPreferences, "assistantLocalMcpEnabled" | "assistantMcpServers">,
-  status: LocalAdminStatus | null | undefined
+  status: LocalAdminStatus | null | undefined,
+  isLoggedIn?: boolean
 ): boolean {
+  if (isLoggedIn || status?.logged_in) return false
   if (!isLocalMcpAvailable(status)) return false
   if (typeof preferences.assistantLocalMcpEnabled === "boolean") {
     return preferences.assistantLocalMcpEnabled
   }
-  // Default ON offline (and online whenever cloud AA /mcp is not already mounted and enabled).
+  // Default ON offline when no remote built-in AA /mcp is mounted.
   return !preferences.assistantMcpServers.some((srv) => srv.enabled && srv.isBuiltInAA)
 }
 

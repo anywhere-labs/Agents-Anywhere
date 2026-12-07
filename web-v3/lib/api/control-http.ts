@@ -1394,7 +1394,7 @@ export async function provisionBuiltInAssistantMcpToken(
   serverUrl: string,
   userToken: string,
   options: { scopes: McpScope[]; deviceIds: string[]; clientName?: string }
-): Promise<{ accessToken: string; mcpUrl: string; clientId: string }> {
+): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresIn: number }> {
   const base = normalizeServerUrl(serverUrl)
   const redirectUri = "https://agents-anywhere.local/assistant-mcp"
   const reg = await requestJson<{ client_id: string }>(base, "/oauth/register", {
@@ -1430,7 +1430,11 @@ export async function provisionBuiltInAssistantMcpToken(
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: form.toString(),
   })
-  const tokJson = (await tokRes.json().catch(() => null)) as { access_token?: string; error?: string } | null
+  const tokJson = (await tokRes.json().catch(() => null)) as {
+    access_token?: string
+    expires_in?: number
+    error?: string
+  } | null
   if (!tokRes.ok || !tokJson?.access_token) {
     throw new ControlApiError(
       tokRes.status,
@@ -1438,9 +1442,14 @@ export async function provisionBuiltInAssistantMcpToken(
       "Failed to provision built-in AA MCP token"
     )
   }
+  const expiresIn =
+    typeof tokJson.expires_in === "number" && Number.isFinite(tokJson.expires_in) && tokJson.expires_in > 0
+      ? tokJson.expires_in
+      : 3600
   return {
     accessToken: tokJson.access_token,
     mcpUrl: `${base}/mcp`,
     clientId: reg.client_id,
+    expiresIn,
   }
 }

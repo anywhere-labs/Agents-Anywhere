@@ -4,6 +4,7 @@ import { createReadStream, type Dirent, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { MeshCallError } from "meshcall";
@@ -102,7 +103,7 @@ export function toDeviceMeshCallError(err: unknown): MeshCallError {
 export const MAX_FS_READ_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const MAX_FS_WRITE_BYTES = 8 * 1024 * 1024; // 8 MiB
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MiB
-export const DEFAULT_MAX_DRIVE_FILE_BYTES = 512 * 1024 * 1024; // 512 MiB
+export const DEFAULT_MAX_DRIVE_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB fallback for downloads
 export const DEFAULT_FS_LIST_MAX_ENTRIES = 5000;
 export const DEFAULT_GIT_DIFF_MAX_BYTES = 512 * 1024; // 512 KiB
 
@@ -1365,28 +1366,23 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     throw new DeviceOpsError("not_a_regular_file", `not a regular file: ${target}`);
   }
 
-  const maxBytes = requirePositiveInt(opts.maxBytes ?? DEFAULT_MAX_DRIVE_FILE_BYTES, "maxBytes");
-  if (stat.size > maxBytes) {
-    throw new DeviceOpsError(
-      "file_too_large",
-      `file is ${stat.size} bytes, exceeding the ${maxBytes}-byte cap`,
-    );
+  if (opts.maxBytes !== undefined) {
+    const maxBytes = requirePositiveInt(opts.maxBytes, "maxBytes");
+    if (stat.size > maxBytes) {
+      throw new DeviceOpsError(
+        "file_too_large",
+        `file is ${stat.size} bytes, exceeding the ${maxBytes}-byte cap`,
+      );
+    }
   }
 
-  let data: Buffer;
+  let digest: string;
   try {
-    data = await fs.readFile(target);
+    digest = await hashFileSha256(target);
   } catch (err) {
     throw mapFsError(err, target);
   }
-  if (data.byteLength > maxBytes) {
-    throw new DeviceOpsError(
-      "file_too_large",
-      `file is ${data.byteLength} bytes, exceeding the ${maxBytes}-byte cap`,
-    );
-  }
 
-  const digest = sha256Hex(data);
   const headers: Record<string, string> = {};
   if (opts.headers) {
     for (const [k, v] of Object.entries(opts.headers)) {
@@ -1396,16 +1392,33 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     }
   }
   if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-length")) {
-    headers["Content-Length"] = String(data.byteLength);
+    headers["Content-Length"] = String(stat.size);
   }
 
   const fetchFn = opts.fetchImpl ?? fetch;
+  const useBufferBody = opts.fetchImpl !== undefined && stat.size <= 32 * 1024 * 1024;
+  let body: BodyInit;
+  let extraInit: Record<string, unknown> = {};
+  if (useBufferBody) {
+    let data: Buffer;
+    try {
+      data = await fs.readFile(target);
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+    body = new Uint8Array(data);
+  } else {
+    body = Readable.toWeb(createReadStream(target)) as unknown as BodyInit;
+    extraInit = { duplex: "half" };
+  }
+
   let res: Response;
   try {
     res = await fetchFn(parsedUrl.toString(), {
       method: "PUT",
       headers,
-      body: new Uint8Array(data),
+      body,
+      ...extraInit,
     });
   } catch (err) {
     throw new DeviceOpsError("drive_failed", `upload failed: ${(err as Error).message}`, {
@@ -1422,7 +1435,7 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
 
   return {
     path: target,
-    size_bytes: data.byteLength,
+    size_bytes: stat.size,
     sha256: digest,
     etag,
   };

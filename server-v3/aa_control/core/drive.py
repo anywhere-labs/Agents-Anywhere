@@ -26,8 +26,8 @@ NONCE_B64_RE = re.compile(r"^[A-Za-z0-9+/_=-]{12,64}$")
 
 @dataclass(frozen=True)
 class DrivePolicyDefaults:
-    quota_bytes: int = 512 * MIB
-    max_file_bytes: int = 100 * MIB
+    quota_bytes: int = 2048 * MIB
+    max_file_bytes: int = 2048 * MIB
     default_ttl_seconds: int = 7 * DAY_SECONDS
     max_ttl_seconds: int = 30 * DAY_SECONDS
     rpc_direct_max_bytes: int = 8 * MIB
@@ -90,7 +90,17 @@ def resolve_drive_policy(
         max_file_bytes = ent_max_file_mb * MIB
         used_entitlement = True
     else:
-        max_file_bytes = None if defaults.max_file_bytes < 0 else defaults.max_file_bytes
+        # Match the user's effective Drive quota unless the server explicitly configures a tighter default cap.
+        explicit_tighter_default = (
+            defaults.max_file_bytes >= 0
+            and (defaults.quota_bytes < 0 or defaults.max_file_bytes < defaults.quota_bytes)
+        )
+        if explicit_tighter_default:
+            max_file_bytes = (
+                min(defaults.max_file_bytes, quota_bytes) if quota_bytes is not None else defaults.max_file_bytes
+            )
+        else:
+            max_file_bytes = quota_bytes
 
     # 3. Default & max TTL seconds
     if override is not None and override.default_ttl_seconds is not None:

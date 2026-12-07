@@ -885,3 +885,37 @@ async def test_assistant_tokens_multisite_and_revoke_target(
         assert deleted.status_code == 200
         assert deleted.json()["removed"] is True
         assert ("revoke", "https://tokens-anywhere.cn") in calls
+
+
+def test_drive_policy_default_2g_and_max_file_follows_user_quota() -> None:
+    from aa_control.core.drive import (
+        MIB,
+        DrivePolicyDefaults,
+        DrivePolicyOverride,
+        resolve_drive_policy,
+    )
+
+    defaults = DrivePolicyDefaults()
+    assert defaults.quota_bytes == 2048 * MIB
+    assert defaults.max_file_bytes == 2048 * MIB
+
+    # Default user: 2 GiB quota and 2 GiB max single file.
+    base = resolve_drive_policy(defaults=defaults)
+    assert base.quota_bytes == 2048 * MIB
+    assert base.max_file_bytes == 2048 * MIB
+
+    # User with upgraded 10 GiB quota override inherits 10 GiB max single file automatically.
+    upgraded = resolve_drive_policy(
+        defaults=defaults,
+        override=DrivePolicyOverride(quota_bytes=10 * 1024 * MIB),
+    )
+    assert upgraded.quota_bytes == 10 * 1024 * MIB
+    assert upgraded.max_file_bytes == 10 * 1024 * MIB
+
+    # Explicit smaller max_file_bytes override is still respected.
+    capped = resolve_drive_policy(
+        defaults=defaults,
+        override=DrivePolicyOverride(quota_bytes=10 * 1024 * MIB, max_file_bytes=256 * MIB),
+    )
+    assert capped.quota_bytes == 10 * 1024 * MIB
+    assert capped.max_file_bytes == 256 * MIB

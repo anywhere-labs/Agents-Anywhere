@@ -17,7 +17,7 @@ import {
 } from "meshcall";
 
 import type { CallerIdentity } from "../src/common/caller.js";
-import { MAX_ATTACHMENT_BYTES, MAX_FS_READ_BYTES } from "../src/runtime/device/device-ops.js";
+import { MAX_ATTACHMENT_BYTES, MAX_FS_READ_BYTES, pushDriveFile } from "../src/runtime/device/device-ops.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { LogsService } from "../src/services/logs-service.js";
 import { LogStore, type LogEntry } from "../src/storage/log-store.js";
@@ -702,4 +702,40 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   >("mark_session_read", { session_id: sessA.id });
   assert.equal(readA.unread, false);
   assert.deepEqual(changedSessionIds, [sessB.id, sessA.id, sessA.id]);
+});
+
+test("pushDriveFile streams file body with Content-Length and SHA-256 without a hardcoded small client cap", async (t) => {
+  const dir = makeTempDir(t, "aa-v3-push-stream-");
+  const filePath = path.join(dir, "artifact.bin");
+  const payload = randomBytes(256 * 1024 + 37);
+  writeFileSync(filePath, payload);
+
+  let receivedContentLength: string | undefined;
+  const receivedChunks: Buffer[] = [];
+  const srv = http.createServer((req, res) => {
+    receivedContentLength = req.headers["content-length"];
+    req.on("data", (chunk: Buffer) => receivedChunks.push(chunk));
+    req.on("end", () => {
+      res.writeHead(200, { ETag: '"stream-etag-1"' });
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+  const addr = srv.address();
+  assert.ok(addr && typeof addr === "object");
+  const uploadUrl = `http://127.0.0.1:${addr.port}/upload`;
+
+  const result = await pushDriveFile({ filePath, uploadUrl });
+  assert.equal(result.size_bytes, payload.byteLength);
+  assert.equal(result.etag, "stream-etag-1");
+  assert.equal(result.sha256, createHash("sha256").update(payload).digest("hex"));
+  assert.equal(receivedContentLength, String(payload.byteLength));
+  assert.deepEqual(Buffer.concat(receivedChunks), payload);
+
+  // Explicit maxBytes cap is still enforced when provided.
+  await assert.rejects(
+    () => pushDriveFile({ filePath, uploadUrl, maxBytes: 1024 }),
+    /exceeding the 1024-byte cap/,
+  );
 });
