@@ -76,7 +76,7 @@ flowchart TB
 | **`aap.v1.Sessions`** | `LocalMesh` + `RemoteMesh` | `true` | 第一方 AAP v0.1 多 Agent 会话中枢（`get_sessions`, `watch_sessions`, `get_session`, `create`, `rename`, `delete`, `fork`, `rewind`, `run_action`, `get_snapshot`, `get_timeline`, `watch`, `send`, `cancel_queued`, `promote_queued`, `interrupt`, `set_selections`, `run_command`, `interact`, `get_slot`, `watch_slot`，详见 1.3） |
 | **`aa.v3.Agents`** | `LocalMesh` + `RemoteMesh` | `true` | 设备级 Agent 运维服务：安装探测、**设备本地 Agent 设置读写（`state.db` `agent_configs` / `custom_agents` 表，支持 `protocol: "acp" \| "aap"`）**、**启用 / 禁用 / 重启进程**、增删自定义 Agent、安装与登录、CC Switch Provider、订阅用量（详见 1.4） |
 | **`aa.v3.Terminals`** | `LocalMesh` + `RemoteMesh` | `true` | 伪终端服务（`list`, `create`, `resize`, `close`, `attach` [duplex]） |
-| **`aa.v3.Device`** | `LocalMesh` + `RemoteMesh` | `true` | 设备状态与全局设置（含空闲休眠时长、列表排序模式）、**设备级项目实体管理（`state.db` `projects` 表）**、**工作台会话元信息变更（`set_session_pinned`, `reorder_session`, `mark_session_read`）**、**FS 目录列举/文件读写（支持本地与远程对话直接引用路径）**、Git status/diff、小附件与云盘大文件拉取、已配对客户端查询与撤销 |
+| **`aa.v3.Device`** | `LocalMesh` + `RemoteMesh` | `true` | 设备状态与全局设置（含空闲休眠时长、列表排序模式）、**设备级项目实体管理（`state.db` `projects` 表）**、**工作台会话元信息变更（`set_session_pinned`, `reorder_session`, `mark_session_read`）**、**FS 目录列举/文件读写（支持本地与远程对话直接引用路径）**、输入框 `@` 文件补全（`fs_find_files`：`git ls-files` 遵守 `.gitignore`、按目录缓存、fzf 式模糊排序）、Git status/diff、小附件与云盘大文件拉取、已配对客户端查询与撤销 |
 | **`aa.v3.Logs`** | `LocalMesh` + `RemoteMesh` | `true` | 持久化轮转日志服务（仅 `list` 与 `watch` 两方法，详见 1.5） |
 | **`aa.v3.Previews`** | `LocalMesh` + `RemoteMesh` | `true` | 本地端口 FRP 公网预览服务（`list`, `open`, `update`, `close`, `watch`，详见第 5 节） |
 

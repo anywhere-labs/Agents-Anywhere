@@ -40,6 +40,7 @@ import {
   type AapSessionBridgeState,
 } from "@/lib/aap/timeline-adapter"
 import { inspectRpcError, isRouterRefusal } from "@/lib/errors/rpc-error"
+import { isPathLikeMention, mentionsFromNameSearch, type FileMention } from "@/lib/file-mentions"
 import {
   AgentsClient,
   type AgentsEvent,
@@ -2080,6 +2081,32 @@ export class DeviceTunnelManager {
           size: e.size_bytes,
         })),
         truncated: res.truncated,
+      }
+    })
+  }
+
+  /**
+   * "@" completion in the composer: fuzzy-ranked files and folders of `cwd` (git-aware, cached on the device), its top
+   * level for an empty query, or a folder listing for a path-like one. Devices whose connector predates fs_find_files
+   * fall back to the name search (fs_search) for plain queries.
+   */
+  async findFiles(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    cwd: string,
+    query: string,
+    maxResults = 30
+  ): Promise<FileMention[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new DeviceClient(mesh, device.id)
+      try {
+        const res = await client.fs_find_files(cwd, query, maxResults)
+        return res.entries.map((e) => ({ path: e.path, abs_path: e.abs_path, is_dir: e.is_dir }))
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code !== "method_not_found") throw err
+        const q = query.trim()
+        if (!q || isPathLikeMention(q) || /[\\/]/.test(q)) return []
+        const res = await client.fs_search(cwd, q, maxResults)
+        return mentionsFromNameSearch(res.root, res.entries)
       }
     })
   }

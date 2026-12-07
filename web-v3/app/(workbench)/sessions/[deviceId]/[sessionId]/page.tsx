@@ -295,6 +295,14 @@ export default function SessionWorkspacePage() {
   const lockedByOtherWriter = isSessionLockedByOtherWriter(session?.capabilities)
   const readOnly = transportReadOnly || lockedByOtherWriter
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
+  // "@" in the composer: files of the conversation's directory on the device.
+  const searchMentionFiles = useCallback(
+    (query: string) =>
+      tunnelManager && tunnelDevice && cwd
+        ? tunnelManager.findFiles(tunnelDevice, cwd, query)
+        : Promise.resolve([]),
+    [cwd, tunnelDevice, tunnelManager]
+  )
 
   // Mark unread sessions as read on Connector once opened while online.
   const markedReadRef = useRef<string | null>(null)
@@ -1615,6 +1623,7 @@ export default function SessionWorkspacePage() {
                           canQueue={canQueue}
                           canSetSelections={canSetSelections}
                           onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
+                          onSearchFiles={!readOnly && cwd ? searchMentionFiles : undefined}
                           context={<ContextMeter usage={control?.usage} />}
                           above={queueTray}
                           onSubmit={handleSubmit}

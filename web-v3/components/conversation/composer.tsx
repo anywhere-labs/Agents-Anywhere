@@ -9,6 +9,8 @@
 //     (when supported), as the placeholder says; the right action cluster stays strictly circular (Codex style): Stop
 //     alone when empty, or secondary Stop + solid Send side by side once there is text/attachments (zero dropdowns);
 //   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes);
+//   - "@" (at the start or after a space) completes a file or folder of the conversation's directory on the device, as
+//     Claude Code's own "@" does (↑ ↓, Tab / Enter picks, a folder keeps completing inside it, Esc closes);
 //   - the draft is kept per conversation (localStorage) until it is sent;
 //   - sending waits for attachments to finish uploading and refuses ones that cannot go.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
@@ -16,6 +18,7 @@ import type * as React from "react"
 import {
   ArrowUpIcon,
   FileIcon,
+  FolderIcon,
   FolderSearchIcon,
   ImageIcon,
   Loader2Icon,
@@ -49,6 +52,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { findMatchingCommand } from "@/lib/aap/parts"
+import { applyMention, findMentionToken, splitMentionPath, type FileMention } from "@/lib/file-mentions"
 import type { SelectionValue } from "@/lib/aap/web-client"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { ConfigOption } from "@/lib/types/v3"
@@ -129,6 +133,7 @@ export function Composer({
   canQueue = true,
   canSetSelections = true,
   onAttachDeviceFile,
+  onSearchFiles,
   onSubmit,
   onStop,
 }: {
@@ -165,6 +170,11 @@ export function Composer({
   canQueue?: boolean
   canSetSelections?: boolean
   onAttachDeviceFile?: () => void
+  /**
+   * "@" completion: files and folders of the conversation's directory matching the text after "@" (empty: its top
+   * level). Keep it stable (useCallback); without it "@" is plain text.
+   */
+  onSearchFiles?: (query: string) => Promise<FileMention[]>
   /** Resolve true to clear the input. */
   onSubmit: (text: string, delivery: Delivery) => Promise<boolean> | boolean
   onStop?: () => void
@@ -172,6 +182,7 @@ export function Composer({
   const { t } = useI18n()
   const form = useRef<HTMLFormElement>(null)
   const commandListRef = useRef<HTMLDivElement>(null)
+  const fileListRef = useRef<HTMLDivElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<{ key?: string; text: string }>(() => ({ key: draftKey, text: readDraft(draftKey) }))
@@ -186,6 +197,12 @@ export function Composer({
   // "+ → Commands" opens the "/" menu over whatever is typed (the text then becomes the command's argument).
   const [menuForced, setMenuForced] = useState(false)
   const [injected, setInjected] = useState<number | null>(null)
+  // "@" completion: where the caret is (null while the field is not focused), the last results and for which mention
+  // (kept on screen while the next search runs), the highlighted row, and the text Esc closed the list over.
+  const [caret, setCaret] = useState<number | null>(null)
+  const [fileHits, setFileHits] = useState<{ key?: string; start: number; items: FileMention[] } | null>(null)
+  const [fileIndex, setFileIndex] = useState(0)
+  const [fileDismissed, setFileDismissed] = useState<string | null>(null)
   if (inject && inject.nonce !== injected) {
     setInjected(inject.nonce)
     setDraft({ key: draftKey, text: text ? `${text}\n${inject.text}` : inject.text })
@@ -289,6 +306,54 @@ export function Composer({
     const el = commandListRef.current?.querySelector<HTMLElement>(`[data-cmd-index="${active}"]`)
     el?.scrollIntoView({ block: "nearest" })
   }, [active, menuOpen])
+
+  // The "@" list: the mention the caret is in, searched on the device 80 ms after typing stops; the previous results
+  // stay up meanwhile so the list does not flicker. No results, Esc, or leaving the field closes it.
+  const mention = onSearchFiles && !disabled && caret !== null && !menuOpen ? findMentionToken(text, caret) : null
+  const mentionStart = mention?.start ?? null
+  const mentionQuery = mention?.query ?? null
+  useEffect(() => {
+    if (mentionStart === null || mentionQuery === null || !onSearchFiles) return
+    let alive = true
+    const timer = window.setTimeout(() => {
+      onSearchFiles(mentionQuery)
+        .then((items) => {
+          if (!alive) return
+          setFileHits({ key: draftKey, start: mentionStart, items })
+          setFileIndex(0)
+        })
+        .catch(() => {
+          if (alive) setFileHits({ key: draftKey, start: mentionStart, items: [] })
+        })
+    }, 80)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [draftKey, mentionQuery, mentionStart, onSearchFiles])
+  const fileItems = mention && fileHits && fileHits.key === draftKey && fileHits.start === mention.start ? fileHits.items : []
+  const fileMenuOpen = mention !== null && fileDismissed !== text && fileItems.length > 0
+  const fileActive = Math.min(fileIndex, Math.max(0, fileItems.length - 1))
+
+  useEffect(() => {
+    if (!fileMenuOpen) return
+    const el = fileListRef.current?.querySelector<HTMLElement>(`[data-file-index="${fileActive}"]`)
+    el?.scrollIntoView({ block: "nearest" })
+  }, [fileActive, fileMenuOpen])
+
+  const pickFile = (item: FileMention) => {
+    if (!mention) return
+    const next = applyMention(text, mention, item)
+    setText(next.text)
+    setCaret(next.caret)
+    setFileIndex(0)
+    requestAnimationFrame(() => {
+      const textarea = form.current?.querySelector("textarea")
+      if (!textarea) return
+      textarea.focus()
+      textarea.setSelectionRange(next.caret, next.caret)
+    })
+  }
 
   const submit = async (delivery: Delivery) => {
     if (!canSend) {
@@ -471,6 +536,59 @@ export function Composer({
             </div>
           </div>
         )}
+        {fileMenuOpen && (
+          <div
+            role="listbox"
+            aria-label={t("composer.files")}
+            className="aa-dock-entry absolute inset-x-6 bottom-full z-30 -mb-px overflow-hidden rounded-t-2xl rounded-b-none border border-b-0 border-input bg-card/90 backdrop-blur-xl backdrop-saturate-150 dark:bg-card/90"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-foreground-secondary">{t("composer.files")}</span>
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1.5 text-xs font-medium text-foreground tabular-nums">
+                  {fileItems.length}
+                </span>
+              </div>
+              <span className="text-xs text-muted-foreground max-sm:hidden">↑↓ · Tab / Enter · Esc</span>
+            </div>
+            <div
+              ref={fileListRef}
+              className="max-h-[min(17rem,42dvh)] divide-y divide-border/50 overflow-y-auto overscroll-contain"
+            >
+              {fileItems.map((item, i) => {
+                const { dir, name } = splitMentionPath(item.path)
+                const Icon = item.is_dir ? FolderIcon : FileIcon
+                return (
+                  <button
+                    key={item.path}
+                    type="button"
+                    role="option"
+                    data-file-index={i}
+                    aria-selected={i === fileActive}
+                    title={item.abs_path}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setFileIndex(i)}
+                    onClick={() => pickFile(item)}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors",
+                      i === fileActive ? "bg-surface-hover/85 text-foreground" : "text-foreground hover:bg-surface-hover/55"
+                    )}
+                  >
+                    <Icon className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="max-w-[60%] shrink-0 truncate whitespace-nowrap font-mono text-sm font-medium text-foreground">
+                      {name}
+                    </span>
+                    {dir && (
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" dir="rtl">
+                        <bdi>{dir}</bdi>
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
         <form
           ref={form}
         onSubmit={(e) => {
@@ -503,10 +621,14 @@ export function Composer({
             autoFocus={autoFocus}
             onChange={(e) => {
               setText(e.target.value)
+              setCaret(e.target.selectionStart)
               setMenuClosed(false)
               setMenuForced(false)
               setMenuIndex(0)
             }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onFocus={(e) => setCaret(e.currentTarget.selectionStart)}
+            onBlur={() => setCaret(null)}
             onPaste={(e) => {
               const files = [...e.clipboardData.files]
               if (!drafts || !files.length) return
@@ -519,6 +641,24 @@ export function Composer({
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
               if (isImeComposing(e)) return
+              if (fileMenuOpen) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault()
+                  const n = fileItems.length
+                  setFileIndex((fileActive + (e.key === "ArrowDown" ? 1 : n - 1)) % n)
+                  return
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                  e.preventDefault()
+                  pickFile(fileItems[fileActive])
+                  return
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault()
+                  setFileDismissed(text)
+                  return
+                }
+              }
               if (menuOpen) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault()

@@ -51,6 +51,7 @@ export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   "fs_stat",
   "fs_read",
   "fs_search",
+  "fs_find_files",
   "git_status",
   "git_diff",
 ]);

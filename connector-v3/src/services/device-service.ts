@@ -32,6 +32,7 @@ import {
   saveAttachment,
   toDeviceMeshCallError,
 } from "../runtime/device/device-ops.js";
+import { FIND_FILES_MAX_RESULTS, fsFindFiles } from "../runtime/device/file-finder.js";
 import type { StateDb } from "../storage/state-db.js";
 
 export const DeviceSettingsSchema = z
@@ -117,6 +118,25 @@ export const FsStatResponseSchema = z
     sha256: z.string().nullable(),
   })
   .meta({ id: "FsStatResponse" });
+
+export const FsFindFilesEntrySchema = z
+  .object({
+    /** As typed after "@": relative to the root with "/" separators (or as typed in path mode); folders end in "/". */
+    path: z.string(),
+    abs_path: z.string(),
+    is_dir: z.boolean(),
+  })
+  .meta({ id: "FsFindFilesEntry" });
+
+export const FsFindFilesResponseSchema = z
+  .object({
+    root: z.string(),
+    /** Where candidates came from: git ls-files, a bounded walk, or a folder listing for a path-like query. */
+    source: z.enum(["git", "walk", "dir"]),
+    entries: z.array(FsFindFilesEntrySchema),
+    truncated: z.boolean(),
+  })
+  .meta({ id: "FsFindFilesResponse" });
 
 export const FsReadResponseSchema = z
   .object({
@@ -739,6 +759,29 @@ export class DeviceService {
   async fs_stat(file_path: string, include_sha256: boolean | undefined, _ctx: RpcContext) {
     try {
       return await fsStat(file_path, { includeSha256: include_sha256 === true });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Complete an @-mention in the composer: fuzzy-rank the files and folders of a conversation directory (git ls-files with .gitignore respected, or a bounded walk outside a repository; cached per directory). An empty query lists the top level and a folder path ending in / lists its children; a path-like query (./, ../, ~/, /abs) lists that folder on disk instead.",
+    input: {
+      cwd: z.string().min(1),
+      query: z.string().max(1024),
+      max_results: z.number().int().positive().max(FIND_FILES_MAX_RESULTS).optional(),
+    },
+    output: FsFindFilesResponseSchema,
+  })
+  async fs_find_files(
+    cwd: string,
+    query: string,
+    max_results: number | undefined,
+    _ctx: RpcContext,
+  ) {
+    try {
+      return await fsFindFiles(cwd, query, { maxResults: max_results });
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }

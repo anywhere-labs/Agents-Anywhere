@@ -9,7 +9,7 @@
 // are uploaded into it, the message is sent, and the page moves into the conversation.
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useMemo, useState } from "react"
+import { Suspense, useCallback, useMemo, useState } from "react"
 import {
   BotIcon,
   ChevronDownIcon,
@@ -188,6 +188,12 @@ function NewConversationInner() {
   const agentName = agent ? agentLabel(agent, runtimes) : "Agent"
   const loadingAgents = online && !info.status && !info.error
   const ready = Boolean(online && agent && tunnelManager && tunnelDevice)
+  // "@" in the composer: files of the chosen directory on the device (none without a project directory).
+  const searchMentionFiles = useCallback(
+    (query: string) =>
+      tunnelManager && tunnelDevice && cwd ? tunnelManager.findFiles(tunnelDevice, cwd, query) : Promise.resolve([]),
+    [cwd, tunnelDevice, tunnelManager]
+  )
 
   // The agent, started as soon as it and the directory are chosen; its options, with the picks made here. The device
   // reports them as its newest conversation with this agent was created, so nothing is remembered here.
@@ -555,6 +561,7 @@ function NewConversationInner() {
           drafts={drafts}
           draftKey="new"
           onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
+          onSearchFiles={online && cwd ? searchMentionFiles : undefined}
           onSubmit={(text) => start(text)}
         />
         {starting && (

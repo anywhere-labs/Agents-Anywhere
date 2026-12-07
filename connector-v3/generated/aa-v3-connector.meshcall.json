@@ -10405,6 +10405,111 @@
           "duplex_reason": null
         },
         {
+          "name": "fs_find_files",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceFsFindFilesRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "cwd": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "query": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "max_results": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "cwd",
+                "query"
+              ]
+            }
+          },
+          "parameters": [
+            "cwd",
+            "query",
+            "max_results"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "FsFindFilesResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "root": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "git",
+                    "walk",
+                    "dir"
+                  ]
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/FsFindFilesEntry"
+                  }
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "root",
+                "source",
+                "entries",
+                "truncated"
+              ],
+              "$defs": {
+                "FsFindFilesEntry": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "abs_path": {
+                      "type": "string"
+                    },
+                    "is_dir": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "abs_path",
+                    "is_dir"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Complete an @-mention in the composer: fuzzy-rank the files and folders of a conversation directory (git ls-files with .gitignore respected, or a bounded walk outside a repository; cached per directory). An empty query lists the top level and a folder path ending in / lists its children; a path-like query (./, ../, ~/, /abs) lists that folder on disk instead.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "fs_read",
           "stream": "unary",
           "request": {
