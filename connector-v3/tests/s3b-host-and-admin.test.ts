@@ -463,3 +463,161 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const afterTunnel = await la<{ device_id: string }>("open_local_tunnel", { scopes: ["aa.v3.Device"] });
   assert.equal(afterTunnel.device_id, machineId, "local instance falls back to the machine id");
 });
+
+test("ConnectorHost goOnline, switchMode, goOffline, logout, and stop complete promptly with active watch streams", { timeout: 15_000 }, async (t) => {
+  enableStrictMode(t);
+  const dataDir = makeTempDir(t, "aa-v3-fast-enroll-");
+  await using cloudRouter = await LocalRouter.start({ port: 0, host: "127.0.0.1" });
+  const probe: ProbeBinary = async () => ({ path: undefined, version: null });
+
+  const json = (status: number, body?: unknown) =>
+    new Response(body === undefined ? null : JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  let registeredDeviceId = "";
+  const fetchImpl = (async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.toString());
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    if (method === "POST" && url.pathname === "/auth/device/start") {
+      return json(200, {
+        device_code: "devcode-fast-enroll",
+        user_code: "FAST-1234",
+        verification_uri: `${SERVER}/claim`,
+        verification_uri_complete: `${SERVER}/claim?code=FAST-1234`,
+        access_level: "full",
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+        expires_in: 300,
+        interval: 1,
+      });
+    }
+    if (method === "POST" && url.pathname === "/auth/device/poll") {
+      return json(200, {
+        access_token: "at-fast",
+        refresh_token: "rt-fast",
+        token_type: "bearer",
+        expires_in: 3600,
+        access_level: "full",
+        user: { id: "user-fast", email: "fast@example.test", display_name: "Fast" },
+      });
+    }
+    if (method === "POST" && url.pathname === "/devices/register") {
+      registeredDeviceId = String(body?.device_id ?? "dev-fast");
+      return json(200, { device: { id: registeredDeviceId }, device_secret: "secret-fast" });
+    }
+    if (method === "POST" && url.pathname === "/devices/router-token") {
+      return json(200, {
+        device_id: registeredDeviceId,
+        principal: `device:${registeredDeviceId}`,
+        tokens: [{ router_id: "r1", router_url: cloudRouter.url, token: "t1", token_id: "tid-1", expires_at: new Date(Date.now() + 3600_000).toISOString() }],
+      });
+    }
+    if (method === "PATCH" && url.pathname.startsWith("/devices/")) return json(200, { device: { id: registeredDeviceId } });
+    if (method === "DELETE" && url.pathname.startsWith("/devices/")) return json(204);
+    return json(404, { detail: "no route" });
+  }) as typeof fetch;
+
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    ccSwitchDir: path.join(dataDir, ".cc-switch"),
+    hubOptions: { probeBinary: probe, tickIntervalMs: 0, turnEndRefreshDelayMs: 3_600_000 },
+    fetchImpl,
+    defaultServerUrl: SERVER,
+    enablePresence: false,
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+  });
+  const ready = await host.start();
+  let stopped = false;
+  t.after(async () => {
+    if (!stopped) await host.stop().catch(() => undefined);
+  });
+
+  await using admin = await Mesh.connect(new Router(ready.router_url), { token: ready.admin_token, retry: false });
+  const la = <T>(method: string, params: Record<string, unknown> = {}) =>
+    admin.unary<Record<string, unknown>, T>(LOCAL_ADMIN, method, params);
+
+  // Hold an active LocalAdmin watch_status stream (just like Desktop ConnectorSupervisor does).
+  const statusAc = new AbortController();
+  t.after(() => statusAc.abort());
+  const statusStream = admin.serverStream<Record<string, never>, { running: boolean }>(
+    LOCAL_ADMIN,
+    "watch_status",
+    {},
+    { signal: statusAc.signal },
+  );
+  const firstStatus = await statusStream[Symbol.asyncIterator]().next();
+  assert.equal(firstStatus.done, false);
+
+  // Hold an active LocalBusiness watch_sessions stream on the pre-enrollment machineId tunnel
+  // (just like Desktop Renderer does before the user clicks "Enable remote access").
+  const preTunnel = await la<{ router_url: string; credential: string; device_id: string }>("open_local_tunnel", {
+    scopes: ["aap.v1.Sessions", "aap.v1.Agents", "aa.v3.Device"],
+  });
+  await using localClient = await Mesh.connect(new Router(preTunnel.router_url), {
+    tunnel: preTunnel.credential,
+    retry: false,
+  });
+  const localWatchAc = new AbortController();
+  t.after(() => localWatchAc.abort());
+  const localWatch = localClient.serverStream<Record<string, never>, unknown>(
+    "aap.v1.Sessions",
+    "watch_sessions",
+    {},
+    { instance: preTunnel.device_id, signal: localWatchAc.signal },
+  );
+  const localFirst = await localWatch[Symbol.asyncIterator]().next();
+  assert.equal(localFirst.done, false);
+
+  // Log in, then enroll online: must switch machineId -> deviceId without waiting for 30s drain!
+  await la("login_start", { server_url: SERVER, access_level: "full" });
+  const polled = await la<{ status: string }>("login_poll");
+  assert.equal(polled.status, "approved");
+
+  const tOnline = performance.now();
+  await la("online", { mode: "normal" });
+  const onlineMs = performance.now() - tOnline;
+  assert.ok(onlineMs < 3_000, `goOnline took ${Math.round(onlineMs)}ms (expected < 3000ms without 30s drain stall)`);
+
+  // Hold an active RemoteMesh watch_sessions stream, then switch_mode -> encrypted and go offline.
+  await using control = await Mesh.connect(cloudRouter);
+  const remoteTun = await control.tunnels.open({
+    instance: registeredDeviceId,
+    scopes: ["aap.v1.Sessions"],
+    principal: "web-user",
+  });
+  await using remoteClient = await Mesh.connect(cloudRouter, { tunnel: remoteTun.credential, retry: false });
+  const remoteWatchAc = new AbortController();
+  t.after(() => remoteWatchAc.abort());
+  const remoteWatch = remoteClient.serverStream<Record<string, never>, unknown>(
+    "aap.v1.Sessions",
+    "watch_sessions",
+    {},
+    { instance: registeredDeviceId, signal: remoteWatchAc.signal },
+  );
+  const remoteFirst = await remoteWatch[Symbol.asyncIterator]().next();
+  assert.equal(remoteFirst.done, false);
+
+  const tSwitch = performance.now();
+  await la("switch_mode", { mode: "encrypted" });
+  const switchMs = performance.now() - tSwitch;
+  assert.ok(switchMs < 3_000, `switchMode took ${Math.round(switchMs)}ms (expected < 3000ms)`);
+
+  const tOffline = performance.now();
+  await la("offline");
+  const offlineMs = performance.now() - tOffline;
+  assert.ok(offlineMs < 3_000, `goOffline took ${Math.round(offlineMs)}ms (expected < 3000ms)`);
+
+  const tLogout = performance.now();
+  await la("logout", { unbind: true });
+  const logoutMs = performance.now() - tLogout;
+  assert.ok(logoutMs < 3_000, `logout took ${Math.round(logoutMs)}ms (expected < 3000ms)`);
+
+  const tStop = performance.now();
+  stopped = true;
+  await host.stop();
+  const stopMs = performance.now() - tStop;
+  assert.ok(stopMs < 3_000, `host.stop took ${Math.round(stopMs)}ms (expected < 3000ms even with watch_status open)`);
+});

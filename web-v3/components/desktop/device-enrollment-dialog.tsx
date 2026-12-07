@@ -169,7 +169,7 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
       }
       await bridge.auth.enrollOnline(choice)
       await refreshDesktopState()
-      await refreshDevices()
+      void refreshDevices()
       const localId = localConn?.deviceId
       const localDev = localId ? devices.find((d) => d.id === localId) : null
       if (tunnelManager && localDev && localDev.presence === "online") {
