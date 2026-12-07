@@ -99,6 +99,45 @@ for (const dir of [...packages].sort()) {
   });
 }
 
+// On macOS Universal builds (arm64 + x64), ensure both Darwin architecture sibling packages
+// (meshcall-router-darwin-*, @lydell/node-pty-darwin-*, @anthropic-ai/claude-agent-sdk-darwin-*)
+// are staged into build/connector/node_modules so Intel Macs run natively without missing binaries.
+const universalMac = process.platform === "darwin" && process.env.AA_DESKTOP_MAC_UNIVERSAL === "1";
+if (universalMac) {
+  const registry = (process.env.npm_config_registry || "https://registry.npmjs.org").replace(/\/+$/, "");
+  const cacheDir = path.join(root, "build", ".universal-cache");
+  mkdirSync(cacheDir, { recursive: true });
+  const stagedPackages = [...packages].map((dir) => readJson(path.join(dir, "package.json")));
+  for (const pkg of stagedPackages) {
+    const match = /^(.*-darwin-)(arm64|x64)$/.exec(pkg.name ?? "");
+    if (!match || !pkg.version) continue;
+    const siblingName = `${match[1]}${match[2] === "arm64" ? "x64" : "arm64"}`;
+    const destDir = path.join(target, "node_modules", ...siblingName.split("/"));
+    if (existsSync(path.join(destDir, "package.json"))) continue;
+
+    const tarballBase = siblingName.includes("/") ? siblingName.split("/")[1] : siblingName;
+    const tarballUrl = `${registry}/${siblingName}/-/${tarballBase}-${pkg.version}.tgz`;
+    const cacheFile = path.join(cacheDir, `${siblingName.replace("/", "__")}@${pkg.version}.tgz`);
+    if (!existsSync(cacheFile)) {
+      const tmpFile = `${cacheFile}.${process.pid}.tmp`;
+      console.log(`[bundle-connector] fetching macOS universal sibling ${siblingName}@${pkg.version}`);
+      run("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", tmpFile, tarballUrl]);
+      cpSync(tmpFile, cacheFile);
+      rmSync(tmpFile, { force: true });
+    }
+    mkdirSync(destDir, { recursive: true });
+    run("tar", ["-xzf", cacheFile, "--strip-components=1", "-C", destDir]);
+    packages.add(destDir);
+  }
+  for (const requiredArch of ["arm64", "x64"]) {
+    const routerPkg = path.join(target, "node_modules", `meshcall-router-darwin-${requiredArch}`, "package.json");
+    if (!existsSync(routerPkg)) {
+      console.error(`macOS universal build missing required package meshcall-router-darwin-${requiredArch}`);
+      process.exit(1);
+    }
+  }
+}
+
 writeFileSync(
   path.join(target, "package.json"),
   `${JSON.stringify(

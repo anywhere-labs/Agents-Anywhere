@@ -102,6 +102,7 @@
       "entitlementsInherit": "resources/entitlements.mac.plist",
       "gatekeeperAssess": false,
       "notarize": false,
+      "x64ArchFiles": "Contents/Resources/connector/node_modules/{meshcall-router-darwin-*,@lydell/node-pty-darwin-*,@anthropic-ai/claude-agent-sdk-darwin-*}/**",
       "target": [
         "dmg",
         "zip"

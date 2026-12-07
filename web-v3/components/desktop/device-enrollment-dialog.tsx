@@ -167,6 +167,9 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
         }
         setLocalOnlyProfiles(next)
       }
+      if (localConn?.deviceId && tunnelManager) {
+        await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
+      }
       await bridge.auth.enrollOnline(choice)
       await refreshDesktopState()
       void refreshDevices()

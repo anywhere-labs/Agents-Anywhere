@@ -1052,8 +1052,9 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async logout(options?: { unbind?: boolean }): Promise<LocalAdminLogoutResponse> {
     const admin = this.#requireAdmin();
-    const res = await admin.logout(options?.unbind ?? false);
+    const res = await admin.logout(options?.unbind ?? false, { timeoutMs: 45_000 });
     this.#status = await admin.status();
+    this.#lastObservedDeviceId = this.#status.device_id;
     await this.#refreshLocalConnectionInternal(this.#generation).catch(() => undefined);
     this.#emitState();
     return res;
@@ -1061,7 +1062,7 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async enrollOnline(mode: DeviceMode): Promise<LocalAdminStatus> {
     const admin = this.#requireAdmin();
-    const st = await admin.online(mode);
+    const st = await admin.online(mode, { timeoutMs: 45_000 });
     this.#status = st;
     this.#lastObservedDeviceId = st.device_id;
     await this.#refreshLocalConnectionInternal(this.#generation);
@@ -1071,7 +1072,7 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async goOnline(): Promise<LocalAdminStatus> {
     const admin = this.#requireAdmin();
-    const st = await admin.online();
+    const st = await admin.online(undefined, { timeoutMs: 45_000 });
     this.#status = st;
     this.#lastObservedDeviceId = st.device_id;
     if (st.device_id && this.#localConnection?.deviceId !== st.device_id) {
@@ -1083,7 +1084,7 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async goOffline(): Promise<LocalAdminStatus> {
     const admin = this.#requireAdmin();
-    const st = await admin.offline();
+    const st = await admin.offline({ timeoutMs: 45_000 });
     this.#status = st;
     this.#emitState();
     return st;
@@ -1091,7 +1092,7 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async switchMode(mode: DeviceMode): Promise<LocalAdminStatus> {
     const admin = this.#requireAdmin();
-    const st = await admin.switch_mode(mode);
+    const st = await admin.switch_mode(mode, { timeoutMs: 45_000 });
     this.#status = st;
     this.#emitState();
     return st;
