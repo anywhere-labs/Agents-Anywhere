@@ -10,7 +10,9 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 
 import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
@@ -500,7 +502,36 @@ export interface ResolveAgentLaunchOptions {
   program?: string | null;
   /** Whether the scan found the agent's own program on this device. */
   installed?: boolean;
+  platform?: AgentPlatform;
+  env?: NodeJS.ProcessEnv;
   ccSwitch?: CcSwitchStore | undefined;
+}
+
+function windowsPiPackageDir(program: string): string | undefined {
+  if (!path.isAbsolute(program) || !/^pi(?:\.(?:cmd|bat|ps1))?$/iu.test(path.basename(program))) return undefined;
+
+  const shimDir = path.dirname(program);
+  const nodeModules = path.basename(shimDir).toLowerCase() === ".bin" ? path.dirname(shimDir) : path.join(shimDir, "node_modules");
+  const packageName = "@earendil-works/pi-coding-agent";
+  const packageDir = path.join(nodeModules, packageName);
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")) as { name?: string } | null;
+    return manifest?.name === packageName ? packageDir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function windowsNpxLaunch(env: NodeJS.ProcessEnv): { command: string; entry: string } | undefined {
+  const shim = findExecutable(["npx.cmd"], { env, platform: "win32" });
+  if (!shim) return undefined;
+
+  // npm's Windows wrapper references npm-prefix.js before npx-cli.js. Use the actual CLI entry.
+  const shimDir = path.dirname(shim);
+  const entry = path.join(shimDir, "node_modules", "npm", "bin", "npx-cli.js");
+  if (!existsSync(entry)) return undefined;
+  const command = findExecutable([path.join(shimDir, "node.exe"), "node.exe"], { env, platform: "win32" });
+  return command ? { command, entry } : undefined;
 }
 
 /** catalog → `agent_configs` / `custom_agents` → CC Switch provider env. */
@@ -544,6 +575,20 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     if (config?.command) command = config.command;
     if (config?.args) args = [...config.args];
     if (config?.env) env = { ...env, ...config.env };
+    if (catalogAgent.adapter === "@openma/pi-acp" && (options.platform ?? platformOf()) === "windows" && !config?.command) {
+      const childEnv = { ...inheritedEnv(options.env), ...env };
+      const npx = windowsNpxLaunch(childEnv);
+      if (npx) {
+        command = npx.command;
+        args = [npx.entry, ...args];
+      }
+      // npx prepends its own .bin to PATH, whose POSIX shim pi-acp cannot resolve.
+      const envKey = "PI_ACP_PI_PACKAGE_DIR";
+      if (options.program && childEnv[envKey] === undefined) {
+        const packageDir = windowsPiPackageDir(options.program);
+        if (packageDir) env[envKey] = packageDir;
+      }
+    }
     providerId = config?.providerId ?? null;
   } else {
     return { ok: false, error: `unknown agent: ${agentId}` };
