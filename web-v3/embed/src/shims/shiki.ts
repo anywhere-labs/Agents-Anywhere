@@ -1,7 +1,7 @@
 // `shiki` for the mobile render bundle (aliased in embed/vite.config.ts): the same API @streamdown/code imports
-// (`bundledLanguagesInfo`, `bundledLanguages`, `createHighlighter`), over a curated set of grammars and the two themes
-// the app uses. The full bundle's ~300 grammars would be inlined into the single HTML file; anything outside this
-// list shows as plain text (the plugin's own fallback).
+// (`bundledLanguagesInfo`, `bundledLanguages`, `createHighlighter`), over a curated set of grammars and the themes the
+// app uses (GitHub for code, Vitesse for terminal blocks). The full bundle's ~300 grammars would be inlined into the
+// single HTML file; anything outside this list shows as plain text (the plugin's own fallback).
 import { createBundledHighlighter } from "shiki/core"
 import type { BundledLanguageInfo, DynamicImportLanguageRegistration, DynamicImportThemeRegistration } from "shiki/core"
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript"
@@ -44,6 +44,9 @@ export const bundledLanguages: Record<string, DynamicImportLanguageRegistration>
 const bundledThemes: Record<string, DynamicImportThemeRegistration> = {
   "github-light": () => import("@shikijs/themes/github-light"),
   "github-dark": () => import("@shikijs/themes/github-dark"),
+  // Terminal blocks (TERMINAL_THEMES in lib/highlighter.tsx).
+  "vitesse-light": () => import("@shikijs/themes/vitesse-light"),
+  "vitesse-dark": () => import("@shikijs/themes/vitesse-dark"),
 }
 
 export const createHighlighter = createBundledHighlighter<string, string>({

@@ -128,3 +128,32 @@ export function queryOf(t: ToolPart): string {
   if (typeof i.url === 'string') return i.url
   return commandOf(t) ?? t.title
 }
+
+// A command's output as a terminal would leave it on screen. Colour codes (SGR, `ESC[…m`) are kept for the highlighter;
+// every other escape sequence (cursor moves, erase line, titles, OSC links, charset switches) and stray control
+// characters are dropped, CRLF becomes LF, and a carriage return lets the text after it replace its line, so a progress
+// bar that redraws itself shows only where it ended.
+const TERMINAL_CONTROL = /\u001b\][\s\S]*?(?:\u0007|\u001b\\|$)|\u001b\[[0-?]*[ -/]*(?:[@-~]|$)|\u001b[()#][0-9A-Za-z]?|\u001b[^[\]]?|[\u0000-\u0008\u000b\u000c\u000e-\u001a\u001c-\u001f\u007f]/g
+const SGR = /\u001b\[[0-9;:]*m/g
+const IS_SGR = /^\u001b\[[0-9;:]*m$/
+const NEEDS_CLEANING = /[\u0000-\u0008\u000b-\u001f\u007f]/
+
+export function terminalText(raw: string): string {
+  if (!NEEDS_CLEANING.test(raw)) return raw
+  const s = raw.replace(TERMINAL_CONTROL, (seq) => (IS_SGR.test(seq) ? seq : '')).replace(/\r+\n/g, '\n')
+  if (!s.includes('\r')) return s
+  return s
+    .split('\n')
+    .map((line) => {
+      const parts = line.split('\r')
+      for (let i = parts.length - 1; i > 0; i--) if (parts[i].replace(SGR, '')) return parts[i]
+      return parts[0]
+    })
+    .join('\n')
+}
+
+/** Whether `text` (already through `terminalText`) has colour codes worth highlighting. */
+export const hasAnsiColor = (text: string) => /\u001b\[[0-9;:]*m/.test(text)
+
+/** `text` without its colour codes: what is shown until the highlighter has loaded. */
+export const stripAnsi = (text: string) => text.replace(SGR, '')

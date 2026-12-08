@@ -4,7 +4,7 @@
 // Reasoning, Terminal, Plan, Subagent): a muted line ("运行了 …", "查看了 file#L70-95", "修改了 file +9 −4") that opens in
 // place to the detail. The rules are the patterns' own: a line runs (shimmer) while its item streams; a terminal opens
 // once output arrives and a reasoning while it is written; whatever the reader opens or closes by hand wins.
-import { memo, useEffect, useMemo, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
 import { createContext, useContext } from 'react'
 import { ChevronRightIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
@@ -26,7 +26,8 @@ import {
   TraceLine,
   TraceTitle,
 } from '@/components/ui/trace'
-import { useHighlightedCode } from '@/hooks/use-highlighted-code'
+import { useHighlightedCode, useTerminalOutput } from '@/hooks/use-highlighted-code'
+import { TERMINAL_THEMES } from '@/lib/highlighter'
 import { cn } from '@/lib/utils'
 import { computeToolDiffRows, diffCounts } from './diff'
 import { useThreadEnv } from './env'
@@ -561,11 +562,7 @@ function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: str
             </CodeBlockActions>
           </CodeBlockHeader>
           <CodeBlockContent wrap className="max-h-64">
-            <CodeBlockLine>
-              <span className="text-muted-foreground select-none">$ </span>
-              {command}
-              {tail.text ? `\n${tail.text}` : ''}
-            </CodeBlockLine>
+            <TerminalLines command={command} output={tail.text} />
           </CodeBlockContent>
           {tail.hidden > 0 && <MoreLines hidden={tail.hidden} where="before" onMore={tail.more} />}
         </CodeBlock>
@@ -673,11 +670,35 @@ function MoreLines({ hidden, where, onMore }: { hidden: number; where: 'before' 
   )
 }
 
+/** A terminal block's body: the command highlighted as shell, then its output (in its own colours, if it has any). */
+function TerminalLines({ command, output }: { command: string; output: string }) {
+  const commandLines = useHighlightedCode(command, 'shellscript', false, TERMINAL_THEMES)
+  const printed = useTerminalOutput(output)
+  return (
+    <CodeBlockLine>
+      <span className="text-muted-foreground select-none">$ </span>
+      {commandLines.map((l, i) => (
+        <Fragment key={i}>
+          {i > 0 && '\n'}
+          {l}
+        </Fragment>
+      ))}
+      {output && (
+        <>
+          {'\n'}
+          {printed}
+        </>
+      )}
+    </CodeBlockLine>
+  )
+}
+
 function OutputBlock({ text }: { text: string }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const formatted = useMemo(() => tryPrettyJson(text), [text])
   const slice = useLines(formatted.text, formatted.isJson ? 'head' : 'tail')
+  const printed = useTerminalOutput(slice.text)
   return (
     <CodeBlock size="sm">
       <CodeBlockHeader>
@@ -689,7 +710,7 @@ function OutputBlock({ text }: { text: string }) {
         </CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent wrap className="max-h-72">
-        {slice.text}
+        {printed}
       </CodeBlockContent>
       {slice.hidden > 0 && (
         <MoreLines hidden={slice.hidden} where={formatted.isJson ? 'after' : 'before'} onMore={slice.more} />

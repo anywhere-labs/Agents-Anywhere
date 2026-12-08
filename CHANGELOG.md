@@ -98,6 +98,7 @@
 - 侧栏里 Google Antigravity 的会话标题不再在服务端名称和第一条消息之间来回变化。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
 - 设备状态没有变化时不再重复拉取全部会话和项目；同时发生的刷新会合并成一次，后台请求明显减少。（[7b1ffb4c](https://github.com/anywhere-labs/Agents-Anywhere/commit/7b1ffb4c)）
 - 原 worktree 目录已删除的会话在侧边面板的「文件」「改动」和「终端」中不再直接报底层错误，改显示目录已删除的说明，并可一键切到对应主仓库查看文件、改动或打开终端。（[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
+- 对话里 Agent 运行的命令会按 Shell 语法高亮，命令输出保留程序自带的颜色（如测试结果的红绿），不再夹杂乱码控制字符，反复刷新的进度条只显示最后的状态。（[#934](https://github.com/anywhere-labs/Agents-Anywhere/pull/934)）
 
 ### Android
 
