@@ -4,11 +4,12 @@
 // and with a new-conversation button while the sidebar is folded away);
 // the agent's icon and the title (click to rename in place: Enter saves, Esc cancels), its state and lock, then where it
 // runs (device · project) in quieter type; then the side-panel toggle and the menu — rename, pin, fork, compact context,
-// details, copy ID, export, open device, delete.
+// details, copy ID, export, open device, archive, and delete only when the agent reports it can.
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useMemo, useRef, useState } from "react"
 import {
+  ArchiveIcon,
   CopyIcon,
   DownloadIcon,
   EllipsisIcon,
@@ -67,6 +68,8 @@ export interface HeaderActions {
   details: () => void
   copyId: () => void
   exportJson: () => void
+  /** Move the conversation out of the lists; the device keeps it and Settings restores it. */
+  archive?: () => void
   remove: () => void
 }
 
@@ -85,7 +88,7 @@ export function ConversationHeader({
   onTogglePanel,
   canCompact,
   canRename = true,
-  canDelete = true,
+  canDelete = false,
   reloading = false,
   pendingCount,
   readOnly,
@@ -279,13 +282,24 @@ export function ConversationHeader({
                   },
                   { type: "separator" },
                   {
-                    id: "delete",
-                    label: t("conv.delete"),
-                    icon: "trash",
-                    destructive: true,
-                    disabled: readOnly || !canDelete,
-                    onSelect: actions.remove,
+                    id: "archive",
+                    label: t("conv.archive"),
+                    icon: "archive",
+                    disabled: readOnly || !actions.archive,
+                    onSelect: actions.archive,
                   },
+                  ...(canDelete
+                    ? [
+                        {
+                          id: "delete",
+                          label: t("conv.delete"),
+                          icon: "trash" as const,
+                          destructive: true,
+                          disabled: readOnly,
+                          onSelect: actions.remove,
+                        },
+                      ]
+                    : []),
                 ])
               }
               className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-foreground/[0.06] disabled:hover:bg-transparent dark:hover:bg-foreground/[0.1]"
@@ -399,10 +413,16 @@ export function ConversationHeader({
                 {t("conv.openDevice")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={readOnly || !canDelete} onClick={actions.remove}>
-                <Trash2Icon />
-                {t("conv.delete")}
+              <DropdownMenuItem disabled={readOnly || !actions.archive} onClick={actions.archive}>
+                <ArchiveIcon />
+                {t("conv.archive")}
               </DropdownMenuItem>
+              {canDelete && (
+                <DropdownMenuItem variant="destructive" disabled={readOnly} onClick={actions.remove}>
+                  <Trash2Icon />
+                  {t("conv.delete")}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </GlassPillGroup>

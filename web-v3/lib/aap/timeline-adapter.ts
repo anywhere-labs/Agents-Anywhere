@@ -210,6 +210,7 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     state: mapAapSessionState(aap.status),
     unread: Boolean(ext["aa/unread"]),
     pinned: Boolean(ext["aa/pinned"]),
+    ...(ext["aa/archived"] ? { archived: true } : {}),
     ...(layout ? { layout } : {}),
     ...(sortKey ? { sort_key: sortKey } : {}),
     updated_at: aap.updated_at,

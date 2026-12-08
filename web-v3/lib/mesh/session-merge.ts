@@ -284,3 +284,21 @@ export function getMergedProjects(
   }
   return out.sort((a, b) => compareAscii(a.name, b.name) || compareAscii(a.device_id, b.device_id))
 }
+
+/**
+ * Split the merged list into what the lists show and what Settings › Archived conversations restores. Archiving is a
+ * device-side metadata flag, so a conversation that is archived on one device disappears from every client's lists
+ * while staying readable on the device itself.
+ */
+export function partitionArchivedSessions(sessions: readonly SessionSummary[]): {
+  active: SessionSummary[]
+  archived: SessionSummary[]
+} {
+  const active: SessionSummary[] = []
+  const archived: SessionSummary[] = []
+  for (const session of sessions) {
+    if (session.archived) archived.push(session)
+    else active.push(session)
+  }
+  return { active, archived }
+}
