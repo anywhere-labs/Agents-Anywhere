@@ -149,8 +149,19 @@ function resolveMacNotarization(env) {
   return "none";
 }
 
+function stripBlankSecretVars(env) {
+  const cleaned = { ...env };
+  const known = new Set(RELEASE_SECRET_VARIABLES);
+  for (const key of Object.keys(cleaned)) {
+    if (known.has(key.toUpperCase()) && value(cleaned, key) === undefined) {
+      delete cleaned[key];
+    }
+  }
+  return cleaned;
+}
+
 export function readMacReleaseCredentials(env) {
-  const adapted = { ...env };
+  const adapted = stripBlankSecretVars(env);
   const disabled = value(env, "CSC_IDENTITY_AUTO_DISCOVERY") === "false";
   if (disabled) {
     return {
@@ -169,7 +180,7 @@ export function readMacReleaseCredentials(env) {
 }
 
 export function readWindowsReleaseCredentials(env) {
-  const adapted = { ...env };
+  const adapted = stripBlankSecretVars(env);
   const p12 = value(env, "WIN_CERT_P12_BASE64");
   let signing;
   if (p12 !== undefined) {
