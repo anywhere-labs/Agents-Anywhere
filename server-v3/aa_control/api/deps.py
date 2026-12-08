@@ -73,15 +73,22 @@ async def current_user(
     return session.user
 
 
-async def require_full_user(
+async def require_full_user_session(
     session: Annotated[AuthenticatedUserSession, Depends(current_user_session)],
-) -> UserView:
-    """User dependency requiring a `full`-tier session (explicitly forbids `device`-tier tokens per spec §3)."""
+) -> AuthenticatedUserSession:
+    """Session dependency requiring a `full`-tier session (forbids `device`-tier tokens per spec §3)."""
     if session.access_level != "full":
         raise ForbiddenError(
             "this operation requires a full user session (device-tier tokens are not permitted)",
             code="full_access_required",
         )
+    return session
+
+
+async def require_full_user(
+    session: Annotated[AuthenticatedUserSession, Depends(require_full_user_session)],
+) -> UserView:
+    """User dependency requiring a `full`-tier session (explicitly forbids `device`-tier tokens per spec §3)."""
     return session.user
 
 

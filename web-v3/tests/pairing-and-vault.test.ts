@@ -127,6 +127,31 @@ describe("Browser IndexedDB local vault", () => {
     const accounts = await vault.listAccounts()
     expect(accounts.some((a) => a.accountId === accountId)).toBe(true)
 
+    // Never persist or restore plan/entitlements in IndexedDB across reloads.
+    const entAccountId = "https://aa.local::u-ent-no-cache"
+    await vault.saveAccountSession({
+      accountId: entAccountId,
+      serverUrl: "https://aa.local",
+      authMode: "oidc",
+      accessToken: "tok-ent",
+      refreshToken: "ref-ent",
+      expiresAt: Date.now() + 3600_000,
+      user: {
+        id: "u-ent-no-cache",
+        email: "ent@example.com",
+        display_name: "Ent User",
+        role: "member",
+        created_at: "2026-11-22T00:00:00Z",
+        plan: "pro",
+        entitlements: { "aa.max_devices": 99, "aa.drive_quota_mb": 4096 },
+        active_context: null,
+      },
+      lastUsedAt: Date.now(),
+    })
+    const loadedEnt = (await vault.listAccounts()).find((a) => a.accountId === entAccountId)
+    expect(loadedEnt?.user.plan).toBeNull()
+    expect(loadedEnt?.user.entitlements).toEqual({})
+
     const pair = await generateE2EKey()
     await vault.saveDeviceTrust(
       accountId,

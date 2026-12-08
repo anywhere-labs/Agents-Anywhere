@@ -32,7 +32,6 @@ PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
 PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
-USER_ENTITLEMENTS_PREFIX = "aa:v3:entitlements:"
 ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
 ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
 ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
@@ -528,36 +527,6 @@ class RedisControlStore:
             "delayed": int(await self._redis.zcard(PUSH_DELAYED_KEY)),
             "dead": int(await self._redis.llen(PUSH_DEAD_KEY)),
         }
-
-    # ------------------------------------------------------------------
-    # Cached OIDC entitlement snapshots (for Connector/self-signed token calls)
-    # ------------------------------------------------------------------
-
-    async def set_user_entitlements(
-        self,
-        user_id: str,
-        entitlements: dict[str, Any],
-        *,
-        ttl_seconds: int = 86_400,
-    ) -> None:
-        if not entitlements:
-            return
-        await self._redis.set(
-            f"{USER_ENTITLEMENTS_PREFIX}{user_id}",
-            json.dumps(entitlements),
-            ex=max(60, ttl_seconds),
-        )
-
-    async def get_user_entitlements(self, user_id: str) -> dict[str, Any] | None:
-        raw = await self._redis.get(f"{USER_ENTITLEMENTS_PREFIX}{user_id}")
-        if raw is None:
-            return None
-        try:
-            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
-            data = json.loads(text)
-            return data if isinstance(data, dict) else None
-        except (ValueError, TypeError):
-            return None
 
     # ------------------------------------------------------------------
     # Multi-instance assistant cross-device Pub/Sub & distributed locks

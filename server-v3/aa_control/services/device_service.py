@@ -110,7 +110,11 @@ class DeviceService:
         if req.mode_hint == "encrypted" and not req.e2e_public_key_hint:
             raise ValidationError("e2e_public_key_hint is required for encrypted devices")
 
-        max_devices = EntitlementSet.from_mapping(entitlements).max_devices()
+        resolved_entitlements = entitlements
+        if resolved_entitlements is None:
+            owner = await self._repo.get_user_by_id(user_id)
+            resolved_entitlements = owner.entitlements if owner is not None else None
+        max_devices = EntitlementSet.from_mapping(resolved_entitlements).max_devices()
         if max_devices is not None:
             existing_count = await self._repo.count_devices_for_user(user_id)
             if existing_count >= max_devices:

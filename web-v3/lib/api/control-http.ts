@@ -198,8 +198,13 @@ export function logoutLocalSession(serverUrl: string, refreshToken: string): Pro
   })
 }
 
-export function fetchMe(serverUrl: string, token: string): Promise<UserView> {
-  return requestJson<UserView>(serverUrl, "/auth/me", { token })
+export function fetchMe(
+  serverUrl: string,
+  token: string,
+  opts?: { force?: boolean }
+): Promise<UserView> {
+  const path = opts?.force ? "/auth/me?force=1" : "/auth/me"
+  return requestJson<UserView>(serverUrl, path, { token, cache: "no-store" })
 }
 
 // ── RFC 8628 Device Flow Claiming (`/auth/device/preview` & `/auth/device/claim`) ──
@@ -853,7 +858,7 @@ export function issueDeviceRouterToken(
 // ---------------------------------------------------------------------------
 
 export function fetchDriveQuota(serverUrl: string, token: string): Promise<DriveQuotaView> {
-  return requestJson<DriveQuotaView>(serverUrl, "/drive/quota", { token })
+  return requestJson<DriveQuotaView>(serverUrl, "/drive/quota", { token, cache: "no-store" })
 }
 
 export function listDriveFiles(

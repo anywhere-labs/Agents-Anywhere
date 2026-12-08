@@ -353,6 +353,18 @@ async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> 
   await backend.put("meta", "client_identity", { ...record, privateKey })
 }
 
+/**
+ * Never persist or restore `plan` / `entitlements` in IndexedDB: entitlements are owned by OAuth / the
+ * control plane and fetched fresh on login, session refresh, and profile sync.
+ */
+function stripPersistedEntitlements(user: UserView): UserView {
+  return {
+    ...user,
+    plan: null,
+    entitlements: {},
+  }
+}
+
 async function openAccountSession(row: StoredAccountSession): Promise<StoredAccountSession> {
   const [refreshToken, accessToken] = await Promise.all([
     openSecret(refreshTokenSecret(row.accountId), row.refreshToken).catch(() => null),
@@ -360,6 +372,7 @@ async function openAccountSession(row: StoredAccountSession): Promise<StoredAcco
   ])
   return {
     ...row,
+    user: stripPersistedEntitlements(row.user),
     refreshToken,
     accessToken: accessToken ?? "",
   }
@@ -430,6 +443,7 @@ export const vault = {
     ])
     await backend.put("account_sessions", session.accountId, {
       ...session,
+      user: stripPersistedEntitlements(session.user),
       refreshToken,
       accessToken: accessToken ?? "",
     })

@@ -33,9 +33,12 @@ router = APIRouter(tags=["drive"])
 
 @router.get("/drive/quota", response_model=DriveQuotaView)
 async def get_drive_quota(
+    response: Response,
     caller: Annotated[DriveCaller, Depends(current_drive_caller)],
     drive: Annotated[DriveService, Depends(get_drive_service)],
 ) -> DriveQuotaView:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     return await drive.get_quota(user_id=caller.user_id, entitlements=caller.entitlements)
 
 

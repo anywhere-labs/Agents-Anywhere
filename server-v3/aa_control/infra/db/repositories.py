@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +21,7 @@ from aa_control.core.drive import (
     drive_parent,
     join_drive_path,
 )
+from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
 from aa_control.core.errors import ConflictError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
@@ -37,6 +38,9 @@ class UserRow:
     created_at: str
     updated_at: str
     avatar: str | None = None
+    plan: str | None = None
+    entitlements: EntitlementMap | None = None
+    entitlements_synced_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -544,9 +548,33 @@ class ControlRepository:
         allow_create: bool,
         avatar: str | None = None,
         sync_avatar: bool = False,
+        plan: str | None = None,
+        sync_plan: bool = False,
+        entitlements: Mapping[str, Any] | None = None,
+        sync_entitlements: bool = False,
     ) -> UserRow | None:
         now = utc_now_iso()
         normalized_email = email.strip().lower() if email else None
+        cleaned_plan = plan.strip() if isinstance(plan, str) and plan.strip() else None
+        encoded_ent = (
+            json.dumps(sanitize_entitlements(entitlements), sort_keys=True)
+            if sync_entitlements
+            else None
+        )
+
+        def _sync_updates(current: Any) -> dict[str, Any]:
+            values: dict[str, Any] = {}
+            if sync_avatar and current["avatar"] != avatar:
+                values["avatar"] = avatar
+            if sync_plan and current["plan"] != cleaned_plan:
+                values["plan"] = cleaned_plan
+            if sync_entitlements:
+                values["entitlements_json"] = encoded_ent
+                values["entitlements_synced_at"] = now
+            if values:
+                values["updated_at"] = now
+            return values
+
         async with self._engine.begin() as conn:
             acct = (
                 await conn.execute(
@@ -562,11 +590,12 @@ class ControlRepository:
                 ).mappings().first()
                 if user_row is None:
                     return None
-                if sync_avatar and user_row["avatar"] != avatar:
+                updates = _sync_updates(user_row)
+                if updates:
                     await conn.execute(
                         update(schema.users)
                         .where(schema.users.c.id == user_row["id"])
-                        .values(avatar=avatar, updated_at=now)
+                        .values(**updates)
                     )
                     user_row = (
                         await conn.execute(select(schema.users).where(schema.users.c.id == user_row["id"]))
@@ -595,6 +624,9 @@ class ControlRepository:
                         email_verified_at=now if normalized_email else None,
                         display_name=display_name or (normalized_email.split("@")[0] if normalized_email else subject),
                         avatar=avatar if sync_avatar else None,
+                        plan=cleaned_plan if sync_plan else None,
+                        entitlements_json=encoded_ent if sync_entitlements else None,
+                        entitlements_synced_at=now if sync_entitlements else None,
                         created_at=now,
                         updated_at=now,
                     )
@@ -602,15 +634,17 @@ class ControlRepository:
                 user_row = (
                     await conn.execute(select(schema.users).where(schema.users.c.id == user_id))
                 ).mappings().one()
-            elif sync_avatar and user_row["avatar"] != avatar:
-                await conn.execute(
-                    update(schema.users)
-                    .where(schema.users.c.id == user_row["id"])
-                    .values(avatar=avatar, updated_at=now)
-                )
-                user_row = (
-                    await conn.execute(select(schema.users).where(schema.users.c.id == user_row["id"]))
-                ).mappings().one()
+            else:
+                updates = _sync_updates(user_row)
+                if updates:
+                    await conn.execute(
+                        update(schema.users)
+                        .where(schema.users.c.id == user_row["id"])
+                        .values(**updates)
+                    )
+                    user_row = (
+                        await conn.execute(select(schema.users).where(schema.users.c.id == user_row["id"]))
+                    ).mappings().one()
 
             await conn.execute(
                 insert(schema.oauth_accounts).values(
@@ -637,6 +671,10 @@ class ControlRepository:
         avatar: str | None = None,
         sync_avatar: bool = False,
         sync_display_name: bool = True,
+        plan: str | None = None,
+        sync_plan: bool = False,
+        entitlements: Mapping[str, Any] | None = None,
+        sync_entitlements: bool = False,
     ) -> UserRow:
         """Resolve or JIT-provision the local shadow user for a verified OIDC subject.
 
@@ -649,6 +687,8 @@ class ControlRepository:
             normalized_email.split("@", 1)[0] if normalized_email and "@" in normalized_email else subject
         )
         cleaned_role = "admin" if role == "admin" else "member"
+        cleaned_plan = plan.strip() if isinstance(plan, str) and plan.strip() else None
+        sanitized_ent = sanitize_entitlements(entitlements) if sync_entitlements else None
 
         # Fast read-only lookup (hot path).
         existing = await self._find_oidc_user(issuer=issuer, subject=subject)
@@ -659,7 +699,10 @@ class ControlRepository:
             needs_role = existing.role != cleaned_role
             needs_email = normalized_email is not None and existing.email != normalized_email
             needs_avatar = sync_avatar and existing.avatar != avatar
-            if not (needs_name or needs_role or needs_email or needs_avatar):
+            # Never overwrite already-synced OAuth plan/entitlements from a stateless JWT.
+            needs_plan = sync_plan and existing.entitlements_synced_at is None and existing.plan != cleaned_plan
+            needs_ent = sync_entitlements and existing.entitlements_synced_at is None
+            if not (needs_name or needs_role or needs_email or needs_avatar or needs_plan or needs_ent):
                 return existing
 
             now = utc_now_iso()
@@ -672,6 +715,11 @@ class ControlRepository:
                     values["display_name"] = cleaned_name
                 if needs_avatar:
                     values["avatar"] = avatar
+                if needs_plan:
+                    values["plan"] = cleaned_plan
+                if needs_ent and sanitized_ent is not None:
+                    values["entitlements_json"] = json.dumps(sanitized_ent, sort_keys=True)
+                    values["entitlements_synced_at"] = now
                 if needs_email and normalized_email is not None:
                     owner = (
                         await conn.execute(
@@ -709,6 +757,13 @@ class ControlRepository:
                         email_verified_at=now if (stored_email and email_verified) else None,
                         display_name=cleaned_name,
                         avatar=avatar if sync_avatar else None,
+                        plan=cleaned_plan if sync_plan else None,
+                        entitlements_json=(
+                            json.dumps(sanitized_ent, sort_keys=True)
+                            if (sync_entitlements and sanitized_ent is not None)
+                            else None
+                        ),
+                        entitlements_synced_at=now if sync_entitlements else None,
                         created_at=now,
                         updated_at=now,
                     )
@@ -742,18 +797,29 @@ class ControlRepository:
         email_verified: bool = False,
         avatar: str | None = None,
         sync_avatar: bool = False,
+        role: str | None = None,
+        plan: str | None = None,
+        sync_plan: bool = False,
+        entitlements: Mapping[str, Any] | None = None,
+        sync_entitlements: bool = False,
     ) -> UserRow | None:
-        """Persist fresh upstream OIDC profile fields (display_name, verified email, avatar) only when changed."""
+        """Persist fresh upstream OIDC profile, role, plan, and entitlements atomically."""
         existing = await self.get_user_by_id(user_id)
         if existing is None:
             return None
         cleaned_name = display_name.strip() if display_name and display_name.strip() else None
         normalized_email = email.strip().lower() if (email and email.strip() and email_verified) else None
+        cleaned_role = "admin" if role == "admin" else ("member" if role == "member" else None)
+        cleaned_plan = plan.strip() if isinstance(plan, str) and plan.strip() else None
+        sanitized_ent = sanitize_entitlements(entitlements) if sync_entitlements else None
 
         needs_name = cleaned_name is not None and existing.display_name != cleaned_name
         needs_email = normalized_email is not None and existing.email != normalized_email
         needs_avatar = sync_avatar and existing.avatar != avatar
-        if not (needs_name or needs_email or needs_avatar):
+        needs_role = cleaned_role is not None and existing.role != cleaned_role
+        needs_plan = sync_plan and existing.plan != cleaned_plan
+        needs_ent = sync_entitlements
+        if not (needs_name or needs_email or needs_avatar or needs_role or needs_plan or needs_ent):
             return existing
 
         now = utc_now_iso()
@@ -763,6 +829,13 @@ class ControlRepository:
                 values["display_name"] = cleaned_name
             if needs_avatar:
                 values["avatar"] = avatar
+            if needs_role and cleaned_role is not None:
+                values["role"] = cleaned_role
+            if needs_plan:
+                values["plan"] = cleaned_plan
+            if needs_ent and sanitized_ent is not None:
+                values["entitlements_json"] = json.dumps(sanitized_ent, sort_keys=True)
+                values["entitlements_synced_at"] = now
             if needs_email and normalized_email is not None:
                 owner = (
                     await conn.execute(
@@ -2712,6 +2785,14 @@ class ControlRepository:
 
 
 def _to_user(row: Any) -> UserRow:
+    raw_ent_json = row["entitlements_json"] if "entitlements_json" in row else None
+    entitlements: EntitlementMap | None = None
+    if raw_ent_json is not None:
+        try:
+            parsed = json.loads(str(raw_ent_json))
+            entitlements = sanitize_entitlements(parsed) if isinstance(parsed, Mapping) else {}
+        except (ValueError, TypeError):
+            entitlements = {}
     return UserRow(
         id=str(row["id"]),
         password_hash=str(row["password_hash"]),
@@ -2722,6 +2803,9 @@ def _to_user(row: Any) -> UserRow:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         avatar=row["avatar"],
+        plan=row["plan"] if "plan" in row else None,
+        entitlements=entitlements,
+        entitlements_synced_at=row["entitlements_synced_at"] if "entitlements_synced_at" in row else None,
     )
 
 
