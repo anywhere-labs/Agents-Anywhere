@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import secrets
 import time
@@ -8,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from loguru import logger
 from redis.asyncio import Redis
 
 from aa_control.core.auth import AccessLevel
@@ -71,38 +74,297 @@ return raw
 """
 
 
-class AssistantEventSubscription:
-    """Subscribed Redis Pub/Sub handle for one user's cross-device assistant events."""
+# Atomically clear a device's presence ONLY when its stored `stream_id` matches the disconnecting stream
+# (or has no `stream_id` / already expired). Prevents a stale closing stream from wiping out a newer live stream.
+_CLEAR_PRESENCE_IF_STREAM_LUA = """
+local raw = redis.call("get", KEYS[1])
+if raw then
+    local ok, data = pcall(cjson.decode, raw)
+    if ok and type(data) == "table" and data["stream_id"] and data["stream_id"] ~= ARGV[1] then
+        return 0
+    end
+    redis.call("del", KEYS[1])
+end
+redis.call("zrem", KEYS[2], ARGV[2])
+redis.call("zrem", KEYS[3], ARGV[2])
+redis.call("zrem", KEYS[4], ARGV[2])
+return 1
+"""
 
-    def __init__(self, pubsub: Any, channel: str) -> None:
-        self._pubsub = pubsub
+_PUBSUB_CLOSE_SENTINEL = object()
+_DEFAULT_SUBSCRIBER_QUEUE_SIZE = 128
+
+
+class _HubSubscription:
+    """One logical subscriber queue multiplexed onto the shared :class:`RedisPubSubHub`."""
+
+    def __init__(self, hub: RedisPubSubHub, channel: str, queue: asyncio.Queue[str | object]) -> None:
+        self._hub = hub
         self._channel = channel
+        self._queue = queue
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    async def next_raw(self, *, timeout: float | None = None) -> str | None:
+        if self._closed:
+            return None
+        try:
+            if timeout is None:
+                item = await self._queue.get()
+            else:
+                item = await asyncio.wait_for(self._queue.get(), timeout=max(0.0, timeout))
+        except TimeoutError:
+            return None
+        if item is _PUBSUB_CLOSE_SENTINEL:
+            self._closed = True
+            return None
+        return item if isinstance(item, str) else None
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await self._hub._unsubscribe(self._channel, self._queue)
+
+
+class RedisPubSubHub:
+    """Process-wide single-connection Redis Pub/Sub multiplexer.
+
+    All ``/assistant/events`` SSE streams and ``watch_devices`` RPC streams share ONE
+    underlying Redis Pub/Sub connection (isolated from the command connection pool when
+    a dedicated ``client`` is supplied), with per-channel reference counting, bounded
+    per-subscriber queues, automatic reconnect + re-subscription, and optional oldest-first
+    per-channel connection capping so misbehaving legacy clients cannot exhaust FDs or Redis.
+    """
+
+    def __init__(
+        self,
+        client: Redis,
+        *,
+        owns_client: bool = False,
+        subscriber_queue_size: int = _DEFAULT_SUBSCRIBER_QUEUE_SIZE,
+    ) -> None:
+        self._client = client
+        self._owns_client = owns_client
+        self._queue_size = max(16, subscriber_queue_size)
+        self._lock = asyncio.Lock()
+        self._has_subscribers = asyncio.Event()
+        self._subscribers: dict[str, list[asyncio.Queue[str | object]]] = {}
+        self._pubsub: Any | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._closed = False
+
+    def subscriber_count(self, channel: str | None = None) -> int:
+        if channel is not None:
+            return len(self._subscribers.get(channel, ()))
+        return sum(len(queues) for queues in self._subscribers.values())
+
+    async def subscribe(
+        self,
+        channel: str,
+        *,
+        max_per_channel: int | None = None,
+    ) -> _HubSubscription:
+        queue: asyncio.Queue[str | object] = asyncio.Queue(maxsize=self._queue_size)
+        async with self._lock:
+            if self._closed:
+                raise RuntimeError("RedisPubSubHub is closed")
+            queues = self._subscribers.get(channel)
+            is_first = queues is None
+            if queues is None:
+                queues = []
+                self._subscribers[channel] = queues
+            if max_per_channel is not None and max_per_channel > 0:
+                while len(queues) >= max_per_channel:
+                    evicted = queues.pop(0)
+                    self._signal_close(evicted)
+            queues.append(queue)
+            if is_first:
+                try:
+                    if self._pubsub is None:
+                        self._pubsub = self._client.pubsub()
+                        await self._pubsub.subscribe(*self._subscribers.keys())
+                    else:
+                        await self._pubsub.subscribe(channel)
+                except Exception:
+                    # Roll back registration on initial subscribe failure so state stays clean.
+                    if queue in queues:
+                        queues.remove(queue)
+                    if not queues:
+                        self._subscribers.pop(channel, None)
+                    raise
+            self._has_subscribers.set()
+            if self._reader_task is None or self._reader_task.done():
+                self._reader_task = asyncio.create_task(
+                    self._reader_loop(),
+                    name="aa-redis-pubsub-hub",
+                )
+        return _HubSubscription(self, channel, queue)
+
+    async def _unsubscribe(self, channel: str, queue: asyncio.Queue[str | object]) -> None:
+        self._signal_close(queue)
+        async with self._lock:
+            queues = self._subscribers.get(channel)
+            if queues is not None:
+                with contextlib.suppress(ValueError):
+                    queues.remove(queue)
+                if not queues:
+                    self._subscribers.pop(channel, None)
+                    if self._pubsub is not None:
+                        with contextlib.suppress(Exception):
+                            await self._pubsub.unsubscribe(channel)
+            if not self._subscribers:
+                self._has_subscribers.clear()
+
+    async def _ensure_pubsub_locked(self) -> None:
+        if self._pubsub is None:
+            self._pubsub = self._client.pubsub()
+
+    @staticmethod
+    def _signal_close(queue: asyncio.Queue[str | object]) -> None:
+        if queue.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(_PUBSUB_CLOSE_SENTINEL)
+
+    @staticmethod
+    def _enqueue_drop_oldest(queue: asyncio.Queue[str | object], payload: str) -> None:
+        if queue.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(payload)
+
+    def _dispatch(self, channel: str, payload: str) -> None:
+        queues = self._subscribers.get(channel)
+        if not queues:
+            return
+        for q in list(queues):
+            self._enqueue_drop_oldest(q, payload)
+
+    async def _reset_pubsub_locked(self) -> None:
+        ps = self._pubsub
+        self._pubsub = None
+        if ps is not None:
+            with contextlib.suppress(Exception):
+                await ps.aclose()
+
+    async def _reader_loop(self) -> None:
+        backoff = 0.5
+        while not self._closed:
+            if not self._subscribers:
+                self._has_subscribers.clear()
+                await self._has_subscribers.wait()
+                continue
+            ps = self._pubsub
+            if ps is None:
+                try:
+                    async with self._lock:
+                        if self._closed or not self._subscribers:
+                            continue
+                        await self._ensure_pubsub_locked()
+                        assert self._pubsub is not None
+                        await self._pubsub.subscribe(*self._subscribers.keys())
+                        ps = self._pubsub
+                    backoff = 0.5
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("RedisPubSubHub reconnect failed (retry in {}s): {}", backoff, exc)
+                    async with self._lock:
+                        await self._reset_pubsub_locked()
+                    await asyncio.sleep(backoff)
+                    backoff = min(5.0, backoff * 2)
+                    continue
+            try:
+                message = await ps.get_message(ignore_subscribe_messages=True, timeout=0.25)
+                backoff = 0.5
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if self._closed:
+                    break
+                logger.warning("RedisPubSubHub reader error (reconnecting in {}s): {}", backoff, exc)
+                async with self._lock:
+                    if self._pubsub is ps:
+                        await self._reset_pubsub_locked()
+                await asyncio.sleep(backoff)
+                backoff = min(5.0, backoff * 2)
+                continue
+            if not message or message.get("type") != "message":
+                continue
+            raw_channel = message.get("channel")
+            channel = raw_channel.decode("utf-8") if isinstance(raw_channel, bytes) else str(raw_channel or "")
+            raw_data = message.get("data")
+            if isinstance(raw_data, bytes):
+                data = raw_data.decode("utf-8", errors="replace")
+            elif isinstance(raw_data, str):
+                data = raw_data
+            else:
+                continue
+            if channel:
+                self._dispatch(channel, data)
+
+    async def close(self) -> None:
+        self._closed = True
+        self._has_subscribers.set()
+        task = self._reader_task
+        self._reader_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        async with self._lock:
+            for queues in self._subscribers.values():
+                for q in queues:
+                    self._signal_close(q)
+            self._subscribers.clear()
+            ps = self._pubsub
+            self._pubsub = None
+            if ps is not None:
+                try:
+                    with contextlib.suppress(Exception):
+                        await ps.unsubscribe()
+                finally:
+                    with contextlib.suppress(Exception):
+                        await ps.aclose()
+        if self._owns_client:
+            with contextlib.suppress(Exception):
+                await self._client.aclose()
+
+
+class AssistantEventSubscription:
+    """Subscribed handle for one user's cross-device assistant events over :class:`RedisPubSubHub`."""
+
+    def __init__(self, sub: _HubSubscription) -> None:
+        self._sub = sub
+
+    @property
+    def closed(self) -> bool:
+        return self._sub.closed
 
     async def next_event(self, *, timeout: float = 1.0) -> AssistantStreamEvent | None:
         deadline = time.monotonic() + max(0.0, timeout)
-        while True:
+        while not self._sub.closed:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            message = await self._pubsub.get_message(ignore_subscribe_messages=False, timeout=remaining)
-            if not message:
+            data = await self._sub.next_raw(timeout=remaining)
+            if data is None:
                 return None
-            if message.get("type") != "message":
-                continue
-            data = message.get("data")
-            if isinstance(data, bytes):
-                data = data.decode("utf-8")
-            if not isinstance(data, str):
-                continue
             try:
                 parsed = json.loads(data)
                 return AssistantStreamEvent.model_validate(parsed)
             except (ValueError, TypeError):
                 continue
+        return None
 
     async def close(self) -> None:
-        await self._pubsub.unsubscribe(self._channel)
-        await self._pubsub.aclose()
+        await self._sub.close()
 
 
 @dataclass(frozen=True)
@@ -115,6 +377,7 @@ class PresenceSnapshot:
     router_ids: tuple[str, ...]
     summary: NormalDeviceSummary | None
     e2e_public_key_hint: str | None
+    stream_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -160,16 +423,30 @@ class RedisControlStore:
         self,
         client: Redis,
         *,
+        pubsub_client: Redis | None = None,
+        owns_pubsub_client: bool = False,
         presence_ttl_seconds: int = 45,
         normal_digest_cache_ttl_seconds: int = 3600,
+        max_watch_streams_per_user: int = 16,
+        max_assistant_sse_per_user: int = 16,
     ) -> None:
         self._redis = client
+        self._pubsub_hub = RedisPubSubHub(
+            pubsub_client or client,
+            owns_client=owns_pubsub_client and pubsub_client is not None,
+        )
         self._presence_ttl = presence_ttl_seconds
         self._digest_ttl = normal_digest_cache_ttl_seconds
+        self._max_watch_streams_per_user = max(1, max_watch_streams_per_user)
+        self._max_assistant_sse_per_user = max(1, max_assistant_sse_per_user)
 
     @property
     def client(self) -> Redis:
         return self._redis
+
+    @property
+    def pubsub_hub(self) -> RedisPubSubHub:
+        return self._pubsub_hub
 
     async def ping(self) -> bool:
         try:
@@ -177,8 +454,14 @@ class RedisControlStore:
         except Exception:  # noqa: BLE001
             return False
 
+    async def close_pubsub(self) -> None:
+        await self._pubsub_hub.close()
+
     async def close(self) -> None:
-        await self._redis.aclose()
+        try:
+            await self._pubsub_hub.close()
+        finally:
+            await self._redis.aclose()
 
     # ------------------------------------------------------------------
     # Presence (TTL-backed online state)
@@ -198,6 +481,7 @@ class RedisControlStore:
                 else None
             ),
             "e2e_public_key_hint": snapshot.e2e_public_key_hint if snapshot.mode_hint == "encrypted" else None,
+            "stream_id": snapshot.stream_id,
         }
         expires_at = time.time() + self._presence_ttl
         is_encrypted = snapshot.mode_hint == "encrypted"
@@ -216,13 +500,32 @@ class RedisControlStore:
             pipe.zrem(PRESENCE_ONLINE_ENCRYPTED_ZSET, snapshot.device_id)
         await pipe.execute()
 
-    async def clear_presence(self, device_id: str) -> None:
+    async def clear_presence(self, device_id: str, *, stream_id: str | None = None) -> bool:
+        """Clear presence for ``device_id``.
+
+        When ``stream_id`` is provided, only clears if the active Redis presence record belongs
+        to that stream (or already expired), returning ``False`` when a newer stream already owns
+        the device so stale disconnects never flap an online device to offline.
+        """
+        if stream_id is not None:
+            res = await self._redis.eval(
+                _CLEAR_PRESENCE_IF_STREAM_LUA,
+                4,
+                f"{PRESENCE_PREFIX}{device_id}",
+                PRESENCE_ONLINE_ZSET,
+                PRESENCE_ONLINE_NORMAL_ZSET,
+                PRESENCE_ONLINE_ENCRYPTED_ZSET,
+                stream_id,
+                device_id,
+            )
+            return bool(int(res or 0))
         pipe = self._redis.pipeline()
         pipe.delete(f"{PRESENCE_PREFIX}{device_id}")
         pipe.zrem(PRESENCE_ONLINE_ZSET, device_id)
         pipe.zrem(PRESENCE_ONLINE_NORMAL_ZSET, device_id)
         pipe.zrem(PRESENCE_ONLINE_ENCRYPTED_ZSET, device_id)
         await pipe.execute()
+        return True
 
     async def prune_and_count_online_devices(self, *, now_unix: float | None = None) -> tuple[int, int, int]:
         """O(log N + expired) online fleet count via ZSET indexes; returns (total, normal, encrypted)."""
@@ -453,23 +756,25 @@ class RedisControlStore:
         )
 
     async def subscribe_device_events(self, user_id: str) -> AsyncIterator[WatchDevicesEvent]:
-        pubsub = self._redis.pubsub()
         channel = self._user_channel(user_id)
-        await pubsub.subscribe(channel)
+        sub = await self._pubsub_hub.subscribe(
+            channel,
+            max_per_channel=self._max_watch_streams_per_user,
+        )
         try:
-            async for message in pubsub.listen():
-                if message.get("type") != "message":
+            while not sub.closed:
+                data = await sub.next_raw(timeout=None)
+                if data is None:
+                    if sub.closed:
+                        break
                     continue
-                data = message.get("data")
-                if isinstance(data, bytes):
-                    data = data.decode("utf-8")
-                if not isinstance(data, str):
+                try:
+                    parsed = json.loads(data)
+                    yield WatchDevicesEvent.model_validate(parsed)
+                except (ValueError, TypeError):
                     continue
-                parsed = json.loads(data)
-                yield WatchDevicesEvent.model_validate(parsed)
         finally:
-            await pubsub.unsubscribe(channel)
-            await pubsub.aclose()
+            await sub.close()
 
     # ------------------------------------------------------------------
     # Fixed-window rate limiting
@@ -543,11 +848,16 @@ class RedisControlStore:
         )
 
     @asynccontextmanager
-    async def open_assistant_events(self, user_id: str) -> AsyncIterator[AssistantEventSubscription]:
-        pubsub = self._redis.pubsub()
+    async def open_assistant_events(
+        self,
+        user_id: str,
+        *,
+        max_per_user: int | None = None,
+    ) -> AsyncIterator[AssistantEventSubscription]:
         channel = self._assistant_channel(user_id)
-        await pubsub.subscribe(channel)
-        sub = AssistantEventSubscription(pubsub, channel)
+        limit = max_per_user if max_per_user is not None else self._max_assistant_sse_per_user
+        hub_sub = await self._pubsub_hub.subscribe(channel, max_per_channel=limit)
+        sub = AssistantEventSubscription(hub_sub)
         try:
             yield sub
         finally:
@@ -652,6 +962,7 @@ def _decode_presence(raw: Any) -> PresenceSnapshot | None:
         router_ids=tuple(str(r) for r in (data.get("router_ids") or [])),
         summary=summary,
         e2e_public_key_hint=data.get("e2e_public_key_hint") if mode_hint == "encrypted" else None,
+        stream_id=str(data["stream_id"]) if data.get("stream_id") else None,
     )
 
 

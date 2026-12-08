@@ -105,10 +105,12 @@ async def stream_assistant_events(
         async with assistant.open_events(user.id) as sub:
             yield ": connected\n\n"
             last_activity = time.monotonic()
-            while True:
+            while not sub.closed:
                 if await request.is_disconnected():
                     break
                 ev = await sub.next_event(timeout=poll_timeout)
+                if sub.closed:
+                    break
                 if ev is not None:
                     data = json.dumps(ev.payload, ensure_ascii=False, separators=(",", ":"))
                     yield f"event: {ev.event}\ndata: {data}\n\n"

@@ -178,6 +178,10 @@ export class LocalRouterHost {
 
     let router: LocalRouter | undefined;
     try {
+      // Disable circuit breaking on the single-instance local router (`aa.v3.LocalAdmin` etc.):
+      // meshcall-router v0.5.0 requires threshold >= 1, so Int32 max effectively disables tripping.
+      process.env.MESHCALL_ROUTER_BREAKER_THRESHOLD ??= "2147483647";
+      process.env.MESHCALL_ROUTER_BREAKER_COOLDOWN ??= "1ms";
       router = await LocalRouter.start({
         host: this.options.host ?? "127.0.0.1",
         port: this.options.port ?? 0,

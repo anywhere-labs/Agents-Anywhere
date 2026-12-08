@@ -459,6 +459,8 @@ export class DeviceTunnelManager {
         throw new PairingError("pairing_in_progress", msg)
       }
       if (
+        info.code === "device_offline" ||
+        info.reason === "device_offline" ||
         info.code === "not_found" ||
         info.code === "unavailable" ||
         /offline|not.?found|unavailable/i.test(msg)

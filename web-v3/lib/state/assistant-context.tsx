@@ -848,11 +848,28 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [makeSyncCtx])
 
+  // Keep latest callbacks in refs so the long-lived SSE subscription effect does not tear down
+  // and reconnect whenever unrelated state (e.g. encryption, tokens, conversations) refreshes.
+  const activeAccountRef = useRef(activeAccount)
+  const getFreshAccessTokenRef = useRef(getFreshAccessToken)
+  const makeVfsRef = useRef(makeVfs)
+  const refreshTokensRef = useRef(refreshTokens)
+  const syncNowRef = useRef(syncNow)
+  useEffect(() => {
+    activeAccountRef.current = activeAccount
+    getFreshAccessTokenRef.current = getFreshAccessToken
+    makeVfsRef.current = makeVfs
+    refreshTokensRef.current = refreshTokens
+    syncNowRef.current = syncNow
+  }, [activeAccount, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
+
   // Hydrate account (or Local-First Desktop offline) assistant data + optional SSE cross-device stream
   const orchesEnabled = preferences.orchesEnabled !== false
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
   useEffect(() => {
     const abort = new AbortController()
-    const acct = activeAccount
+    const acct = activeAccountRef.current
     if (!effectiveAccountId) {
       queueMicrotask(() => {
         if (abort.signal.aborted) return
@@ -897,7 +914,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       const validConvs = localConvs.filter((c) => c.messages.length > 0 || Boolean(c.syncedHash))
       setConversations(validConvs)
 
-      const vfs = makeVfs()
+      const vfs = makeVfsRef.current()
       if (vfs) setVfsFiles(await vfs.listFiles())
 
       // Desktop Local-First offline mode: local conversations, local Tokens Anywhere, BYOK & VFS work with zero cloud calls.
@@ -907,13 +924,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         encryptionEnabledRef.current = false
         setDekBytes(null)
         dekRef.current = null
-        await refreshTokens()
+        await refreshTokensRef.current()
         return
       }
 
       // Decoupled hydration: encryption, Tokens Anywhere, and sync succeed or fail independently.
       try {
-        const token = await getFreshAccessToken()
+        const token = await getFreshAccessTokenRef.current()
         const enc = await fetchAssistantEncryption(acct.serverUrl, token)
         if (abort.signal.aborted) return
         setEncryptionEnabled(enc.enabled)
@@ -940,19 +957,19 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
 
       if (abort.signal.aborted) return
-      await Promise.allSettled([refreshTokens(), syncNow()])
+      await Promise.allSettled([refreshTokensRef.current(), syncNowRef.current()])
 
       // Live SSE stream from server-v3 Redis Pub/Sub
       while (!abort.signal.aborted) {
         try {
-          const token = await getFreshAccessToken()
+          const token = await getFreshAccessTokenRef.current()
           await streamAssistantEvents(
             acct.serverUrl,
             token,
             (msg) => {
               if (msg.event === "assistant") {
                 if (msg.data.device === deviceTabId.current) return
-                void syncNow()
+                void syncNowRef.current()
               } else if (msg.event === "assistant_encryption") {
                 if (msg.data.reset) {
                   void vault.clearCachedAssistantDek(acct.accountId)
@@ -960,7 +977,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   dekRef.current = null
                 }
                 void (async () => {
-                  const tok = await getFreshAccessToken()
+                  const tok = await getFreshAccessTokenRef.current()
                   const fresh = await fetchAssistantEncryption(acct.serverUrl, tok)
                   setEncryptionEnabled(fresh.enabled)
                   encryptionEnabledRef.current = fresh.enabled
@@ -968,7 +985,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   envelopeRef.current = fresh.envelope
                 })().catch(() => undefined)
               } else if (msg.event === "assistant_tokens") {
-                void refreshTokens()
+                void refreshTokensRef.current()
               }
             },
             abort.signal
@@ -983,8 +1000,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     return () => {
       abort.abort()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveAccountId, activeAccount?.accountId, orchesEnabled, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
+  }, [effectiveAccountId, activeAccountId, activeServerUrl, orchesEnabled])
 
   const builtInMcpProvisionRef = useRef<{ key: string; promise: Promise<AssistantMcpServerConfig[]> } | null>(null)
   const builtInMcpAutoCheckedKeyRef = useRef<string | null>(null)

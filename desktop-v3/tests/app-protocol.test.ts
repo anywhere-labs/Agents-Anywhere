@@ -166,3 +166,58 @@ test("controlProxyTarget and proxyRequest forward control-plane calls and strip 
   const body = (await down.json()) as { code: string };
   assert.equal(body.code, "control_unreachable");
 });
+
+test("proxyRequest aborts upstream SSE fetch when request signal aborts or response stream cancels", async () => {
+  // 1. Renderer aborts request.signal directly.
+  const reqAbort = new AbortController();
+  let upstreamSignal1: AbortSignal | null = null;
+  const req1 = new Request("app://aa/api/remote?url=https%3A%2F%2Faa.example.test%2Fassistant%2Fevents", {
+    signal: reqAbort.signal,
+  });
+  const res1 = await proxyRequest(req1, "https://aa.example.test/assistant/events", async (_input, init) => {
+    upstreamSignal1 = init.signal ?? null;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  assert.ok(upstreamSignal1);
+  assert.equal((upstreamSignal1 as AbortSignal).aborted, false);
+  reqAbort.abort();
+  assert.equal((upstreamSignal1 as AbortSignal).aborted, true);
+  await res1.body?.cancel();
+
+  // 2. Renderer cancels the returned streaming response body (e.g. tab/effect cleanup).
+  let upstreamSignal2: AbortSignal | null = null;
+  let upstreamCancelled = false;
+  const req2 = new Request("app://aa/api/remote?url=https%3A%2F%2Faa.example.test%2Fassistant%2Fevents");
+  const res2 = await proxyRequest(req2, "https://aa.example.test/assistant/events", async (_input, init) => {
+    upstreamSignal2 = init.signal ?? null;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+      },
+      cancel() {
+        upstreamCancelled = true;
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  assert.ok(res2.body);
+  const reader = res2.body.getReader();
+  const first = await reader.read();
+  assert.equal(first.done, false);
+  assert.equal(new TextDecoder().decode(first.value), ": connected\n\n");
+  assert.equal((upstreamSignal2 as AbortSignal | null)?.aborted, false);
+  await reader.cancel();
+  assert.equal((upstreamSignal2 as AbortSignal | null)?.aborted, true);
+  assert.equal(upstreamCancelled, true);
+});

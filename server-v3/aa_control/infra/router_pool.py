@@ -137,7 +137,8 @@ class MeshCallRouterPool:
     def __init__(self, endpoints: tuple[RouterEndpoint, ...]) -> None:
         self._endpoints = endpoints
         self._meshes: dict[str, Mesh] = {}
-        self._server_tasks: list[asyncio.Task[None]] = []
+        self._server_tasks: dict[str, asyncio.Task[None]] = {}
+        self._serving_ready: dict[str, bool] = {}
         self._rr_index = 0
 
     @property
@@ -152,32 +153,58 @@ class MeshCallRouterPool:
             await mesh.__aenter__()
             self._meshes[ep.id] = mesh
             if control_service is not None:
-                host_router = Router(list(ep.bootstrap_urls) if len(ep.bootstrap_urls) > 1 else ep.url)
-                host_mesh = Mesh(host_router, credentials=creds)
-                host_mesh.mount(control_service, strict=True)
+                self._serving_ready[ep.id] = False
+                ready_event = asyncio.Event()
                 task = asyncio.create_task(
-                    self._serve_on_router(ep.id, host_mesh),
+                    self._serve_on_router(ep, creds, control_service, ready_event),
                     name=f"aa-control-serve-{ep.id}",
                 )
-                self._server_tasks.append(task)
+                self._server_tasks[ep.id] = task
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(ready_event.wait(), timeout=5.0)
             logger.info("connected to meshcall router id={} bootstrap={}", ep.id, ep.bootstrap_urls)
 
-    async def _serve_on_router(self, router_id: str, host_mesh: Mesh) -> None:
-        try:
-            async with host_mesh.serve(access_log=False):
-                await asyncio.Future()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.exception("aa.v3.Control serving loop exited unexpectedly on router={}", router_id)
+    async def _serve_on_router(
+        self,
+        ep: RouterEndpoint,
+        creds: RouterCredentials,
+        control_service: Any,
+        ready_event: asyncio.Event | None = None,
+    ) -> None:
+        backoff = 1.0
+        while True:
+            host_router = Router(list(ep.bootstrap_urls) if len(ep.bootstrap_urls) > 1 else ep.url)
+            host_mesh = Mesh(host_router, credentials=creds)
+            host_mesh.mount(control_service, strict=True)
+            try:
+                async with host_mesh.serve(access_log=False):
+                    self._serving_ready[ep.id] = True
+                    if ready_event is not None:
+                        ready_event.set()
+                    backoff = 1.0
+                    logger.info("aa.v3.Control registered and serving on router={}", ep.id)
+                    await asyncio.Future()
+            except asyncio.CancelledError:
+                self._serving_ready[ep.id] = False
+                raise
+            except Exception:  # noqa: BLE001
+                self._serving_ready[ep.id] = False
+                logger.exception(
+                    "aa.v3.Control serving loop exited unexpectedly on router={}; restarting in {}s",
+                    ep.id,
+                    backoff,
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(15.0, backoff * 2)
 
     async def stop(self) -> None:
-        for task in self._server_tasks:
+        for task in self._server_tasks.values():
             task.cancel()
-        for task in self._server_tasks:
+        for task in self._server_tasks.values():
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._server_tasks.clear()
+        self._serving_ready.clear()
         for mesh in self._meshes.values():
             with contextlib.suppress(Exception):
                 await mesh.__aexit__(None, None, None)
@@ -188,6 +215,9 @@ class MeshCallRouterPool:
             return True
         if not self._meshes:
             return False
+        for router_id, task in self._server_tasks.items():
+            if task.done() or not self._serving_ready.get(router_id, False):
+                return False
         for mesh in self._meshes.values():
             try:
                 await asyncio.wait_for(mesh.auth.whoami(), timeout=2.0)

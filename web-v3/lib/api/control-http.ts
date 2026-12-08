@@ -1272,6 +1272,11 @@ export async function streamAssistantEvents(
   let currentEvent = "message"
   let dataLines: string[] = []
 
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+
   const flush = () => {
     if (!dataLines.length) {
       currentEvent = "message"
@@ -1291,23 +1296,28 @@ export async function streamAssistantEvents(
     }
   }
 
-  while (!signal.aborted) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ""
-    for (const line of lines) {
-      if (line === "") {
-        flush()
-      } else if (line.startsWith(":")) {
-        // comment / heartbeat
-      } else if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim()
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trim())
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        if (line === "") {
+          flush()
+        } else if (line.startsWith(":")) {
+          // comment / heartbeat
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim()
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim())
+        }
       }
     }
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    await reader.cancel().catch(() => undefined)
   }
 }
 

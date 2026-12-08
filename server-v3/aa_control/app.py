@@ -91,12 +91,41 @@ def create_app(
 
     tc: TokensAnywhereClientPort = tokens_client or HttpTokensAnywhereClient(cfg.assistant.tokens)
 
-    db_engine = engine or create_engine(cfg.database_url)
-    redis_conn = redis_client or Redis.from_url(cfg.redis_url, decode_responses=False)
+    db_engine = engine or create_engine(
+        cfg.database_url,
+        pool_size=cfg.db_pool_size,
+        max_overflow=cfg.db_max_overflow,
+        pool_timeout=cfg.db_pool_timeout_seconds,
+        pool_recycle=cfg.db_pool_recycle_seconds,
+    )
+    if redis_client is not None:
+        redis_conn = redis_client
+        pubsub_conn: Redis | None = None
+    else:
+        redis_conn = Redis.from_url(
+            cfg.redis_url,
+            decode_responses=False,
+            max_connections=cfg.redis_max_connections,
+            socket_connect_timeout=5.0,
+            health_check_interval=30,
+        )
+        # Dedicated Pub/Sub connection pool isolated from command traffic so SSE / watch_devices
+        # can never exhaust the command pool regardless of active subscriber count.
+        pubsub_conn = Redis.from_url(
+            cfg.redis_url,
+            decode_responses=False,
+            max_connections=4,
+            socket_connect_timeout=5.0,
+            health_check_interval=30,
+        )
     redis_store = RedisControlStore(
         redis_conn,
+        pubsub_client=pubsub_conn,
+        owns_pubsub_client=pubsub_conn is not None,
         presence_ttl_seconds=cfg.presence_ttl_seconds,
         normal_digest_cache_ttl_seconds=cfg.normal_digest_cache_ttl_seconds,
+        max_watch_streams_per_user=cfg.max_watch_streams_per_user,
+        max_assistant_sse_per_user=cfg.assistant.max_sse_connections_per_user,
     )
     pool: RouterPoolPort = router_pool if router_pool is not None else MeshCallRouterPool(cfg.routers)
     owns_push_provider = push_provider is None
@@ -249,6 +278,8 @@ def create_app(
                 await provider.close()
             if owns_redis:
                 await redis_store.close()
+            else:
+                await redis_store.close_pubsub()
             if owns_engine:
                 await db_engine.dispose()
 
