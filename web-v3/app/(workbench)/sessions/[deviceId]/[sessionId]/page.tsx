@@ -127,6 +127,8 @@ export default function SessionWorkspacePage() {
     activeAccount,
     clientIdentity,
     sessions,
+    archivedSessions,
+    setSessionArchived,
     isLocalDevice,
     refreshSessions,
   } = useWorkbench()
@@ -139,8 +141,11 @@ export default function SessionWorkspacePage() {
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
 
   const summary = useMemo(
-    () => sessions.find((s) => s.device_id === deviceId && s.id === sessionId) ?? null,
-    [sessions, deviceId, sessionId]
+    () =>
+      sessions.find((s) => s.device_id === deviceId && s.id === sessionId) ??
+      archivedSessions.find((s) => s.device_id === deviceId && s.id === sessionId) ??
+      null,
+    [sessions, archivedSessions, deviceId, sessionId]
   )
 
   const [store] = useState(() => new TimelineStore())
@@ -152,6 +157,8 @@ export default function SessionWorkspacePage() {
   const [retryNonce, setRetryNonce] = useState(0)
   const [pairOpen, setPairOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiving, setArchiving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
   const reloading = reloadingSessionId === sessionId
@@ -724,6 +731,24 @@ export default function SessionWorkspacePage() {
     }
   }
 
+  const handleArchive = async () => {
+    setArchiving(true)
+    try {
+      await setSessionArchived(deviceId, sessionId, true)
+      const archivedKey = `${deviceId}:${sessionId}`
+      if (prefs.pins.includes(archivedKey)) {
+        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== archivedKey) }))
+      }
+      setArchiveOpen(false)
+      toast.success(t("conv.archived"))
+      router.replace("/")
+    } catch (err) {
+      toast.error(errorText(err))
+    } finally {
+      setArchiving(false)
+    }
+  }
+
   const exportJson = () => {
     const blob = new Blob([JSON.stringify({ session, control, messages: timeline.messages }, null, 2)], {
       type: "application/json",
@@ -981,7 +1006,9 @@ export default function SessionWorkspacePage() {
 
   const caps = session?.capabilities
   const canRename = caps?.rename ? caps.rename.available : true
-  const canDelete = caps?.delete ? caps.delete.available : true
+  // v3 keeps conversations on the device and retires them through the archive, so delete is only offered when the
+  // agent's own capability says it can (the capability is absent on connectors that never support it).
+  const canDelete = Boolean(caps?.delete?.available)
   const canFork = caps?.fork ? caps.fork.available : true
   const canRewind = caps?.rewind ? caps.rewind.available : true
   const canQueue = caps?.queue ? caps.queue.available : true
@@ -1330,6 +1357,7 @@ export default function SessionWorkspacePage() {
               details: () => setDetailsOpen(true),
               copyId: () => copy(sessionId),
               exportJson,
+              archive: () => setArchiveOpen(true),
               remove: () => setDeleteOpen(true),
             }}
           />
@@ -1688,6 +1716,17 @@ export default function SessionWorkspacePage() {
         destructive
         pending={deleting}
         onConfirm={() => void handleDelete()}
+      />
+
+      <ConfirmDialog
+        open={archiveOpen}
+        onOpenChange={setArchiveOpen}
+        title={t("conv.archiveTitle", { title })}
+        description={t("conv.archiveDesc")}
+        confirmLabel={t("conv.archive")}
+        cancelLabel={t("common.cancel")}
+        pending={archiving}
+        onConfirm={() => void handleArchive()}
       />
 
       <Dialog

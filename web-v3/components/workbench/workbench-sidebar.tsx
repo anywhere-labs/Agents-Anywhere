@@ -245,6 +245,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     updateDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    setSessionArchived,
     revokedRepairDevice,
     clearRevokedRepairDevice,
   } = useWorkbench()
@@ -252,8 +253,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
   const [renamingOrches, setRenamingOrches] = useState<{ id: string; title: string } | null>(null)
   const [deletingOrches, setDeletingOrches] = useState<{ id: string; title: string } | null>(null)
-  const [deletingSession, setDeletingSession] = useState<SessionSummary | null>(null)
-  const [deletingSessionPending, setDeletingSessionPending] = useState(false)
+  const [archivingSession, setArchivingSession] = useState<SessionSummary | null>(null)
+  const [archivingSessionPending, setArchivingSessionPending] = useState(false)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
@@ -717,12 +718,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       },
       { type: "separator" },
       {
-        id: "delete",
-        label: t("common.delete"),
-        icon: "trash",
-        destructive: true,
+        id: "archive",
+        label: t("conv.archive"),
+        icon: "archive",
         disabled: !devOnline,
-        onSelect: () => setDeletingSession(s),
+        onSelect: () => setArchivingSession(s),
       },
     ])
   }
@@ -790,39 +790,32 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          variant="destructive"
           disabled={devices.find((d) => d.id === s.device_id)?.presence !== "online"}
-          onClick={() => setDeletingSession(s)}
+          onClick={() => setArchivingSession(s)}
         >
-          <Trash2Icon />
-          {t("common.delete")}
+          <ArchiveIcon />
+          {t("conv.archive")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 
-  const submitDeleteSession = async () => {
-    if (!deletingSession || !tunnelManager) return
-    const target = deletingSession
-    const dev = devices.find((d) => d.id === target.device_id)
-    if (!dev) {
-      setDeletingSession(null)
-      return
-    }
-    setDeletingSessionPending(true)
+  const submitArchiveSession = async () => {
+    if (!archivingSession) return
+    const target = archivingSession
+    setArchivingSessionPending(true)
     try {
-      await tunnelManager.deleteSession(dev, target.id)
+      await setSessionArchived(target.device_id, target.id, true)
       setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(target), false) }))
-      setDeletingSession(null)
-      await refreshSessions()
+      setArchivingSession(null)
+      toast.success(t("conv.archived"))
       if (pathname === sessionHref(target.device_id, target.id)) {
         go("/")
       }
-      toast.success(t("common.saved"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
-      setDeletingSessionPending(false)
+      setArchivingSessionPending(false)
     }
   }
 
@@ -2713,19 +2706,18 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         }}
       />
 
-      {/* Delete conversation confirmation */}
+      {/* Archive conversation confirmation */}
       <ConfirmDialog
-        open={Boolean(deletingSession)}
+        open={Boolean(archivingSession)}
         onOpenChange={(open) => {
-          if (!open) setDeletingSession(null)
+          if (!open) setArchivingSession(null)
         }}
-        title={t("conv.deleteTitle")}
-        description={t("conv.deleteDesc", { title: deletingSession?.title || t("wb.untitled") })}
-        confirmLabel={t("common.delete")}
+        title={t("conv.archiveTitle", { title: archivingSession?.title || t("wb.untitled") })}
+        description={t("conv.archiveDesc")}
+        confirmLabel={t("conv.archive")}
         cancelLabel={t("common.cancel")}
-        destructive
-        pending={deletingSessionPending}
-        onConfirm={() => void submitDeleteSession()}
+        pending={archivingSessionPending}
+        onConfirm={() => void submitArchiveSession()}
       />
 
       {/* Rename Orches conversation dialog */}

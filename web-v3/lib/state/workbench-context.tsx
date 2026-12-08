@@ -35,6 +35,7 @@ import {
   createSessionMergeState,
   getMergedProjects,
   getMergedSessions,
+  partitionArchivedSessions,
   prependDeviceSession,
   removeDeviceSessions,
   retainDeviceSessions,
@@ -106,7 +107,10 @@ export interface WorkbenchContextValue {
   activateEncryptedDevice: (deviceId: string) => Promise<void>
   retryEncryptedDevice: (deviceId: string) => Promise<void>
   mergeState: SessionMergeState
+  /** Conversations in the working lists; archived ones are only in `archivedSessions`. */
   sessions: SessionSummary[]
+  /** Conversations the user moved to the archived group, restorable from Settings. */
+  archivedSessions: SessionSummary[]
   projects: { device_id: string; cwd: string; name: string }[]
   /** Per-device persistent projects from `aa.v3.Device/list_projects` (Spec §7). */
   deviceProjectsMap: Record<string, ProjectRecordView[]>
@@ -153,6 +157,7 @@ export interface WorkbenchContextValue {
     prevId?: string | null,
     nextId?: string | null
   ) => Promise<void>
+  setSessionArchived: (deviceId: string, sessionId: string, archived: boolean) => Promise<void>
   startSasPairing: (deviceId: string, clientLabel?: string) => Promise<SasPairingRequest>
   pollSasPairingStatus: (deviceId: string, pairingId: string) => Promise<SasPairingPollResult>
   completeSasPairing: (params: {
@@ -1495,6 +1500,31 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     [findOnlineDevice, refreshSessions]
   )
 
+  const setSessionArchived = useCallback(
+    async (deviceId: string, sessionId: string, archived: boolean) => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      await tunnels.setSessionArchived(dev, sessionId, archived)
+      // The device also broadcasts the new metadata; patch locally so the list moves without a round trip.
+      setMergeState((prev) => {
+        const slice = prev.byDevice[deviceId]
+        if (!slice) return prev
+        return {
+          ...prev,
+          byDevice: {
+            ...prev.byDevice,
+            [deviceId]: {
+              ...slice,
+              sessions: slice.sessions.map((s) => (s.id === sessionId ? { ...s, archived } : s)),
+            },
+          },
+        }
+      })
+    },
+    [findOnlineDevice]
+  )
+
   const signInLocal = useCallback(
     async (params: { serverUrl: string; email: string; password: string }) => {
       const serverUrl = normalizeServerUrl(params.serverUrl)
@@ -1862,7 +1892,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     void refreshDevices()
   }, [refreshDevices])
 
-  const sessions = useMemo(() => getMergedSessions(mergeState), [mergeState])
+  const allSessions = useMemo(() => getMergedSessions(mergeState), [mergeState])
+  const { active: sessions, archived: archivedSessions } = useMemo(
+    () => partitionArchivedSessions(allSessions),
+    [allSessions]
+  )
   const projects = useMemo(() => getMergedProjects(mergeState), [mergeState])
 
   const value = useMemo<WorkbenchContextValue>(
@@ -1883,6 +1917,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       retryEncryptedDevice,
       mergeState,
       sessions,
+      archivedSessions,
       projects,
       deviceProjectsMap,
       controlClient,
@@ -1907,6 +1942,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       reorderDeviceProject,
       deleteDeviceProject,
       reorderDeviceSession,
+      setSessionArchived,
       startSasPairing,
       pollSasPairingStatus,
       completeSasPairing,
@@ -1937,6 +1973,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       retryEncryptedDevice,
       mergeState,
       sessions,
+      archivedSessions,
       projects,
       deviceProjectsMap,
       controlClient,
@@ -1961,6 +1998,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       reorderDeviceProject,
       deleteDeviceProject,
       reorderDeviceSession,
+      setSessionArchived,
       startSasPairing,
       pollSasPairingStatus,
       completeSasPairing,

@@ -1195,6 +1195,17 @@ export class DeviceTunnelManager {
     )
   }
 
+  /** Move a conversation in or out of the archived group. AA's archive is metadata only (never touches the agent). */
+  async setSessionArchived(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    id: string,
+    archived: boolean
+  ): Promise<void> {
+    return this.withRefresh(device, async (mesh) => {
+      await new DeviceClient(mesh, device.id).set_session_archived(id, archived, false)
+    })
+  }
+
   async *watchSession(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
     sessionId: string,

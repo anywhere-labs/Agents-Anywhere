@@ -128,7 +128,7 @@ function SessionRow({
   onMoveUp,
   onMoveDown,
   onTogglePin,
-  onDelete,
+  onArchive,
 }: {
   s: SessionSummary
   deviceId: string
@@ -144,7 +144,7 @@ function SessionRow({
   onMoveUp?: () => void
   onMoveDown?: () => void
   onTogglePin?: () => void
-  onDelete?: () => void
+  onArchive?: () => void
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
@@ -206,14 +206,13 @@ function SessionRow({
                 .then(() => toast.success(t("common.copied")))
                 .catch(() => toast.error(t("common.copyFailed"))),
           },
-          onDelete ? { type: "separator" } : null,
-          onDelete
+          onArchive ? { type: "separator" } : null,
+          onArchive
             ? {
-                id: "delete",
-                label: t("common.delete"),
-                icon: "trash",
-                destructive: true,
-                onSelect: onDelete,
+                id: "archive",
+                label: t("conv.archive"),
+                icon: "archive",
+                onSelect: onArchive,
               }
             : null,
         ])
@@ -242,7 +241,7 @@ function SessionRow({
           {shortAgo(s.updated_at, locale)}
         </span>
       </Link>
-      {(onMoveUp || onMoveDown || onTogglePin || onDelete) && (
+      {(onMoveUp || onMoveDown || onTogglePin || onArchive) && (
         <div className="flex shrink-0 items-center pr-1 opacity-0 transition-opacity group-hover/srow:opacity-100 group-focus-within/srow:opacity-100">
           {onTogglePin && (
             <Button
@@ -265,16 +264,16 @@ function SessionRow({
               <ArrowDownIcon className="size-3" />
             </Button>
           )}
-          {onDelete && (
+          {onArchive && (
             <Button
               variant="ghost"
               size="icon-xs"
-              aria-label={t("common.delete")}
-              title={t("common.delete")}
-              className="text-muted-foreground hover:text-destructive"
-              onClick={onDelete}
+              aria-label={t("conv.archive")}
+              title={t("conv.archive")}
+              className="text-muted-foreground hover:text-foreground"
+              onClick={onArchive}
             >
-              <Trash2Icon className="size-3" />
+              <ArchiveIcon className="size-3" />
             </Button>
           )}
         </div>
@@ -311,6 +310,7 @@ function DeviceWorkbenchPageInner() {
     reorderDeviceProject,
     deleteDeviceProject,
     reorderDeviceSession,
+    setSessionArchived,
     removeLocalDeviceTrust,
   } = useWorkbench()
   const { requestNormalFallbackConfirm } = useWorkbenchUi()
@@ -361,8 +361,8 @@ function DeviceWorkbenchPageInner() {
   const [cwdFilter, setCwdFilter] = useState<string | null>(searchCwdParam)
   const [archivedProjects, setArchivedProjects] = useState<ProjectRecordView[]>([])
   const [archivedOpen, setArchivedOpen] = useState(false)
-  const [deletingSession, setDeletingSession] = useState<SessionSummary | null>(null)
-  const [deletingSessionPending, setDeletingSessionPending] = useState(false)
+  const [archivingSession, setArchivingSession] = useState<SessionSummary | null>(null)
+  const [archivingSessionPending, setArchivingSessionPending] = useState(false)
 
   if (seenSearchKey !== searchKey) {
     setSeenSearchKey(searchKey)
@@ -702,20 +702,19 @@ function DeviceWorkbenchPageInner() {
     }
   }
 
-  const confirmDeleteSession = async () => {
-    if (!deletingSession || !tunnelManager || !tunnelDevice) return
-    const target = deletingSession
-    setDeletingSessionPending(true)
+  const confirmArchiveSession = async () => {
+    if (!archivingSession) return
+    const target = archivingSession
+    setArchivingSessionPending(true)
     try {
-      await tunnelManager.deleteSession(tunnelDevice, target.id)
+      await setSessionArchived(device.id, target.id, true)
       setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(target), false) }))
-      setDeletingSession(null)
-      await refreshSessions()
-      toast.success(t("common.saved"))
+      setArchivingSession(null)
+      toast.success(t("conv.archived"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
-      setDeletingSessionPending(false)
+      setArchivingSessionPending(false)
     }
   }
 
@@ -1387,7 +1386,7 @@ function DeviceWorkbenchPageInner() {
                           deviceId={device.id}
                           pinned={isSessionPinned(s)}
                           onTogglePin={() => toggleSessionPin(s)}
-                          onDelete={online ? () => setDeletingSession(s) : undefined}
+                          onArchive={online ? () => setArchivingSession(s) : undefined}
                         />
                       ))}
                     </div>
@@ -1676,7 +1675,7 @@ function DeviceWorkbenchPageInner() {
                                     setDropTargetKey(null)
                                   }}
                                   onTogglePin={() => toggleSessionPin(s)}
-                                  onDelete={online ? () => setDeletingSession(s) : undefined}
+                                  onArchive={online ? () => setArchivingSession(s) : undefined}
                                   onMoveUp={
                                     online && !filter.trim() && partIdx > 0
                                       ? () => void moveSession(samePartition, partIdx, partIdx - 1)
@@ -1714,7 +1713,7 @@ function DeviceWorkbenchPageInner() {
                               pinned={isSessionPinned(s)}
                               showAgent
                               onTogglePin={() => toggleSessionPin(s)}
-                              onDelete={online ? () => setDeletingSession(s) : undefined}
+                              onArchive={online ? () => setArchivingSession(s) : undefined}
                             />
                           ))}
                         </div>
@@ -1845,17 +1844,16 @@ function DeviceWorkbenchPageInner() {
       />
 
       <ConfirmDialog
-        open={Boolean(deletingSession)}
+        open={Boolean(archivingSession)}
         onOpenChange={(open) => {
-          if (!open) setDeletingSession(null)
+          if (!open) setArchivingSession(null)
         }}
-        title={t("conv.deleteTitle")}
-        description={t("conv.deleteDesc", { title: deletingSession?.title || t("wb.untitled") })}
-        confirmLabel={t("common.delete")}
+        title={t("conv.archiveTitle", { title: archivingSession?.title || t("wb.untitled") })}
+        description={t("conv.archiveDesc")}
+        confirmLabel={t("conv.archive")}
         cancelLabel={t("common.cancel")}
-        destructive
-        pending={deletingSessionPending}
-        onConfirm={() => void confirmDeleteSession()}
+        pending={archivingSessionPending}
+        onConfirm={() => void confirmArchiveSession()}
       />
 
       <ConfirmDialog

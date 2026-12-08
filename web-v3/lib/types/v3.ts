@@ -235,6 +235,8 @@ export interface SessionSummary {
   state: SessionState
   unread: boolean
   pinned: boolean
+  /** Moved out of the main lists by the user; still on the device, restorable from settings. */
+  archived?: boolean
   /** The side panel layout saved with this conversation on the device (null when none was saved). */
   layout?: SessionLayout | null
   sort_key?: string

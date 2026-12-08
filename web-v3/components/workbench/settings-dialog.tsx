@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
+  ArchiveIcon,
   CloudIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
@@ -40,13 +41,22 @@ import { formatSize } from "@/lib/workbench/time"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { ArchivedSessionsSection } from "@/components/workbench/archived-sessions-section"
 import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 
-export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption"
+export type SettingsSection =
+  | "general"
+  | "local"
+  | "orches"
+  | "account"
+  | "drive"
+  | "apps"
+  | "archived"
+  | "encryption"
 
 export interface SettingsSectionMeta {
   id: SettingsSection
@@ -83,6 +93,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     driveOnly: true,
   },
   { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon, keywords: "mcp grants oauth apps", cloudOnly: true },
+  {
+    id: "archived",
+    label: "settings.nav.archived",
+    Icon: ArchiveIcon,
+    keywords: "archived conversations restore hidden",
+  },
   { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon, keywords: "vault e2ee keys pairing encryption" },
 ]
 
@@ -574,6 +590,8 @@ function SettingsBody({
           </Card>
         </Group>
       )}
+
+      {section === "archived" && <ArchivedSessionsSection />}
 
       {section === "encryption" && (
         <>
