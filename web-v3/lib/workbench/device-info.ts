@@ -259,20 +259,34 @@ let quotaState: { key: string; quota: DriveQuotaView | null; at: number } | null
 const quotaListeners = new Set<() => void>()
 let quotaInflight: { key: string; seq: number } | null = null
 let quotaSeq = 0
+let quotaVersion = 0
 
-/** Mark the cached Drive quota stale so the next render/mount refetches fresh usage. */
-export function invalidateDriveQuota(): void {
-  if (quotaState) {
+/** Mark the cached Drive quota stale (or clear it) so active subscribers immediately refetch live limits. */
+export function invalidateDriveQuota(opts?: { clear?: boolean }): void {
+  quotaVersion += 1
+  if (opts?.clear) {
+    quotaState = null
+  } else if (quotaState) {
     quotaState = { ...quotaState, at: 0 }
   }
   quotaInflight = null
   for (const l of quotaListeners) l()
 }
 
-/** The account's drive quota, fetched at most once a minute; null while unknown or when the drive is unreachable. */
+/** The account's live drive quota; refetches immediately on login, account switch, or invalidation. */
 export function useDriveQuota(): DriveQuotaView | null {
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const key = activeAccount?.accountId ?? ""
+  const version = useSyncExternalStore(
+    (l) => {
+      quotaListeners.add(l)
+      return () => {
+        quotaListeners.delete(l)
+      }
+    },
+    () => quotaVersion,
+    () => 0
+  )
   const snap = useSyncExternalStore(
     (l) => {
       quotaListeners.add(l)
@@ -305,6 +319,6 @@ export function useDriveQuota(): DriveQuotaView | null {
       if (quotaInflight?.seq === seq) quotaInflight = null
       for (const l of quotaListeners) l()
     })()
-  }, [activeAccount, getFreshAccessToken, key])
+  }, [activeAccount, getFreshAccessToken, key, version])
   return snap
 }

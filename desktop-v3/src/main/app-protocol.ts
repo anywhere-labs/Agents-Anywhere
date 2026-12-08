@@ -281,15 +281,24 @@ export async function proxyRequest(
     if (!HOP_HEADERS.has(key.toLowerCase())) headers.set(key, value);
   });
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+  const upstreamAbort = new AbortController();
+  const onRequestAbort = () => upstreamAbort.abort();
+  if (request.signal.aborted) {
+    upstreamAbort.abort();
+  } else {
+    request.signal.addEventListener("abort", onRequestAbort, { once: true });
+  }
   let upstream: Response;
   try {
     upstream = await fetchImpl(target, {
       method: request.method,
       headers,
+      signal: upstreamAbort.signal,
       ...(hasBody ? { body: request.body, duplex: "half" as const } : {}),
       redirect: "manual",
     });
   } catch (error) {
+    request.signal.removeEventListener("abort", onRequestAbort);
     const message = error instanceof Error ? error.message : String(error);
     return new Response(
       JSON.stringify({ code: "control_unreachable", detail: `Cannot reach the control server: ${message}` }),
@@ -301,7 +310,47 @@ export async function proxyRequest(
     if (!STRIP_RESPONSE_HEADERS.has(key.toLowerCase())) out.set(key, value);
   });
   const nullBody = [101, 204, 205, 304].includes(upstream.status);
-  return new Response(nullBody ? null : upstream.body, {
+  if (nullBody || !upstream.body) {
+    request.signal.removeEventListener("abort", onRequestAbort);
+    return new Response(null, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: out,
+    });
+  }
+  // Wrap the upstream body stream so renderer aborts or stream cancellations immediately abort the
+  // upstream fetch (preventing leaked SSE connections such as `/assistant/events` in the main process).
+  const reader = upstream.body.getReader();
+  const wrappedBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          request.signal.removeEventListener("abort", onRequestAbort);
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        request.signal.removeEventListener("abort", onRequestAbort);
+        if (upstreamAbort.signal.aborted) {
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+          return;
+        }
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      request.signal.removeEventListener("abort", onRequestAbort);
+      upstreamAbort.abort();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return new Response(wrappedBody, {
     status: upstream.status,
     statusText: upstream.statusText,
     headers: out,

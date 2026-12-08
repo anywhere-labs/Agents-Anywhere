@@ -10,12 +10,14 @@ import httpx
 from loguru import logger
 
 from aa_control.core.config import OidcAuthConfig
-from aa_control.core.entitlements import EntitlementMap, merge_entitlements
+from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
 from aa_control.core.errors import UnauthenticatedError, UpstreamUnavailableError
 from aa_control.core.models import OidcPublicConfig
 from aa_control.core.oidc import (
     OidcDiscoveryDocument,
     VerifiedOidcIdentity,
+    extract_active_context,
+    extract_oidc_role,
     inspect_jwt_header,
     parse_jwk_set,
     sanitize_avatar_url,
@@ -25,7 +27,7 @@ from aa_control.core.oidc import (
 
 @dataclass(frozen=True)
 class UpstreamOidcProfile:
-    """Profile snapshot returned by OIDC ``/oauth/userinfo`` (including versioned ``picture`` URL)."""
+    """Profile & entitlement snapshot returned by OIDC ``/oauth/userinfo``."""
 
     subject: str
     display_name: str | None = None
@@ -33,6 +35,13 @@ class UpstreamOidcProfile:
     email_verified: bool = False
     avatar: str | None = None
     has_avatar: bool = False
+    role: str | None = None
+    plan: str | None = None
+    has_plan: bool = False
+    entitlements: EntitlementMap | None = None
+    has_entitlements: bool = False
+    active_context: dict[str, Any] | None = None
+    has_active_context: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,7 +52,9 @@ class UpstreamOidcUserStatus:
     disabled: bool
     role: str | None = None
     plan: str | None = None
+    has_plan: bool = False
     entitlements: EntitlementMap | None = None
+    has_entitlements: bool = False
     display_name: str | None = None
     email: str | None = None
     email_verified: bool = False
@@ -141,6 +152,24 @@ class OidcJwksVerifier:
             has_avatar = "picture" in raw or "avatar_url" in raw
             avatar_raw = raw.get("picture") if "picture" in raw else raw.get("avatar_url")
             avatar = sanitize_avatar_url(avatar_raw) if has_avatar else None
+            role = extract_oidc_role(
+                raw,
+                role_claim=self._config.role_claim,
+                admin_roles=self._config.admin_roles,
+            )
+            has_plan = self._config.plan_claim in raw
+            plan = _opt_str(raw.get(self._config.plan_claim)) if has_plan else None
+            raw_ent = raw.get(self._config.entitlements_claim)
+            has_entitlements = self._config.entitlements_claim in raw and (
+                raw_ent is None or isinstance(raw_ent, Mapping)
+            )
+            entitlements = (
+                sanitize_entitlements(raw_ent if isinstance(raw_ent, Mapping) else None)
+                if has_entitlements
+                else None
+            )
+            has_active_context = "active_context" in raw
+            active_context = extract_active_context(raw.get("active_context")) if has_active_context else None
             return UpstreamOidcProfile(
                 subject=subject,
                 display_name=display_name,
@@ -148,6 +177,13 @@ class OidcJwksVerifier:
                 email_verified=email_verified,
                 avatar=avatar,
                 has_avatar=has_avatar,
+                role=role,
+                plan=plan,
+                has_plan=has_plan,
+                entitlements=entitlements,
+                has_entitlements=has_entitlements,
+                active_context=active_context,
+                has_active_context=has_active_context,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("OIDC userinfo fetch error from {}: {}", endpoint, exc)
@@ -178,14 +214,22 @@ class OidcJwksVerifier:
             if not isinstance(raw, dict):
                 return None
             disabled = bool(raw.get("disabled") is True or raw.get("banned") is True or raw.get("active") is False)
-            raw_ent = raw.get("entitlements")
+            raw_ent = raw.get(self._config.entitlements_claim)
+            has_entitlements = self._config.entitlements_claim in raw and (
+                raw_ent is None or isinstance(raw_ent, Mapping)
+            )
             entitlements = (
-                merge_entitlements(self._default_entitlements, raw_ent)
-                if isinstance(raw_ent, Mapping)
+                sanitize_entitlements(raw_ent if isinstance(raw_ent, Mapping) else None)
+                if has_entitlements
                 else None
             )
-            role = _opt_str(raw.get("role"))
-            plan = _opt_str(raw.get("plan"))
+            role = extract_oidc_role(
+                raw,
+                role_claim=self._config.role_claim,
+                admin_roles=self._config.admin_roles,
+            )
+            has_plan = self._config.plan_claim in raw
+            plan = _opt_str(raw.get(self._config.plan_claim)) if has_plan else None
             display_name = (
                 _opt_str(raw.get("name"))
                 or _opt_str(raw.get("preferred_username"))
@@ -202,7 +246,9 @@ class OidcJwksVerifier:
                 disabled=disabled,
                 role=role,
                 plan=plan,
+                has_plan=has_plan,
                 entitlements=entitlements,
+                has_entitlements=has_entitlements,
                 display_name=display_name,
                 email=email,
                 email_verified=email_verified,

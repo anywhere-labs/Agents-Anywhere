@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import secrets
 from collections.abc import AsyncIterator, Coroutine
 from typing import Any, TypeVar
 
@@ -6,17 +8,18 @@ from meshcall import (
     InvalidArgumentError as MeshInvalidArgumentError,
 )
 from meshcall import (
-    PermissionDeniedError as MeshPermissionDeniedError,
-)
-from meshcall import (
-    ResourceExhaustedError as MeshResourceExhaustedError,
-)
-from meshcall import (
+    MeshCallError,
     RpcContext,
     mutates,
     query,
     service,
     stream,
+)
+from meshcall import (
+    PermissionDeniedError as MeshPermissionDeniedError,
+)
+from meshcall import (
+    ResourceExhaustedError as MeshResourceExhaustedError,
 )
 from meshcall import (
     UnauthenticatedError as MeshUnauthenticatedError,
@@ -99,11 +102,20 @@ def _translate_error(exc: ControlError) -> Exception:
         return MeshInvalidArgumentError(exc.message)
     if isinstance(exc, RateLimitError):
         return MeshResourceExhaustedError(exc.message)
-    if isinstance(exc, (DeviceOfflineError, UpstreamUnavailableError)):
-        return MeshUnavailableError(exc.message)
+    if isinstance(exc, DeviceOfflineError):
+        # Use an application-defined error code instead of `unavailable` so normal calls against
+        # offline devices never trip meshcall-router's circuit breaker on `aa.v3.Control`.
+        return MeshCallError(
+            "device_offline",
+            exc.message,
+            retryable=True,
+            details={"reason": "device_offline"},
+        )
+    if isinstance(exc, UpstreamUnavailableError):
+        return MeshUnavailableError(exc.message, retryable=True)
     if isinstance(exc, NotFoundError):
         return MeshInvalidArgumentError(exc.message)
-    return MeshUnavailableError(exc.message)
+    return MeshCallError(exc.code, exc.message)
 
 
 _T = TypeVar("_T")
@@ -145,16 +157,29 @@ class ControlRpcService:
                 yield item
             return
 
-        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=128)
+
+        def _deliver(entry: tuple[str, Any]) -> None:
+            if queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(entry)
+
+        def _enqueue(entry: tuple[str, Any]) -> None:
+            if caller_loop.is_closed():
+                return
+            with contextlib.suppress(RuntimeError):
+                caller_loop.call_soon_threadsafe(_deliver, entry)
 
         async def _pump() -> None:
             try:
                 async for item in gen_factory():
-                    caller_loop.call_soon_threadsafe(queue.put_nowait, ("item", item))
+                    _enqueue(("item", item))
             except BaseException as exc:  # noqa: BLE001
-                caller_loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+                _enqueue(("error", exc))
             else:
-                caller_loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+                _enqueue(("done", None))
 
         pump_future = asyncio.run_coroutine_threadsafe(_pump(), target)
         try:
@@ -459,6 +484,7 @@ class ControlRpcService:
     ) -> PresenceAck:
         """Long-lived client stream carrying Connector presence heartbeats and normal-mode digests."""
         device = _require_device(ctx)
+        stream_id = secrets.token_hex(8)
         accepted = 0
         try:
             async for report in items:
@@ -466,13 +492,16 @@ class ControlRpcService:
                     self._devices.handle_presence_report(
                         authenticated_device_id=device.device_id,
                         report=report,
+                        stream_id=stream_id,
                     )
                 )
                 accepted += 1
         except ControlError as exc:
             raise _translate_error(exc) from exc
         finally:
-            await self._on_app_loop(self._devices.mark_device_offline(device.device_id))
+            await self._on_app_loop(
+                self._devices.mark_device_offline(device.device_id, stream_id=stream_id)
+            )
         return PresenceAck(accepted=accepted)
 
     @mutates(idempotent=False)

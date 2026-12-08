@@ -112,10 +112,13 @@ export function UsageTrendsChart({
   const maxVal = Math.max(1, rawMax)
   const midVal = Math.round(maxVal / 2)
 
+  const barGapClass =
+    points.length > 45 ? "gap-px" : points.length > 20 ? "gap-0.5" : "gap-1"
+
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2">
       <div
-        className="relative flex h-48 rounded-2xl bg-background/80 px-3 pt-4 pb-2.5"
+        className="relative flex h-48 min-w-0 overflow-hidden rounded-2xl bg-background/80 px-2.5 pt-4 pb-2.5 sm:px-3"
         role="img"
         aria-label={ariaLabel}
         onMouseLeave={() => onHoverIdx(null)}
@@ -123,7 +126,7 @@ export function UsageTrendsChart({
         {/* Subtle Y-axis labels */}
         <div
           aria-hidden="true"
-          className="mr-2.5 flex min-w-9 shrink-0 flex-col justify-between pb-0.5 text-right font-mono text-[10px] text-muted-foreground/75 tabular-nums select-none"
+          className="mr-2 flex min-w-8 shrink-0 flex-col justify-between pb-0.5 text-right font-mono text-[10px] text-muted-foreground/75 tabular-nums select-none sm:mr-2.5 sm:min-w-9"
         >
           <span>{rawMax > 0 ? fmt(maxVal) : "1"}</span>
           <span>{midVal > 0 && midVal < maxVal ? fmt(midVal) : ""}</span>
@@ -131,7 +134,7 @@ export function UsageTrendsChart({
         </div>
 
         {/* Plot area with dashed reference hairlines */}
-        <div className="relative flex flex-1 items-end gap-1">
+        <div className={cn("relative flex min-w-0 flex-1 items-end overflow-hidden", barGapClass)}>
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 flex flex-col justify-between"
@@ -179,7 +182,7 @@ export function UsageTrendsChart({
       </div>
 
       {/* X-axis ticks */}
-      <div className="flex items-center justify-between pl-12 pr-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+      <div className="flex min-w-0 items-center justify-between gap-2 pl-10 pr-1 font-mono text-[11px] text-muted-foreground tabular-nums sm:pl-12">
         <span>{formatShortDate(points[0]?.date ?? "")}</span>
         {points.length >= 14 && (
           <span>{formatShortDate(points[Math.floor(points.length * 0.33)]?.date ?? "")}</span>
@@ -248,9 +251,9 @@ export function CumulativeGrowthChart({
   const active = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null
 
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2">
       <div
-        className="relative flex h-44 rounded-2xl bg-background/80 px-3 pt-3.5 pb-2.5"
+        className="relative flex h-44 min-w-0 overflow-hidden rounded-2xl bg-background/80 px-2.5 pt-3.5 pb-2.5 sm:px-3"
         role="img"
         aria-label={ariaLabel}
         onMouseLeave={() => onHoverIdx(null)}
@@ -385,18 +388,18 @@ export function HourlyActivityChart({
   }
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center justify-between text-xs tabular-nums">
+    <div className="min-w-0 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
         <span className="text-muted-foreground">00:00 – 23:00</span>
         {activeEntry && (
-          <span className="rounded-full bg-background px-2.5 py-0.5 font-mono text-[11px] text-foreground">
+          <span className="max-w-full truncate rounded-full bg-background px-2.5 py-0.5 font-mono text-[11px] text-foreground">
             {peakSummary(String(activeEntry.hour).padStart(2, "0"), activeEntry.events)}
           </span>
         )}
       </div>
 
       <div
-        className="flex h-32 items-end gap-1 rounded-2xl bg-background/80 px-3 pt-4 pb-2"
+        className="flex h-32 min-w-0 items-end gap-0.5 overflow-hidden rounded-2xl bg-background/80 px-2.5 pt-4 pb-2 sm:gap-1 sm:px-3"
         role="img"
         aria-label={ariaLabel}
         onMouseLeave={() => setHoveredHour(null)}
@@ -482,7 +485,7 @@ export function RetentionCohortCard({
   }
 
   return (
-    <section className="flex h-full flex-col gap-3 rounded-card bg-card p-5">
+    <section className="flex h-full min-w-0 flex-col gap-3 rounded-card bg-card p-4 sm:p-5">
       <div className="space-y-0.5">
         <h3 className="text-sm font-semibold text-foreground">{title}</h3>
         <p className="text-xs text-muted-foreground">{description}</p>
@@ -491,7 +494,12 @@ export function RetentionCohortCard({
       {rows.length === 0 ? (
         <p className="py-8 text-center text-xs text-muted-foreground">{emptyLabel}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={title}
+          className="min-w-0 max-w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-border/60 text-[11px] text-muted-foreground">
@@ -583,7 +591,7 @@ export function FleetCompositionCard({
   }, [])
 
   return (
-    <section className="@container flex w-full flex-col justify-between gap-5 rounded-card bg-card p-5">
+    <section className="@container flex w-full min-w-0 flex-col justify-between gap-5 rounded-card bg-card p-4 sm:p-5">
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{title}</h3>
@@ -818,7 +826,7 @@ export function TopDriveConsumersCard({
 }) {
   const maxBytes = items.reduce((m, item) => Math.max(m, item.usedBytes), 1)
   return (
-    <section className="flex w-full flex-col gap-3 rounded-card bg-card p-5">
+    <section className="flex w-full min-w-0 flex-col gap-3 rounded-card bg-card p-4 sm:p-5">
       <div className="space-y-0.5">
         <h3 className="text-sm font-semibold text-foreground">{title}</h3>
         <p className="text-xs text-muted-foreground">{description}</p>
@@ -893,7 +901,7 @@ export function TopActionsCard({
   const maxCount = items.reduce((max, i) => Math.max(max, i.count), 1)
 
   return (
-    <section className="@container flex w-full flex-col gap-4 rounded-card bg-card p-5">
+    <section className="@container flex w-full min-w-0 flex-col gap-4 rounded-card bg-card p-4 sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-foreground">{title}</h3>
         {total > 0 && (

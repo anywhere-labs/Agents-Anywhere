@@ -195,8 +195,11 @@ class DriveService:
     ) -> dict[str, Any]:
         if direct_entitlements is not None:
             return merge_entitlements(self._settings.default_entitlements, direct_entitlements)
-        cached = await self._redis.get_user_entitlements(user_id)
-        return merge_entitlements(self._settings.default_entitlements, cached)
+        user = await self._repo.get_user_by_id(user_id)
+        return merge_entitlements(
+            self._settings.default_entitlements,
+            user.entitlements if user is not None else None,
+        )
 
     async def get_quota(
         self,

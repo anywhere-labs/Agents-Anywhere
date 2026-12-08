@@ -315,7 +315,7 @@ export function ConversationHeader({
             {resolvedProject && (
               <>
                 <span aria-hidden className="hidden shrink-0 lg:inline">·</span>
-                <Tooltip>
+                <Tooltip hideOnWindowsDesktop>
                   <TooltipTrigger
                     render={
                       <Link

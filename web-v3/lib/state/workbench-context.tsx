@@ -52,7 +52,11 @@ import {
   type UserPreferences,
 } from "@/lib/storage/idb"
 import { clientLabel as formatClientLabel } from "@/lib/terminal/label"
-import { buildTemporarySessionContext, deviceInfoCache } from "@/lib/workbench/device-info"
+import {
+  buildTemporarySessionContext,
+  deviceInfoCache,
+  invalidateDriveQuota,
+} from "@/lib/workbench/device-info"
 import { explicitProjectCwdSet, isRemoteEncryptedDevice, resolveProjectCwd } from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
@@ -102,6 +106,7 @@ export interface WorkbenchContextValue {
   meshConnected: boolean
   meshError: string | null
   getFreshAccessToken: () => Promise<string>
+  refreshAccountProfile: (force?: boolean) => Promise<UserView | null>
   signInLocal: (params: { serverUrl: string; email: string; password: string }) => Promise<void>
   registerLocal: (params: {
     serverUrl: string
@@ -439,6 +444,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // Ignore storage failures
     }
     const rest = await vault.listAccounts()
+    invalidateDriveQuota({ clear: true })
     setAccounts(rest)
     setActiveAccountId((prev) => (prev === session.accountId ? (rest[0]?.accountId ?? null) : prev))
   }, [])
@@ -469,8 +475,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const stored =
         (await vault.listAccounts()).find((a) => a.accountId === current.accountId) ?? current
       let next: StoredAccountSession
+      let didRefresh = false
       if (stored.expiresAt - Date.now() > 60_000) {
-        next = stored
+        const liveUser =
+          activeAccountRef.current?.accountId === stored.accountId
+            ? activeAccountRef.current.user
+            : stored.user
+        next = { ...stored, user: liveUser }
       } else if (!stored.refreshToken) {
         return stored.accessToken
       } else {
@@ -488,6 +499,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               lastUsedAt: Date.now(),
             }
           }
+          didRefresh = true
         } catch (err) {
           if (err instanceof SessionExpiredError || (err instanceof ControlApiError && err.status === 401)) {
             await expireSession(stored)
@@ -496,7 +508,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           throw err
         }
       }
-      if (next !== stored) await vault.saveAccountSession(next)
+      if (didRefresh) {
+        await vault.saveAccountSession(next)
+        invalidateDriveQuota()
+      }
       if (activeAccountRef.current?.accountId === next.accountId) activeAccountRef.current = next
       setAccounts((prev) => prev.map((a) => (a.accountId === next.accountId ? next : a)))
       return next.accessToken
@@ -510,6 +525,51 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       }
     }
   }, [expireSession])
+
+  const lastMeRefreshRef = useRef<{ accountId: string; at: number }>({ accountId: "", at: 0 })
+
+  const refreshAccountProfile = useCallback(
+    async (force = false): Promise<UserView | null> => {
+      const acct = activeAccountRef.current
+      if (!acct) return null
+      const nowMs = Date.now()
+      if (
+        !force &&
+        lastMeRefreshRef.current.accountId === acct.accountId &&
+        nowMs - lastMeRefreshRef.current.at < 15_000
+      ) {
+        return acct.user
+      }
+      lastMeRefreshRef.current = { accountId: acct.accountId, at: nowMs }
+      try {
+        const tok = await getFreshAccessToken()
+        const freshUser = await fetchMe(acct.serverUrl, tok, { force })
+        if (activeAccountRef.current?.accountId !== acct.accountId) return null
+        const prevUser = activeAccountRef.current.user
+        const entitlementsChanged =
+          prevUser.plan !== freshUser.plan ||
+          JSON.stringify(prevUser.entitlements ?? {}) !== JSON.stringify(freshUser.entitlements ?? {})
+        if (acct.authMode === "desktop_sso") {
+          setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
+        } else {
+          await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
+            const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
+            if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
+          })
+          const live = activeAccountRef.current
+          if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
+          setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
+        }
+        if (force || entitlementsChanged) {
+          invalidateDriveQuota()
+        }
+        return freshUser
+      } catch {
+        return null
+      }
+    },
+    [getFreshAccessToken]
+  )
 
   const refreshSessionsOnce = useCallback(
     async (
@@ -775,36 +835,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      // Refresh user profile (including upstream OIDC avatar) & entitlements on mount and when returning to the tab.
-      let lastMeRefreshAt = 0
-      const refreshProfile = async (force: boolean) => {
-        const nowMs = Date.now()
-        if (!force && nowMs - lastMeRefreshAt < 15_000) return
-        lastMeRefreshAt = nowMs
-        try {
-          const tok = await getFreshAccessToken()
-          const freshUser = await fetchMe(acct.serverUrl, tok)
-          if (!abort.signal.aborted) {
-            if (acct.authMode === "desktop_sso") {
-              setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
-            } else {
-              await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
-                const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
-                if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
-              })
-              const live = activeAccountRef.current
-              if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
-              setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
-            }
-          }
-        } catch {
-          // Keep cached user snapshot if control plane temporarily unreachable
-        }
-      }
-      await refreshProfile(true)
+      // Refresh user profile (including upstream OIDC avatar) & live entitlements on mount and when returning to the tab.
+      await refreshAccountProfile(true)
       const onVisibilityChange = () => {
         if (typeof document !== "undefined" && document.visibilityState === "visible") {
-          void refreshProfile(false)
+          void refreshAccountProfile(false)
         }
       }
       if (typeof document !== "undefined") {
@@ -908,7 +943,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       void tunnels.closeAll()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, currentAccountId, desktopMode, clientIdentity, getFreshAccessToken, refreshSessionsInternal])
+  }, [ready, currentAccountId, desktopMode, clientIdentity, getFreshAccessToken, refreshAccountProfile, refreshSessionsInternal])
 
   // Whenever the local Desktop connection becomes ready or changes deviceId, refresh local device sessions immediately.
   const localDeviceId = localDevice?.id ?? null
@@ -1313,7 +1348,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       await vault.saveAccountSession(session)
       await vault.updatePreferences({ defaultServerUrl: serverUrl })
       const all = await vault.listAccounts()
-      setAccounts(all)
+      setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
+      invalidateDriveQuota({ clear: true })
       setActiveAccountId(session.accountId)
     },
     [clientIdentity]
@@ -1350,7 +1386,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       await vault.saveAccountSession(session)
       await vault.updatePreferences({ defaultServerUrl: serverUrl })
       const all = await vault.listAccounts()
-      setAccounts(all)
+      setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
+      invalidateDriveQuota({ clear: true })
       setActiveAccountId(session.accountId)
     },
     [clientIdentity]
@@ -1361,7 +1398,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     await vault.saveAccountSession(session)
     await vault.updatePreferences({ defaultServerUrl: session.serverUrl })
     const all = await vault.listAccounts()
-    setAccounts(all)
+    setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
+    invalidateDriveQuota({ clear: true })
     setActiveAccountId(session.accountId)
   }, [])
 
@@ -1372,6 +1410,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (target.authMode !== "desktop_sso") {
         await vault.saveAccountSession({ ...target, lastUsedAt: Date.now() })
       }
+      invalidateDriveQuota({ clear: true })
       setActiveAccountId(accountId)
     },
     [allAccounts]
@@ -1417,6 +1456,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           await refreshDesktopState()
         }
         setDesktopSsoUser(null)
+        invalidateDriveQuota({ clear: true })
       }
 
       if (hasStoredSession) {
@@ -1427,6 +1467,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         await vault.removeAccountSession(id)
         const rest = await vault.listAccounts()
         setAccounts(rest)
+        invalidateDriveQuota({ clear: true })
         setActiveAccountId(rest[0]?.accountId ?? null)
       }
     },
@@ -1468,6 +1509,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       }
     }
     await vault.clearAllAccountSessions()
+    invalidateDriveQuota({ clear: true })
     setAccounts([])
     setActiveAccountId(null)
   }, [accounts, desktopState?.status?.active_profile_id, desktopState?.status?.logged_in, refreshDesktopState])
@@ -1666,6 +1708,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       meshConnected,
       meshError,
       getFreshAccessToken,
+      refreshAccountProfile,
       signInLocal,
       registerLocal,
       saveOidcAccount,
@@ -1717,6 +1760,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       meshConnected,
       meshError,
       getFreshAccessToken,
+      refreshAccountProfile,
       signInLocal,
       registerLocal,
       saveOidcAccount,

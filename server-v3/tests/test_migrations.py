@@ -52,4 +52,23 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         assert "idx_users_lower_email" in sqlite_indexes
         assert "idx_users_lower_display_name" in sqlite_indexes
 
+        # Incremental v3_3 -> v3_4 -> v3_3 -> head check (user plan & entitlements persistence).
+        command.upgrade(cfg, "v3_3")
+        user_cols_v3_3 = {col["name"] for col in inspect(conn).get_columns("users")}
+        assert "plan" not in user_cols_v3_3
+        assert "entitlements_json" not in user_cols_v3_3
+        assert "entitlements_synced_at" not in user_cols_v3_3
+
+        command.upgrade(cfg, "v3_4")
+        user_cols_v3_4 = {col["name"] for col in inspect(conn).get_columns("users")}
+        assert {"plan", "entitlements_json", "entitlements_synced_at"} <= user_cols_v3_4
+
+        command.downgrade(cfg, "v3_3")
+        user_cols_after_down = {col["name"] for col in inspect(conn).get_columns("users")}
+        assert "entitlements_json" not in user_cols_after_down
+
+        command.upgrade(cfg, "head")
+        user_cols_head = {col["name"] for col in inspect(conn).get_columns("users")}
+        assert {"plan", "entitlements_json", "entitlements_synced_at"} <= user_cols_head
+
     sync_engine.dispose()

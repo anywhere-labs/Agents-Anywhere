@@ -136,14 +136,30 @@ class PushRetryWorker:
         )
         await self._redis.schedule_push_retry(job, deliver_at_unix=now_unix + delay)
 
-    async def run_forever(self, *, poll_interval: float = 0.5) -> None:
+    async def run_forever(
+        self,
+        *,
+        poll_interval: float = 0.5,
+        max_error_backoff: float = 30.0,
+    ) -> None:
+        consecutive_errors = 0
         while True:
             try:
                 processed = await self.process_once()
+                consecutive_errors = 0
                 if not processed:
                     await asyncio.sleep(poll_interval)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
-                logger.exception("push retry worker loop error")
-                await asyncio.sleep(poll_interval)
+                consecutive_errors += 1
+                backoff = min(
+                    max(poll_interval, 1.0) * (2 ** min(consecutive_errors - 1, 6)),
+                    max(max_error_backoff, poll_interval),
+                )
+                logger.exception(
+                    "push retry worker loop error (consecutive={} backoff={}s)",
+                    consecutive_errors,
+                    round(backoff, 2),
+                )
+                await asyncio.sleep(backoff)

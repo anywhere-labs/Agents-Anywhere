@@ -128,13 +128,13 @@ export default function AdminDrivePage() {
       <PageHeader title={t("admin.drive.title")} description={t("admin.drive.description")} />
 
       <form
-        className="flex flex-wrap items-end gap-2.5 rounded-card bg-card p-6"
+        className="flex min-w-0 flex-wrap items-end gap-2.5 rounded-card bg-card p-4 sm:p-6"
         onSubmit={(e) => {
           e.preventDefault()
           void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false)
         }}
       >
-        <Field label={t("admin.drive.selectUserLabel")} className="min-w-72 flex-1">
+        <Field label={t("admin.drive.selectUserLabel")} className="w-full min-w-0 flex-1 sm:min-w-72">
           <AdminUserPicker
             value={userId}
             selectedUser={selectedUser}
@@ -159,7 +159,7 @@ export default function AdminDrivePage() {
         <>
           <section className="space-y-3">
             <h2 className="text-base font-semibold tracking-tight">{t("admin.drive.effective")}</h2>
-            <div className="rounded-card bg-card p-6">
+            <div className="rounded-card bg-card p-4 sm:p-6">
               <DetailList
                 items={[
                   {
@@ -192,7 +192,7 @@ export default function AdminDrivePage() {
               <h2 className="text-base font-semibold tracking-tight">{t("admin.drive.override")}</h2>
               <p className="text-sm text-muted-foreground">{t("admin.drive.overrideHint")}</p>
             </div>
-            <div className="space-y-5 rounded-card bg-card p-6">
+            <div className="space-y-5 rounded-card bg-card p-4 sm:p-6">
               <div className="grid gap-4 sm:grid-cols-3">
                 <Field label={t("admin.drive.quotaMb")}>
                   <Input
@@ -219,7 +219,7 @@ export default function AdminDrivePage() {
                   />
                 </Field>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button
                   disabled={busy}
                   onClick={() =>

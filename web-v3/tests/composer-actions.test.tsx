@@ -2,10 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { Composer } from "@/components/conversation/composer"
-import { ConfigPickers, resolveChipLayout } from "@/components/conversation/config-pickers"
+import {
+  ConfigPickers,
+  partitionConfigOptions,
+  resolveChipLayout,
+} from "@/components/conversation/config-pickers"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import type { QueuedMessage } from "@/lib/types/v3"
+import type { ConfigOption, QueuedMessage } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
 const noop = () => undefined
@@ -247,5 +251,118 @@ describe("QueueRows inline steer pill", () => {
       </TooltipProvider>
     )
     expect(html).not.toContain('aria-label="立即引导"')
+  })
+})
+
+describe("partitionConfigOptions (DSH conversation mode vs permission mode)", () => {
+  const modelOpt: ConfigOption = {
+    id: "model",
+    name: "模型",
+    category: "model",
+    kind: "single",
+    placement: "primary",
+    current: "opus-5.5",
+    options: [
+      { value: "opus-5.5", name: "Opus 5.5" },
+      { value: "haiku-5.5", name: "Haiku 5.5" },
+    ],
+  }
+  const effortOpt: ConfigOption = {
+    id: "effort",
+    name: "推理强度",
+    category: "effort",
+    kind: "single",
+    placement: "primary",
+    current: "high",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+  }
+  const permissionOpt: ConfigOption = {
+    id: "permission",
+    name: "权限",
+    category: "permission",
+    kind: "single",
+    placement: "primary",
+    current: "ask",
+    options: [
+      { value: "ask", name: "询问写操作" },
+      { value: "full", name: "全权限" },
+    ],
+  }
+  const dshPresetOpt: ConfigOption = {
+    id: "preset",
+    name: "Agent 模式",
+    category: "mode",
+    kind: "single",
+    placement: "overflow",
+    current: "default",
+    options: [
+      { value: "default", name: "默认模式" },
+      { value: "architect", name: "架构师" },
+      { value: "research", name: "深度研究" },
+    ],
+  }
+  const planToggleOpt: ConfigOption = {
+    id: "plan",
+    name: "计划模式",
+    category: "mode",
+    kind: "toggle",
+    placement: "primary",
+    current: "false",
+    options: [
+      { value: "true", name: "On" },
+      { value: "false", name: "Off" },
+    ],
+  }
+  const teamToggleOpt: ConfigOption = {
+    id: "team",
+    name: "智能体团队协作",
+    category: "toolset",
+    kind: "toggle",
+    placement: "overflow",
+    current: "false",
+    options: [
+      { value: "true", name: "On" },
+      { value: "false", name: "Off" },
+    ],
+  }
+
+  it("keeps permission on the right chip and places DSH conversation mode in rest ahead of toggles regardless of order", () => {
+    const { mode, model, thought, rest } = partitionConfigOptions([
+      modelOpt,
+      effortOpt,
+      planToggleOpt,
+      dshPresetOpt,
+      permissionOpt,
+      teamToggleOpt,
+    ])
+    expect(mode?.id).toBe("permission")
+    expect(model?.id).toBe("model")
+    expect(thought?.id).toBe("effort")
+    // Conversation mode ("Agent 模式") lands first in rest (directly below Subscription Usage), before toggles.
+    expect(rest.map((o) => o.id)).toEqual(["preset", "plan", "team"])
+  })
+
+  it("never promotes overflow conversation mode or toggle mode into the right-hand permission chip", () => {
+    const { mode, rest } = partitionConfigOptions([modelOpt, dshPresetOpt, planToggleOpt])
+    expect(mode).toBeUndefined()
+    expect(rest.map((o) => o.id)).toEqual(["preset", "plan"])
+  })
+
+  it("keeps primary permission mode (Claude Code / Codex / Orches) on the right chip", () => {
+    const claudePerm: ConfigOption = {
+      id: "mode",
+      name: "Permissions",
+      category: "mode",
+      kind: "single",
+      placement: "primary",
+      current: "default",
+      options: [{ value: "default", name: "Ask edits" }],
+    }
+    const { mode, rest } = partitionConfigOptions([modelOpt, effortOpt, claudePerm])
+    expect(mode?.id).toBe("mode")
+    expect(rest).toEqual([])
   })
 })

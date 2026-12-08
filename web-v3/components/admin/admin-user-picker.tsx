@@ -300,7 +300,7 @@ export function AdminUserPicker({
         <div
           id={listboxId}
           role="listbox"
-          className="absolute left-0 z-50 mt-1.5 w-full min-w-[290px] overflow-hidden rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 supports-backdrop-filter:bg-popover/82 supports-backdrop-filter:backdrop-blur-xl supports-backdrop-filter:backdrop-saturate-150 dark:ring-foreground/10 dark:supports-backdrop-filter:bg-popover/78"
+          className="absolute left-0 z-50 mt-1.5 w-full max-w-[calc(100vw-2rem)] overflow-hidden rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 sm:min-w-[290px] dark:ring-foreground/10"
         >
           {loading && hits.length === 0 ? (
             <div className="flex items-center gap-2 px-3 py-3.5 text-xs text-muted-foreground">
@@ -377,9 +377,9 @@ export function AdminUserPicker({
                           </Badge>
                         )}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
-                        {hit.email && <span className="truncate">{hit.email}</span>}
-                        <span className="shrink-0 font-mono opacity-80">{hit.id}</span>
+                      <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                        {hit.email && <span className="min-w-0 flex-1 truncate">{hit.email}</span>}
+                        <span className="max-w-[45%] shrink-0 truncate font-mono opacity-80">{hit.id}</span>
                       </div>
                     </div>
                     {isSelected && <CheckIcon className="size-4 shrink-0 text-foreground" />}

@@ -8,6 +8,8 @@ import type * as React from "react"
 import { useEffect, useRef, useState } from "react"
 import {
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClipboardListIcon,
   EyeIcon,
   LoaderCircleIcon,
@@ -29,10 +31,14 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { SelectionValue } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { ConfigOption } from "@/lib/types/v3"
@@ -54,13 +60,39 @@ export interface ModelUsageContext {
 
 type Choice = ConfigOption["options"][number]
 
+export const isPermissionOption = (o: ConfigOption) =>
+  o.kind !== "toggle" && (o.category === "permission" || (!o.category && o.id === "permission"))
 export const isModeOption = (o: ConfigOption) =>
-  o.category === "mode" ||
-  o.category === "permission" ||
-  (!o.category && (o.id === "mode" || o.id === "permission"))
+  o.kind !== "toggle" &&
+  (o.category === "mode" ||
+    o.category === "permission" ||
+    (!o.category && (o.id === "mode" || o.id === "permission")))
 export const isModelOption = (o: ConfigOption) => o.category === "model" || (!o.category && o.id === "model")
 export const isThoughtOption = (o: ConfigOption) =>
   o.category === "thought_level" || o.category === "effort" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
+
+/**
+ * Splits raw session options into the composer's visual slots:
+ * - `mode`: right-hand permission chip (explicit `permission` wins; otherwise a non-overflow `mode` such as
+ *   Claude Code / Codex / Antigravity / Orches permissions).
+ * - `model` & `thought`: top Codex-style compact card (single-row model trigger + effort readout + effort slider).
+ * - `rest`: rendered below Subscription Usage, with non-toggle options (e.g. DSH's conversation "Agent 模式") first
+ *   and collapsed by default, followed by boolean toggles (e.g. Plan mode, Agent Teams).
+ */
+export function partitionConfigOptions(config: ConfigOption[] | undefined) {
+  const options = config ?? []
+  const mode =
+    options.find(isPermissionOption) ??
+    options.find((o) => isModeOption(o) && o.placement !== "overflow")
+  const model = options.find((o) => o !== mode && isModelOption(o))
+  const thought = options.find((o) => o !== model && o !== mode && isThoughtOption(o))
+  const rawRest = options.filter((o) => o !== mode && o !== model && o !== thought)
+  const rest = [
+    ...rawRest.filter((o) => !switchValues(o)),
+    ...rawRest.filter((o) => Boolean(switchValues(o))),
+  ]
+  return { options, mode, model, thought, rest }
+}
 
 const ON = /^(true|on|enabled?)$/i
 const OFF = /^(false|off|disabled?)$/i
@@ -170,12 +202,31 @@ function ModePicker({
   compact?: boolean
 }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
   const cur = option.options.find((x) => x.value === option.current) ?? { value: option.current, name: option.current }
   const level = modeLevel(cur.value)
   const isDisabled = disabled || option.disabled
   const ariaLabel = `${option.name}: ${cur.name}`
+  const dense = option.options.length > 5
+
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => {
+      const el = listRef.current
+      if (!el) return
+      const checked = el.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
+      if (checked && checked.offsetTop > el.clientHeight * 0.6) {
+        checked.scrollIntoView({ block: "center" })
+      } else {
+        el.scrollTop = 0
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open])
+
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         render={
           <InputGroupButton
@@ -201,8 +252,11 @@ function ModePicker({
           </>
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="w-72 overflow-hidden p-0">
-        <div className="aa-picker-scroll max-h-[min(28rem,calc(var(--available-height)-12px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5">
+      <DropdownMenuContent align="end" side="top" className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden p-0">
+        <div
+          ref={listRef}
+          className="aa-picker-scroll max-h-[min(24rem,calc(var(--available-height)-12px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5"
+        >
           <DropdownMenuGroup>
             <DropdownMenuLabel>{t("composer.permissions", { agent })}</DropdownMenuLabel>
             <DropdownMenuRadioGroup
@@ -210,16 +264,29 @@ function ModePicker({
               onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
             >
               {option.options.map((o) => (
-                <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick className="items-start py-2">
+                <DropdownMenuRadioItem
+                  key={o.value}
+                  value={o.value}
+                  closeOnClick
+                  title={o.description}
+                  className={cn("items-start", dense ? "py-1.5" : "py-2")}
+                >
                   <span
                     className={cn("mt-0.5 flex [&_svg]:size-4", modeLevel(o.value) === "all" && "text-warning")}
                   >
                     {LEVEL_ICON[modeLevel(o.value)]}
                   </span>
                   <span className="flex min-w-0 flex-col">
-                    <span>{o.name}</span>
+                    <span className="truncate">{o.name}</span>
                     {o.description && (
-                      <span className="text-xs whitespace-normal text-muted-foreground">{o.description}</span>
+                      <span
+                        className={cn(
+                          "text-xs text-muted-foreground",
+                          dense ? "truncate" : "whitespace-normal"
+                        )}
+                      >
+                        {o.description}
+                      </span>
                     )}
                   </span>
                 </DropdownMenuRadioItem>
@@ -248,11 +315,7 @@ export function resolveConfigPickerSummary(
   agent: string,
   defaultModelLabel: string
 ): ConfigPickerSummary {
-  const options = config ?? []
-  const mode = options.find(isModeOption)
-  const model = options.find(isModelOption)
-  const thought = options.find((o) => o !== model && o !== mode && isThoughtOption(o))
-  const rest = options.filter((o) => o !== mode && o !== model && o !== thought)
+  const { mode, model, thought, rest } = partitionConfigOptions(config)
 
   const curModel = model?.options.find((x) => x.value === model.current)
   const modelLabel = model ? (curModel ? modelName(curModel) : model.current || defaultModelLabel) : agent
@@ -327,10 +390,14 @@ function Radio({
   option,
   onChange,
   label,
+  closeOnClick = true,
+  onPicked,
 }: {
   option: ConfigOption
   onChange: (id: string, value: SelectionValue) => void
   label?: string
+  closeOnClick?: boolean
+  onPicked?: () => void
 }) {
   // Choices with a group (a model's provider) are listed under it, so the names keep the whole row.
   const groups: { name: string | undefined; items: Choice[] }[] = []
@@ -344,7 +411,10 @@ function Radio({
       {label && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
       <DropdownMenuRadioGroup
         value={option.current}
-        onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
+        onValueChange={(v) => {
+          if (v !== option.current) onChange(option.id, String(v))
+          onPicked?.()
+        }}
       >
         {groups.map((g, i) => (
           <div key={`${g.name ?? ""}-${i}`} role="presentation">
@@ -356,7 +426,7 @@ function Radio({
                 key={o.value}
                 value={o.value}
                 disabled={option.disabled}
-                closeOnClick
+                closeOnClick={closeOnClick}
                 title={option.disabled_reason ?? o.description}
               >
                 <span className="min-w-0 truncate">{modelName(o)}</span>
@@ -366,6 +436,72 @@ function Radio({
         ))}
       </DropdownMenuRadioGroup>
     </DropdownMenuGroup>
+  )
+}
+
+function MultiChoiceList({
+  option,
+  onChange,
+  label,
+}: {
+  option: ConfigOption
+  onChange: (id: string, value: SelectionValue) => void
+  label?: string
+}) {
+  const selected = new Set(option.values ?? (option.current ? [option.current] : []))
+  return (
+    <DropdownMenuGroup>
+      {label && <DropdownMenuLabel>{label}</DropdownMenuLabel>}
+      {option.options.map((opt) => (
+        <DropdownMenuCheckboxItem
+          key={opt.value}
+          checked={selected.has(opt.value)}
+          disabled={option.disabled}
+          title={option.disabled_reason ?? opt.description}
+          onCheckedChange={(checked) => {
+            const next = new Set(selected)
+            if (checked) next.add(opt.value)
+            else next.delete(opt.value)
+            onChange(option.id, [...next])
+          }}
+        >
+          <span className="min-w-0 truncate">{opt.name}</span>
+        </DropdownMenuCheckboxItem>
+      ))}
+    </DropdownMenuGroup>
+  )
+}
+
+function ScrollableSubmenuBody({
+  open,
+  children,
+}: {
+  open: boolean
+  children: React.ReactNode
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (!el) return
+      const checked = el.querySelector<HTMLElement>('[aria-checked="true"]')
+      if (checked && checked.offsetTop > el.clientHeight * 0.6) {
+        checked.scrollIntoView({ block: "center" })
+      } else {
+        el.scrollTop = 0
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open])
+
+  return (
+    <div
+      ref={scrollRef}
+      className="aa-picker-scroll max-h-[min(24rem,calc(var(--available-height)-16px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5"
+    >
+      {children}
+    </div>
   )
 }
 
@@ -528,10 +664,14 @@ function EffortSlider({
   option,
   label,
   onChange,
+  hideHeader = false,
+  onHoverIndexChange,
 }: {
   option: ConfigOption
   label: string
   onChange: (id: string, value: SelectionValue) => void
+  hideHeader?: boolean
+  onHoverIndexChange?: (index: number | null) => void
 }) {
   const levels = option.options
   const trackRef = useRef<HTMLDivElement>(null)
@@ -553,6 +693,11 @@ function EffortSlider({
   // The thumb's centre travels between the two concentric end positions.
   const position = `calc(${EDGE}px + ${ratio} * (100% - ${EDGE * 2}px))`
 
+  const updateHover = (next: number | null) => {
+    setHover(next)
+    onHoverIndexChange?.(next)
+  }
+
   const nearest = (clientX: number) => {
     const rect = trackRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= EDGE * 2) return 0
@@ -568,19 +713,21 @@ function EffortSlider({
 
   if (!levels.length) return null
   return (
-    <div className="px-2 pt-1 pb-2">
-      <div className="relative flex h-6 items-center justify-between gap-2 text-xs">
-        <span className="text-muted-foreground">{label}</span>
-        <span
-          className={cn(
-            "absolute left-1/2 -translate-x-1/2",
-            shown === index ? "font-medium text-foreground" : "text-muted-foreground"
-          )}
-        >
-          {levels[shown]?.name ?? option.current}
-        </span>
-        <span className="max-w-24 truncate text-muted-foreground">{levels[last]?.name}</span>
-      </div>
+    <div className={cn("px-2", hideHeader ? "pt-1.5 pb-2" : "pt-1 pb-2")}>
+      {!hideHeader && (
+        <div className="relative flex h-6 items-center justify-between gap-2 text-xs">
+          <span className="text-muted-foreground">{label}</span>
+          <span
+            className={cn(
+              "absolute left-1/2 -translate-x-1/2",
+              shown === index ? "font-medium text-foreground" : "text-muted-foreground"
+            )}
+          >
+            {levels[shown]?.name ?? option.current}
+          </span>
+          <span className="max-w-24 truncate text-muted-foreground">{levels[last]?.name}</span>
+        </div>
+      )}
       <div
         ref={trackRef}
         role="slider"
@@ -601,9 +748,9 @@ function EffortSlider({
           event.preventDefault()
         }}
         onMouseMove={(event) => {
-          if (!option.disabled) setHover(nearest(event.clientX))
+          if (!option.disabled) updateHover(nearest(event.clientX))
         }}
-        onMouseLeave={() => setHover(null)}
+        onMouseLeave={() => updateHover(null)}
         onClick={(event) => {
           if (!option.disabled) select(nearest(event.clientX))
         }}
@@ -663,8 +810,20 @@ export function ConfigPickers({
   usageContext?: ModelUsageContext
 }) {
   const { t } = useI18n()
+  const phone = useIsMobile()
   const [open, setOpen] = useState(false)
+  const [openSubId, setOpenSubId] = useState<string | null>(null)
+  const [hoverEffortIndex, setHoverEffortIndex] = useState<number | null>(null)
+  const [menuCardEl, setMenuCardEl] = useState<HTMLDivElement | null>(null)
   const menuContentRef = useRef<HTMLDivElement>(null)
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen)
+    if (!nextOpen) {
+      setOpenSubId(null)
+      setHoverEffortIndex(null)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -679,16 +838,18 @@ export function ConfigPickers({
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [open])
+  }, [open, openSubId])
 
-  const options = config ?? []
-  const mode = options.find(isModeOption)
-  const model = options.find(isModelOption)
-  const thought = options.find((o) => o !== model && o !== mode && isThoughtOption(o))
-  const rest = options.filter((o) => o !== mode && o !== model && o !== thought)
+  const { options, mode, model, thought, rest } = partitionConfigOptions(config)
   if (place === "mode") {
     return mode ? <ModePicker option={mode} agent={agent} onChange={onChange} disabled={disabled} compact={compact} /> : null
   }
+  const usageActive = Boolean(
+    usageContext &&
+      usageContext.supported &&
+      usageContext.device?.presence === "online" &&
+      usageContext.agentId
+  )
   if (loading && !options.length) {
     return (
       <span className="flex h-8 min-w-0 shrink items-center gap-1.5 truncate px-2 text-sm text-muted-foreground">
@@ -705,8 +866,95 @@ export function ConfigPickers({
   const levelText = summary.levelText
   const tooltipText = levelText ? `${name} · ${levelText}` : name
   const ariaLabel = `${t("composer.model")}: ${name}${levelText ? `, ${levelText}` : ""}`
+
+  const thoughtLevels = thought?.options ?? []
+  const thoughtCurrentIndex = Math.max(
+    0,
+    thoughtLevels.findIndex((o) => o.value === thought?.current)
+  )
+  const shownThoughtIndex = Math.min(
+    Math.max(0, thoughtLevels.length - 1),
+    Math.max(0, hoverEffortIndex ?? thoughtCurrentIndex)
+  )
+  const shownThoughtLabel = thoughtLevels[shownThoughtIndex]?.name ?? thought?.current ?? ""
+  const isHoveringOtherThought = hoverEffortIndex !== null && hoverEffortIndex !== thoughtCurrentIndex
+
+  // Mobile drill-down target (model or any collapsed multi-choice `rest` option)
+  const mobileSubOption =
+    phone && openSubId
+      ? openSubId === "__model__"
+        ? model ?? null
+        : rest.find((o) => o.id === openSubId) ?? null
+      : null
+
+  const renderCollapsedSubOption = (opt: ConfigOption, subKey: string, heading: string, currentSummary: string) => {
+    const isSubOpen = openSubId === subKey
+    const tip = opt.disabled_reason ?? currentSummary
+    if (phone) {
+      return (
+        <button
+          key={opt.id}
+          type="button"
+          disabled={opt.disabled}
+          title={tip}
+          data-slot="picker-sub-trigger"
+          data-option-id={opt.id}
+          onClick={() => setOpenSubId(subKey)}
+          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[18px] px-3 py-2 text-left text-sm transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+        >
+          <span className="shrink-0 text-xs text-muted-foreground">{opt.name}</span>
+          <span className="flex min-w-0 items-center gap-1 text-foreground">
+            <span className="truncate font-medium">{currentSummary}</span>
+            <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
+          </span>
+        </button>
+      )
+    }
+    return (
+      <DropdownMenuSub
+        key={opt.id}
+        open={isSubOpen}
+        onOpenChange={(next) => setOpenSubId(next ? subKey : isSubOpen ? null : openSubId)}
+      >
+        <DropdownMenuSubTrigger
+          openOnHover={false}
+          disabled={opt.disabled}
+          title={tip}
+          data-slot="picker-sub-trigger"
+          data-option-id={opt.id}
+          className="cursor-pointer gap-2 px-3 py-2 text-sm [&>svg:last-child]:ml-0.5 [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60"
+        >
+          <span className="shrink-0 text-xs text-muted-foreground">{opt.name}</span>
+          <span className="ml-auto min-w-0 truncate text-right font-medium text-foreground">{currentSummary}</span>
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent
+          anchor={menuCardEl ?? undefined}
+          side="right"
+          sideOffset={8}
+          align="end"
+          alignOffset={0}
+          className="w-64 max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+        >
+          <ScrollableSubmenuBody open={isSubOpen}>
+            {opt.kind === "multi" ? (
+              <MultiChoiceList option={opt} onChange={onChange} label={heading} />
+            ) : (
+              <Radio
+                option={opt}
+                onChange={onChange}
+                label={heading}
+                closeOnClick={false}
+                onPicked={() => setOpenSubId(null)}
+              />
+            )}
+          </ScrollableSubmenuBody>
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    )
+  }
+
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger
         render={
           <InputGroupButton
@@ -734,71 +982,179 @@ export function ConfigPickers({
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        ref={setMenuCardEl}
         align="start"
         side="top"
-        className="w-72 overflow-hidden p-0"
+        className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden p-0"
       >
         <div
           ref={menuContentRef}
           className="aa-picker-scroll max-h-[min(36rem,calc(var(--available-height)-12px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5"
         >
-        {model && <Radio option={model} onChange={onChange} label={`${agent} · ${t("composer.model")}`} />}
-        {thought && (
-          <div>
-            {model && <DropdownMenuSeparator />}
-            <EffortSlider option={thought} label={t("composer.thinking")} onChange={onChange} />
-          </div>
-        )}
-        {usageContext && (
-          <PickerUsageSection usageContext={usageContext} open={open} withSeparator={Boolean(model || thought)} />
-        )}
-        {rest.length > 0 && (
-          <div>
-            {(model || thought || usageContext?.supported) && <DropdownMenuSeparator />}
-            {rest.map((o) => {
-              if (o.kind === "multi") {
-                const selected = new Set(o.values ?? (o.current ? [o.current] : []))
-                return (
-                  <DropdownMenuGroup key={o.id}>
-                    <DropdownMenuLabel>{o.name}</DropdownMenuLabel>
-                    {o.options.map((opt) => (
-                      <DropdownMenuCheckboxItem
-                        key={opt.value}
-                        checked={selected.has(opt.value)}
-                        disabled={o.disabled}
-                        title={o.disabled_reason ?? opt.description}
-                        onCheckedChange={(checked) => {
-                          const next = new Set(selected)
-                          if (checked) next.add(opt.value)
-                          else next.delete(opt.value)
-                          onChange(o.id, [...next])
-                        }}
+          {mobileSubOption ? (
+            <div data-slot="picker-mobile-subview">
+              <button
+                type="button"
+                onClick={() => setOpenSubId(null)}
+                className="mb-1 flex w-full cursor-pointer items-center gap-1.5 rounded-[18px] px-2.5 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none"
+              >
+                <ChevronLeftIcon className="size-3.5 shrink-0" />
+                <span className="min-w-0 truncate">
+                  {t("common.back")} ·{" "}
+                  {openSubId === "__model__" ? `${agent} · ${t("composer.model")}` : mobileSubOption.name}
+                </span>
+              </button>
+              <DropdownMenuSeparator />
+              {mobileSubOption.kind === "multi" ? (
+                <MultiChoiceList option={mobileSubOption} onChange={onChange} />
+              ) : (
+                <Radio
+                  option={mobileSubOption}
+                  onChange={onChange}
+                  closeOnClick={false}
+                  onPicked={() => {
+                    setOpenSubId(null)
+                    if (!thought && !usageActive && rest.length === 0) {
+                      setOpen(false)
+                    }
+                  }}
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Combined single-row Model trigger + Effort readout (Codex-style compact card) */}
+              {(model || thought) && (
+                <div data-slot="picker-model-effort" className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+                    {model ? (
+                      phone ? (
+                          <button
+                            type="button"
+                            disabled={model.disabled}
+                            title={model.disabled_reason ?? name}
+                            onClick={() => setOpenSubId("__model__")}
+                            data-slot="picker-model-trigger"
+                            className={cn(
+                              "flex min-w-0 cursor-pointer items-center gap-1 rounded-full px-2 py-1.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
+                              thought ? "w-fit max-w-full" : "flex-1 justify-between"
+                            )}
+                          >
+                            <span className="min-w-0 truncate">{name}</span>
+                            <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
+                          </button>
+                      ) : (
+                        <DropdownMenuSub
+                          open={openSubId === "__model__"}
+                          onOpenChange={(next) =>
+                            setOpenSubId(next ? "__model__" : openSubId === "__model__" ? null : openSubId)
+                          }
+                        >
+                          <DropdownMenuSubTrigger
+                            openOnHover={false}
+                            disabled={model.disabled}
+                            title={model.disabled_reason ?? name}
+                            data-slot="picker-model-trigger"
+                            className={cn(
+                              "min-w-0 cursor-pointer gap-1 rounded-full px-2 py-1.5 text-sm font-medium text-foreground [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60",
+                              thought
+                                ? "w-fit max-w-full [&>svg:last-child]:ml-0"
+                                : "flex-1 [&>svg:last-child]:ml-auto"
+                            )}
+                          >
+                            <span className="min-w-0 truncate">{name}</span>
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent
+                            anchor={menuCardEl ?? undefined}
+                            side="right"
+                            sideOffset={8}
+                            align="end"
+                            alignOffset={0}
+                            className="w-64 max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+                          >
+                            <ScrollableSubmenuBody open={openSubId === "__model__"}>
+                              <Radio
+                                option={model}
+                                onChange={onChange}
+                                label={`${agent} · ${t("composer.model")}`}
+                                closeOnClick={!thought && !usageActive && rest.length === 0}
+                                onPicked={() => {
+                                  setOpenSubId(null)
+                                }}
+                              />
+                            </ScrollableSubmenuBody>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      )
+                    ) : (
+                      <span className="px-2 py-1 text-xs text-muted-foreground">{t("composer.thinking")}</span>
+                    )}
+                    {thought && (
+                      <span
+                        data-slot="picker-effort-readout"
+                        className={cn(
+                          "shrink-0 pr-1.5 text-xs tabular-nums transition-colors",
+                          isHoveringOtherThought ? "text-muted-foreground" : "font-medium text-foreground"
+                        )}
                       >
-                        {opt.name}
-                      </DropdownMenuCheckboxItem>
-                    ))}
-                  </DropdownMenuGroup>
-                )
-              }
-              const sw = switchValues(o)
-              if (sw) {
-                return (
-                  <DropdownMenuGroup key={o.id}>
-                    <DropdownMenuCheckboxItem
-                      checked={o.current === sw.on}
-                      disabled={o.disabled}
-                      onCheckedChange={(on) => onChange(o.id, o.kind === "toggle" ? Boolean(on) : on ? sw.on : sw.off)}
-                      title={o.disabled_reason ?? o.description}
-                    >
-                      {o.name}
-                    </DropdownMenuCheckboxItem>
-                  </DropdownMenuGroup>
-                )
-              }
-              return <Radio key={o.id} option={o} onChange={onChange} label={o.name} />
-            })}
-          </div>
-        )}
+                        {shownThoughtLabel}
+                      </span>
+                    )}
+                  </div>
+                  {thought && (
+                    <EffortSlider
+                      option={thought}
+                      label={t("composer.thinking")}
+                      onChange={onChange}
+                      hideHeader
+                      onHoverIndexChange={setHoverEffortIndex}
+                    />
+                  )}
+                </div>
+              )}
+
+              {usageContext && (
+                <PickerUsageSection usageContext={usageContext} open={open} withSeparator={Boolean(model || thought)} />
+              )}
+
+              {rest.length > 0 && (
+                <div data-slot="picker-rest">
+                  {(model || thought || usageActive) && <DropdownMenuSeparator />}
+                  {rest.map((o) => {
+                    const sw = switchValues(o)
+                    if (sw) {
+                      return (
+                        <DropdownMenuGroup key={o.id}>
+                          <DropdownMenuCheckboxItem
+                            checked={o.current === sw.on}
+                            disabled={o.disabled}
+                            onCheckedChange={(on) =>
+                              onChange(o.id, o.kind === "toggle" ? Boolean(on) : on ? sw.on : sw.off)
+                            }
+                            title={o.disabled_reason ?? o.description}
+                          >
+                            {o.name}
+                          </DropdownMenuCheckboxItem>
+                        </DropdownMenuGroup>
+                      )
+                    }
+                    if (o.kind === "multi") {
+                      const selected = o.values ?? (o.current ? [o.current] : [])
+                      const curText =
+                        selected.length === 0
+                          ? "—"
+                          : selected.length === 1
+                            ? o.options.find((x) => x.value === selected[0])?.name ?? selected[0]
+                            : String(selected.length)
+                      return renderCollapsedSubOption(o, o.id, o.name, curText)
+                    }
+                    const curOpt = o.options.find((x) => x.value === o.current)
+                    return renderCollapsedSubOption(o, o.id, o.name, curOpt ? modelName(curOpt) : o.current || "—")
+                  })}
+                </div>
+              )}
+            </>
+          )}
         </div>
       </DropdownMenuContent>
     </DropdownMenu>

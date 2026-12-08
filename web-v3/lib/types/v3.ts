@@ -279,6 +279,7 @@ export type PairingErrorCode =
   | "pairing_expired"
   | "pairing_used"
   | "pairing_rejected"
+  | "pairing_in_progress"
   | "pairing_rate_limited"
   | "pairing_invalidated"
   | "e2e_handshake_failed"
@@ -386,6 +387,7 @@ export interface ConfigOption {
   description?: string
   category?: "mode" | "model" | "thought_level" | "model_config" | (string & {})
   kind?: "single" | "multi" | "toggle"
+  placement?: "primary" | "overflow"
   disabled?: boolean
   disabled_reason?: string
   current: string

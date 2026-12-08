@@ -106,8 +106,8 @@ function PolicyRow({
           {saving ? t("common.saving") : t("common.save")}
         </Button>
       </div>
-      <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="space-y-1">
+      <div className="grid min-w-0 gap-3 border-t border-border pt-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="min-w-0 space-y-1">
           <span className="block text-xs text-muted-foreground">{t("previews.private")}</span>
           <DropdownSelect
             size="default"
@@ -276,12 +276,12 @@ export default function AdminPreviewsPage() {
         title={t("admin.previewsTitle")}
         description={t("admin.previewsDesc")}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
             <AdminUserPicker
               value={filterUserId}
               selectedUser={filterUser}
               placeholder={t("admin.previews.filterByUser")}
-              className="w-64"
+              className="w-full sm:w-64"
               onChange={(hit) => {
                 setFilterUser(hit)
                 setFilterUserId(hit?.id ?? "")
@@ -390,12 +390,12 @@ export default function AdminPreviewsPage() {
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-foreground">{t("admin.previewPolicies")}</h2>
-          <form onSubmit={handleAddUserPolicy} className="flex flex-wrap items-center gap-2">
+          <form onSubmit={handleAddUserPolicy} className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
             <AdminUserPicker
               value={newUserId}
               selectedUser={newUserHit}
               placeholder={t("admin.previews.selectUserLabel")}
-              className="w-64"
+              className="w-full sm:w-64"
               onChange={(hit) => {
                 setNewUserHit(hit)
                 setNewUserId(hit?.id ?? "")

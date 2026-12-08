@@ -230,6 +230,7 @@ function SettingsBody({
     clientIdentity,
     deviceTrusts,
     getFreshAccessToken,
+    refreshAccountProfile,
     removeLocalDeviceTrust,
     resetBrowserVault,
   } = useWorkbench()
@@ -238,8 +239,15 @@ function SettingsBody({
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
-  const [freshDriveQuota, setFreshDriveQuota] = useState<DriveQuotaView | null>(null)
-  const driveQuota = driveEnabled ? (freshDriveQuota ?? cachedDriveQuota) : null
+  const [freshDriveQuotaState, setFreshDriveQuotaState] = useState<{
+    accountId: string
+    quota: DriveQuotaView | null
+  } | null>(null)
+  const freshDriveQuota =
+    freshDriveQuotaState && freshDriveQuotaState.accountId === activeAccount?.accountId
+      ? freshDriveQuotaState.quota
+      : null
+  const driveQuota = freshDriveQuota ?? (driveEnabled ? cachedDriveQuota : null)
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
@@ -249,21 +257,23 @@ function SettingsBody({
 
   const load = useCallback(async () => {
     if (!activeAccount) return
+    const accountId = activeAccount.accountId
     setLoading(true)
     try {
       const tok = await getFreshAccessToken()
-      const [cfg, quota, grants] = await Promise.all([
+      const [, cfg, quota, grants] = await Promise.all([
+        refreshAccountProfile(true).catch(() => null),
         fetchAuthConfig(activeAccount.serverUrl).catch(() => null),
-        driveEnabled ? fetchDriveQuota(activeAccount.serverUrl, tok).catch(() => null) : Promise.resolve(null),
+        fetchDriveQuota(activeAccount.serverUrl, tok).catch(() => null),
         listMcpGrants(activeAccount.serverUrl, tok).catch(() => []),
       ])
       setOidcIssuer(cfg?.oidc?.issuer ?? null)
-      setFreshDriveQuota(quota)
+      setFreshDriveQuotaState({ accountId, quota })
       setMcpGrants(grants)
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, driveEnabled, getFreshAccessToken])
+  }, [activeAccount, getFreshAccessToken, refreshAccountProfile])
 
   useEffect(() => {
     if (!active) return

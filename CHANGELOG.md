@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- v3 控制面权益持久化需要 Server v3 执行 `v3_4` 数据库迁移（仅在 `users` 表新增可空列，不改写已有数据）。
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
@@ -57,7 +58,9 @@
 
 ### 本机连接
 
-- 修复 Windows 上通过 npm 安装的 Pi 在启动时出现「ACP connection is closed」的问题。
+- 修复多客户端持续在线后实时同步连接耗尽服务端连接池，进而导致全站接口 500、已登录设备在 Web 端显示离线的问题；同步修复设备重连瞬间旧连接延迟断开误将设备标为离线，以及访问离线设备时误触发控制面熔断的问题，并提升服务端与路由默认并发上限。
+- 修复端到端加密设备已有配对流程进行中时仍允许并发发起新配对的问题：在当前配对完成、被拒绝或过期前，新的配对请求会被直接拒绝，并在客户端给出明确提示。
+- 修复通过 npm 或官方托管安装器（`~/.pi/agent/install`）安装的 Pi 在 Windows 等平台启动时因适配器路径探测失败而出现「ACP connection is closed」的问题。
 - 修复 Desktop 登录账号后开启远程控制、切换加密/普通模式、下线或退出登录时，因旧订阅流触发 30 秒等待而长时间卡住的问题，并将上线弹窗的设备列表刷新改为后台执行，启用远程控制可在 1 秒内完成。（[#920](https://github.com/anywhere-labs/Agents-Anywhere/pull/920)）
 - 修复 Windows 下通过 npm 或 `.cmd`/`.bat` 封装安装的 Claude Code、Codex、Pi、Cursor 等 Agent 因优先命中无后缀脚本或缺少命令行解析而无法探测与启动的问题，停止时同步清理子进程树；Windows 设备概览页中未安装的内置 Agent（如 Amp、goose、DSH）现已正确归入「未安装」折叠区，点击后展示手动安装指引。（[#909](https://github.com/anywhere-labs/Agents-Anywhere/pull/909)）
 - 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）
@@ -65,6 +68,11 @@
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
 
 ### Web 与 Desktop 界面
+
+- 修复账号套餐与权益（设备上限、云盘配额、端口预览权限等）未随登录实时刷新或被本地旧缓存覆盖的问题：每次通过 OAuth 登录、设备码授权、刷新会话或打开「设置」时都会直接从上游 OAuth 拉取并覆盖最新权益（支持降级与清空），不再被旧 Token 反写或因缓存过期回退，且客户端本地不再持久化或写死权益数值。
+- 重构输入框模型与对话模式选择器：模型入口与思考强度合并为滑条上方的一行，模型列表与对话模式（如 DSH 的「Agent 模式」，位于「订阅用量」下方）均默认折叠，桌面端点击后从主卡片左右侧展开、移动端切换为带返回的二级页，不再拉长浮窗；下拉菜单、右键菜单与浮层统一改用实色背景，移除半透明模糊以消除闪烁与性能开销。
+- 修复移动端浏览管理后台各页面时因图表间距、宽表格或固定宽度筛选栏导致页面整体可横向滚动的问题，以及移动端点击附件图片预览时图片向右偏移、底部路径与关闭按钮被裁切的问题。
+- Windows 桌面端顶栏按钮不再弹出遮挡系统标题栏控件的悬浮提示，设置弹窗与各类高弹窗整体下移，避免右上角关闭按钮与系统窗口控制按钮重叠。
 
 - Web 端 Orches「连接 Tokens Anywhere」支持选择国际站（`tokens-anywhere.com`）与中国站（`tokens-anywhere.cn`），并在服务端按用户所选站点持久化与自动续期/撤销授权；同步修复授权回调页因首帧账号引用尚未同步而误报「Not signed in」的问题。（[#921](https://github.com/anywhere-labs/Agents-Anywhere/pull/921)、[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
 - 修复回溯或重连期间加载更早消息时，已经移除的消息可能重新出现在时间线的问题。（[fcdeebea](https://github.com/anywhere-labs/Agents-Anywhere/commit/fcdeebea40f56a38c4e48a0ef4f0d76c535f4ee8)）

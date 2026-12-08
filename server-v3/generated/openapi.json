@@ -8276,6 +8276,16 @@
         "operationId": "me_auth_me_get",
         "parameters": [
           {
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Force",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,

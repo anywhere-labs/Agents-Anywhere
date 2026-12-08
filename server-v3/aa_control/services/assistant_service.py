@@ -140,7 +140,10 @@ class AssistantService:
         return self._cfg.sse_heartbeat_seconds
 
     def open_events(self, user_id: str) -> AbstractAsyncContextManager[AssistantEventSubscription]:
-        return self._redis.open_assistant_events(user_id)
+        return self._redis.open_assistant_events(
+            user_id,
+            max_per_user=self._cfg.max_sse_connections_per_user,
+        )
 
     async def subscribe_events(self, user_id: str) -> AsyncIterator[AssistantStreamEvent]:
         async for ev in self._redis.subscribe_assistant_events(user_id):

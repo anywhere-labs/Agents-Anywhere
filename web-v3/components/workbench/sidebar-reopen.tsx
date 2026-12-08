@@ -28,7 +28,7 @@ export function SidebarReopen({ floating = false }: { floating?: boolean }) {
         !isMobile && "animate-in fade-in duration-300 motion-reduce:animate-none"
       )}
     >
-      <Tooltip>
+      <Tooltip hideOnWindowsDesktop>
         <TooltipTrigger
           render={
             <Button
@@ -47,7 +47,7 @@ export function SidebarReopen({ floating = false }: { floating?: boolean }) {
         </TooltipContent>
       </Tooltip>
       {!isMobile && (
-        <Tooltip>
+        <Tooltip hideOnWindowsDesktop>
           <TooltipTrigger
             render={<Button variant="ghost" size="icon-sm" aria-label={t("wb.newConversation")} render={<Link href="/new" />} nativeButton={false} />}
           >

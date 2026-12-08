@@ -6,9 +6,9 @@
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
 import { memo, useEffect, useMemo, useState } from 'react'
 import type * as React from 'react'
-import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon } from 'lucide-react'
+import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import type { AssistantMessage, CompactPart, Control, FilePart, ImagePart, PendingRequest, UserMessage } from '@/lib/types/v3'
 import { Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from '@/components/ui/attachment'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
@@ -330,16 +330,41 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           <DeviceImage part={part} className="size-full object-cover" />
         </button>
         <Dialog open={zoomed} onOpenChange={setZoomed}>
-          <DialogContent className="max-w-[min(92vw,64rem)] gap-2 p-2 sm:max-w-[min(92vw,64rem)]">
+          <DialogContent
+            showCloseButton={false}
+            className="flex max-h-[calc(100dvh-2rem)] w-[min(92vw,64rem)] max-w-[min(92vw,64rem)] flex-col gap-2 overflow-hidden p-2 sm:max-w-[min(92vw,64rem)]"
+          >
             <DialogTitle className="sr-only">{part.name}</DialogTitle>
-            <DeviceImage part={part} className="max-h-[80dvh] w-full rounded-[calc(var(--radius-card)-0.5rem)] object-contain" />
-            <div className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground">
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[calc(var(--radius-card)-0.5rem)] bg-background/40">
+              <DeviceImage
+                part={part}
+                className="block h-auto max-h-[calc(80dvh-3.5rem)] w-auto max-w-full object-contain"
+              />
+              <DialogClose
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('common.close')}
+                    className="absolute top-2 right-2 z-10 rounded-full bg-popover/85 text-foreground shadow-sm ring-1 ring-border/60 backdrop-blur-md hover:bg-popover pointer-coarse:size-10"
+                  />
+                }
+              >
+                <XIcon />
+              </DialogClose>
+            </div>
+            <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pb-1 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1 truncate">
                 {part.name} · {formatBytes(part.size)}
               </span>
-              <Button variant="ghost" size="xs" onClick={open}>
-                <FileIcon />
-                {part.path.split(/[\\/]/).slice(-2).join('/')}
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={open}
+                className="min-w-0 max-w-full shrink sm:max-w-[55%]"
+              >
+                <FileIcon className="shrink-0" />
+                <span className="min-w-0 truncate">{part.path.split(/[\\/]/).slice(-2).join('/')}</span>
               </Button>
             </div>
           </DialogContent>

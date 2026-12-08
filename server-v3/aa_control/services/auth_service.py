@@ -6,6 +6,7 @@ import secrets
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -29,7 +30,7 @@ from aa_control.core.auth import (
     verify_secret_digest,
 )
 from aa_control.core.config import ControlSettings
-from aa_control.core.entitlements import merge_entitlements
+from aa_control.core.entitlements import merge_entitlements, sanitize_entitlements
 from aa_control.core.errors import (
     ConflictError,
     ControlError,
@@ -54,7 +55,7 @@ from aa_control.core.models import (
     RegisterRequest,
     UserView,
 )
-from aa_control.core.oidc import sanitize_avatar_url
+from aa_control.core.oidc import VerifiedOidcIdentity, sanitize_avatar_url
 from aa_control.core.utc import unix_ms_to_iso, utc_now_iso
 from aa_control.infra.db.repositories import ControlRepository, DeviceRow, UserRow
 from aa_control.infra.oidc import OidcVerifierPort
@@ -76,6 +77,25 @@ class DeviceFlowPollResult:
     status: str  # "approved" | "pending" | "slow_down" | "denied" | "expired"
     tokens: AuthTokenResponse | None = None
     interval: int | None = None
+
+
+@dataclass(frozen=True)
+class _OidcRefreshResult:
+    user: UserRow
+    active_context: dict[str, Any] | None = None
+    has_active_context: bool = False
+
+
+def _parse_iso_epoch(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    try:
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
 
 
 def _user_view(
@@ -123,7 +143,7 @@ class AuthService:
         self._oidc = oidc_verifier
         self._clock = clock
         self._profile_synced_at: dict[str, float] = {}
-        self._profile_sync_inflight: dict[str, asyncio.Task[UserRow | None]] = {}
+        self._profile_sync_inflight: dict[tuple[str, bool], asyncio.Task[_OidcRefreshResult | None]] = {}
 
     def _require_local_mode(self) -> None:
         if self._settings.auth_mode != "local":
@@ -202,6 +222,8 @@ class AuthService:
             client_id=req.client_id,
             client_platform=req.client_platform,
             access_level="full",
+            entitlements_override=self._effective_entitlements_for_user(user),
+            plan_override=user.plan,
         )
 
     async def login(self, req: LoginRequest) -> AuthTokenResponse:
@@ -219,6 +241,8 @@ class AuthService:
             client_id=req.client_id,
             client_platform=req.client_platform,
             access_level="full",
+            entitlements_override=self._effective_entitlements_for_user(user),
+            plan_override=user.plan,
         )
 
     async def refresh(self, refresh_token: str) -> AuthTokenResponse:
@@ -228,7 +252,7 @@ class AuthService:
         if stored is None or stored.revoked_at is not None or stored.expires_at < int(time.time()):
             raise UnauthenticatedError("refresh token is invalid or expired")
 
-        # In OIDC mode, opportunistically re-check upstream ban & entitlements on refresh (spec §3).
+        # In OIDC mode, re-check upstream ban, profile & entitlements on refresh (spec §3).
         if self._settings.auth_mode == "oidc":
             await self.sync_oidc_user_status(stored.user_id)
 
@@ -239,13 +263,14 @@ class AuthService:
         # Rotate refresh token (revoke old before issuing new) preserving exact access_level tier.
         await self._repo.revoke_refresh_token(token_hash)
         lvl: AccessLevel = "device" if stored.access_level == "device" else "full"
-        entitlements = await self._effective_entitlements(user.id)
+        entitlements = self._effective_entitlements_for_user(user)
         return await self._issue_account_session(
             user=user,
             client_id=stored.client_id,
             client_platform="desktop" if lvl == "full" else "web",
             access_level=lvl,
             entitlements_override=entitlements,
+            plan_override=user.plan,
             touch_client=False,
         )
 
@@ -343,6 +368,7 @@ class AuthService:
         *,
         user: UserView,
         raw_user_code: str,
+        raw_oidc_token: str | None = None,
     ) -> DeviceAuthClaimResponse:
         normalized = normalize_device_user_code(raw_user_code)
         if normalized is None:
@@ -357,6 +383,23 @@ class AuthService:
         if record.status != "pending":
             raise ControlError("authorization code is no longer valid", code="expired_token", http_status=410)
 
+        # Pull fresh entitlements & profile from OAuth when approving a new Desktop/CLI login.
+        if self._settings.auth_mode == "oidc" and self._oidc is not None and self._settings.oidc_auth is not None:
+            try:
+                await self._run_oidc_profile_refresh(
+                    user_id=user.id,
+                    oidc_token=raw_oidc_token,
+                    force=True,
+                )
+            except UnauthenticatedError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OIDC entitlement refresh during device claim failed for user={}: {}", user.id, exc)
+
+        fresh_row = await self._repo.get_user_by_id(user.id)
+        if fresh_row is None or fresh_row.disabled:
+            raise UnauthenticatedError("account is unavailable")
+
         claimed = DeviceFlowRecord(
             device_code=record.device_code,
             user_code=record.user_code,
@@ -368,19 +411,15 @@ class AuthService:
             expires_at_iso=record.expires_at_iso,
             interval=record.interval,
             last_poll_at_unix=record.last_poll_at_unix,
-            user_id=user.id,
-            entitlements=dict(user.entitlements),
-            email=user.email,
-            display_name=user.display_name,
-            role=user.role,
-            plan=user.plan,
+            user_id=fresh_row.id,
+            email=fresh_row.email,
+            display_name=fresh_row.display_name,
+            role=fresh_row.role,
         )
         await self._redis.save_device_flow(claimed)
-        if user.entitlements:
-            await self._redis.set_user_entitlements(user.id, dict(user.entitlements))
         await self._repo.record_audit(
-            user_id=user.id,
-            actor=f"user:{user.id}",
+            user_id=fresh_row.id,
+            actor=f"user:{fresh_row.id}",
             action="auth.device.claim",
             metadata={
                 "access_level": record.access_level,
@@ -419,14 +458,14 @@ class AuthService:
             user = await self._repo.get_user_by_id(record.user_id)
             if user is None or user.disabled:
                 return DeviceFlowPollResult(status="denied")
-            entitlements = record.entitlements or await self._effective_entitlements(user.id)
+            entitlements = self._effective_entitlements_for_user(user)
             tokens = await self._issue_account_session(
                 user=user,
                 client_id=None,
                 client_platform="desktop" if record.access_level == "full" else "web",
                 access_level=record.access_level,
                 entitlements_override=entitlements,
-                plan_override=record.plan,
+                plan_override=user.plan,
             )
             return DeviceFlowPollResult(status="approved", tokens=tokens)
 
@@ -462,9 +501,9 @@ class AuthService:
                 )
                 raw_cid = payload.get("cid")
                 client_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
-                entitlements = await self._effective_entitlements(user.id)
+                entitlements = self._effective_entitlements_for_user(user)
                 return AuthenticatedUserSession(
-                    user=_user_view(user, entitlements=entitlements),
+                    user=_user_view(user, plan=user.plan, entitlements=entitlements),
                     access_level=access_level,
                     is_first_party_session=first_party,
                     client_id=client_id,
@@ -491,8 +530,44 @@ class AuthService:
         )
         if user.disabled:
             raise UnauthenticatedError("account is unavailable")
-        if identity.entitlements:
-            await self._redis.set_user_entitlements(user.id, identity.entitlements)
+
+        active_context = identity.active_context
+        # Pull authoritative profile & entitlements from OAuth on first seen account or whenever a newer JWT is issued.
+        token_newer = self._is_token_newer_than_sync(identity.raw_claims, user.entitlements_synced_at)
+        needs_oauth_sync = (
+            user.entitlements_synced_at is None and user.id not in self._profile_synced_at
+        ) or (user.entitlements_synced_at is not None and token_newer)
+        if needs_oauth_sync:
+            try:
+                refreshed = await self._run_oidc_profile_refresh(
+                    user_id=user.id,
+                    oidc_token=token,
+                    force=True,
+                    fallback_identity=identity,
+                )
+                if refreshed is not None:
+                    user = refreshed.user
+                    prefer_synced_profile = True
+                    if refreshed.has_active_context:
+                        active_context = refreshed.active_context
+            except UnauthenticatedError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OIDC login entitlement refresh failed for user={}: {}", user.id, exc)
+
+        if user.entitlements_synced_at is not None:
+            effective_plan = user.plan
+            effective_entitlements = self._effective_entitlements_for_user(user)
+        else:
+            # Upstream userinfo temporarily unavailable on first login: fall back to verified JWT claims (without overwriting DB).
+            jwt_raw_ent = (
+                identity.raw_entitlements
+                if identity.raw_entitlements is not None
+                else identity.entitlements
+            )
+            effective_plan = identity.plan
+            effective_entitlements = merge_entitlements(self._settings.default_entitlements, jwt_raw_ent)
+
         allowed_clients = self._settings.assistant.allowed_tokens_client_ids
         if not allowed_clients and self._settings.oidc_auth.client_id:
             allowed_clients = (self._settings.oidc_auth.client_id,)
@@ -509,10 +584,10 @@ class AuthService:
                 display_name_override=(
                     user.display_name if prefer_synced_profile else (identity.display_name or user.display_name)
                 ),
-                role_override=identity.role,
-                plan=identity.plan,
-                entitlements=identity.entitlements,
-                active_context=identity.active_context,
+                role_override=user.role if prefer_synced_profile else identity.role,
+                plan=effective_plan,
+                entitlements=effective_entitlements,
+                active_context=active_context,
             ),
             access_level="full",
             is_first_party_session=first_party,
@@ -520,8 +595,8 @@ class AuthService:
             raw_oidc_token=token,
         )
 
-    async def get_me(self, session: AuthenticatedUserSession) -> UserView:
-        """Return the caller's profile, refreshing upstream OIDC avatar/profile with coalesced throttling."""
+    async def get_me(self, session: AuthenticatedUserSession, *, force: bool = False) -> UserView:
+        """Return the caller's profile & entitlements, refreshing from upstream OIDC when due or forced."""
         if self._settings.auth_mode != "oidc" or self._oidc is None or self._settings.oidc_auth is None:
             return session.user
         can_userinfo = bool(session.raw_oidc_token)
@@ -530,48 +605,109 @@ class AuthService:
             return session.user
 
         user_id = session.user.id
-        now = self._clock()
-        interval = self._settings.oidc_auth.profile_sync_interval_seconds
-        last_synced = self._profile_synced_at.get(user_id)
-        if last_synced is not None and interval > 0 and (now - last_synced) < interval:
-            return session.user
-
-        task = self._profile_sync_inflight.get(user_id)
-        if task is None:
-            task = asyncio.create_task(
-                self._refresh_oidc_profile(
-                    user_id=user_id,
-                    oidc_token=session.raw_oidc_token,
-                )
-            )
-            self._profile_sync_inflight[user_id] = task
-            task.add_done_callback(lambda _t, uid=user_id: self._profile_sync_inflight.pop(uid, None))
+        if not force:
+            now = self._clock()
+            interval = self._settings.oidc_auth.profile_sync_interval_seconds
+            last_synced = self._profile_synced_at.get(user_id)
+            if last_synced is not None and interval > 0 and (now - last_synced) < interval:
+                return session.user
 
         try:
-            updated = await asyncio.shield(task)
+            refreshed = await self._run_oidc_profile_refresh(
+                user_id=user_id,
+                oidc_token=session.raw_oidc_token,
+                force=force,
+            )
         except UnauthenticatedError:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.warning("OIDC profile refresh failed for user={}: {}", user_id, exc)
             return session.user
 
-        if updated is None:
+        if refreshed is None:
             return session.user
+        updated = refreshed.user
         return session.user.model_copy(
             update={
                 "display_name": updated.display_name or session.user.display_name,
                 "email": updated.email if updated.email is not None else session.user.email,
                 "avatar": updated.avatar,
+                "role": updated.role,
+                "plan": updated.plan,
+                "entitlements": self._effective_entitlements_for_user(updated),
+                "active_context": (
+                    refreshed.active_context
+                    if refreshed.has_active_context
+                    else session.user.active_context
+                ),
             }
         )
 
-    async def _refresh_oidc_profile(self, *, user_id: str, oidc_token: str | None) -> UserRow | None:
+    async def _run_oidc_profile_refresh(
+        self,
+        *,
+        user_id: str,
+        oidc_token: str | None,
+        force: bool = False,
+        fallback_identity: VerifiedOidcIdentity | None = None,
+    ) -> _OidcRefreshResult | None:
+        assert self._oidc is not None
+        assert self._settings.oidc_auth is not None
+        if not force:
+            now = self._clock()
+            interval = self._settings.oidc_auth.profile_sync_interval_seconds
+            last_synced = self._profile_synced_at.get(user_id)
+            if last_synced is not None and interval > 0 and (now - last_synced) < interval:
+                return None
+
+        key = (user_id, bool(oidc_token))
+        task = self._profile_sync_inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(
+                self._refresh_oidc_profile(
+                    user_id=user_id,
+                    oidc_token=oidc_token,
+                    fallback_identity=fallback_identity,
+                )
+            )
+            self._profile_sync_inflight[key] = task
+            task.add_done_callback(lambda _t, k=key: self._profile_sync_inflight.pop(k, None))
+
+        return await asyncio.shield(task)
+
+    async def _refresh_oidc_profile(
+        self,
+        *,
+        user_id: str,
+        oidc_token: str | None,
+        fallback_identity: VerifiedOidcIdentity | None = None,
+    ) -> _OidcRefreshResult | None:
         assert self._oidc is not None
         assert self._settings.oidc_auth is not None
         if oidc_token:
             profile = await self._oidc.fetch_userinfo(oidc_token)
             if profile is None or profile.subject != user_id:
                 return None
+
+            sync_plan = profile.has_plan or (profile.plan is not None)
+            plan_val = profile.plan if sync_plan else None
+            sync_ent = profile.has_entitlements or (profile.entitlements is not None)
+            ent_val: Mapping[str, Any] | None = profile.entitlements if sync_ent else None
+
+            if fallback_identity is not None:
+                if not sync_plan and (fallback_identity.has_plan_claim or fallback_identity.plan is not None):
+                    sync_plan = True
+                    plan_val = fallback_identity.plan
+                if not sync_ent and (
+                    fallback_identity.has_entitlements_claim or bool(fallback_identity.entitlements)
+                ):
+                    sync_ent = True
+                    ent_val = (
+                        fallback_identity.raw_entitlements
+                        if fallback_identity.raw_entitlements is not None
+                        else fallback_identity.entitlements
+                    )
+
             updated = await self._repo.update_user_oidc_profile(
                 user_id,
                 display_name=profile.display_name,
@@ -579,9 +715,20 @@ class AuthService:
                 email_verified=profile.email_verified,
                 avatar=profile.avatar,
                 sync_avatar=profile.has_avatar,
+                role=profile.role,
+                plan=plan_val,
+                sync_plan=sync_plan,
+                entitlements=ent_val,
+                sync_entitlements=sync_ent,
             )
             self._profile_synced_at[user_id] = self._clock()
-            return updated
+            if updated is None:
+                return None
+            return _OidcRefreshResult(
+                user=updated,
+                active_context=profile.active_context,
+                has_active_context=profile.has_active_context,
+            )
 
         if self._settings.oidc_auth.status_sync_endpoint:
             status = await self._oidc.fetch_user_status(user_id)
@@ -593,29 +740,47 @@ class AuthService:
                 await self._repo.revoke_all_refresh_tokens_for_user(user_id)
                 await self._repo.close_all_previews_for_user(user_id)
                 raise UnauthenticatedError("account is unavailable")
-            if status.entitlements is not None:
-                await self._redis.set_user_entitlements(user_id, status.entitlements)
-            return await self._repo.update_user_oidc_profile(
+            sync_plan = status.has_plan or (status.plan is not None)
+            sync_ent = status.has_entitlements or (status.entitlements is not None)
+            updated = await self._repo.update_user_oidc_profile(
                 user_id,
                 display_name=status.display_name,
                 email=status.email,
                 email_verified=status.email_verified,
                 avatar=status.avatar,
                 sync_avatar=status.has_avatar,
+                role=status.role,
+                plan=status.plan if sync_plan else None,
+                sync_plan=sync_plan,
+                entitlements=status.entitlements if sync_ent else None,
+                sync_entitlements=sync_ent,
             )
+            if updated is None:
+                return None
+            return _OidcRefreshResult(user=updated)
         return None
 
     async def sync_oidc_user_status(self, user_id: str) -> None:
-        """Re-check one user's ban state, profile (avatar/name/email), and entitlements from upstream OIDC."""
+        """Re-check one user's ban state, profile (avatar/name/email), role, plan, and entitlements from upstream OIDC."""
         if self._settings.auth_mode != "oidc" or self._oidc is None:
             return
         status = await self._oidc.fetch_user_status(user_id)
         if status is None:
             return
+        sync_plan = status.has_plan or (status.plan is not None)
+        sync_ent = status.has_entitlements or (status.entitlements is not None)
         if status.disabled:
             await self._repo.set_user_disabled(user_id, True)
             await self._repo.revoke_all_refresh_tokens_for_user(user_id)
             await self._repo.close_all_previews_for_user(user_id)
+            if sync_plan or sync_ent:
+                await self._repo.update_user_oidc_profile(
+                    user_id,
+                    plan=status.plan if sync_plan else None,
+                    sync_plan=sync_plan,
+                    entitlements=status.entitlements if sync_ent else None,
+                    sync_entitlements=sync_ent,
+                )
         else:
             existing = await self._repo.get_user_by_id(user_id)
             if existing is not None and existing.disabled:
@@ -627,9 +792,12 @@ class AuthService:
                 email_verified=status.email_verified,
                 avatar=status.avatar,
                 sync_avatar=status.has_avatar,
+                role=status.role,
+                plan=status.plan if sync_plan else None,
+                sync_plan=sync_plan,
+                entitlements=status.entitlements if sync_ent else None,
+                sync_entitlements=sync_ent,
             )
-        if status.entitlements is not None:
-            await self._redis.set_user_entitlements(user_id, status.entitlements)
         self._profile_synced_at[user_id] = self._clock()
 
     async def run_oidc_status_sync_loop(self) -> None:
@@ -653,9 +821,23 @@ class AuthService:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("OIDC periodic status sync pass failed: {}", exc)
 
-    async def _effective_entitlements(self, user_id: str) -> dict[str, Any]:
-        cached = await self._redis.get_user_entitlements(user_id)
-        return merge_entitlements(self._settings.default_entitlements, cached)
+    def _effective_entitlements_for_user(self, user: UserRow | None) -> dict[str, Any]:
+        return merge_entitlements(
+            self._settings.default_entitlements,
+            user.entitlements if user is not None else None,
+        )
+
+    @staticmethod
+    def _is_token_newer_than_sync(raw_claims: Mapping[str, Any], synced_at_iso: str | None) -> bool:
+        if synced_at_iso is None:
+            return True
+        raw_iat = raw_claims.get("iat")
+        if isinstance(raw_iat, bool) or not isinstance(raw_iat, (int, float)):
+            return False
+        synced_epoch = _parse_iso_epoch(synced_at_iso)
+        if synced_epoch is None:
+            return True
+        return float(raw_iat) > synced_epoch
 
     # ------------------------------------------------------------------
     # MeshCall Router tokens (clients & devices)
@@ -813,6 +995,12 @@ class AuthService:
         has_avatar = "picture" in info or "avatar_url" in info
         avatar_raw = info.get("picture") if "picture" in info else info.get("avatar_url")
         avatar = sanitize_avatar_url(avatar_raw) if has_avatar else None
+        has_plan = "plan" in info
+        raw_plan = info.get("plan")
+        plan = raw_plan.strip() if isinstance(raw_plan, str) and raw_plan.strip() else None
+        raw_ent = info.get("entitlements")
+        has_entitlements = "entitlements" in info and (raw_ent is None or isinstance(raw_ent, Mapping))
+        entitlements = sanitize_entitlements(raw_ent if isinstance(raw_ent, Mapping) else None) if has_entitlements else None
         user = await self._repo.get_or_create_oauth_user(
             provider=provider.name,
             subject=subject,
@@ -821,6 +1009,10 @@ class AuthService:
             allow_create=await self._is_registration_open(),
             avatar=avatar,
             sync_avatar=has_avatar,
+            plan=plan,
+            sync_plan=has_plan,
+            entitlements=entitlements,
+            sync_entitlements=has_entitlements,
         )
         if user is None:
             raise ForbiddenError("OAuth registration is closed", code="registration_closed")
@@ -831,6 +1023,8 @@ class AuthService:
             client_id=client_id,
             client_platform=client_platform,
             access_level="full",
+            entitlements_override=self._effective_entitlements_for_user(user),
+            plan_override=user.plan,
         )
 
     async def _issue_account_session(

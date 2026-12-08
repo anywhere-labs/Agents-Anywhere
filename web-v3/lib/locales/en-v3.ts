@@ -106,6 +106,7 @@ export const enV3 = {
   "devices.sasRestart": "Request again",
   "devices.sasConfirmMatch": "Code matches, confirm",
   "devices.pairError.rejected": "Pairing was rejected on the device.",
+  "devices.pairError.inProgress": "Another pairing is already in progress on this device. Finish, reject, or wait for it to expire before trying again.",
   "devices.pairError.rateLimited": "Too many failed pairing attempts on this device; pairing is paused for 10 minutes.",
   "devices.copyId": "Copy device ID",
   "devices.e2eeOnline": "Online · End-to-end encrypted",

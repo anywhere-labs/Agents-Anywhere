@@ -203,7 +203,7 @@ export default function AdminDevicesPage() {
         title={t("admin.devices.title")}
         description={t("admin.devices.desc")}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant="secondary" className="tabular-nums">
               {t("devices.online")}: {onlineTotal}
             </Badge>
@@ -215,7 +215,7 @@ export default function AdminDevicesPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-2.5">
         <SearchInput
           label={t("admin.devices.search")}
           placeholder={t("admin.devices.search")}
@@ -269,7 +269,7 @@ export default function AdminDevicesPage() {
         tabIndex={0}
         role="region"
         aria-label={t("admin.devices.title")}
-        className="overflow-x-auto rounded-card bg-card p-2"
+        className="min-w-0 max-w-full overflow-x-auto rounded-card bg-card p-2"
       >
         <DataTable
           rows={devices}

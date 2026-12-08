@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 from aa_control.core.auth import generate_opaque_token, hash_secret_digest, verify_secret_digest
 from aa_control.core.config import ControlSettings
+from aa_control.core.entitlements import merge_entitlements
 from aa_control.core.errors import (
     ForbiddenError,
     NotFoundError,
@@ -80,6 +81,19 @@ class PreviewService:
             default_max_ttl_minutes=base.default_max_ttl_minutes,
         )
 
+    async def _effective_entitlements(
+        self,
+        user_id: str,
+        direct_entitlements: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        if direct_entitlements is not None:
+            return merge_entitlements(self._settings.default_entitlements, direct_entitlements)
+        user = await self._repo.get_user_by_id(user_id)
+        return merge_entitlements(
+            self._settings.default_entitlements,
+            user.entitlements if user is not None else None,
+        )
+
     async def effective_policy(
         self,
         *,
@@ -88,6 +102,7 @@ class PreviewService:
     ) -> EffectivePreviewPolicy:
         defaults = await self._policy_defaults()
         row = await self._repo.get_preview_policy(user_id)
+        merged_ent = await self._effective_entitlements(user_id, entitlements)
         override = (
             PreviewPolicyOverride(
                 allow_private=row.allow_private,
@@ -100,7 +115,7 @@ class PreviewService:
         )
         return resolve_preview_policy(
             defaults=defaults,
-            entitlements=entitlements,
+            entitlements=merged_ent,
             override=override,
         )
 

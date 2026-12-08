@@ -20,6 +20,12 @@ x-control-env: &control-env
   AA_CONTROL_ROUTER_PUBLIC_URL: ${AA_CONTROL_ROUTER_PUBLIC_URL:-wss://${AA_DOMAIN}/mesh}
   AA_CONTROL_ROUTER_USERNAME: control
   AA_CONTROL_ROUTER_PASSWORD: ${AA_ROUTER_PASSWORD:?set AA_ROUTER_PASSWORD in .env}
+  # Connection pools & per-user live stream caps
+  AA_CONTROL_REDIS_MAX_CONNECTIONS: ${AA_CONTROL_REDIS_MAX_CONNECTIONS:-512}
+  AA_CONTROL_DB_POOL_SIZE: ${AA_CONTROL_DB_POOL_SIZE:-20}
+  AA_CONTROL_DB_MAX_OVERFLOW: ${AA_CONTROL_DB_MAX_OVERFLOW:-30}
+  AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER: ${AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER:-16}
+  AA_CONTROL_MAX_WATCH_STREAMS_PER_USER: ${AA_CONTROL_MAX_WATCH_STREAMS_PER_USER:-16}
   # Optional OIDC mode (e.g. account.agents-anywhere.com)
   AA_CONTROL_OIDC_ISSUER: ${AA_CONTROL_OIDC_ISSUER:-}
   AA_CONTROL_OIDC_CLIENT_ID: ${AA_CONTROL_OIDC_CLIENT_ID:-}
@@ -62,6 +68,7 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_USER: aa
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -88,6 +95,13 @@ services:
     environment:
       MESHCALL_ROUTER_AUTH: ${MESHCALL_ROUTER_AUTH:?set MESHCALL_ROUTER_AUTH in .env}
       MESHCALL_ROUTER_HTTP_CORS_ORIGIN: https://${AA_DOMAIN}
+      MESHCALL_ROUTER_MAX_TOKENS: ${MESHCALL_ROUTER_MAX_TOKENS:-65536}
+      MESHCALL_ROUTER_MAX_CONNECTIONS: ${MESHCALL_ROUTER_MAX_CONNECTIONS:-50000}
+      MESHCALL_ROUTER_MAX_CALLS_PER_CONNECTION: ${MESHCALL_ROUTER_MAX_CALLS_PER_CONNECTION:-10000}
+      # Disable circuit breaking on critical singleton services (e.g. aa.v3.Control):
+      # meshcall-router v0.5.0 requires threshold >= 1, so Int32 max effectively disables tripping.
+      MESHCALL_ROUTER_BREAKER_THRESHOLD: ${MESHCALL_ROUTER_BREAKER_THRESHOLD:-2147483647}
+      MESHCALL_ROUTER_BREAKER_COOLDOWN: ${MESHCALL_ROUTER_BREAKER_COOLDOWN:-1ms}
 
   migrate:
     build: { context: ../../server-v3 }

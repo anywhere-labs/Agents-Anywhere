@@ -132,7 +132,7 @@ export async function completeOidcCallback(params: {
     )
   }
 
-  const user = await fetchMe(pending.serverUrl, tokJson.access_token)
+  const user = await fetchMe(pending.serverUrl, tokJson.access_token, { force: true })
   const expiresIn = typeof tokJson.expires_in === "number" ? tokJson.expires_in : 3600
   const session: StoredAccountSession = {
     accountId: `${pending.serverUrl}::${user.id}`,
@@ -183,7 +183,7 @@ export async function refreshOidcSession(
   if (!res.ok || !json.access_token) {
     throw new Error(json.error_description ?? json.error ?? "OIDC token refresh failed")
   }
-  const user = await fetchMe(session.serverUrl, json.access_token)
+  const user = await fetchMe(session.serverUrl, json.access_token, { force: true })
   return {
     ...session,
     accessToken: json.access_token,

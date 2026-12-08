@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { generateE2EKey, UnauthenticatedError } from "meshcall/web"
+import { generateE2EKey, ResourceExhaustedError, UnauthenticatedError } from "meshcall/web"
 import { describe, expect, it } from "vitest"
 
 import { AapClientError } from "@/lib/aap/web-client"
@@ -126,6 +126,31 @@ describe("Browser IndexedDB local vault", () => {
 
     const accounts = await vault.listAccounts()
     expect(accounts.some((a) => a.accountId === accountId)).toBe(true)
+
+    // Never persist or restore plan/entitlements in IndexedDB across reloads.
+    const entAccountId = "https://aa.local::u-ent-no-cache"
+    await vault.saveAccountSession({
+      accountId: entAccountId,
+      serverUrl: "https://aa.local",
+      authMode: "oidc",
+      accessToken: "tok-ent",
+      refreshToken: "ref-ent",
+      expiresAt: Date.now() + 3600_000,
+      user: {
+        id: "u-ent-no-cache",
+        email: "ent@example.com",
+        display_name: "Ent User",
+        role: "member",
+        created_at: "2026-11-22T00:00:00Z",
+        plan: "pro",
+        entitlements: { "aa.max_devices": 99, "aa.drive_quota_mb": 4096 },
+        active_context: null,
+      },
+      lastUsedAt: Date.now(),
+    })
+    const loadedEnt = (await vault.listAccounts()).find((a) => a.accountId === entAccountId)
+    expect(loadedEnt?.user.plan).toBeNull()
+    expect(loadedEnt?.user.entitlements).toEqual({})
 
     const pair = await generateE2EKey()
     await vault.saveDeviceTrust(
@@ -311,6 +336,47 @@ describe("SAS pairing trust pin & downgrade protection", () => {
     const poll3 = await manager.pollSasPairingStatus("dev_4stage", started.pairingId)
     expect(poll3.status).toBe("approved")
     expect(poll3.challenge).toBeUndefined()
+  })
+
+  it("maps pairing_in_progress, too_many_pending_pairings, and pairing_rate_limited RPC errors accurately", async () => {
+    const startWithError = async (thrown: unknown) => {
+      const control = {
+        pairingStart: async () => {
+          throw thrown
+        },
+      } as unknown as ControlPlaneClient
+      const manager = new DeviceTunnelManager(accountId, control)
+      return manager
+        .startSasPairing({ id: "dev_busy", name: "Studio Mac" }, "Chrome · macOS")
+        .catch((e: unknown) => e)
+    }
+
+    const inProgress = await startWithError(
+      new ResourceExhaustedError("Another pairing is already in progress for this device", {
+        retryable: true,
+        details: { reason: "pairing_in_progress", max_concurrent: 1 },
+      })
+    )
+    expect(inProgress).toBeInstanceOf(PairingError)
+    expect((inProgress as PairingError).code).toBe("pairing_in_progress")
+
+    const legacyConcurrent = await startWithError(
+      new ResourceExhaustedError("Too many concurrent pending pairings for this profile", {
+        retryable: true,
+        details: { reason: "too_many_pending_pairings", max_concurrent: 3 },
+      })
+    )
+    expect(legacyConcurrent).toBeInstanceOf(PairingError)
+    expect((legacyConcurrent as PairingError).code).toBe("pairing_in_progress")
+
+    const rateLimited = await startWithError(
+      new ResourceExhaustedError("Pairing locked", {
+        retryable: true,
+        details: { reason: "pairing_rate_limited", retry_after_seconds: 600 },
+      })
+    )
+    expect(rateLimited).toBeInstanceOf(PairingError)
+    expect((rateLimited as PairingError).code).toBe("pairing_rate_limited")
   })
 
   it("classifies client_revoked, client_not_paired, and same-key server handshake refusal as revocation while ignoring router refusals", () => {

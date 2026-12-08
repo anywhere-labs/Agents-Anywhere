@@ -110,7 +110,11 @@ class DeviceService:
         if req.mode_hint == "encrypted" and not req.e2e_public_key_hint:
             raise ValidationError("e2e_public_key_hint is required for encrypted devices")
 
-        max_devices = EntitlementSet.from_mapping(entitlements).max_devices()
+        resolved_entitlements = entitlements
+        if resolved_entitlements is None:
+            owner = await self._repo.get_user_by_id(user_id)
+            resolved_entitlements = owner.entitlements if owner is not None else None
+        max_devices = EntitlementSet.from_mapping(resolved_entitlements).max_devices()
         if max_devices is not None:
             existing_count = await self._repo.count_devices_for_user(user_id)
             if existing_count >= max_devices:
@@ -213,6 +217,7 @@ class DeviceService:
         *,
         authenticated_device_id: str,
         report: PresenceReport,
+        stream_id: str | None = None,
     ) -> DeviceRecord:
         if report.device_id != authenticated_device_id:
             raise ForbiddenError("presence report device_id does not match authenticated device")
@@ -235,6 +240,7 @@ class DeviceService:
             router_ids=self._routers.router_ids,
             summary=sanitized_summary,
             e2e_public_key_hint=sanitized_e2e_hint,
+            stream_id=stream_id,
         )
         await self._redis.set_presence(snapshot)
 
@@ -265,8 +271,15 @@ class DeviceService:
         await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="upsert", device=record))
         return record
 
-    async def mark_device_offline(self, device_id: str) -> None:
-        await self._redis.clear_presence(device_id)
+    async def mark_device_offline(
+        self,
+        device_id: str,
+        *,
+        stream_id: str | None = None,
+    ) -> None:
+        cleared = await self._redis.clear_presence(device_id, stream_id=stream_id)
+        if not cleared:
+            return
         row = await self._repo.get_device(device_id)
         if row is None:
             return

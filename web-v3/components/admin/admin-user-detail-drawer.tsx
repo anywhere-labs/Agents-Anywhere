@@ -97,9 +97,9 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
     <Sheet open={userId !== null} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full overflow-y-auto p-0 sm:max-w-lg">
         <SheetHeader className="border-b border-border/60 p-5">
-          <SheetTitle className="flex flex-wrap items-center gap-2">
+          <SheetTitle className="flex min-w-0 flex-wrap items-center gap-2 pr-8">
             {detail?.user && <UserAvatar user={detail.user} className="size-7 text-xs" />}
-            <span>{detail?.user.display_name || detail?.user.email || t("admin.users.detailTitle")}</span>
+            <span className="min-w-0 break-words">{detail?.user.display_name || detail?.user.email || t("admin.users.detailTitle")}</span>
             {detail?.user.role === "admin" && (
               <Badge variant="outline" className="gap-1">
                 <ShieldIcon className="size-3" />
@@ -112,16 +112,16 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
               </Badge>
             )}
           </SheetTitle>
-          <SheetDescription className="flex flex-wrap items-center gap-2">
-            {detail?.user.email && <span>{detail.user.email}</span>}
+          <SheetDescription className="flex min-w-0 flex-wrap items-center gap-2">
+            {detail?.user.email && <span className="min-w-0 break-all">{detail.user.email}</span>}
             {userId && (
               <button
                 type="button"
                 onClick={() => void copyId(userId)}
-                className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-muted/80"
+                className="inline-flex max-w-full items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-muted/80"
               >
-                {userId}
-                <CopyIcon className="size-3 text-muted-foreground" />
+                <span className="truncate">{userId}</span>
+                <CopyIcon className="size-3 shrink-0 text-muted-foreground" />
               </button>
             )}
           </SheetDescription>
@@ -237,7 +237,7 @@ export function AdminUserDetailDrawer({ userId, onOpenChange }: AdminUserDetailD
               </div>
 
               {/* Timestamps */}
-              <div className="grid grid-cols-2 gap-3 rounded-2xl bg-card p-4 text-xs">
+              <div className="grid grid-cols-1 gap-3 rounded-2xl bg-card p-4 text-xs sm:grid-cols-2">
                 <div>
                   <div className="text-muted-foreground">{t("admin.users.detailCreatedAt")}</div>
                   <div className="mt-0.5 font-medium tabular-nums">

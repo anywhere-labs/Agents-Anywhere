@@ -3,7 +3,7 @@ from __future__ import annotations
 import secrets
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -13,6 +13,7 @@ from aa_control.api.deps import (
     get_auth_service,
     public_origin,
     require_full_user,
+    require_full_user_session,
 )
 from aa_control.core.models import (
     AuthConfigResponse,
@@ -92,10 +93,13 @@ async def logout(
 
 @router.get("/auth/me", response_model=UserView)
 async def me(
+    response: Response,
     session: Annotated[AuthenticatedUserSession, Depends(current_user_session)],
     auth: Annotated[AuthService, Depends(get_auth_service)],
+    force: Annotated[bool, Query()] = False,
 ) -> UserView:
-    return await auth.get_me(session)
+    response.headers.update(_NO_STORE_HEADERS)
+    return await auth.get_me(session, force=force)
 
 
 # ---------------------------------------------------------------------------
@@ -129,10 +133,14 @@ async def device_auth_preview(
 @router.post("/auth/device/claim", response_model=DeviceAuthClaimResponse)
 async def device_auth_claim(
     payload: DeviceAuthClaimRequest,
-    user: Annotated[UserView, Depends(require_full_user)],
+    session: Annotated[AuthenticatedUserSession, Depends(require_full_user_session)],
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> DeviceAuthClaimResponse:
-    return await auth.claim_device_flow(user=user, raw_user_code=payload.user_code)
+    return await auth.claim_device_flow(
+        user=session.user,
+        raw_user_code=payload.user_code,
+        raw_oidc_token=session.raw_oidc_token,
+    )
 
 
 @router.post("/auth/device/poll", response_model=None)

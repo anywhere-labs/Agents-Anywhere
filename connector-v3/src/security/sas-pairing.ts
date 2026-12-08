@@ -17,7 +17,7 @@ import {
 import type { PairedClientRecord, StateDb } from "../storage/state-db.js";
 
 export const DEFAULT_SAS_PAIRING_TTL_MS = 120_000;
-export const DEFAULT_MAX_CONCURRENT_PAIRINGS = 3;
+export const DEFAULT_MAX_CONCURRENT_PAIRINGS = 1;
 export const DEFAULT_MAX_FAILURES_IN_WINDOW = 5;
 export const DEFAULT_FAILURE_WINDOW_MS = 10 * 60_000;
 export const DEFAULT_LOCKOUT_DURATION_MS = 10 * 60_000;
@@ -140,7 +140,7 @@ export interface SasPairingManagerOptions {
   stateDb: StateDb;
   /** Lifetime of a pairing from `pairingStart` in ms. Defaults to 120s. */
   ttlMs?: number;
-  /** Max concurrent active (`awaiting_allow` | `pending_reveal` | `awaiting_approval`) pairings per profile. Defaults to 3. */
+  /** Max concurrent active (`awaiting_allow` | `pending_reveal` | `awaiting_approval`) pairings per profile. Defaults to 1. */
   maxConcurrentPerProfile?: number;
   /** Failure count in rolling window that triggers lockout. Defaults to 5. */
   maxFailuresInWindow?: number;
@@ -258,9 +258,11 @@ function toView(record: InternalPairingRecord): SasPairingView {
  *   immediately invalidates the pairing and counts as a failure.
  * - Only explicit local `resolvePairing({ decision: "approve" })` while `awaiting_approval`
  *   and unexpired writes `clientPubKey` into `StateDb.upsertPairedClient`.
- * - Per-profile anti-brute-force: max 3 active concurrent pairings; 5 failures (rejected,
- *   expired, or commit mismatch) within rolling 10 minutes pauses new pairings for 10
- *   minutes and emits a `lockout` alert to `watchPairings` subscribers.
+ * - Per-profile exclusivity & anti-brute-force: at most 1 active pairing at a time by default
+ *   (new requests are rejected across `awaiting_allow`, `pending_reveal`, and `awaiting_approval`
+ *   until the current pairing finishes, is rejected, or expires); 5 failures (rejected, expired,
+ *   or commit mismatch) within rolling 10 minutes pauses new pairings for 10 minutes and emits
+ *   a `lockout` alert to `watchPairings` subscribers.
  */
 export class SasPairingManager {
   private readonly stateDb: StateDb;
@@ -476,6 +478,18 @@ export class SasPairingManager {
       }
     }
     if (activeCount >= this.maxConcurrentPerProfile) {
+      if (this.maxConcurrentPerProfile === 1) {
+        throw new ResourceExhaustedError(
+          "Another pairing is already in progress for this device",
+          {
+            retryable: true,
+            details: {
+              reason: "pairing_in_progress",
+              max_concurrent: 1,
+            },
+          },
+        );
+      }
       throw new ResourceExhaustedError("Too many concurrent pending pairings for this profile", {
         retryable: true,
         details: {

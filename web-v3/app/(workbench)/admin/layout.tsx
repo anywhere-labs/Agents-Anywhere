@@ -38,9 +38,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   if (!ready || !activeAccount || !isAdmin) return <FullPageSpinner label={t("common.loading")} />
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-pt-18 pt-14 md:pt-10">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scroll-pt-18 pt-14 md:pt-10">
         {children}
       </div>
     </div>

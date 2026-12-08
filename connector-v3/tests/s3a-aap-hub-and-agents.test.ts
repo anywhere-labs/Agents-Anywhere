@@ -1393,6 +1393,99 @@ test("Pi launch passes the scanned Windows npm package directory to the ACP adap
   assert.equal(override.spec.env[envKey], undefined);
 });
 
+test("Pi launch resolves managed installer releases layout (~/.pi/agent/install/current-version) on Windows and Unix", (t) => {
+  const envKey = "PI_ACP_PI_PACKAGE_DIR";
+  const packageName = "@earendil-works/pi-coding-agent";
+  const home = makeTempDir(t, "pi managed home ");
+  const agentDir = path.join(home, ".pi", "agent");
+  const binDir = path.join(agentDir, "bin");
+  const installDir = path.join(agentDir, "install");
+  const release18 = path.join(installDir, "releases", "1.8.0", "node_modules", ...packageName.split("/"));
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(release18, { recursive: true });
+  writeFileSync(path.join(installDir, "current-version"), "\uFEFF1.8.0\r\n");
+  writeFileSync(path.join(release18, "package.json"), JSON.stringify({ name: packageName, version: "1.8.0" }));
+  // Managed shim body does NOT embed the package name (reproducing why @openma/pi-acp fails from PATH alone).
+  const winShim = path.join(binDir, "pi.cmd");
+  writeFileSync(winShim, "@echo off\r\nsetlocal\r\n\"%~dp0..\\install\\node\\node.exe\" \"%~dp0launcher.mjs\" %*\r\n");
+  const unixShim = path.join(binDir, "pi");
+  writeFileSync(unixShim, "#!/bin/sh\nexec node \"$0.mjs\" \"$@\"\n");
+
+  // 1. Windows managed install resolved directly from scanned shim path (even without USERPROFILE).
+  const fromShim = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    custom: null,
+    config: null,
+    platform: "windows",
+    program: winShim,
+    env: {},
+  });
+  assert.ok(fromShim.ok);
+  assert.equal(fromShim.spec.env[envKey], release18);
+
+  // 2. Windows managed install resolved via USERPROFILE fallback when program is null or relocated.
+  const fromUserProfile = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    custom: null,
+    config: null,
+    platform: "windows",
+    program: null,
+    env: { UserProfile: home },
+  });
+  assert.ok(fromUserProfile.ok);
+  assert.equal(fromUserProfile.spec.env[envKey], release18);
+
+  // 3. Unix managed install also receives PI_ACP_PI_PACKAGE_DIR so npx's .bin/pi never shadows it.
+  const fromUnixShim = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    custom: null,
+    config: null,
+    platform: "macos",
+    program: unixShim,
+    env: {},
+  });
+  assert.ok(fromUnixShim.ok);
+  assert.equal(fromUnixShim.spec.env[envKey], release18);
+
+  // 4. Case-insensitive existing PI_ACP_PI_PACKAGE_DIR on Windows is respected without overriding.
+  const caseInherited = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    custom: null,
+    config: null,
+    platform: "windows",
+    program: winShim,
+    env: { pi_acp_pi_package_dir: "custom-override" },
+  });
+  assert.ok(caseInherited.ok);
+  assert.equal(caseInherited.spec.env[envKey], undefined);
+
+  // 5. Fallback when current-version is missing: picks highest semver release under PI_CODING_AGENT_DIR/install/releases.
+  const customAgentDir = makeTempDir(t, "pi custom agent ");
+  const customInstall = path.join(customAgentDir, "install");
+  const r18 = path.join(customInstall, "releases", "1.8.0", "node_modules", ...packageName.split("/"));
+  const r110Beta = path.join(customInstall, "releases", "1.10.0-beta.1", "node_modules", ...packageName.split("/"));
+  const r110 = path.join(customInstall, "releases", "1.10.0", "node_modules", ...packageName.split("/"));
+  for (const [dir, version] of [[r18, "1.8.0"], [r110Beta, "1.10.0-beta.1"], [r110, "1.10.0"]] as const) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: packageName, version }));
+  }
+  const fromAgentDir = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    custom: null,
+    config: null,
+    platform: "windows",
+    program: null,
+    env: { PI_CODING_AGENT_DIR: customAgentDir },
+  });
+  assert.ok(fromAgentDir.ok);
+  assert.equal(fromAgentDir.spec.env[envKey], r110);
+});
+
 // ── 6. native AAP child over NDJSON stdio + unread overlay ───────────────────────────────────────────────────────
 
 test("hub: a native AAP child (stdio NDJSON) is driven through the same composite ids; turn end marks unread until someone watches", { timeout: 30_000 }, async (t) => {

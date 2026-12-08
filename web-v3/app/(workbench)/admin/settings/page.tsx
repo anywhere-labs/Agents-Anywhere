@@ -103,7 +103,7 @@ export default function AdminSettingsPage() {
         title={t("admin.settings.title")}
         description={t("admin.settings.desc")}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
               <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
               {t("common.refresh")}
@@ -119,7 +119,7 @@ export default function AdminSettingsPage() {
       {error && <Notice tone="error">{error}</Notice>}
 
       {/* Feature switches */}
-      <section className="space-y-4 rounded-card bg-card p-6">
+      <section className="min-w-0 space-y-4 rounded-card bg-card p-4 sm:p-6">
         <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.runtimeTitle")}</h2>
         <div className="divide-y divide-border">
           <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
@@ -161,7 +161,7 @@ export default function AdminSettingsPage() {
       </section>
 
       {/* Site-wide announcement shortcut */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card p-6">
+      <section className="flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-card bg-card p-4 sm:p-6">
         <div className="flex min-w-0 items-start gap-3">
           <MegaphoneIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="space-y-1">
@@ -186,7 +186,7 @@ export default function AdminSettingsPage() {
 
       {/* Service info */}
       {serviceInfo && (
-        <section className="space-y-3 rounded-card bg-card p-6">
+        <section className="min-w-0 space-y-3 rounded-card bg-card p-4 sm:p-6">
           <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.serviceInfoTitle")}</h2>
           <DetailList
             items={[

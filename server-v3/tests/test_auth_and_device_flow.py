@@ -4,7 +4,12 @@ import httpx
 import pytest
 
 from aa_control.app import create_app
-from aa_control.core.config import ControlSettings, OidcAuthConfig
+from aa_control.core.config import (
+    ControlSettings,
+    OAuthProviderConfig,
+    OidcAuthConfig,
+    PreviewConfig,
+)
 from aa_control.core.models import OidcPublicConfig
 from aa_control.core.oidc import VerifiedOidcIdentity, sanitize_avatar_url
 from aa_control.infra.oidc import OidcJwksVerifier, UpstreamOidcProfile, UpstreamOidcUserStatus
@@ -364,6 +369,10 @@ async def test_oidc_jwks_verifier_userinfo_and_basic_auth_status_sync() -> None:
                     "email": "Alice@Example.Test",
                     "email_verified": True,
                     "picture": "https://account.example.test/api/v1/avatars/usr_123?v=abc",
+                    "role": "admin",
+                    "plan": "pro",
+                    "entitlements": {"aa.max_devices": 8, "aa.drive_quota_mb": 4096},
+                    "active_context": {"type": "organization", "org_id": "org_1", "org_slug": "acme"},
                 },
             )
         if request.url.path == "/api/v1/oidc/users/usr_123":
@@ -376,6 +385,8 @@ async def test_oidc_jwks_verifier_userinfo_and_basic_auth_status_sync() -> None:
                     "email": "alice@example.test",
                     "email_verified": True,
                     "picture": None,
+                    "plan": None,
+                    "entitlements": {},
                 },
             )
         return httpx.Response(404)
@@ -389,6 +400,7 @@ async def test_oidc_jwks_verifier_userinfo_and_basic_auth_status_sync() -> None:
             status_sync_client_id="aa-v3-server",
             status_sync_client_secret="s3cr3t",
         ),
+        default_entitlements={"aa.drive_ttl_days": 14},
         http_client=http_client,
     )
     try:
@@ -399,6 +411,14 @@ async def test_oidc_jwks_verifier_userinfo_and_basic_auth_status_sync() -> None:
         assert profile.email == "alice@example.test"
         assert profile.has_avatar is True
         assert profile.avatar == "https://account.example.test/api/v1/avatars/usr_123?v=abc"
+        assert profile.role == "admin"
+        assert profile.has_plan is True
+        assert profile.plan == "pro"
+        assert profile.has_entitlements is True
+        # Raw OAuth entitlements are kept separate from server defaults so defaults never pollute persisted rows.
+        assert profile.entitlements == {"aa.max_devices": 8, "aa.drive_quota_mb": 4096}
+        assert profile.has_active_context is True
+        assert profile.active_context == {"type": "organization", "org_id": "org_1", "org_slug": "acme"}
 
         status = await verifier.fetch_user_status("usr_123")
         assert status is not None
@@ -406,6 +426,10 @@ async def test_oidc_jwks_verifier_userinfo_and_basic_auth_status_sync() -> None:
         assert status.display_name == "Alice Pull"
         assert status.has_avatar is True
         assert status.avatar is None
+        assert status.has_plan is True
+        assert status.plan is None
+        assert status.has_entitlements is True
+        assert status.entitlements == {}
         # Basic auth header sent for confidential pull-sync client
         assert any(
             url.endswith("/api/v1/oidc/users/usr_123") and (auth or "").startswith("Basic ")
@@ -413,3 +437,340 @@ async def test_oidc_jwks_verifier_userinfo_and_basic_auth_status_sync() -> None:
         )
     finally:
         await http_client.aclose()
+
+
+class _EntitlementLifecycleVerifier:
+    """Controllable OIDC verifier simulating stale JWTs vs live OAuth /userinfo & status-sync updates."""
+
+    def __init__(self) -> None:
+        self.jwt_tokens: dict[str, dict] = {
+            "jwt-login-1": {
+                "iat": 1_700_000_000,
+                "plan": "pro",
+                "entitlements": {"aa.max_devices": 10, "aa.drive_quota_mb": 10240},
+            },
+            "jwt-login-2": {
+                "iat": 4_102_444_800,  # Far-future iat -> always newer than prior synced_at
+                "plan": "free",
+                "entitlements": {"aa.max_devices": 1, "aa.drive_quota_mb": 512},
+            },
+        }
+        self.live_plan: str | None = "pro"
+        self.live_entitlements: dict[str, object] = {
+            "aa.max_devices": 5,
+            "aa.drive_quota_mb": 4096,
+            "aa.preview_allow_public": True,
+        }
+        self.userinfo_calls = 0
+        self.status_calls = 0
+
+    async def public_config(self) -> OidcPublicConfig:
+        return OidcPublicConfig(
+            issuer="https://account.agents-anywhere.com",
+            client_id="aa-v3",
+            scopes="openid profile email offline_access entitlements",
+        )
+
+    async def verify_token(self, token: str) -> VerifiedOidcIdentity:
+        spec = self.jwt_tokens[token]
+        return VerifiedOidcIdentity(
+            issuer="https://account.agents-anywhere.com",
+            subject="oidc_ent_u1",
+            email="ent@example.test",
+            email_verified=True,
+            display_name="Ent User",
+            role="member",
+            plan=spec["plan"],
+            entitlements=dict(spec["entitlements"]),
+            active_context={"type": "personal"},
+            raw_claims={"sub": "oidc_ent_u1", "azp": "aa-v3", "iat": spec["iat"]},
+            has_plan_claim=True,
+            has_entitlements_claim=True,
+            raw_entitlements=dict(spec["entitlements"]),
+        )
+
+    async def fetch_userinfo(self, token: str) -> UpstreamOidcProfile | None:
+        assert token in self.jwt_tokens
+        self.userinfo_calls += 1
+        return UpstreamOidcProfile(
+            subject="oidc_ent_u1",
+            display_name="Ent User",
+            email="ent@example.test",
+            email_verified=True,
+            role="member",
+            plan=self.live_plan,
+            has_plan=True,
+            entitlements=dict(self.live_entitlements),
+            has_entitlements=True,
+            active_context={"type": "personal"},
+            has_active_context=True,
+        )
+
+    async def fetch_user_status(self, subject: str) -> UpstreamOidcUserStatus | None:
+        self.status_calls += 1
+        return UpstreamOidcUserStatus(
+            subject=subject,
+            disabled=False,
+            role="member",
+            plan=self.live_plan,
+            has_plan=True,
+            entitlements=dict(self.live_entitlements),
+            has_entitlements=True,
+            display_name="Ent User",
+            email="ent@example.test",
+            email_verified=True,
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_oidc_entitlements_lifecycle_across_login_downgrade_clear_and_device_flow(
+    db_engine, redis_client, router_pool
+) -> None:
+    verifier = _EntitlementLifecycleVerifier()
+    now = [100.0]
+    cfg = ControlSettings(
+        database_url="sqlite+aiosqlite:///:memory:",
+        redis_url="redis://localhost:6379/0",
+        secret_key="oidc-entitlements-lifecycle-secret",
+        public_origin="https://api.v3.example.test",
+        web_origin="https://v3.example.test",
+        auth_mode="oidc",
+        oidc_auth=OidcAuthConfig(
+            issuer="https://account.agents-anywhere.com",
+            client_id="aa-v3",
+            status_sync_endpoint="https://account.agents-anywhere.com/api/v1/oidc/users/{sub}",
+            profile_sync_interval_seconds=60,
+        ),
+        previews=PreviewConfig(
+            enabled=True,
+            public_enabled=True,
+            domain="preview.example.test",
+            frp_server_addr="127.0.0.1:7000",
+        ),
+        device_flow_min_poll_interval_seconds=0,
+    )
+    app = create_app(
+        settings=cfg,
+        engine=db_engine,
+        redis_client=redis_client,
+        router_pool=router_pool,
+        oidc_verifier=verifier,
+        start_push_worker=False,
+        start_drive_cleanup_worker=False,
+        start_oidc_sync_worker=False,
+    )
+    app.state.auth_service._clock = lambda: now[0]
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://api.v3.example.test") as client:
+        hdr_v1 = {"Authorization": "Bearer jwt-login-1"}
+
+        # 1. Initial login pulls live OAuth userinfo (5 devices / 4096 MiB), overriding stale JWT claims (10 / 10240).
+        me1_res = await client.get("/auth/me", headers=hdr_v1)
+        assert me1_res.status_code == 200
+        assert me1_res.headers.get("cache-control") == "no-store"
+        me1 = me1_res.json()
+        assert me1["plan"] == "pro"
+        assert me1["entitlements"] == {
+            "aa.max_devices": 5,
+            "aa.drive_quota_mb": 4096,
+            "aa.preview_allow_public": True,
+        }
+        assert verifier.userinfo_calls == 1
+
+        # 2. Upstream downgrades plan & entitlements; a newer login JWT automatically pulls & overwrites DB.
+        verifier.live_plan = "free"
+        verifier.live_entitlements = {"aa.max_devices": 1, "aa.drive_quota_mb": 512}
+        hdr_v2 = {"Authorization": "Bearer jwt-login-2"}
+        me2 = (await client.get("/auth/me", headers=hdr_v2)).json()
+        assert me2["plan"] == "free"
+        assert me2["entitlements"] == {"aa.max_devices": 1, "aa.drive_quota_mb": 512}
+        assert verifier.userinfo_calls == 2
+
+        # 3. A subsequent request using the OLD stale JWT (claiming pro / 10 devices) MUST NOT revert DB or bypass caps!
+        stale_me = (await client.get("/auth/me", headers=hdr_v1)).json()
+        assert stale_me["plan"] == "free"
+        assert stale_me["entitlements"] == {"aa.max_devices": 1, "aa.drive_quota_mb": 512}
+
+        quota_res = await client.get("/drive/quota", headers=hdr_v1)
+        assert quota_res.status_code == 200
+        assert quota_res.headers.get("cache-control") == "no-store"
+        assert quota_res.json()["quota_bytes"] == 512 * 1024 * 1024
+
+        reg1 = await client.post(
+            "/devices/register",
+            headers=hdr_v1,
+            json={
+                "device_id": "dev-ent-1",
+                "name": "Dev 1",
+                "platform": "macos",
+                "connector_version": "3.0.0-beta.1",
+                "mode_hint": "normal",
+            },
+        )
+        assert reg1.status_code == 200
+        dev1_secret = reg1.json()["device_secret"]
+
+        reg2_blocked = await client.post(
+            "/devices/register",
+            headers=hdr_v1,
+            json={
+                "device_id": "dev-ent-2",
+                "name": "Dev 2",
+                "platform": "linux",
+                "connector_version": "3.0.0-beta.1",
+                "mode_hint": "normal",
+            },
+        )
+        assert reg2_blocked.status_code == 403
+        assert reg2_blocked.json()["code"] == "device_limit_reached"
+
+        # 4. Upstream clears entitlements completely to {} and plan=None -> forced /auth/me clears persisted DB values!
+        verifier.live_plan = None
+        verifier.live_entitlements = {}
+        cleared_me = (await client.get("/auth/me?force=1", headers=hdr_v1)).json()
+        assert cleared_me["plan"] is None
+        assert cleared_me["entitlements"] == {}
+
+        # Drive quota (both user token and Connector device credentials) falls back cleanly to server default (2048 MiB).
+        dev_quota = await client.get(
+            "/drive/quota",
+            headers={"X-AA-Device-Id": "dev-ent-1", "X-AA-Device-Secret": dev1_secret},
+        )
+        assert dev_quota.status_code == 200
+        assert dev_quota.json()["quota_bytes"] == 2048 * 1024 * 1024
+        assert dev_quota.json()["policy_source"] == "default"
+
+        # Device limit is now cleared too -> registering 2nd device succeeds.
+        reg2_ok = await client.post(
+            "/devices/register",
+            headers=hdr_v1,
+            json={
+                "device_id": "dev-ent-2",
+                "name": "Dev 2",
+                "platform": "linux",
+                "connector_version": "3.0.0-beta.1",
+                "mode_hint": "normal",
+            },
+        )
+        assert reg2_ok.status_code == 200
+
+        # 5. Desktop Device Flow claim forces OAuth pull; poll & post-Redis-flush calls read persisted DB entitlements!
+        verifier.live_plan = "team"
+        verifier.live_entitlements = {
+            "aa.max_devices": 20,
+            "aa.drive_quota_mb": 8192,
+            "aa.preview_allow_public": True,
+        }
+        started = (await client.post("/auth/device/start", json={"access_level": "full"})).json()
+        assert (
+            await client.post("/auth/device/claim", json={"user_code": started["user_code"]}, headers=hdr_v1)
+        ).status_code == 200
+        polled = (await client.post("/auth/device/poll", json={"device_code": started["device_code"]})).json()
+        assert polled["user"]["plan"] == "team"
+        assert polled["user"]["entitlements"]["aa.drive_quota_mb"] == 8192
+
+        # Flush Redis completely: Desktop, Connector, and PreviewService must still see persisted DB entitlements.
+        await redis_client.flushall()
+        desktop_hdr = {"Authorization": f"Bearer {polled['access_token']}"}
+        desktop_me = (await client.get("/auth/me", headers=desktop_hdr)).json()
+        assert desktop_me["plan"] == "team"
+        assert desktop_me["entitlements"]["aa.max_devices"] == 20
+
+        dev_quota_after_flush = (
+            await client.get(
+                "/drive/quota",
+                headers={"X-AA-Device-Id": "dev-ent-1", "X-AA-Device-Secret": dev1_secret},
+            )
+        ).json()
+        assert dev_quota_after_flush["quota_bytes"] == 8192 * 1024 * 1024
+        assert dev_quota_after_flush["policy_source"] == "entitlements"
+
+        preview_policy = await app.state.preview_service.effective_policy(user_id="oidc_ent_u1", entitlements=None)
+        assert preview_policy.allow_public is True
+        assert preview_policy.source == "entitlement"
+
+        # 6. Desktop /auth/refresh syncs latest plan & entitlements via status_sync_endpoint.
+        verifier.live_plan = "starter"
+        verifier.live_entitlements = {"aa.max_devices": 2}
+        refreshed = (await client.post("/auth/refresh", json={"refresh_token": polled["refresh_token"]})).json()
+        assert refreshed["user"]["plan"] == "starter"
+        assert refreshed["user"]["entitlements"] == {"aa.max_devices": 2}
+        assert verifier.status_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_local_mode_oauth_login_persists_and_clears_entitlements(
+    db_engine, redis_client, router_pool
+) -> None:
+    upstream_state: dict[str, object] = {
+        "plan": "pro",
+        "entitlements": {"aa.max_devices": 4, "aa.drive_quota_mb": 1024},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": "ext-tok"})
+        if request.url.path == "/oauth/userinfo":
+            return httpx.Response(
+                200,
+                json={
+                    "sub": "oauth_sub_1",
+                    "email": "local-oauth@example.test",
+                    "name": "Local OAuth",
+                    "plan": upstream_state["plan"],
+                    "entitlements": upstream_state["entitlements"],
+                },
+            )
+        return httpx.Response(404)
+
+    cfg = ControlSettings(
+        database_url="sqlite+aiosqlite:///:memory:",
+        redis_url="redis://localhost:6379/0",
+        secret_key="local-oauth-entitlements-secret",
+        public_origin="https://api.v3.example.test",
+        web_origin="https://v3.example.test",
+        auth_mode="local",
+        oauth_provider=OAuthProviderConfig(
+            name="custom-idp",
+            label="Custom IdP",
+            client_id="cid",
+            client_secret="csec",
+            authorize_url="https://idp.example.test/oauth/authorize",
+            token_url="https://idp.example.test/oauth/token",
+            userinfo_url="https://idp.example.test/oauth/userinfo",
+        ),
+    )
+    app = create_app(
+        settings=cfg,
+        engine=db_engine,
+        redis_client=redis_client,
+        router_pool=router_pool,
+        start_push_worker=False,
+        start_drive_cleanup_worker=False,
+        start_oidc_sync_worker=False,
+    )
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        first = await app.state.auth_service.oauth_complete_login(
+            code="code-1",
+            redirect_uri="https://v3.example.test/callback",
+            http_client=mock_http,
+        )
+        assert first.user.plan == "pro"
+        assert first.user.entitlements == {"aa.max_devices": 4, "aa.drive_quota_mb": 1024}
+
+        # Next OAuth login sees downgraded/cleared entitlements and overwrites DB immediately.
+        upstream_state["plan"] = None
+        upstream_state["entitlements"] = {}
+        second = await app.state.auth_service.oauth_complete_login(
+            code="code-2",
+            redirect_uri="https://v3.example.test/callback",
+            http_client=mock_http,
+        )
+        assert second.user.plan is None
+        assert second.user.entitlements == {}
+    finally:
+        await mock_http.aclose()

@@ -552,10 +552,10 @@ test("SasPairingManager enforces 120s TTL expiry on pending_reveal and awaiting_
 });
 
 // ---------------------------------------------------------------------------
-// 4. SasPairingManager — max 3 concurrent active pairings per profile
+// 4. SasPairingManager — single active pairing per profile by default (configurable cap)
 // ---------------------------------------------------------------------------
 
-test("SasPairingManager caps concurrent active pairings at 3 per profile", async (t) => {
+test("SasPairingManager rejects new pairings while one is active in any stage by default", async (t) => {
   const deviceKeys = await generateE2EKey();
   const clientKeys = await generateE2EKey();
   const { stateDb, profileId, deviceId } = makeStateDbWithProfile(t);
@@ -571,75 +571,101 @@ test("SasPairingManager caps concurrent active pairings at 3 per profile", async
     deviceName: "Other Mac",
   });
 
-  const manager = new SasPairingManager({ stateDb, enableExpiryTimers: false });
+  let fakeNow = Date.parse("2026-12-01T13:00:00.000Z");
+  const manager = new SasPairingManager({
+    stateDb,
+    now: () => fakeNow,
+    enableExpiryTimers: false,
+  });
   t.after(() => manager.dispose());
 
   const nonce = new Uint8Array(32).fill(0x55);
-  for (let i = 1; i <= 3; i += 1) {
-    const pid = `concurrent-${i}`;
-    manager.pairingStart({
-      profileId,
-      deviceId,
+  const startFor = (
+    mgr: SasPairingManager,
+    pid: string,
+    opts?: { targetProfileId?: string; targetDeviceId?: string },
+  ) => {
+    const pId = opts?.targetProfileId ?? profileId;
+    const dId = opts?.targetDeviceId ?? deviceId;
+    return mgr.pairingStart({
+      profileId: pId,
+      deviceId: dId,
       devicePubKeyBase64Url: deviceKeys.publicKey,
       pairingId: pid,
       clientPubKeyBase64Url: clientKeys.publicKey,
-      clientLabel: `Client ${i}`,
-      commitBase64Url: makeCommitBase64Url(deviceId, pid, clientKeys.publicKey, nonce),
+      clientLabel: `Client ${pid}`,
+      commitBase64Url: makeCommitBase64Url(dId, pid, clientKeys.publicKey, nonce),
     });
-  }
-  // Allow & reveal one so we have awaiting_allow and awaiting_approval in the 3 active slots
-  manager.resolvePairing({ profileId, pairingId: "concurrent-1", decision: "allow" });
+  };
+  const isPairingInProgress = (err: unknown) =>
+    err instanceof ResourceExhaustedError &&
+    err.retryable === true &&
+    err.reason === "pairing_in_progress" &&
+    err.details?.max_concurrent === 1;
+
+  // Stage 1: awaiting_allow rejects any new pairing on the same profile without recording a failure
+  startFor(manager, "active-1");
+  assert.throws(() => startFor(manager, "dup-during-allow"), isPairingInProgress);
+  assert.equal(manager.getLockoutState(profileId).recent_failures, 0);
+
+  // Stage 2: pending_reveal still rejects new pairings
+  manager.resolvePairing({ profileId, pairingId: "active-1", decision: "allow" });
+  assert.equal(manager.pairingStatus({ profileId, pairingId: "active-1" }).status, "pending_reveal");
+  assert.throws(() => startFor(manager, "dup-during-reveal"), isPairingInProgress);
+  assert.equal(manager.getLockoutState(profileId).recent_failures, 0);
+
+  // Stage 3: awaiting_approval still rejects new pairings
   manager.pairingReveal({
     profileId,
-    pairingId: "concurrent-1",
+    pairingId: "active-1",
     nonceCBase64Url: Buffer.from(nonce).toString("base64url"),
   });
-
-  // 4th on same profile rejected
-  assert.throws(
-    () =>
-      manager.pairingStart({
-        profileId,
-        deviceId,
-        devicePubKeyBase64Url: deviceKeys.publicKey,
-        pairingId: "concurrent-4",
-        clientPubKeyBase64Url: clientKeys.publicKey,
-        clientLabel: "Client 4",
-        commitBase64Url: makeCommitBase64Url(deviceId, "concurrent-4", clientKeys.publicKey, nonce),
-      }),
-    (err: unknown) =>
-      err instanceof ResourceExhaustedError && err.reason === "too_many_pending_pairings",
+  assert.equal(
+    manager.pairingStatus({ profileId, pairingId: "active-1" }).status,
+    "awaiting_approval",
   );
+  assert.throws(() => startFor(manager, "dup-during-approval"), isPairingInProgress);
+  assert.equal(manager.getLockoutState(profileId).recent_failures, 0);
 
   // Different profile is unaffected
-  const otherStarted = manager.pairingStart({
-    profileId: otherProfileId,
-    deviceId: "dev-other",
-    devicePubKeyBase64Url: deviceKeys.publicKey,
-    pairingId: "concurrent-other-1",
-    clientPubKeyBase64Url: clientKeys.publicKey,
-    clientLabel: "Other Profile Client",
-    commitBase64Url: makeCommitBase64Url(
-      "dev-other",
-      "concurrent-other-1",
-      clientKeys.publicKey,
-      nonce,
-    ),
+  const otherStarted = startFor(manager, "other-profile-1", {
+    targetProfileId: otherProfileId,
+    targetDeviceId: "dev-other",
   });
   assert.equal(otherStarted.device_id, "dev-other");
 
-  // Approving one frees a slot on profileId
-  manager.resolvePairing({ profileId, pairingId: "concurrent-1", decision: "approve" });
-  const fourthAfterFree = manager.pairingStart({
-    profileId,
-    deviceId,
-    devicePubKeyBase64Url: deviceKeys.publicKey,
-    pairingId: "concurrent-4",
-    clientPubKeyBase64Url: clientKeys.publicKey,
-    clientLabel: "Client 4 Retry",
-    commitBase64Url: makeCommitBase64Url(deviceId, "concurrent-4", clientKeys.publicKey, nonce),
+  // Completing the active pairing (approve) allows a new pairing immediately
+  manager.resolvePairing({ profileId, pairingId: "active-1", decision: "approve" });
+  const afterApprove = startFor(manager, "after-approve");
+  assert.equal(afterApprove.status, "awaiting_allow");
+
+  // Rejecting the active pairing allows a new pairing immediately
+  manager.resolvePairing({ profileId, pairingId: "after-approve", decision: "reject" });
+  const afterReject = startFor(manager, "after-reject");
+  assert.equal(afterReject.status, "awaiting_allow");
+
+  // Expiring the active pairing allows a new pairing immediately
+  fakeNow += 120_000;
+  const afterExpire = startFor(manager, "after-expire");
+  assert.equal(afterExpire.status, "awaiting_allow");
+
+  // Explicit multi-slot override still caps at configured maxConcurrentPerProfile
+  const multiManager = new SasPairingManager({
+    stateDb,
+    maxConcurrentPerProfile: 3,
+    enableExpiryTimers: false,
   });
-  assert.equal(fourthAfterFree.device_id, deviceId);
+  t.after(() => multiManager.dispose());
+  for (let i = 1; i <= 3; i += 1) {
+    startFor(multiManager, `multi-${i}`);
+  }
+  assert.throws(
+    () => startFor(multiManager, "multi-4"),
+    (err: unknown) =>
+      err instanceof ResourceExhaustedError &&
+      err.reason === "too_many_pending_pairings" &&
+      err.details?.max_concurrent === 3,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -792,6 +818,13 @@ test("SasPairingManager triggers 10-minute lockout + alert after 5 failures with
     commitBase64Url: makeCommitBase64Url(deviceId, "after-lockout-ok", clientKeys.publicKey, nonce),
   });
   assert.equal(recovered.device_id, deviceId);
+  manager.resolvePairing({ profileId, pairingId: "after-lockout-ok", decision: "allow" });
+  manager.pairingReveal({
+    profileId,
+    pairingId: "after-lockout-ok",
+    nonceCBase64Url: Buffer.from(nonce).toString("base64url"),
+  });
+  manager.resolvePairing({ profileId, pairingId: "after-lockout-ok", decision: "approve" });
 
   // Rolling window check: 4 failures followed by >10 min gap + 1 failure must NOT lock out
   for (let i = 1; i <= 4; i += 1) {

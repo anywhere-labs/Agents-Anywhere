@@ -198,8 +198,13 @@ export function logoutLocalSession(serverUrl: string, refreshToken: string): Pro
   })
 }
 
-export function fetchMe(serverUrl: string, token: string): Promise<UserView> {
-  return requestJson<UserView>(serverUrl, "/auth/me", { token })
+export function fetchMe(
+  serverUrl: string,
+  token: string,
+  opts?: { force?: boolean }
+): Promise<UserView> {
+  const path = opts?.force ? "/auth/me?force=1" : "/auth/me"
+  return requestJson<UserView>(serverUrl, path, { token, cache: "no-store" })
 }
 
 // ── RFC 8628 Device Flow Claiming (`/auth/device/preview` & `/auth/device/claim`) ──
@@ -853,7 +858,7 @@ export function issueDeviceRouterToken(
 // ---------------------------------------------------------------------------
 
 export function fetchDriveQuota(serverUrl: string, token: string): Promise<DriveQuotaView> {
-  return requestJson<DriveQuotaView>(serverUrl, "/drive/quota", { token })
+  return requestJson<DriveQuotaView>(serverUrl, "/drive/quota", { token, cache: "no-store" })
 }
 
 export function listDriveFiles(
@@ -1267,6 +1272,11 @@ export async function streamAssistantEvents(
   let currentEvent = "message"
   let dataLines: string[] = []
 
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+
   const flush = () => {
     if (!dataLines.length) {
       currentEvent = "message"
@@ -1286,23 +1296,28 @@ export async function streamAssistantEvents(
     }
   }
 
-  while (!signal.aborted) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ""
-    for (const line of lines) {
-      if (line === "") {
-        flush()
-      } else if (line.startsWith(":")) {
-        // comment / heartbeat
-      } else if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim()
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trim())
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        if (line === "") {
+          flush()
+        } else if (line.startsWith(":")) {
+          // comment / heartbeat
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim()
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim())
+        }
       }
     }
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    await reader.cancel().catch(() => undefined)
   }
 }
 

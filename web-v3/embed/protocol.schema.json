@@ -459,6 +459,13 @@
             "toggle"
           ]
         },
+        "placement": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "overflow"
+          ]
+        },
         "disabled": {
           "type": "boolean"
         },

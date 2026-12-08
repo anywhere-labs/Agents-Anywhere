@@ -9,6 +9,7 @@ from aa_control.core.assistant import (
     DEFAULT_MAX_CONVERSATION_BYTES,
     DEFAULT_MAX_CONVERSATIONS,
     DEFAULT_MAX_ENCRYPTED_META_BYTES,
+    DEFAULT_MAX_SSE_CONNECTIONS_PER_USER,
     DEFAULT_SSE_HEARTBEAT_SECONDS,
     DEFAULT_TOKENS_CLIENT_ID,
     DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS,
@@ -277,6 +278,7 @@ class AssistantConfig:
     max_conversations: int = DEFAULT_MAX_CONVERSATIONS
     max_encrypted_meta_bytes: int = DEFAULT_MAX_ENCRYPTED_META_BYTES
     sse_heartbeat_seconds: float = DEFAULT_SSE_HEARTBEAT_SECONDS
+    max_sse_connections_per_user: int = DEFAULT_MAX_SSE_CONNECTIONS_PER_USER
     allowed_tokens_client_ids: tuple[str, ...] = ()
     tokens: TokensAnywhereConfig = field(default_factory=TokensAnywhereConfig)
 
@@ -289,6 +291,8 @@ class AssistantConfig:
             raise ValueError("max_encrypted_meta_bytes must be >= 256")
         if self.sse_heartbeat_seconds <= 0:
             raise ValueError("sse_heartbeat_seconds must be > 0")
+        if self.max_sse_connections_per_user < 1:
+            raise ValueError("max_sse_connections_per_user must be >= 1")
         cleaned_ids = tuple(cid.strip() for cid in self.allowed_tokens_client_ids if cid.strip())
         object.__setattr__(self, "allowed_tokens_client_ids", cleaned_ids)
 
@@ -438,6 +442,12 @@ class ControlSettings:
     tunnel_ttl_seconds: int = 4 * 3600
     presence_ttl_seconds: int = 45
     normal_digest_cache_ttl_seconds: int = 3600
+    redis_max_connections: int = 512
+    max_watch_streams_per_user: int = 16
+    db_pool_size: int = 20
+    db_max_overflow: int = 30
+    db_pool_timeout_seconds: float = 15.0
+    db_pool_recycle_seconds: int = 1800
     fanout_timeout_seconds: float = 3.0
     token_issue_rate_limit_per_min: int = 60
     tunnel_open_rate_limit_per_min: int = 120
@@ -532,6 +542,12 @@ class ControlSettings:
             tunnel_ttl_seconds=int(os.environ.get("AA_CONTROL_TUNNEL_TTL", str(4 * 3600))),
             presence_ttl_seconds=int(os.environ.get("AA_CONTROL_PRESENCE_TTL", "45")),
             normal_digest_cache_ttl_seconds=int(os.environ.get("AA_CONTROL_DIGEST_CACHE_TTL", "3600")),
+            redis_max_connections=max(32, int(os.environ.get("AA_CONTROL_REDIS_MAX_CONNECTIONS", "512"))),
+            max_watch_streams_per_user=max(1, int(os.environ.get("AA_CONTROL_MAX_WATCH_STREAMS_PER_USER", "16"))),
+            db_pool_size=max(2, int(os.environ.get("AA_CONTROL_DB_POOL_SIZE", "20"))),
+            db_max_overflow=max(0, int(os.environ.get("AA_CONTROL_DB_MAX_OVERFLOW", "30"))),
+            db_pool_timeout_seconds=max(1.0, float(os.environ.get("AA_CONTROL_DB_POOL_TIMEOUT", "15"))),
+            db_pool_recycle_seconds=max(60, int(os.environ.get("AA_CONTROL_DB_POOL_RECYCLE", "1800"))),
             fanout_timeout_seconds=float(os.environ.get("AA_CONTROL_FANOUT_TIMEOUT", "3.0")),
             token_issue_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TOKEN_RATE_LIMIT", "60")),
             tunnel_open_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TUNNEL_RATE_LIMIT", "120")),
@@ -676,6 +692,15 @@ def _parse_assistant_env() -> AssistantConfig:
         ),
         sse_heartbeat_seconds=float(
             os.environ.get("AA_CONTROL_ASSISTANT_SSE_HEARTBEAT", str(DEFAULT_SSE_HEARTBEAT_SECONDS))
+        ),
+        max_sse_connections_per_user=max(
+            1,
+            int(
+                os.environ.get(
+                    "AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER",
+                    str(DEFAULT_MAX_SSE_CONNECTIONS_PER_USER),
+                )
+            ),
         ),
         allowed_tokens_client_ids=_env_csv("AA_CONTROL_ASSISTANT_ALLOWED_TOKENS_CLIENT_IDS"),
         tokens=tokens,

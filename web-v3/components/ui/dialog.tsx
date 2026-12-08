@@ -62,7 +62,7 @@ function DialogContent({
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-6 overscroll-contain rounded-card bg-popover p-6 text-sm text-popover-foreground ring-1 ring-foreground/5 duration-100 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] grid-cols-1 -translate-x-1/2 -translate-y-1/2 gap-6 overscroll-contain rounded-card bg-popover p-6 text-sm text-popover-foreground ring-1 ring-foreground/5 duration-100 outline-none sm:max-w-md data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           scrollable && "gap-0 overflow-hidden p-0",
           className
         )}
@@ -71,7 +71,7 @@ function DialogContent({
         {scrollable ? (
           // max-h-[inherit] hands the popup's cap down to the scroll area.
           <ScrollArea className="max-h-[inherit]">
-            <div className="grid gap-6 p-6">{children}</div>
+            <div className="grid grid-cols-1 gap-6 p-6">{children}</div>
           </ScrollArea>
         ) : (
           children
