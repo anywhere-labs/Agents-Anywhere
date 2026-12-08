@@ -1,6 +1,6 @@
-# MeshCall Router v0.5.0 for the AA v3 stack (static Go binary from npm platform package).
+# MeshCall Router v0.5.1 for the AA v3 stack (static Go binary from npm platform package).
 FROM node:22-alpine AS fetch
-ARG MESHCALL_VERSION=0.5.0
+ARG MESHCALL_VERSION=0.5.1
 ARG TARGETARCH
 RUN set -eux; \
     case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; esac; \

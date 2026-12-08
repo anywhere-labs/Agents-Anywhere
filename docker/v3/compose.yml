@@ -1,5 +1,5 @@
 # Agents Anywhere v3 production & self-hosted stack (single primary domain)
-# Services: Caddy (HTTPS) -> web-v3 · server-v3 (single worker) · meshcall-router (v0.5.0),
+# Services: Caddy (HTTPS) -> web-v3 · server-v3 (single worker) · meshcall-router (v0.5.1),
 # backed by PostgreSQL 17 and Redis 8.
 # Optional profiles:
 #   --profile drive     bundled S3-compatible object store (RustFS) for Cloud Drive
