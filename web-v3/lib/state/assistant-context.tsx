@@ -12,6 +12,8 @@ import {
 } from "react"
 import { toast } from "sonner"
 
+import { SessionExpiredError } from "@/lib/auth/session"
+import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useI18n } from "@/components/i18n-provider"
 import {
   deleteAssistantEncryption,
@@ -959,8 +961,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (abort.signal.aborted) return
       await Promise.allSettled([refreshTokensRef.current(), syncNowRef.current()])
 
-      // Live SSE stream from server-v3 Redis Pub/Sub
+      // Live SSE stream from server-v3 Redis Pub/Sub.
+      // Always back off after EVERY exit (including clean EOF when the server evicts an
+      // older stream above the per-user cap) so evicted tabs never spin a 0 ms hot loop.
+      const HEALTHY_SSE_RESET_MS = 10_000
+      let sseAttempt = 0
       while (!abort.signal.aborted) {
+        const startedAt = Date.now()
         try {
           const token = await getFreshAccessTokenRef.current()
           await streamAssistantEvents(
@@ -990,10 +997,20 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             },
             abort.signal
           )
-        } catch {
-          if (abort.signal.aborted) break
-          await new Promise((r) => setTimeout(r, 3000))
+        } catch (err) {
+          if (abort.signal.aborted || err instanceof SessionExpiredError) break
         }
+        if (abort.signal.aborted) break
+        if (Date.now() - startedAt >= HEALTHY_SSE_RESET_MS) {
+          sseAttempt = 0
+        }
+        sseAttempt += 1
+        const outcome = await sleepAbortableWithWake(
+          jitteredBackoffMs(sseAttempt, 1000, 30_000),
+          abort.signal
+        )
+        if (outcome === "aborted") break
+        if (outcome === "woken") sseAttempt = 0
       }
     })()
 

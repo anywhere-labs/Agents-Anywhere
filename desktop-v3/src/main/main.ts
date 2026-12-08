@@ -349,26 +349,37 @@ function clampBoundsToScreen(bounds?: DesktopWindowBounds): {
   return { width, height, maximized: Boolean(bounds.maximized) };
 }
 
+function saveWindowBoundsNow(win: BrowserWindow | null | undefined): void {
+  if (!win || win.isDestroyed()) return;
+  const maximized = win.isMaximized();
+  const b = maximized ? win.getNormalBounds() : win.getBounds();
+  try {
+    settings.update({
+      windowBounds: {
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        maximized,
+      },
+    });
+  } catch {
+    // Ignore transient disk write errors
+  }
+}
+
+function flushBoundsSave(win: BrowserWindow | null | undefined): void {
+  if (!boundsSaveTimer) return;
+  clearTimeout(boundsSaveTimer);
+  boundsSaveTimer = null;
+  saveWindowBoundsNow(win);
+}
+
 function scheduleBoundsSave(win: BrowserWindow): void {
   if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
   boundsSaveTimer = setTimeout(() => {
     boundsSaveTimer = null;
-    if (win.isDestroyed()) return;
-    const maximized = win.isMaximized();
-    const b = maximized ? win.getNormalBounds() : win.getBounds();
-    try {
-      settings.update({
-        windowBounds: {
-          x: b.x,
-          y: b.y,
-          width: b.width,
-          height: b.height,
-          maximized,
-        },
-      });
-    } catch {
-      // Ignore transient disk write errors
-    }
+    saveWindowBoundsNow(win);
   }, 300);
 }
 
@@ -458,6 +469,9 @@ function createWindow(): BrowserWindow {
     }
   });
   win.webContents.on("did-start-loading", () => {
+    if (mainWindow === win) {
+      rendererReadyForDeepLinks = false;
+    }
     sideBrowser?.hideAll();
   });
 
@@ -493,13 +507,12 @@ function showWindow(route?: string): void {
     return;
   }
   if (route) {
-    if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+    if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
+      void mainWindow.loadURL(appUrl(route));
+    } else if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
       mainWindow.webContents.send(IPC.deepLinkEvent, route);
     } else {
       pendingDeepLinks.push(route);
-    }
-    if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
-      void mainWindow.loadURL(appUrl(route));
     }
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1177,6 +1190,8 @@ if (!app.requestSingleInstanceLock()) {
 
     powerMonitor.on("resume", () => {
       supervisor?.checkTunnelFreshness();
+      void updates?.checkNowIfOverdue();
+      broadcast(IPC.systemResumeEvent, undefined);
     });
 
     sideBrowser = new SideBrowserManager({
@@ -1215,13 +1230,17 @@ if (!app.requestSingleInstanceLock()) {
       beforeQuitAndInstall: async () => {
         quitting = true;
         sideBrowser?.disposeAll();
-        if (boundsSaveTimer) {
-          clearTimeout(boundsSaveTimer);
-          boundsSaveTimer = null;
-        }
+        flushBoundsSave(mainWindow);
         if (!supervisorStopped && supervisor) {
           supervisorStopped = true;
           await supervisor.stopForQuit().catch(() => undefined);
+        }
+      },
+      onQuitAndInstallFailed: async () => {
+        quitting = false;
+        if (supervisorStopped && supervisor) {
+          supervisorStopped = false;
+          void supervisor.start().catch(() => undefined);
         }
       },
       autoUpdater: autoUpdaterAdapter,
@@ -1258,10 +1277,7 @@ if (!app.requestSingleInstanceLock()) {
       updates?.dispose();
     }
     sideBrowser?.disposeAll();
-    if (boundsSaveTimer) {
-      clearTimeout(boundsSaveTimer);
-      boundsSaveTimer = null;
-    }
+    flushBoundsSave(mainWindow);
     if (supervisorStopped || !supervisor) return;
     event.preventDefault();
     supervisorStopped = true;

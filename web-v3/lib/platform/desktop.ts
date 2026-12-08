@@ -402,6 +402,7 @@ export interface DesktopBridge {
   onDeepLink(listener: (route: string) => void): () => void
   consumePendingDeepLinks?: () => Promise<string[]>
   onOpenSettings?: (listener: () => void) => () => void
+  onSystemResume?: (listener: () => void) => () => void
 }
 
 declare global {

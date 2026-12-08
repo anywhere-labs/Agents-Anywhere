@@ -69,9 +69,13 @@ export interface DesktopUpdateServiceOptions {
   fetcher: typeof fetch;
   openInstaller: (filePath: string) => Promise<void>;
   beforeQuitAndInstall?: () => Promise<void>;
+  /** Rollback hook called if `beforeQuitAndInstall` or `autoUpdater.quitAndInstall` throws. */
+  onQuitAndInstallFailed?: (err: unknown) => void | Promise<void>;
   autoUpdater?: AutoUpdaterAdapter | null;
   onState: (state: DesktopUpdateState) => void;
   allowInsecureLocalhost?: boolean;
+  /** Wall-clock source override (tests). */
+  now?: () => number;
 }
 
 interface PersistedUpdateState {
@@ -285,13 +289,17 @@ export class DesktopUpdateService {
     }
   }
 
+  private now(): number {
+    return this.options.now ? this.options.now() : Date.now();
+  }
+
   startBackgroundSchedule(): void {
     if (this.disposed) return;
     const startupDelay = this.options.config.startupCheckDelayMs ?? DEFAULT_STARTUP_DELAY_MS;
     if (startupDelay > 0 && !this.startupTimer) {
-      const targetAt = Date.now() + startupDelay;
+      const targetAt = this.now() + startupDelay;
       const armStartup = () => {
-        const remaining = targetAt - Date.now();
+        const remaining = targetAt - this.now();
         if (remaining > 50) {
           this.startupTimer = setTimeout(armStartup, remaining);
           this.startupTimer.unref();
@@ -306,6 +314,38 @@ export class DesktopUpdateService {
       this.startupTimer.unref();
     }
     this.scheduleNextPeriodicCheck();
+  }
+
+  /**
+   * Called on OS sleep/resume (`powerMonitor.on("resume")`): `setTimeout` pauses during OS
+   * sleep, so compare the wall clock against `nextPeriodicDueAtMs` and either run an overdue
+   * background check immediately or re-arm the timer for the true remaining wall-clock duration.
+   */
+  async checkNowIfOverdue(): Promise<DesktopUpdateState | null> {
+    if (this.disposed || this.nextPeriodicDueAtMs <= 0) return null;
+    const remaining = this.nextPeriodicDueAtMs - this.now();
+    if (remaining <= 1_000) {
+      if (this.periodicTimer) {
+        clearTimeout(this.periodicTimer);
+        this.periodicTimer = null;
+      }
+      if (
+        this.state.status !== "checking" &&
+        this.state.status !== "downloading" &&
+        this.state.status !== "ready" &&
+        this.state.status !== "installing"
+      ) {
+        return this.check({ manual: false });
+      }
+      this.scheduleNextPeriodicCheck();
+      return this.getState();
+    }
+    if (this.periodicTimer) {
+      clearTimeout(this.periodicTimer);
+      this.periodicTimer = null;
+      this.armPeriodicTimer(remaining);
+    }
+    return null;
   }
 
   getState(): DesktopUpdateState {
@@ -376,7 +416,26 @@ export class DesktopUpdateService {
       } | null = null;
 
       try {
+        // Probe Control Plane `/healthz` first when connected so server-advertised
+        // `desktop_update_feed_url` / `desktop_download_urls` take effect on the very first check
+        // rather than waiting until the next periodic interval.
+        let serverResult: {
+          version: string;
+          source: "feed" | "server";
+          mode: "auto" | "installer";
+          releaseNotes: string | null;
+          releaseDate: string | null;
+        } | null = null;
+        if (this.serverUrl) {
+          try {
+            serverResult = await this.checkServerHealth(this.serverUrl, controller.signal);
+          } catch (err) {
+            serverError = err;
+          }
+        }
+
         // Track 1: Generic HTTPS Feed (electron-updater when packaged, YAML probe otherwise).
+        // Preferred over `/healthz` version fallback whenever it reports a newer update.
         const feedUrl = this.effectiveFeedUrl();
         if (feedUrl) {
           try {
@@ -394,17 +453,9 @@ export class DesktopUpdateService {
           }
         }
 
-        // Track 2: v2-compatible Control Plane `/healthz` check (always runs when connected to a server
-        // if Track 1 didn't already find a newer update).
-        if (!found && this.serverUrl) {
-          try {
-            const serverResult = await this.checkServerHealth(this.serverUrl, controller.signal);
-            if (serverResult) {
-              found = serverResult;
-            }
-          } catch (err) {
-            serverError = err;
-          }
+        // Track 2 fallback: v2-compatible `/healthz` version detection when Track 1 had no newer update.
+        if (!found && serverResult) {
+          found = serverResult;
         }
 
         if (generation !== this.generation || controller.signal.aborted) {
@@ -678,6 +729,11 @@ export class DesktopUpdateService {
         this.options.autoUpdater.quitAndInstall();
         return this.getState();
       } catch (err) {
+        try {
+          await this.options.onQuitAndInstallFailed?.(err);
+        } catch {
+          // Never mask the original quitAndInstall error.
+        }
         this.publish({
           status: "error",
           error: "installFailed",
@@ -999,18 +1055,10 @@ export class DesktopUpdateService {
     }
   }
 
-  private scheduleNextPeriodicCheck(): void {
-    if (this.disposed) return;
-    const intervalMs = this.options.config.periodicCheckIntervalMs ?? DEFAULT_PERIODIC_INTERVAL_MS;
-    if (intervalMs <= 0) return;
-    if (this.periodicTimer) {
-      clearTimeout(this.periodicTimer);
-      this.periodicTimer = null;
-    }
-    this.nextPeriodicDueAtMs = Date.now() + intervalMs;
+  private armPeriodicTimer(delayMs: number): void {
     const arm = () => {
       if (this.disposed) return;
-      const remaining = this.nextPeriodicDueAtMs - Date.now();
+      const remaining = this.nextPeriodicDueAtMs - this.now();
       if (remaining > 1_000) {
         this.periodicTimer = setTimeout(arm, remaining);
         this.periodicTimer.unref();
@@ -1027,8 +1075,20 @@ export class DesktopUpdateService {
         this.scheduleNextPeriodicCheck();
       }
     };
-    this.periodicTimer = setTimeout(arm, intervalMs);
+    this.periodicTimer = setTimeout(arm, Math.max(1, delayMs));
     this.periodicTimer.unref();
+  }
+
+  private scheduleNextPeriodicCheck(): void {
+    if (this.disposed) return;
+    const intervalMs = this.options.config.periodicCheckIntervalMs ?? DEFAULT_PERIODIC_INTERVAL_MS;
+    if (intervalMs <= 0) return;
+    if (this.periodicTimer) {
+      clearTimeout(this.periodicTimer);
+      this.periodicTimer = null;
+    }
+    this.nextPeriodicDueAtMs = this.now() + intervalMs;
+    this.armPeriodicTimer(intervalMs);
   }
 
   private resetToIdle(): void {

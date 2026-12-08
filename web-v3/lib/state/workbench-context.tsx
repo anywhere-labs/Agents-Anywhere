@@ -45,6 +45,11 @@ import {
   type DesktopStateSnapshot,
 } from "@/lib/platform/desktop"
 import {
+  emitNetworkWake,
+  jitteredBackoffMs,
+  sleepAbortableWithWake,
+} from "@/lib/platform/network-wake"
+import {
   DEFAULT_PREFERENCES,
   vault,
   type ClientIdentityRecord,
@@ -282,10 +287,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         void tunnelsRef.current?.closeDevice(conn.deviceId)
       }
     })
+    const unsubResume = bridge.onSystemResume?.(() => {
+      if (!alive) return
+      emitNetworkWake()
+    })
     return () => {
       alive = false
       unsubState()
       unsubLocal()
+      unsubResume?.()
     }
   }, [])
 
@@ -433,6 +443,82 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const refreshInFlightRef = useRef(new Map<string, Promise<string>>())
   const expiredAccountsRef = useRef(new Set<string>())
+  const authChannelRef = useRef<BroadcastChannel | null>(null)
+
+  type AuthSyncMessage =
+    | { type: "session_expired"; accountId: string; email?: string }
+    | { type: "signed_out"; accountId: string }
+    | { type: "signed_out_all" }
+    | { type: "session_updated"; accountId: string }
+
+  const broadcastAuthSync = useCallback((msg: AuthSyncMessage) => {
+    try {
+      authChannelRef.current?.postMessage(msg)
+    } catch {
+      // Ignore closed/unsupported BroadcastChannel.
+    }
+  }, [])
+
+  // Cross-tab auth synchronization: propagate sign-out, expiry, and refreshed tokens
+  // across browser tabs so stale tabs never keep spamming `POST /auth/refresh` (401).
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return
+    let channel: BroadcastChannel | null = null
+    try {
+      channel = new BroadcastChannel("aa-v3-auth")
+    } catch {
+      return
+    }
+    authChannelRef.current = channel
+    let alive = true
+    channel.onmessage = (event: MessageEvent<AuthSyncMessage>) => {
+      if (!alive) return
+      const msg = event.data
+      if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return
+      if (msg.type === "session_expired") {
+        expiredAccountsRef.current.add(msg.accountId)
+        try {
+          sessionStorage.setItem(SESSION_EXPIRED_FLAG, msg.email ?? "")
+        } catch {
+          // Ignore storage failures.
+        }
+        invalidateDriveQuota({ clear: true })
+        void vault.listAccounts().then((rest) => {
+          if (!alive) return
+          setAccounts(rest)
+          setActiveAccountId((prev) => (prev === msg.accountId ? (rest[0]?.accountId ?? null) : prev))
+        })
+      } else if (msg.type === "signed_out") {
+        expiredAccountsRef.current.delete(msg.accountId)
+        invalidateDriveQuota({ clear: true })
+        void vault.listAccounts().then((rest) => {
+          if (!alive) return
+          setAccounts(rest)
+          setActiveAccountId((prev) => (prev === msg.accountId ? (rest[0]?.accountId ?? null) : prev))
+        })
+      } else if (msg.type === "signed_out_all") {
+        expiredAccountsRef.current.clear()
+        invalidateDriveQuota({ clear: true })
+        setAccounts([])
+        setActiveAccountId(null)
+      } else if (msg.type === "session_updated") {
+        expiredAccountsRef.current.delete(msg.accountId)
+        void vault.listAccounts().then((all) => {
+          if (!alive) return
+          const updated = all.find((a) => a.accountId === msg.accountId)
+          if (updated && activeAccountRef.current?.accountId === updated.accountId) {
+            activeAccountRef.current = updated
+          }
+          setAccounts(all)
+        })
+      }
+    }
+    return () => {
+      alive = false
+      if (authChannelRef.current === channel) authChannelRef.current = null
+      channel?.close()
+    }
+  }, [])
 
   const expireSession = useCallback(async (session: StoredAccountSession) => {
     if (session.authMode === "desktop_sso") return
@@ -447,7 +533,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     invalidateDriveQuota({ clear: true })
     setAccounts(rest)
     setActiveAccountId((prev) => (prev === session.accountId ? (rest[0]?.accountId ?? null) : prev))
-  }, [])
+    broadcastAuthSync({
+      type: "session_expired",
+      accountId: session.accountId,
+      email: session.user?.email ?? undefined,
+    })
+  }, [broadcastAuthSync])
 
   const getFreshAccessToken = useCallback(async (): Promise<string> => {
     const current = activeAccountRef.current
@@ -466,6 +557,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       return current.accessToken
     }
     if (!current.refreshToken) {
+      if (current.expiresAt <= Date.now()) {
+        await expireSession(current)
+        throw new SessionExpiredError()
+      }
       return current.accessToken
     }
     const inflight = refreshInFlightRef.current.get(current.accountId)
@@ -483,6 +578,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             : stored.user
         next = { ...stored, user: liveUser }
       } else if (!stored.refreshToken) {
+        if (stored.expiresAt <= Date.now()) {
+          await expireSession(stored)
+          throw new SessionExpiredError()
+        }
         return stored.accessToken
       } else {
         try {
@@ -511,6 +610,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (didRefresh) {
         await vault.saveAccountSession(next)
         invalidateDriveQuota()
+        broadcastAuthSync({ type: "session_updated", accountId: next.accountId })
       }
       if (activeAccountRef.current?.accountId === next.accountId) activeAccountRef.current = next
       setAccounts((prev) => prev.map((a) => (a.accountId === next.accountId ? next : a)))
@@ -524,7 +624,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         refreshInFlightRef.current.delete(current.accountId)
       }
     }
-  }, [expireSession])
+  }, [broadcastAuthSync, expireSession])
 
   const lastMeRefreshRef = useRef<{ accountId: string; at: number }>({ accountId: "", at: 0 })
 
@@ -839,8 +939,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       await refreshAccountProfile(true)
       const onVisibilityChange = () => {
         if (typeof document !== "undefined" && document.visibilityState === "visible") {
+          emitNetworkWake()
           void refreshAccountProfile(false)
         }
+      }
+      const onOnline = () => {
+        emitNetworkWake()
+        void refreshAccountProfile(false)
       }
       if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", onVisibilityChange)
@@ -848,27 +953,24 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           document.removeEventListener("visibilitychange", onVisibilityChange)
         })
       }
-
-      const pause = (ms: number) =>
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, ms)
-          abort.signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer)
-              resolve()
-            },
-            { once: true }
-          )
+      if (typeof window !== "undefined") {
+        window.addEventListener("online", onOnline)
+        abort.signal.addEventListener("abort", () => {
+          window.removeEventListener("online", onOnline)
         })
+      }
 
+      const HEALTHY_WATCH_RESET_MS = 10_000
       let attempt = 0
       while (!abort.signal.aborted) {
+        const streamStartedAt = Date.now()
         try {
           setMeshError(null)
           for await (const ev of control.watchDevices(abort.signal)) {
             if (abort.signal.aborted) break
-            attempt = 0
+            if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+              attempt = 0
+            }
             setMeshConnected(true)
             setMeshError(null)
             if (ev.type === "snapshot") {
@@ -932,8 +1034,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         }
         if (abort.signal.aborted) break
         setMeshConnected(false)
+        if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+          attempt = 0
+        }
         attempt++
-        await pause(Math.min(30_000, 1000 * 2 ** Math.min(attempt - 1, 5)) * (0.5 + Math.random() * 0.5))
+        const outcome = await sleepAbortableWithWake(
+          jitteredBackoffMs(attempt, 1000, 30_000),
+          abort.signal
+        )
+        if (outcome === "aborted") break
+        if (outcome === "woken") attempt = 0
       }
     })()
 
@@ -1034,12 +1144,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     })
     for (const dev of watched) {
       void (async () => {
+        const HEALTHY_SESSION_WATCH_RESET_MS = 10_000
         let attempt = 0
         while (!abort.signal.aborted) {
+          const streamStartedAt = Date.now()
           try {
             for await (const ev of tunnelManager.watchDeviceSessions(dev, abort.signal)) {
               if (abort.signal.aborted) return
-              attempt = 0
+              if (Date.now() - streamStartedAt >= HEALTHY_SESSION_WATCH_RESET_MS) {
+                attempt = 0
+              }
               const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
               setMergeState((prev) => {
                 const next = applyDeviceSessionsWatchEvent(prev, dev.id, ev, (s) =>
@@ -1077,8 +1191,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             // A device that cannot be watched keeps the list it was read with; try again in a moment.
           }
           if (abort.signal.aborted) return
+          if (Date.now() - streamStartedAt >= HEALTHY_SESSION_WATCH_RESET_MS) {
+            attempt = 0
+          }
           attempt++
-          await new Promise((r) => setTimeout(r, Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5))))
+          const outcome = await sleepAbortableWithWake(
+            jitteredBackoffMs(attempt, 1000, 30_000),
+            abort.signal
+          )
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
         }
       })()
     }
@@ -1351,8 +1473,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
       invalidateDriveQuota({ clear: true })
       setActiveAccountId(session.accountId)
+      broadcastAuthSync({ type: "session_updated", accountId: session.accountId })
     },
-    [clientIdentity]
+    [broadcastAuthSync, clientIdentity]
   )
 
   const registerLocal = useCallback(
@@ -1389,8 +1512,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
       invalidateDriveQuota({ clear: true })
       setActiveAccountId(session.accountId)
+      broadcastAuthSync({ type: "session_updated", accountId: session.accountId })
     },
-    [clientIdentity]
+    [broadcastAuthSync, clientIdentity]
   )
 
   const saveOidcAccount = useCallback(async (session: StoredAccountSession) => {
@@ -1401,7 +1525,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
     invalidateDriveQuota({ clear: true })
     setActiveAccountId(session.accountId)
-  }, [])
+    broadcastAuthSync({ type: "session_updated", accountId: session.accountId })
+  }, [broadcastAuthSync])
 
   const switchAccount = useCallback(
     async (accountId: string) => {
@@ -1469,9 +1594,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setAccounts(rest)
         invalidateDriveQuota({ clear: true })
         setActiveAccountId(rest[0]?.accountId ?? null)
+        broadcastAuthSync({ type: "signed_out", accountId: id })
       }
     },
-    [accounts, allAccounts, desktopSsoAccount, desktopState?.status?.active_profile_id, refreshDesktopState]
+    [accounts, allAccounts, broadcastAuthSync, desktopSsoAccount, desktopState?.status?.active_profile_id, refreshDesktopState]
   )
 
   const signOutAllAccounts = useCallback(async () => {
@@ -1512,7 +1638,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     invalidateDriveQuota({ clear: true })
     setAccounts([])
     setActiveAccountId(null)
-  }, [accounts, desktopState?.status?.active_profile_id, desktopState?.status?.logged_in, refreshDesktopState])
+    broadcastAuthSync({ type: "signed_out_all" })
+  }, [accounts, broadcastAuthSync, desktopState?.status?.active_profile_id, desktopState?.status?.logged_in, refreshDesktopState])
 
   const startSasPairing = useCallback(
     async (deviceId: string, clientLabel?: string): Promise<SasPairingRequest> => {
