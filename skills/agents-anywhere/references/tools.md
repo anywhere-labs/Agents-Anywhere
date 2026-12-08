@@ -1,8 +1,169 @@
-# Agents Anywhere MCP Reference
+# Agents Anywhere Orches CLI & MCP Reference
 
-## 1. Connecting to Agents Anywhere MCP
+## 1. Connecting with Orches CLI (Recommended)
 
-Agents Anywhere exposes a unified 22-tool MCP surface in two modes:
+`orches` (alias for `aa-connector orches`) is a thin CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `aa-connector`), eliminating incompatible MCP client & OAuth setup across different coding agents.
+
+### Transport & Credential Resolution
+1. **Cloud mode (default when signed in with `full` access)**:
+   - Reuses Connector's `full` account session (automatically present when signed in via Agents Anywhere Desktop or `orches login`).
+   - Silently provisions and caches a scoped `aamcp_...` OAuth token (`<dataDir>/orches-mcp-auth.json`, mode `0600`) and forwards all calls as standard MCP JSON-RPC to `<server_url>/mcp`.
+   - Re-provisions transparently on HTTP 401.
+2. **Local mode (`--local` or automatic fallback when offline / `device`-only)**:
+   - Reads `<dataDir>/local-mcp.json` (`http://127.0.0.1:<port>/mcp`) from a running local Connector (requires normal mode and MCP enabled).
+   - `device_id` is optional in local mode and automatically targets this machine.
+   - Cloud Drive tools (`drive ls` / `drive save`) require Cloud mode.
+3. **Direct override**:
+   - Pass `--endpoint <url> --token <bearer>` or set `ORCHES_MCP_URL` / `ORCHES_MCP_TOKEN`.
+
+### Global CLI Flags
+- `--json`: emit structured JSON (`{ "ok": true, "mode": "cloud"|"local"|"direct", "tool": "...", "data": ... }`)
+- `--cloud` / `--local`: force Cloud `/mcp` or Local Connector MCP
+- `--data-dir <dir>`: override Connector data directory (default `~/.agents-anywhere/connector-v3`, or `AA_CONNECTOR_DATA_DIR`)
+- `--scopes <s1,s2,...>`: override Cloud MCP scopes (default `devices:read,sessions:read,sessions:write,approvals:answer`, or `ORCHES_MCP_SCOPES`)
+- `--non-interactive`: never block or prompt interactively
+
+### Setup & Ergonomics Commands
+- `orches status [--no-probe] [--json]` — show resolved mode, account, server URL, default device, local MCP status, and live tool count.
+- `orches login [--server <url>] [--access-level full|device] [--wait]` — sign in via device login (defaults to `full` access for cross-device Cloud orchestration).
+- `orches logout [--unbind] [--cache-only]` — clear cached MCP token (and sign out Connector unless `--cache-only`).
+- `orches use [<device_name_or_id> | --clear]` — save or clear a default device (also settable via `ORCHES_DEVICE`; device names and ID prefixes resolve automatically).
+- `orches skill status [--json]` — inspect where the `agents-anywhere` skill is installed.
+- `orches skill print [--ref tools]` — print `SKILL.md` or `references/tools.md` to stdout.
+- `orches skill install [--target all|agents|claude|codex|cursor|opencode] [--dir <path>] [--dry-run]` — install this skill for local coding agents.
+- `orches completion <zsh|bash|fish>` — print shell tab-completion script.
+- **Exit codes**: `0` ok, `1` runtime/tool error, `2` usage error, `3` not authenticated / Connector not running, `4` forbidden / read-only lock / encrypted mode, `124` timeout (`sessions wait` / `exec`).
+
+---
+
+## 2. Detailed Tool Contracts (22 MCP Tools)
+
+Every `orches` resource command maps 1:1 to an underlying MCP tool (and can always be invoked directly via `orches call <tool_name> '<json>' --json`).
+
+### `list_devices` (`devices:read`, read-only)
+- **CLI**: `orches devices [--query Q] [--presence online|offline] [--limit N] [--offset N]`
+- **Inputs**: `query?` (name/id/platform substring), `presence?` (`"online" | "offline"`), `limit?` (1–200, default 50), `offset?` (default 0).
+- **Returns**: `{ devices: [{ id, name, platform, presence, summary?, default_cwd?, agents? }], total, offset, limit, has_more, next_offset? }`.
+
+### `list_agents` (`devices:read`, read-only)
+- **CLI**: `orches agents [device_id]`
+- **Inputs**: `device_id` (required on cloud, optional on local).
+- **Returns**: `{ device_id, agents: [{ id, name, status, auth_status?, can_create_session?, installed, enabled, error_message? }] }`.
+
+### `list_projects` (`devices:read`, read-only)
+- **CLI**: `orches projects [device_id] [--query Q] [--include-archived] [--limit N] [--offset N]`
+- **Inputs**: `device_id` (required cloud, optional local), `query?`, `include_archived?` (default `false`), `limit?` (1–200, default 50), `offset?` (default 0).
+- **Returns**: `{ device_id, default_cwd, projects: [{ id, name, cwd, pinned, archived?, updated_at? }], total, offset, limit, has_more, next_offset? }`.
+
+### `list_sessions` (`sessions:read`, read-only)
+- **CLI**: `orches sessions [ls|list] [--device ID]... [--agent A] [--cwd DIR] [--query Q] [--state idle|running|waiting|error] [--updated-after TS] [--limit N] [--offset N]`
+- **Inputs**: `device_ids?`, `agent?`, `cwd?`, `query?`, `state?` (`"idle" | "running" | "waiting" | "error"`), `updated_after?` (ISO-8601 or epoch ms), `limit?` (1–100, default 20), `offset?` (default 0).
+- **Returns**: `{ sessions: [{ id, title, agent, device_id, device_name, cwd, state, unread, pinned, updated_at }], total, offset, limit, has_more, next_offset?, devices? }`.
+
+### `read_session` (`sessions:read`, read-only)
+- **CLI**: `orches sessions read <device_id> <session_id> [--max-turns N] [--before-turn N] [--role all|user|assistant] [--include-thinking] [--include-tool-details] [--max-chars N]`
+- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `max_turns?` (1–50, default 6), `before_turn_seq?` (paginate older turns), `role?` (`"all" | "user" | "assistant"`), `include_thinking?` (default `false`), `include_tool_details?` (default `false`), `max_chars?` (2000–120000, default 24000).
+- **Returns**:
+  - `session`: `{ id, device_id, title, agent, cwd, branch?, status, turn_count?, read_only?, read_only_reason?, selections?, updated_at }`
+  - `pending_interactions?`: pending approvals or form questions with `id` and `actions`
+  - `turns`: compact chronological slice
+  - `returned_turns`, `has_more`, `next_before_turn_seq?`, `truncated`, `char_count`, `max_chars`, `hint?`
+
+### `wait_session` (`sessions:read`, read-only)
+- **CLI**: `orches sessions wait <device_id> <session_id> [--timeout N] [--after-turn N] [--include-thinking] [--include-tool-details] [--max-chars N]`
+- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `timeout_seconds?` (default 25; max 55 cloud / 90 local), `after_turn_seq?` (integer >= 0), `include_thinking?`, `include_tool_details?`, `max_chars?`.
+- **Settled conditions**:
+  - `pending_interactions` non-empty or `status === "waiting"`
+  - `status === "error"`
+  - `session.read_only === true`
+  - `status === "idle"` (and `latest_turn_seq > after_turn_seq` whenever `after_turn_seq` is specified)
+- **Returns**: Same bounded payload as `read_session` plus `{ status, settled, timed_out, elapsed_ms, latest_turn_seq? }`.
+
+### `create_session` (`sessions:write`)
+- **CLI**: `orches sessions create <device_id> <agent> [--cwd DIR] [--title T] [--prompt P | --prompt-file F] [--model M] [--mode M] [--selection K=V]...`
+- **Inputs**: `device_id` (required cloud, optional local), `agent`, `cwd?` (omit for default/scratch workspace), `title?`, `prompt?` (initial message to start turn 1 immediately), `selections?` (e.g. `{"model": "..."}`).
+- **Returns**: `{ device_id, session_id, session, send_result? }`.
+
+### `send_message` (`sessions:write`)
+- **CLI**: `orches sessions send <device_id> <session_id> [text] [--text T | --stdin] [--delivery auto|steer|queue]`
+- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `text`, `delivery?` (`"auto" | "steer" | "queue"`).
+- **Returns**: `{ device_id, session_id, outcome, ... }`. Fails if the session is read-only (e.g. `locked_by_other_writer`).
+
+### `stop_session` (`sessions:write`)
+- **CLI**: `orches sessions stop <device_id> <session_id>`
+- **Inputs**: `device_id` (required cloud, optional local), `session_id`.
+- **Returns**: `{ device_id, session_id, ok: true }`.
+
+### `answer_approval` (`approvals:answer`)
+- **CLI**: `orches sessions approve <device_id> <session_id> <approval_id> [--action ID] [--decision ID] [--answers JSON] [--reason TEXT]`
+- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `approval_id`, `action_id?` (recommended — exact `actions[].id`), `decision?` (alias for `action_id`), `answers?` (object for structured `form` interactions), `reason?` (string for `text_input` or denial explanation). At least one of `action_id` or `decision` is required.
+- **Returns**: `{ device_id, session_id, resolved: boolean }`.
+
+### `list_files` (`devices:read`, read-only)
+- **CLI**: `orches files ls <device_id> <path> [--hidden] [--query Q] [--limit N] [--offset N]`
+- **Inputs**: `device_id` (required cloud, optional local), `path` (supports `~`, POSIX/Windows paths, and `/` for Windows drives root), `show_hidden?` (default `false`), `query?`, `limit?` (1–500, default 100), `offset?` (default 0).
+- **Returns**: `{ device_id, path, parent, entries: [{ name, path, kind, is_dir, is_symlink, size_bytes, mtime }], total, offset, limit, has_more, next_offset?, source_truncated }`.
+
+### `search_files` (`devices:read`, read-only)
+- **CLI**: `orches files search <device_id> <cwd> <query> [--max-results N]`
+- **Inputs**: `device_id` (required cloud, optional local), `cwd`, `query`, `max_results?` (1–200, default 50).
+- **Returns**: `{ device_id, root, entries, truncated }`.
+
+### `read_file` (`devices:read`, read-only)
+- **CLI**: `orches files read <device_id> <path> [--offset-bytes N] [--max-bytes N]`
+- **Inputs**: `device_id` (required cloud, optional local), `path`, `offset_bytes?` (default 0), `max_bytes?` (1024–262144, default 32768).
+- **Returns**: `{ device_id, path, encoding: "utf8" | "binary", is_binary, content, size_bytes, offset_bytes, bytes_read, eof, truncated, next_offset_bytes?, mtime, hint? }`. Binary files omit raw bytes and suggest `save_to_drive`.
+
+### `write_file` (`sessions:write`)
+- **CLI**: `orches files write <device_id> <path> [--content TEXT | --from LOCAL_FILE | --stdin] [--encoding utf8|base64]`
+- **Inputs**: `device_id` (required cloud, optional local), `path`, `content`, `encoding?` (`"utf8" | "base64"`, default `"utf8"`).
+- **Returns**: `{ device_id, path, size_bytes, mtime, sha256 }`.
+
+### `list_drive_files` (`devices:read`, read-only, Cloud MCP)
+- **CLI**: `orches drive ls [folder] [--query Q] [--limit N] [--offset N]`
+- **Inputs**: `folder?` (default `"/"`), `query?`, `limit?` (1–200, default 50), `offset?` (default 0).
+- **Returns**: `{ path, ref, folders, files: [{ id, name, path, ref, filename, mime_type, size_bytes, source_device_id, created_at, expires_at }], total_files, offset, limit, has_more, next_offset?, quota }`.
+
+### `save_to_drive` (`sessions:write`, Cloud MCP)
+- **CLI**: `orches drive save <device_id> <file_path> [--folder DIR] [--filename NAME] [--on-conflict rename|replace|fail]`
+- **Inputs**: `device_id`, `file_path`, `drive_folder?`, `filename?`, `on_conflict?` (`"rename" | "replace" | "fail"`, default `"rename"`).
+- **Returns**: `{ device_id, source_path, file: { id, name, path, ref, filename, mime_type, size_bytes, sha256, expires_at } }`. Streams directly from Connector to Cloud Drive object storage.
+
+### `run_shell` (`sessions:write`)
+- **CLI**: `orches exec <device_id> [--cwd DIR] [--timeout N] [--max-output-chars N] [--shell SH] -- <command...>`
+- **Inputs**: `device_id` (required cloud, optional local), `command`, `cwd?`, `timeout_seconds?` (1–120, default 30), `max_output_chars?` (512–128000, default 16000), `shell?`.
+- **Returns**: `{ device_id, command, cwd, exit_code, signal, timed_out, stdout, stderr, truncated, duration_ms }`.
+
+### `list_terminals` (`devices:read`, read-only)
+- **CLI**: `orches term ls <device_id>`
+- **Inputs**: `device_id` (required cloud, optional local).
+- **Returns**: `{ device_id, terminals: [{ id, title, cwd, shell, cols, rows, created_at, running, exit_code, signal, exited_at, pid, mode, owner, ... }] }`.
+
+### `open_terminal` (`sessions:write`)
+- **CLI**: `orches term open <device_id> [--cwd DIR] [--command CMD] [--title T] [--cols N] [--rows N] [--shell SH] [--wait-ms N]`
+- **Inputs**: `device_id` (required cloud, optional local), `cwd?`, `command?`, `title?`, `cols?` (default 120), `rows?` (default 36), `shell?`, `wait_ms?` (0–15000, default 600).
+- **Returns**: `{ device_id, terminal_id, terminal, initial_output? }`.
+
+### `terminal_read` (`devices:read`, read-only)
+- **CLI**: `orches term read <device_id> <terminal_id> [--mode screen|delta] [--after-seq N] [--max-chars N] [--wait-ms N]`
+- **Inputs**: `device_id` (required cloud, optional local), `terminal_id`, `mode?` (`"screen" | "delta"`, default `"screen"`), `after_seq?`, `max_chars?` (512–64000, default 16000), `wait_ms?` (0–15000, default 0).
+- **Returns**: `{ device_id, terminal_id, running, exit_code, signal, mode, resumed, text, next_seq, truncated, cols, rows, cursor, alt_screen }`.
+
+### `terminal_write` (`sessions:write`)
+- **CLI**: `orches term write <device_id> <terminal_id> <data> [--enter] [--wait-ms N] [--max-chars N]`
+- **Inputs**: `device_id` (required cloud, optional local), `terminal_id`, `data`, `press_enter?` (default `false`), `wait_ms?` (0–15000, default 600), `max_chars?` (512–64000, default 16000).
+- **Returns**: `{ device_id, terminal_id, written_bytes, running, exit_code, signal, text, delta_text, next_seq, truncated }`.
+
+### `close_terminal` (`sessions:write`)
+- **CLI**: `orches term close <device_id> <terminal_id>`
+- **Inputs**: `device_id` (required cloud, optional local), `terminal_id`.
+- **Returns**: `{ device_id, terminal_id, closed: true }`.
+
+---
+
+## 3. Appendix: Native MCP Setup (Optional Fallback)
+
+If a client prefers native MCP instead of `orches`:
 
 ### Option A: Cloud MCP (Cross-Device, OAuth 2.1 + PKCE)
 - **Endpoint**: `https://<your-domain>/mcp` (e.g. `https://v3.agents-anywhere.com/mcp`)
@@ -10,17 +171,11 @@ Agents Anywhere exposes a unified 22-tool MCP surface in two modes:
   - `GET /.well-known/oauth-protected-resource`
   - `GET /.well-known/oauth-authorization-server`
   - Dynamic Client Registration: `POST /oauth/register`
-- **Scopes** (kept minimal — no extra scope sprawl):
-  - `devices:read` — `list_devices`, `list_agents`, `list_projects`, `list_files`, `search_files`, `read_file`, `list_drive_files`, `list_terminals`, `terminal_read`
-  - `sessions:read` — `list_sessions`, `read_session`, `wait_session`
-  - `sessions:write` — `create_session`, `send_message`, `stop_session`, `write_file`, `save_to_drive`, `run_shell`, `open_terminal`, `terminal_write`, `close_terminal`
-  - `approvals:answer` — `answer_approval` (**unchecked by default** on the OAuth consent screen)
-- **Device Scope**: Grants can be restricted to specific normal-mode `device_ids` (each device also enforces its own local `allow_mcp` switch). Encrypted devices can never be selected or accessed via MCP.
-- **`device_id` parameter**: Required on single-device tools; omitted on account-wide tools (`list_devices`, `list_sessions`, `list_drive_files`).
+- **Scopes**: `devices:read`, `sessions:read`, `sessions:write`, `approvals:answer` (unchecked by default on consent screen).
 
 ### Option B: Local Connector MCP (Single Machine, Offline-Capable)
-- **Loopback Streamable HTTP**: `http://127.0.0.1:18940/mcp` (Bearer token stored in `<dataDir>/local-mcp.json` with `0600` permissions; visible in Desktop **Settings › Local** or **Device Settings › Permissions**).
-- **Stdio Bridge** (for Claude Desktop / Cursor / Codex):
+- **Loopback Streamable HTTP**: `http://127.0.0.1:18940/mcp` (Bearer token in `<dataDir>/local-mcp.json`, mode `0600`).
+- **Stdio Bridge**:
   ```json
   {
     "mcpServers": {
@@ -31,106 +186,3 @@ Agents Anywhere exposes a unified 22-tool MCP surface in two modes:
     }
   }
   ```
-- **`device_id` parameter**: Optional on local MCP (automatically targets the local machine when omitted).
-- **Security**: Disabled automatically in `encrypted` mode; can be toggled or token-rotated anytime in Desktop or CLI (`aa-connector mcp ...`).
-
----
-
-## 2. Detailed Tool Contracts
-
-### `list_devices` (`devices:read`, read-only)
-- **Inputs**: `query?` (name/id/platform substring), `presence?` (`"online" | "offline"`), `limit?` (1–200, default 50), `offset?` (default 0).
-- **Returns**: `{ devices: [{ id, name, platform, presence, summary?, default_cwd?, agents? }], total, offset, limit, has_more, next_offset? }`.
-
-### `list_agents` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required on cloud, optional on local).
-- **Returns**: `{ device_id, agents: [{ id, name, status, auth_status?, can_create_session?, installed, enabled, error_message? }] }`.
-
-### `list_projects` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `query?`, `include_archived?` (default `false`), `limit?` (1–200, default 50), `offset?` (default 0).
-- **Returns**: `{ device_id, default_cwd, projects: [{ id, name, cwd, pinned, archived?, updated_at? }], total, offset, limit, has_more, next_offset? }`.
-
-### `list_sessions` (`sessions:read`, read-only)
-- **Inputs**: `device_ids?`, `agent?`, `cwd?`, `query?`, `state?` (`"idle" | "running" | "waiting" | "error"`), `updated_after?` (ISO-8601 or epoch ms), `limit?` (1–100, default 20), `offset?` (default 0).
-- **Returns**: `{ sessions: [{ id, title, agent, device_id, device_name, cwd, state, unread, pinned, updated_at }], total, offset, limit, has_more, next_offset?, devices? }`.
-
-### `read_session` (`sessions:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `max_turns?` (1–50, default 6), `before_turn_seq?` (paginate older turns), `role?` (`"all" | "user" | "assistant"`), `include_thinking?` (default `false`), `include_tool_details?` (default `false`), `max_chars?` (2000–120000, default 24000).
-- **Returns**:
-  - `session`: `{ id, device_id, title, agent, cwd, branch?, status, turn_count?, read_only?, read_only_reason?, selections?, updated_at }`
-  - `pending_interactions?`: pending approvals or form questions with `id` and `actions`
-  - `turns`: compact chronological slice
-  - `returned_turns`, `has_more`, `next_before_turn_seq?`, `truncated`, `char_count`, `max_chars`, `hint?`
-
-### `wait_session` (`sessions:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `timeout_seconds?` (default 25; max 55 cloud / 90 local), `after_turn_seq?` (integer >= 0), `include_thinking?`, `include_tool_details?`, `max_chars?`.
-- **Settled conditions**:
-  - `pending_interactions` non-empty or `status === "waiting"`
-  - `status === "error"`
-  - `session.read_only === true`
-  - `status === "idle"` (and `latest_turn_seq > after_turn_seq` whenever `after_turn_seq` is specified)
-- **Returns**: Same bounded payload as `read_session` plus `{ status, settled, timed_out, elapsed_ms, latest_turn_seq? }`.
-
-### `create_session` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `agent`, `cwd?` (omit for default/scratch workspace), `title?`, `prompt?` (initial message to start turn 1 immediately), `selections?` (e.g. `{"model": "..."}`).
-- **Returns**: `{ device_id, session_id, session, send_result? }`.
-
-### `send_message` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `text`, `delivery?` (`"auto" | "steer" | "queue"`).
-- **Returns**: `{ device_id, session_id, outcome, ... }`. Fails if the session is read-only (e.g. `locked_by_other_writer`).
-
-### `stop_session` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `session_id`.
-- **Returns**: `{ device_id, session_id, ok: true }`.
-
-### `answer_approval` (`approvals:answer`)
-- **Inputs**: `device_id` (required cloud, optional local), `session_id`, `approval_id`, `action_id?` (recommended — exact `actions[].id`), `decision?` (alias for `action_id`), `answers?` (object for structured `form` interactions), `reason?` (string for `text_input` or denial explanation). At least one of `action_id` or `decision` is required.
-- **Returns**: `{ device_id, session_id, resolved: boolean }`.
-
-### `list_files` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `path` (supports `~`, POSIX/Windows paths, and `/` for Windows drives root), `show_hidden?` (default `false`), `query?`, `limit?` (1–500, default 100), `offset?` (default 0).
-- **Returns**: `{ device_id, path, parent, entries: [{ name, path, kind, is_dir, is_symlink, size_bytes, mtime }], total, offset, limit, has_more, next_offset?, source_truncated }`.
-
-### `search_files` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `cwd`, `query`, `max_results?` (1–200, default 50).
-- **Returns**: `{ device_id, root, entries, truncated }`.
-
-### `read_file` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `path`, `offset_bytes?` (default 0), `max_bytes?` (1024–262144, default 32768).
-- **Returns**: `{ device_id, path, encoding: "utf8" | "binary", is_binary, content, size_bytes, offset_bytes, bytes_read, eof, truncated, next_offset_bytes?, mtime, hint? }`. Binary files omit raw bytes and suggest `save_to_drive`.
-
-### `write_file` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `path`, `content`, `encoding?` (`"utf8" | "base64"`, default `"utf8"`).
-- **Returns**: `{ device_id, path, size_bytes, mtime, sha256 }`.
-
-### `list_drive_files` (`devices:read`, read-only, Cloud MCP)
-- **Inputs**: `folder?` (default `"/"`), `query?`, `limit?` (1–200, default 50), `offset?` (default 0).
-- **Returns**: `{ path, ref, folders, files: [{ id, name, path, ref, filename, mime_type, size_bytes, source_device_id, created_at, expires_at }], total_files, offset, limit, has_more, next_offset?, quota }`.
-
-### `save_to_drive` (`sessions:write`, Cloud MCP)
-- **Inputs**: `device_id`, `file_path`, `drive_folder?`, `filename?`, `on_conflict?` (`"rename" | "replace" | "fail"`, default `"rename"`).
-- **Returns**: `{ device_id, source_path, file: { id, name, path, ref, filename, mime_type, size_bytes, sha256, expires_at } }`. Streams directly from Connector to Cloud Drive object storage.
-
-### `run_shell` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `command`, `cwd?`, `timeout_seconds?` (1–120, default 30), `max_output_chars?` (512–128000, default 16000), `shell?`.
-- **Returns**: `{ device_id, command, cwd, exit_code, signal, timed_out, stdout, stderr, truncated, duration_ms }`.
-
-### `list_terminals` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local).
-- **Returns**: `{ device_id, terminals: [{ id, title, cwd, shell, cols, rows, created_at, running, exit_code, signal, exited_at, pid, mode, owner, ... }] }`.
-
-### `open_terminal` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `cwd?`, `command?`, `title?`, `cols?` (default 120), `rows?` (default 36), `shell?`, `wait_ms?` (0–15000, default 600).
-- **Returns**: `{ device_id, terminal_id, terminal, initial_output? }`.
-
-### `terminal_read` (`devices:read`, read-only)
-- **Inputs**: `device_id` (required cloud, optional local), `terminal_id`, `mode?` (`"screen" | "delta"`, default `"screen"`), `after_seq?`, `max_chars?` (512–64000, default 16000), `wait_ms?` (0–15000, default 0).
-- **Returns**: `{ device_id, terminal_id, running, exit_code, signal, mode, resumed, text, next_seq, truncated, cols, rows, cursor, alt_screen }`.
-
-### `terminal_write` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `terminal_id`, `data`, `press_enter?` (default `false`), `wait_ms?` (0–15000, default 600), `max_chars?` (512–64000, default 16000).
-- **Returns**: `{ device_id, terminal_id, written_bytes, running, exit_code, signal, text, delta_text, next_seq, truncated }`.
-
-### `close_terminal` (`sessions:write`)
-- **Inputs**: `device_id` (required cloud, optional local), `terminal_id`.
-- **Returns**: `{ device_id, terminal_id, closed: true }`.

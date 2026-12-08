@@ -8,6 +8,9 @@ import type { IpcRendererEvent } from "electron";
 import type {
   ConflictAction,
   DesktopBridge,
+  DesktopCliInstallResult,
+  DesktopCliSkillInstallResult,
+  DesktopCliStatus,
   DesktopLocalConnection,
   DesktopSettings,
   DesktopStateSnapshot,
@@ -115,6 +118,11 @@ const IPC = {
   factoryResetExportBackup: "aa:factory-reset:export-backup",
   factoryResetExecute: "aa:factory-reset:execute",
   factoryResetProgressEvent: "aa:factory-reset:progress-event",
+
+  cliGetStatus: "aa:cli:get-status",
+  cliInstall: "aa:cli:install",
+  cliUninstall: "aa:cli:uninstall",
+  cliInstallSkill: "aa:cli:install-skill",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -226,6 +234,13 @@ const bridge: DesktopBridge = {
     execute: () => invoke<FactoryResetResult>(IPC.factoryResetExecute),
     onProgress: (listener: (event: FactoryResetProgressEvent) => void) =>
       subscribe<FactoryResetProgressEvent>(IPC.factoryResetProgressEvent, listener),
+  }),
+  cli: Object.freeze({
+    getStatus: () => invoke<DesktopCliStatus>(IPC.cliGetStatus),
+    install: () => invoke<DesktopCliInstallResult>(IPC.cliInstall),
+    uninstall: () => invoke<DesktopCliInstallResult>(IPC.cliUninstall),
+    installSkill: (targets?: string[]) =>
+      invoke<DesktopCliSkillInstallResult>(IPC.cliInstallSkill, targets),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   showContextMenu: (

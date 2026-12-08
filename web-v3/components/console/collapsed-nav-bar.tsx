@@ -38,7 +38,7 @@ export function CollapsedNavBar({
       data-slot="collapsed-nav-bar"
       className={cn(
         "md:hidden",
-        overlay ? "pointer-events-none absolute inset-x-0 top-0 z-20" : "relative z-20 shrink-0",
+        overlay ? "pointer-events-none absolute inset-x-0 top-0 z-30" : "relative z-30 shrink-0",
         className
       )}
     >

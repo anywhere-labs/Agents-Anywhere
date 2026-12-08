@@ -26,7 +26,7 @@ function Keys({ keys }: { keys: string[] }) {
 
 export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useI18n()
-  const { orchesEnabled } = useWorkbenchUi()
+  const { orchesAssistantEnabled } = useWorkbenchUi()
   const mod = isMacPlatform() ? "⌘" : "Ctrl"
   const shift = isMacPlatform() ? "⇧" : "Shift"
   const groups: { title: string; rows: [string, string[]][] }[] = [
@@ -36,7 +36,7 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
         [t("shortcuts.search"), [mod, "K"]],
         [t("shortcuts.newConversation"), [mod, shift, "O"]],
         [t("shortcuts.toggleSidebar"), [mod, "B"]],
-        ...(orchesEnabled ? ([[t("shortcuts.assistant"), [mod, "J"]]] as [string, string[]][]) : []),
+        ...(orchesAssistantEnabled ? ([[t("shortcuts.assistant"), [mod, "J"]]] as [string, string[]][]) : []),
         [t("shortcuts.settings"), [mod, ","]],
         [t("shortcuts.help"), [mod, "/"]],
       ],

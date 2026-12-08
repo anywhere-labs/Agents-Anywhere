@@ -176,6 +176,7 @@ export class SideBrowserManager extends EventEmitter {
         nodeIntegration: false,
         sandbox: true,
         webviewTag: false,
+        scrollBounce: true,
       },
     });
     const entry: ManagedView = {

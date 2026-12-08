@@ -8,20 +8,24 @@
 //   3. Cloud sync & E2EE (when signed in): Drive `/Orches` shortcut + any-password encryption
 
 import Link from "next/link"
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   AlertCircleIcon,
+  BookOpenIcon,
   CheckIcon,
   ChevronDownIcon,
   CloudIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  LoaderCircleIcon,
   LockIcon,
   LockOpenIcon,
   PlugIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  TerminalIcon,
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -60,7 +64,7 @@ import {
   tokensHostLabel,
   type ModelFormat,
 } from "@/lib/assistant/tokens"
-import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp, type DesktopCliStatus } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AssistantMcpServerConfig, AssistantModelPref, SavedByokModel } from "@/lib/storage/idb"
@@ -97,6 +101,7 @@ export function OrchesSettings({
     getFreshAccessToken,
     refreshDesktopState,
     setOrchesEnabled,
+    setOrchesAssistantEnabled,
     setAssistantPrimary,
     updatePreferences,
   } = useWorkbench()
@@ -108,6 +113,72 @@ export function OrchesSettings({
   const localMcpOrchesEnabled = isOrchesLocalMcpEnabled(preferences, desktopStatus, isSignedIn)
   const localMcpDeviceName = desktopStatus?.device_name || t("desktop.thisComputer")
   const [localMcpBusy, setLocalMcpBusy] = useState(false)
+
+  const hasDesktopCli = Boolean(desktopBridge?.cli)
+  const [cliStatus, setCliStatus] = useState<DesktopCliStatus | null>(null)
+  const [cliBusy, setCliBusy] = useState(false)
+  const [skillBusy, setSkillBusy] = useState(false)
+
+  const refreshCli = useCallback(async () => {
+    const cliApi = getDesktopBridge()?.cli
+    if (!cliApi) return
+    try {
+      setCliStatus(await cliApi.getStatus())
+    } catch {
+      // ignore transient probe errors in settings
+    }
+  }, [])
+
+  useEffect(() => {
+    if (hasDesktopCli) void refreshCli()
+  }, [hasDesktopCli, refreshCli])
+
+  const handleInstallCli = async () => {
+    const cliApi = getDesktopBridge()?.cli
+    if (!cliApi) return
+    setCliBusy(true)
+    try {
+      const res = await cliApi.install()
+      setCliStatus(res.status)
+      if (!res.ok) toast.error(res.error ?? "Install failed")
+      else toast.success(t("orches.installPathSuccess", { dir: res.status.binDir }))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCliBusy(false)
+    }
+  }
+
+  const handleUninstallCli = async () => {
+    const cliApi = getDesktopBridge()?.cli
+    if (!cliApi) return
+    setCliBusy(true)
+    try {
+      const res = await cliApi.uninstall()
+      setCliStatus(res.status)
+      toast.success(t("orches.uninstallPathSuccess"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCliBusy(false)
+    }
+  }
+
+  const handleInstallSkill = async () => {
+    const cliApi = getDesktopBridge()?.cli
+    if (!cliApi) return
+    setSkillBusy(true)
+    try {
+      const res = await cliApi.installSkill()
+      setCliStatus(res.status)
+      if (!res.ok) toast.error(res.error ?? "Skill install failed")
+      else toast.success(t("orches.skillInstallSuccess", { count: res.entries.length }))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSkillBusy(false)
+    }
+  }
 
   const toggleLocalMcpInOrches = async (checked: boolean) => {
     if (!desktopBridge) return
@@ -126,6 +197,7 @@ export function OrchesSettings({
     }
   }
   const orchesEnabled = preferences.orchesEnabled !== false
+  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
   const experimental = preferences.assistantExperimental
   const setExperimental = (patch: Partial<typeof experimental>) =>
     void updatePreferences({ assistantExperimental: { ...experimental, ...patch } })
@@ -361,6 +433,24 @@ export function OrchesSettings({
             <Switch checked={orchesEnabled} onCheckedChange={(checked) => void setOrchesEnabled(Boolean(checked))} />
           </Row>
           {orchesEnabled && (
+            <Row
+              label={
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span>{t("settings.orchesAssistantEnabled")}</span>
+                  <Badge variant="warning">
+                    {t("settings.orchesAssistantExperimental")}
+                  </Badge>
+                </span>
+              }
+              hint={t("settings.orchesAssistantEnabledDesc")}
+            >
+              <Switch
+                checked={orchesAssistantEnabled}
+                onCheckedChange={(checked) => void setOrchesAssistantEnabled(Boolean(checked))}
+              />
+            </Row>
+          )}
+          {orchesAssistantEnabled && (
             <Row label={t("settings.assistantPrimary")} hint={t("settings.assistantPrimaryDesc")}>
               <Switch
                 checked={preferences.assistantPrimary}
@@ -371,7 +461,68 @@ export function OrchesSettings({
         </Card>
       </Group>
 
-      {orchesEnabled && (
+      {orchesEnabled && hasDesktopCli && (
+        <Group title={t("orches.settingsCliTitle")} description={t("orches.settingsCliDesc")}>
+          <Card>
+            <Row
+              label={
+                <span className="inline-flex items-center gap-2">
+                  <TerminalIcon className="size-3.5 text-muted-foreground" />
+                  <span>{t("orches.installCardTitle")}</span>
+                </span>
+              }
+              hint={
+                cliStatus
+                  ? cliStatus.installed && cliStatus.upToDate
+                    ? `${t("orches.installDesktopReady")} (${cliStatus.binDir})`
+                    : cliStatus.installed
+                      ? `${t("orches.installDesktopUpdateNeeded")} (${cliStatus.binDir})`
+                      : t("orches.installDesktopNotInstalled")
+                  : t("common.loading")
+              }
+            >
+              <Button size="sm" variant={cliStatus?.installed && cliStatus.upToDate ? "outline" : "default"} disabled={cliBusy} onClick={() => void handleInstallCli()}>
+                {cliBusy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+                {cliStatus?.installed ? t("orches.updatePathBtn") : t("orches.installPathBtn")}
+              </Button>
+              {cliStatus?.installed && (
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t("orches.uninstallPathBtn")}
+                  className="text-muted-foreground hover:text-destructive"
+                  disabled={cliBusy}
+                  onClick={() => void handleUninstallCli()}
+                >
+                  <Trash2Icon className="size-3.5" />
+                </Button>
+              )}
+            </Row>
+            <Row
+              label={
+                <span className="inline-flex items-center gap-2">
+                  <BookOpenIcon className="size-3.5 text-muted-foreground" />
+                  <span>{t("orches.skillCardTitle")}</span>
+                </span>
+              }
+              hint={
+                cliStatus
+                  ? t("orches.skillInstalledCount", {
+                      count: cliStatus.skillTargets.filter((s) => s.installed).length,
+                    })
+                  : t("orches.skillCardDesc")
+              }
+            >
+              <Button size="sm" variant="outline" disabled={skillBusy} onClick={() => void handleInstallSkill()}>
+                {skillBusy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <BookOpenIcon className="size-3.5" />}
+                {t("orches.installSkillBtn")}
+              </Button>
+            </Row>
+          </Card>
+        </Group>
+      )}
+
+      {orchesAssistantEnabled && (
         <>
           {!activeAccount && (
             <Group>

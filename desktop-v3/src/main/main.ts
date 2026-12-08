@@ -69,12 +69,20 @@ import {
   serveStatic,
 } from "./app-protocol.js";
 import { ConnectorSupervisor } from "./connector-supervisor.js";
+import {
+  getDesktopCliStatus,
+  installDesktopCli,
+  installDesktopCliSkill,
+  uninstallDesktopCli,
+  type CliInstallerOptions,
+} from "./cli-installer.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
 import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
   resolveBuildInfoPath,
   resolveConfigPath,
+  resolveConnectorCliEntry,
   resolveConnectorDataDir,
   resolveConnectorEntry,
   resolveConnectorLogsDir,
@@ -443,6 +451,8 @@ function createWindow(): BrowserWindow {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: true,
+      // Enable native macOS elastic rubber-band overscroll matching Chrome/Safari defaults.
+      scrollBounce: true,
     },
   });
 
@@ -1117,6 +1127,26 @@ function installIpc(): void {
       factoryResetRunning = false;
     }
   });
+
+  // One-click CLI PATH installer (`orches` & `aa-connector`) & bundled Agent Skill installer
+  const cliInstallerOpts = (): CliInstallerOptions => ({
+    execPath: process.execPath,
+    cliEntry: resolveConnectorCliEntry({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appRoot: app.getAppPath(),
+    }),
+    env: shellEnv,
+  });
+  handleIpc(IPC.cliGetStatus, () => getDesktopCliStatus(cliInstallerOpts()));
+  handleIpc(IPC.cliInstall, () => installDesktopCli(cliInstallerOpts()));
+  handleIpc(IPC.cliUninstall, () => uninstallDesktopCli(cliInstallerOpts()));
+  handleIpc(IPC.cliInstallSkill, (targets) =>
+    installDesktopCliSkill(
+      cliInstallerOpts(),
+      Array.isArray(targets) ? targets.map((t) => String(t)) : undefined,
+    ),
+  );
 
   // Push events from ConnectorSupervisor to tray & renderer windows
   supervisor.on("state", (state: DesktopStateSnapshot) => {

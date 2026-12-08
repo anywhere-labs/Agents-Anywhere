@@ -168,12 +168,22 @@ describe("Browser IndexedDB local vault", () => {
     expect(afterReset).toBeNull()
   })
 
-  it("defaults orchesEnabled to true and persists toggling Orches off/on", async () => {
+  it("defaults orchesEnabled to true and orchesAssistantEnabled to false, and persists toggling", async () => {
     const initial = await vault.getPreferences()
     expect(initial.orchesEnabled).toBe(true)
+    expect(initial.orchesAssistantEnabled).toBe(false)
 
-    const disabled = await vault.updatePreferences({ orchesEnabled: false, assistantPrimary: false })
+    const optIn = await vault.updatePreferences({ orchesAssistantEnabled: true })
+    expect(optIn.orchesAssistantEnabled).toBe(true)
+    expect((await vault.getPreferences()).orchesAssistantEnabled).toBe(true)
+
+    const disabled = await vault.updatePreferences({
+      orchesEnabled: false,
+      orchesAssistantEnabled: false,
+      assistantPrimary: false,
+    })
     expect(disabled.orchesEnabled).toBe(false)
+    expect(disabled.orchesAssistantEnabled).toBe(false)
     expect(disabled.assistantPrimary).toBe(false)
     expect((await vault.getPreferences()).orchesEnabled).toBe(false)
 

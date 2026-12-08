@@ -188,6 +188,7 @@ describe("Desktop factory reset confirmation & backup sanitization", () => {
     const payload = buildFactoryResetBackupPayload({
       preferences: {
         orchesEnabled: true,
+        orchesAssistantEnabled: false,
         assistantPrimary: false,
         defaultServerUrl: "https://aa.example.com",
         assistantApprovalMode: "ask",
@@ -256,5 +257,23 @@ describe("Desktop factory reset confirmation & backup sanitization", () => {
     expect(json).not.toContain("bearer-secret-mcp")
     expect(json).toContain("/Users/alice/code/app")
     expect(json).toContain("Plan")
+  })
+})
+
+describe("Desktop top-bar clickability on narrow and desktop viewports", () => {
+  it("never lets desktop-top-drag-strip cover CollapsedNavBar buttons", async () => {
+    const fs = await import("node:fs")
+    const path = await import("node:path")
+    const root = path.resolve(__dirname, "..")
+    const shell = fs.readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
+    const navBar = fs.readFileSync(path.join(root, "components/console/collapsed-nav-bar.tsx"), "utf8")
+    const css = fs.readFileSync(path.join(root, "app/globals.css"), "utf8")
+
+    const dragIdx = shell.indexOf("desktop-top-drag-strip")
+    const navIdx = shell.indexOf("<CollapsedNavBar")
+    expect(dragIdx).toBeGreaterThan(-1)
+    expect(navIdx).toBeGreaterThan(dragIdx)
+    expect(navBar).toContain("z-30")
+    expect(css).toMatch(/@media \(min-width:\s*768px\)\s*\{\s*html\[data-desktop-platform\] \.desktop-top-drag-strip/)
   })
 })

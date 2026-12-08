@@ -314,7 +314,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     isRemoteEncryptedDevice(dev, { isLocalDevice, hasTrust: Boolean(deviceTrusts[dev.id]) })
 
   const orchesEnabled = preferences.orchesEnabled !== false
-  const assistantPrimary = orchesEnabled && preferences.assistantPrimary
+  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
+  const assistantPrimary = orchesAssistantEnabled && preferences.assistantPrimary
   const driveQuota = useDriveQuota()
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
@@ -334,7 +335,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const isOrches = path === "/orches" || path.startsWith("/orches/") || path === "/assistant"
     const m = /^\/(?:sessions|devices)\/([^/]+)/.exec(path)
     const devId = m ? decodeURIComponent(m[1]) : null
-    if (orchesEnabled && !assistantPrimary && isOrches) return { kind: "orches" }
+    if (orchesAssistantEnabled && !assistantPrimary && isOrches) return { kind: "orches" }
     if (assistantPrimary) {
       return devId ? { kind: "device", id: devId } : prevTarget?.kind === "device" ? prevTarget : null
     }
@@ -350,30 +351,40 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     target: DrillTarget | null
     retained: DrillTarget | null
     syncedPathname: string
+    syncedAssistantEnabled: boolean
   }>(() => {
     const initial: DrillTarget | null = onAdminRoute
       ? { kind: "admin" }
-      : orchesEnabled && !assistantPrimary && onOrchesRoute
+      : orchesAssistantEnabled && !assistantPrimary && onOrchesRoute
         ? { kind: "orches" }
         : routeDeviceId
           ? { kind: "device", id: routeDeviceId }
           : null
-    return { target: initial, retained: initial, syncedPathname: pathname }
+    return {
+      target: initial,
+      retained: initial,
+      syncedPathname: pathname,
+      syncedAssistantEnabled: orchesAssistantEnabled,
+    }
   })
 
-  if (drillState.syncedPathname !== pathname) {
+  if (
+    drillState.syncedPathname !== pathname ||
+    drillState.syncedAssistantEnabled !== orchesAssistantEnabled
+  ) {
     const nextTarget = deriveRouteTarget(pathname, drillState.target)
     setDrillState({
       target: nextTarget,
       retained: nextTarget ?? drillState.retained,
       syncedPathname: pathname,
+      syncedAssistantEnabled: orchesAssistantEnabled,
     })
   }
 
   const resolveValidTarget = (target: DrillTarget | null): DrillTarget | null => {
     if (!target) return null
     if (target.kind === "admin") return isAdmin || onAdminRoute ? target : null
-    if (target.kind === "orches") return !orchesEnabled || assistantPrimary ? null : target
+    if (target.kind === "orches") return !orchesAssistantEnabled || assistantPrimary ? null : target
     const dev = devices.find((d) => d.id === target.id)
     if (!dev) return null
     return assistantPrimary || isRemoteEnc(dev) ? target : null
@@ -386,18 +397,37 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const openDeviceDrill = (devId: string, nextHref?: string) => {
     const next: DrillTarget = { kind: "device", id: devId }
-    setDrillState({ target: next, retained: next, syncedPathname: pathname })
+    setDrillState({
+      target: next,
+      retained: next,
+      syncedPathname: pathname,
+      syncedAssistantEnabled: orchesAssistantEnabled,
+    })
     if (nextHref) go(nextHref)
   }
 
   const openOrchesDrill = () => {
+    if (!orchesAssistantEnabled) {
+      go("/orches")
+      return
+    }
     const next: DrillTarget = { kind: "orches" }
-    setDrillState({ target: next, retained: next, syncedPathname: pathname })
+    setDrillState({
+      target: next,
+      retained: next,
+      syncedPathname: pathname,
+      syncedAssistantEnabled: orchesAssistantEnabled,
+    })
     go("/orches")
   }
 
   const closeDrill = (shouldGoHome: boolean) => {
-    setDrillState((prev) => ({ target: null, retained: prev.retained, syncedPathname: pathname }))
+    setDrillState((prev) => ({
+      target: null,
+      retained: prev.retained,
+      syncedPathname: pathname,
+      syncedAssistantEnabled: orchesAssistantEnabled,
+    }))
     if (shouldGoHome) go("/")
   }
 
@@ -1587,7 +1617,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       >
         <OrchesIcon />
         <span className="min-w-0 flex-1 truncate">{t("shell.navAssistant")}</span>
-        <kbd className="ml-auto font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘J" : "Ctrl+J"}</kbd>
+        {orchesAssistantEnabled ? (
+          <kbd className="ml-auto font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘J" : "Ctrl+J"}</kbd>
+        ) : (
+          <span className="ml-auto font-mono text-xs text-muted-foreground">CLI</span>
+        )}
       </SidebarMenuButton>
     </SidebarMenuItem>
   )

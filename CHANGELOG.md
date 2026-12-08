@@ -11,6 +11,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 新增 Orches CLI（`orches` / `aa-connector orches`）与 CLI 优先的官方 `agents-anywhere` Skill：直接复用本机 Connector 登录凭据并薄代理云端/本机 MCP 工具，支持设备名模糊匹配、默认设备（`orches use`）、会话创建/追问自动有界等待（`--wait`）、远程文件分块拉取/写入、`exec` 命令退出码透传、任意 MCP 工具直调（`orches call`）、`orches skill install` 与 Shell 自动补全，彻底绕开不同 Coding Agent 间 MCP / OAuth 协议不兼容的问题。
 - 修复 Google Antigravity 与支持表单提问的 ACP Agent 提问时退化为纯文本的问题，并同步补齐 Claude Code、Codex 的 MCP 表单/URL 授权交互卡片与授权完成后的自动关闭。（[#937](https://github.com/anywhere-labs/Agents-Anywhere/pull/937)）
 - 云端与本机 MCP 工具面统一升级为 22 个编排工具：补齐 `list_agents`、`list_projects` 与有界等待 `wait_session`，新增设备文件读写（`list_files` / `search_files` / `read_file` / `write_file`）、设备文件直传云盘（`list_drive_files` / `save_to_drive`）、一次性非交互命令（`run_shell`）与持久交互式 PTY 终端（`list_terminals` / `open_terminal` / `terminal_read` / `terminal_write` / `close_terminal`），`create_session` 支持直接附带首条 `prompt` 与 `selections`，`read_session` 透出只读锁状态，`answer_approval` 支持结构化表单回复；登录账号后 Orches 始终自动使用远程云端 MCP 端点并自动续期，云盘默认空间提升至 2 GiB 且客户端直传改为流式上传并跟随当前用户云盘上限；同时提供官方 `agents-anywhere` Skill、接入指南与 Orches 动态系统提示词。
 - 优化 Orches 助手中的 MCP、脚本与工具调用展示：步骤折叠汇总与单步摘要均改为自然语言显示，不再直接平铺原始工具名与参数键值对，展开后仍保留完整格式化参数与输出。
@@ -49,6 +50,7 @@
 
 ### Desktop
 
+- 桌面端新增一键将 `orches` 与 `aa-connector` 安装到本机系统并同步官方 Agent Skill 到已安装 Coding Agent 目录的能力，并在 macOS 主窗口与内置侧边浏览器启用原生弹性回弹滚动。
 - 修复桌面端更新下载超时或重置数据时卡在「下载中」或残留过期安装包的问题：启动与版本切换时自动清理旧下载文件，恢复出厂设置前立即中止进行中的下载，同步修复托盘菜单频繁重建、侧边浏览器刷新/崩溃后视图残留、代理请求首包无限挂起与退出竞态。
 - 修复电脑休眠唤醒后桌面端实时连接与自动更新检查停滞的问题：唤醒时同步唤醒前端断线重连退避并立即补检超时更新；修复自动更新安装失败后残留退出状态并停掉本机 Connector 的问题，调整 `/healthz` 检查早于更新源拉取以即时生效服务端下发的更新地址；修复刷新页面后深度链接丢失、外部跳转重复投递及退出前窗口位置未落盘的问题。
 - 修复 Desktop 点击「退出登录」后看似无反应的问题，并在退出登录时自动从账号设备列表中注销本机、清理本地绑定并返回离线模式；移除账号菜单与设置页中的「上线 / 下线」按钮，统一为「允许远程控制此设备」和「使用端到端加密」两个开关，同时修复远端设备被删除或吊销后再次开启远程控制报内部错误的问题，并将桌面端浏览器登录轮询间隔缩短为 1 秒；macOS 默认发布包改为 Universal（原生兼容 Apple Silicon 与 Intel Mac）。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
@@ -76,6 +78,7 @@
 
 ### Web 与 Desktop 界面
 
+- Orches 页面默认展示全新的 Orches CLI 介绍与接入着陆页，内置对话式「Orches 助手」调整为「设置 › Orches」中的「实验性 · 测试中」可选开关（默认关闭，开启后直接替换 Orches CLI 页面为助手工作台）；同时重构顶栏与输入框底部渐进模糊曲线，消除深色气泡滚过顶栏时的明显过渡边界，并修复桌面端窄屏下顶栏拖动区遮挡导航与搜索按钮的问题。
 - 修复打开「设置」弹窗触发高频死循环请求、登录态失效后持续刷 401/SSE 重连、心跳刷新反复重置端口转发与管理后台未保存表单以及 OIDC 刷新期间 `/auth/me` 瞬断丢失新 refresh token 的问题：稳定账号与设备状态引用，鉴权失效/会话不存在时立即停止轮询与流订阅，为 Agent 登录/准备与配对轮询补齐取消与退避上限，并串行化本地偏好设置写入以防止并发覆盖。
 - 修复设备页、云盘页与端口预览页顶栏被顶部渐进模糊层遮挡的问题，同步修正会话页与 Orches 顶部提示条位置及窗口缩放下的红绿灯避让；全站统一区分「加载中」「连接/请求失败（提供重试按钮）」与「空数据」三态，避免设备连接超时、云盘读取或管理后台接口异常时误显为空列表、假状态或覆盖编辑内容；修复页面监听器、`IntersectionObserver`、图片预览 `blob:` URL、隧道连接与 Orches 切换账号时的多处前端资源泄漏。
 - 修复 Web 与 Desktop 长连接及多标签页稳定性问题：改用动态凭证源避免 4 小时路由/隧道 Token 到期时强行切断活跃连接，修复并发 401 刷新互相覆盖、代理将过期连接掩盖为 `1006` 无法自愈以及终端附着未处理吊销与续期的问题；修复 Orches 事件流正常关闭时的零延迟死循环与多标签页被驱逐时的重连风暴，并新增跨标签页登录态同步、网络恢复即刻重连以及持久化 OIDC 登录状态（不再因桌面端重载丢失）。

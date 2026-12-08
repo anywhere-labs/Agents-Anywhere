@@ -40,6 +40,31 @@ export function resolveConnectorEntry(options: {
   return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
 }
 
+/**
+ * Resolves the standalone CLI entry (`cli-entry.mjs` without parent-PID watchdog in packaged builds,
+ * or sibling `connector-v3/dist/src/cli.js` in development) invoked by PATH-installed `orches` and
+ * `aa-connector` shims.
+ */
+export function resolveConnectorCliEntry(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  env?: NodeJS.ProcessEnv;
+}): string {
+  const env = options.env ?? process.env;
+  if (env.AA_DESKTOP_CONNECTOR_CLI_ENTRY?.trim()) {
+    return path.resolve(env.AA_DESKTOP_CONNECTOR_CLI_ENTRY.trim());
+  }
+  if (options.isPackaged) {
+    const cliEntry = path.join(options.resourcesPath, "connector", "cli-entry.mjs");
+    if (existsSync(cliEntry)) return cliEntry;
+    return path.join(options.resourcesPath, "connector", "desktop-entry.mjs");
+  }
+  const bundled = path.join(options.appRoot, "build", "connector", "cli-entry.mjs");
+  if (existsSync(bundled)) return bundled;
+  return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
+}
+
 export function resolveIconPath(
   appRoot: string,
   options?: {

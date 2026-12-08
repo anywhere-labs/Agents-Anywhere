@@ -1,108 +1,161 @@
 ---
 name: agents-anywhere
 description: |
-  Orchestrate coding agents (Claude Code, Codex, DSH, and custom ACP/AAP agents), read/write device files, transfer files to Cloud Drive, run one-shot shell commands, and drive persistent interactive terminals across connected machines using Agents Anywhere MCP (Cloud OAuth `/mcp` or Local Connector MCP). Use when the user asks to inspect connected devices, projects, files, terminals, or coding sessions, read or summarize agent history, dispatch tasks to remote or local agents, run commands or interactive shells on a device, transfer files to Cloud Drive, wait for agent runs to finish, stop running turns, or handle pending approvals/interactions.
+  Orchestrate coding agents (Claude Code, Codex, DSH, and custom ACP/AAP agents), read/write device files, transfer files to Cloud Drive, run one-shot shell commands, and drive persistent interactive terminals across connected machines using the Orches CLI (`orches` / `aa-connector orches`) — a thin CLI proxy over Agents Anywhere MCP sharing Connector credentials — or native Agents Anywhere MCP. Use when the user asks to inspect connected devices, projects, files, terminals, or coding sessions, read or summarize agent history, dispatch tasks to remote or local agents, run commands or interactive shells on a device, transfer files to Cloud Drive, wait for agent runs to finish, stop running turns, or handle pending approvals/interactions.
 ---
 
-# Agents Anywhere MCP Orchestration
+# Agents Anywhere Orchestration (Orches CLI)
 
-Use this skill when connected to an **Agents Anywhere** MCP server (either Cloud `/mcp` over OAuth 2.1 or Local Connector `http://127.0.0.1:<port>/mcp` / `aa-connector mcp serve` stdio bridge).
+Use the **`orches`** CLI (also available as `aa-connector orches`) to orchestrate coding agents, files, Cloud Drive transfers, shell commands, and persistent terminals across connected machines.
+
+`orches` is a **thin MCP proxy** that shares your local Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`):
+- **Cloud mode (default when signed in with full access)**: proxies across all authorized normal-mode devices via Cloud `/mcp` (encrypted devices are excluded by design).
+- **Local mode (automatic fallback when offline, or forced with `--local`)**: proxies to this machine's running Local Connector MCP.
+- Always pass **`--json`** when you want structured machine-readable output (`{ "ok": true, "data": ... }`).
+
+## 0. Preflight Check
+
+Before acting, verify that `orches` is available and authenticated:
+
+```bash
+orches status --json
+```
+
+- If `orches` is not found in `PATH`, check `aa-connector orches status --json` or ask the user to install the CLI from **Agents Anywhere Desktop → Orches** (one-click install to PATH) or via `@anywhere-labs/aa-connector-v3`.
+- If `mode` is `"unconfigured"` or `"local"` when the user needs cross-device access, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login --server <server-url>` (which signs in with `full` access and shares credentials with Connector).
 
 ## Core Principles
 
 1. **Discover before acting — never guess IDs or paths.**
-   - Call `list_devices` first to see authorized online devices.
-   - Call `list_agents` and `list_projects` on the target device before calling `create_session`.
-   - Encrypted (E2EE) devices are intentionally excluded from MCP and never appear; do not claim access to them or ask for keys.
+   - Run `orches devices --presence online --json` first to get authorized online `device_id`s.
+   - Run `orches agents <device_id> --json` and `orches projects <device_id> --json` before creating sessions or running commands.
+   - Encrypted (E2EE) devices are intentionally excluded from MCP/Orches and never appear; never claim access to them or ask for keys.
 
 2. **Keep history reads context-safe.**
-   - Use `list_sessions` with `agent`, `cwd`, `query`, or `state` filters and `offset`/`limit` pagination (default 20). Never dump every session at once.
-   - Use `read_session` with its safe defaults (`max_turns=6`, `max_chars=24000`, `include_tool_details=false`, `include_thinking=false`).
-   - Load older history incrementally with `before_turn_seq` using `next_before_turn_seq` from the prior call.
-   - Only pass `include_tool_details=true` (with a small `max_turns`, e.g. 2–3) when diagnosing a specific failing command or patch.
+   - Filter `orches sessions` with `--agent`, `--cwd`, `--query`, `--state`, `--updated-after`, and `--limit` / `--offset` (default 20). Never dump every session at once.
+   - Use `orches sessions read <device_id> <session_id> --json` with safe defaults (`--max-turns 6`, `--max-chars 24000`, tool details & thinking omitted).
+   - Paginate older history with `--before-turn <next_before_turn_seq>`.
+   - Only pass `--include-tool-details` (with a small `--max-turns`, e.g. 2–3) when diagnosing a specific failing command or patch.
 
 3. **Dispatch and wait cleanly (no tight polling loops).**
-   - For a new task, pass `prompt` directly to `create_session` so session creation and the initial message happen in one call. Omit `cwd` only when the user wants a temporary scratch workspace.
-   - After `create_session` (with `prompt`) or `send_message`, call `wait_session` to wait for the turn to settle (`idle`, `waiting`, `error`, or `read_only`).
-   - When continuing an existing session, pass `after_turn_seq` (the last completed turn's `seq`) to `wait_session` so it waits for the *new* turn instead of returning immediately on the previous idle turn.
-   - If `wait_session` returns `timed_out: true`, either call `wait_session` again or report intermediate progress—never spam `read_session` in a tight loop.
+   - Pass `--prompt "..."` directly to `orches sessions create` to create a session and start turn 1 in a single call. Omit `--cwd` only when the user wants a temporary scratch workspace.
+   - After `sessions create --prompt` or `sessions send`, run `orches sessions wait <device_id> <session_id> --after-turn <seq> --timeout 30 --json` so you block cleanly until the turn settles (`idle`, `waiting`, `error`, or `read_only`).
+   - If `wait` returns `timed_out: true`, either wait again or report intermediate progress — never spam `sessions read` in a tight loop.
 
 4. **Respect read-only locks (`locked_by_other_writer`).**
-   - Check `session.read_only` and `session.read_only_reason` returned by `read_session` / `wait_session`.
-   - When `read_only_reason` is `"locked_by_other_writer"` (e.g. another Codex CLI/app process holds the thread's writer lock), **do not call `send_message`**. Report the read-only state, summarize the latest turns, and offer to open a fresh session if the user wants to continue work.
+   - Check `session.read_only` and `session.read_only_reason` from `sessions read` / `sessions wait`.
+   - When `read_only_reason` is `"locked_by_other_writer"` (for example another Codex CLI/app process holds the writer lock), **do not run `sessions send`**. Report the read-only state, summarize the latest turns, and offer to open a fresh session.
 
 5. **Handle pending approvals and questions safely.**
    - When `pending_interactions` is non-empty, inspect each interaction's title, summary, and `actions`.
-   - Unless the user explicitly pre-authorized answering approvals, summarize the pending request and confirm with the user before calling `answer_approval`.
-   - Pass `action_id` matching `pending_interactions[].actions[].id`. For structured form/question prompts (such as multi-choice questions), pass `answers` (key-value object); for text input or denial feedback, pass `reason`.
+   - Unless the user explicitly pre-authorized answering approvals, summarize the pending request and confirm with the user before running `orches sessions approve`.
+   - Pass `--action <actions[].id>` (exact ID from `pending_interactions[].actions[].id`). For structured form questions pass `--answers '{"field":"value"}'`; for text feedback or denial explanation pass `--reason "..."`.
 
-6. **Use direct file, Cloud Drive, and shell/terminal tools purposefully.**
-   - Use `list_files`, `search_files`, `read_file` (bounded UTF-8 chunks; paginate via `offset_bytes`), and `write_file` when inspecting or making targeted file edits directly on a device.
-   - Binary files return metadata only in `read_file` (to avoid blowing up context with base64). Use `save_to_drive` (Cloud MCP) to transfer binary files, archives, screenshots, or reports straight from the device to Cloud Drive and return a `drive:/...` reference.
-   - Prefer `run_shell` for non-interactive one-shot commands (builds, tests, `git`, diagnostics). Use `open_terminal` + `terminal_write` + `terminal_read` + `close_terminal` only when you need a persistent interactive PTY (dev servers, REPLs, SSH, TUI, or checking an existing user terminal via `list_terminals`). Close temporary terminals you opened when finished unless the user wants them left running.
+6. **Choose the right file, Cloud Drive, shell, or terminal command.**
+   - Direct file work: `orches files ls`, `orches files search`, `orches files read` (bounded UTF-8 chunks; paginate via `--offset-bytes`), and `orches files write`.
+   - Binary files return metadata only in `files read`. Use `orches drive save <device_id> <file_path> --json` (Cloud mode) to stream binaries, archives, screenshots, or reports directly to Cloud Drive and return a `drive:/...` reference.
+   - One-shot non-interactive commands (builds, tests, `git`, probes): prefer `orches exec <device_id> --cwd <dir> -- <command>`.
+   - Persistent interactive PTYs (dev servers, REPLs, SSH, TUI, or inspecting an existing user terminal): use `orches term ls/open/read/write/close`. Close temporary terminals you opened when finished unless the user wants them left running.
 
 ## Playbooks
 
 ### A. Summarize Recent Activity Across Devices / Projects
-1. `list_devices(presence="online")`
-2. `list_sessions(query=..., cwd=..., agent=..., updated_after=..., limit=20)`
-3. For each relevant session, call `read_session(device_id, session_id, max_turns=6)`
-4. Synthesize outcomes in plain language (refer to devices, projects, and session titles rather than dumping raw IDs).
+```bash
+orches devices --presence online --json
+# Optional: save a default device (name or ID prefix) so you can omit <device> on later commands
+orches use macbook
+orches sessions --query "<keyword>" --limit 20 --json
+# Supports both 2-arg (<device> <sid>) and 1-arg (<sid>) auto-lookup:
+orches sessions read <session_id> --max-turns 6 --json
+```
+Synthesize outcomes in plain language (refer to devices, projects, and session titles rather than dumping raw IDs).
 
 ### B. Delegate a Coding Task End-to-End
-1. `list_devices(presence="online")` → pick target `device_id`.
-2. `list_agents(device_id)` + `list_projects(device_id, query=...)` → pick a ready `agent` and exact `cwd`.
-3. `create_session(device_id, agent, cwd, title=..., prompt=...)` → creates and starts the first turn.
-4. `wait_session(device_id, session_id, after_turn_seq=0, timeout_seconds=30)`.
-5. Handle the settled status:
-   - `idle`: summarize the agent's result.
-   - `waiting` (`pending_interactions`): ask the user how to respond (or answer via `answer_approval` if authorized), then `wait_session` again.
-   - `timed_out: true`: either call `wait_session` again or ask the user whether to keep waiting or call `stop_session`.
+```bash
+orches devices --presence online --json
+orches agents <device> --json
+orches projects <device> --query "<repo>" --json
+# Pass --wait (-w) to create, start turn 1, and wait cleanly until settled (auto-slices >55s waits):
+orches sessions create <device> <agent> \
+  -C "<project_cwd>" \
+  -t "<concise title>" \
+  -p "<clear task instructions>" \
+  --wait --timeout 120 --json
+```
+Handle the settled status:
+- `idle`: summarize the agent's result.
+- `waiting` (`pending_interactions`): ask the user how to respond (or run `orches sessions approve` if pre-authorized), then run `orches sessions wait <device> <session_id> --json` again.
+- `timed_out: true` (exit code `124`): either wait again or ask the user whether to keep waiting or run `orches sessions stop <device> <session_id>`.
 
 ### C. Follow Up on an Existing Session
-1. `read_session(device_id, session_id, max_turns=4)` → inspect `session.read_only`, `pending_interactions`, and the latest `turns[-1].seq`.
-2. If `session.read_only` is true, stop and inform the user.
-3. Otherwise `send_message(device_id, session_id, text=..., delivery="auto")`.
-4. `wait_session(device_id, session_id, after_turn_seq=<previous_seq>, timeout_seconds=30)`.
+```bash
+orches sessions read <session_id> --max-turns 4 --json
+# Check session.read_only, pending_interactions, and latest turns[-1].seq
+orches sessions send <session_id> "<follow-up message>" --delivery auto --wait --timeout 120 --json
+```
 
 ### D. Inspect/Edit Files or Export Artifacts to Cloud Drive
-1. `list_files(device_id, path)` or `search_files(device_id, cwd, query)` to locate the exact path.
-2. `read_file(device_id, path)` (paginate with `next_offset_bytes` if `eof: false`) or `write_file(device_id, path, content)`.
-3. For deliverables or binaries, call `save_to_drive(device_id, file_path, drive_folder=...)` and report the returned `drive:/...` reference (verify existing files anytime with `list_drive_files`).
+```bash
+orches files ls <device> "<path>" --json
+orches files search <device> "<cwd>" "<query>" --json
+orches files read <device> "<path>" --offset-bytes 0 --max-bytes 32768 --json
+# Download a full text file cleanly with auto-pagination:
+orches files read <device> "<path>" --all -o ./downloaded.txt
+orches files write <device> "<path>" --from ./local-file.txt --json
+orches drive save <device> "<file_path>" --folder "/Exports" --json
+orches drive ls "/Exports" --json
+```
 
-### E. Run Shell Commands vs Persistent Interactive Terminals
-- **One-shot command**: `run_shell(device_id, command="...", cwd=..., timeout_seconds=30)` → returns clean `stdout`, `stderr`, `exit_code`, `duration_ms`.
-- **Interactive / persistent PTY**:
-  1. `open_terminal(device_id, cwd=..., command=..., title=...)` → creates a live PTY (also visible in Workbench) and returns `terminal_id` + `initial_output`.
-  2. `terminal_write(device_id, terminal_id, data="...", press_enter=true, wait_ms=600)` → sends text or control keys (e.g. `"\u0003"` for Ctrl-C) and returns updated plain-text screen + `delta_text` + `next_seq`.
-  3. `terminal_read(device_id, terminal_id, mode="screen" | "delta", after_seq=..., wait_ms=...)` → reads clean headless screen text or delta output.
-  4. `close_terminal(device_id, terminal_id)` when finished.
+### E. One-Shot Shell vs Persistent Interactive Terminals
+```bash
+# One-shot non-interactive command (streams stdout/stderr and propagates exit code by default)
+orches exec <device> -C "<cwd>" --timeout 30 -- git status -sb
 
-## Tool Quick Reference
+# Persistent interactive PTY (also visible in Workbench)
+orches term open <device> -C "<cwd>" -t "dev-server" --command "yarn dev" --json
+orches term read <device> <terminal_id> --mode screen --wait-ms 1000 --json
+orches term write <device> <terminal_id> "help" --enter --wait-ms 600 --json
+# Send Ctrl-C via generic call or escaped control byte:
+orches call terminal_write '{"device_id":"<id>","terminal_id":"<tid>","data":"\u0003","wait_ms":600}' --json
+orches term close <device> <terminal_id> --json
+```
 
-| Tool | Scope | Mode | Purpose |
+### F. Generic MCP Passthrough (Any Current or Future Tool)
+Because `orches` is a direct MCP proxy, you can inspect any tool's live schema and call it with JSON, `key=value` / `key:=json` pairs, `@file`, or stdin (`-`):
+```bash
+orches tools --json
+orches tools create_session
+orches call list_devices presence=online limit:=10 --json
+orches call <tool_name> '{"device_id":"..."}' --json
+echo '{"device_id":"..."}' | orches call <tool_name> - --json
+```
+
+## CLI ↔ MCP Quick Reference
+
+| Orches CLI Command | Underlying MCP Tool | Mode | Purpose |
 | --- | --- | --- | --- |
-| `list_devices` | `devices:read` | Read | List authorized normal-mode devices (excludes encrypted devices) |
-| `list_agents` | `devices:read` | Read | List enabled coding agents & ready/auth status on a device |
-| `list_projects` | `devices:read` | Read | List registered project directories and `default_cwd` on a device |
-| `list_sessions` | `sessions:read` | Read | Filter & paginate sessions across online devices |
-| `read_session` | `sessions:read` | Read | Context-bounded recent turns, lock state & pending interactions |
-| `wait_session` | `sessions:read` | Read | Bounded wait until a running turn settles or needs interaction |
-| `create_session` | `sessions:write` | Write | Create a session (supports `prompt` + `selections`, optional `cwd`) |
-| `send_message` | `sessions:write` | Write | Send a user message (`auto` / `steer` / `queue`) |
-| `stop_session` | `sessions:write` | Write | Interrupt an active turn |
-| `answer_approval` | `approvals:answer` | Write (opt-in) | Respond to pending approvals or structured form questions |
-| `list_files` | `devices:read` | Read | List directory entries on a device (supports `query` + pagination) |
-| `search_files` | `devices:read` | Read | Search files by name under a directory (skips `node_modules`/`.git`) |
-| `read_file` | `devices:read` | Read | Read bounded UTF-8 text slices (metadata-only for binary files) |
-| `write_file` | `sessions:write` | Write | Atomically write UTF-8 or base64 content to a device file |
-| `list_drive_files` | `devices:read` | Read | List Cloud Drive folders/files and quota info (Cloud MCP) |
-| `save_to_drive` | `sessions:write` | Write | Stream a device file straight to Cloud Drive and return `drive:/...` (Cloud MCP) |
-| `run_shell` | `sessions:write` | Write | Execute a one-shot non-interactive shell command with timeout & tree kill |
-| `list_terminals` | `devices:read` | Read | List active and recently exited persistent terminals on a device |
-| `open_terminal` | `sessions:write` | Write | Create a persistent interactive PTY terminal (optional initial `command`) |
-| `terminal_read` | `devices:read` | Read | Read clean headless screen text or ANSI-stripped delta since `after_seq` |
-| `terminal_write` | `sessions:write` | Write | Send text or control keys (e.g. Ctrl-C) and return updated output |
-| `close_terminal` | `sessions:write` | Write | Terminate a persistent terminal and its process tree |
+| `orches devices` | `list_devices` | Read | List authorized normal-mode devices (excludes encrypted) |
+| `orches agents <dev>` | `list_agents` | Read | List enabled coding agents & ready/auth status |
+| `orches projects <dev>` | `list_projects` | Read | List registered project directories & `default_cwd` |
+| `orches sessions` | `list_sessions` | Read | Filter & paginate sessions across online devices |
+| `orches sessions read <dev> <sid>` | `read_session` | Read | Context-bounded recent turns, lock state & approvals |
+| `orches sessions wait <dev> <sid>` | `wait_session` | Read | Bounded wait until a running turn settles |
+| `orches sessions create <dev> <agent>` | `create_session` | Write | Create a session (supports `--prompt`, `--cwd`, `--model`) |
+| `orches sessions send <dev> <sid> <text>` | `send_message` | Write | Send a user message (`auto` / `steer` / `queue`) |
+| `orches sessions stop <dev> <sid>` | `stop_session` | Write | Interrupt an active turn |
+| `orches sessions approve <dev> <sid> <aid>` | `answer_approval` | Write | Respond to pending approvals or form questions |
+| `orches files ls <dev> <path>` | `list_files` | Read | List directory entries on a device |
+| `orches files search <dev> <cwd> <query>` | `search_files` | Read | Search files by name (skips `node_modules`/`.git`) |
+| `orches files read <dev> <path>` | `read_file` | Read | Read bounded UTF-8 text slices (metadata for binary) |
+| `orches files write <dev> <path>` | `write_file` | Write | Atomically write UTF-8 or base64 file content |
+| `orches drive ls [folder]` | `list_drive_files` | Read | List Cloud Drive folders/files & quota (Cloud) |
+| `orches drive save <dev> <file>` | `save_to_drive` | Write | Stream a device file to Cloud Drive (`drive:/...`) (Cloud) |
+| `orches exec <dev> -- <cmd>` | `run_shell` | Write | Run a one-shot non-interactive shell command |
+| `orches term ls <dev>` | `list_terminals` | Read | List active & recently exited persistent terminals |
+| `orches term open <dev>` | `open_terminal` | Write | Create a persistent interactive PTY terminal |
+| `orches term read <dev> <tid>` | `terminal_read` | Read | Read rendered screen text or ANSI-stripped delta |
+| `orches term write <dev> <tid> <data>` | `terminal_write` | Write | Send text or control keys to a persistent terminal |
+| `orches term close <dev> <tid>` | `close_terminal` | Write | Terminate a persistent terminal and its process tree |
+| `orches tools` / `orches call <tool> <json>` | `tools/list` / `tools/call` | Any | Direct MCP discovery and raw JSON tool passthrough |
 
-For full parameter schemas, response shapes, OAuth 2.1 vs Local Connector setup snippets, and error handling details, read [references/tools.md](references/tools.md).
+For full parameter schemas, response shapes, and native MCP (Cloud OAuth 2.1 / Local Connector stdio) fallback configuration, read [references/tools.md](references/tools.md).

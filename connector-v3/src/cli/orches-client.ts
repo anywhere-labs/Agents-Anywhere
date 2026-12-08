@@ -1,0 +1,1082 @@
+/**
+ * Thin MCP JSON-RPC client & shared Connector credential resolver for Orches CLI.
+ *
+ * Orches CLI does NOT reimplement any orchestration tool logic: it resolves either
+ *   1. Cloud `/mcp` (reusing Connector's shared `full` account session to silently provision & cache
+ *      a scoped `aamcp_...` OAuth 2.1 PKCE token in `<dataDir>/orches-mcp-auth.json`), or
+ *   2. Local Connector MCP (`<dataDir>/local-mcp.json` -> `http://127.0.0.1:<port>/mcp`),
+ * and forwards standard MCP JSON-RPC 2.0 calls (`initialize`, `tools/list`, `tools/call`).
+ *
+ * Single-writer safety: whenever a live `aa-connector serve` process is running, credentials are
+ * obtained strictly via `LocalAdmin` MeshCall RPC (never opening `state.db` directly).
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, unlinkSync } from "node:fs";
+import path from "node:path";
+
+import { Mesh, Router } from "meshcall";
+
+import { LocalAdminClient } from "../../generated/clients/index.js";
+import { EXIT_ERROR } from "../common/caller.js";
+import { canonicalizeServerUrl, writeAtomicFileSync } from "../common/paths.js";
+import { CONNECTOR_VERSION } from "../common/version.js";
+import { CloudClient, CloudHttpError } from "../host/cloud-client.js";
+import { probeLocalAdminOverMesh } from "../host/connector-host.js";
+import {
+  MCP_PROTOCOL_VERSION,
+  readLocalMcpDiscovery,
+  type LocalMcpDiscovery,
+} from "../runtime/mcp/local-mcp-server.js";
+import type { LocalAdminAccessLevel } from "../services/local-admin-service.js";
+
+export interface LocalAdminUser {
+  id: string;
+  email?: string;
+  name?: string;
+}
+import { readLocalAdminDiscovery } from "../storage/lock.js";
+import { StateDb } from "../storage/state-db.js";
+import { assertNotWedged } from "./offline-ops.js";
+
+export const ORCHES_MCP_AUTH_FILE = "orches-mcp-auth.json";
+export const ORCHES_CONFIG_FILE = "orches-config.json";
+export const EXIT_ORCHES_AUTH = 3;
+export const EXIT_ORCHES_FORBIDDEN = 4;
+export const EXIT_ORCHES_TIMEOUT = 124;
+export const ALL_ORCHES_MCP_SCOPES = [
+  "devices:read",
+  "sessions:read",
+  "sessions:write",
+  "approvals:answer",
+] as const;
+
+export type OrchesMcpScope = (typeof ALL_ORCHES_MCP_SCOPES)[number];
+export type OrchesTransportPreference = "auto" | "cloud" | "local";
+export type OrchesResolvedMode = "cloud" | "local" | "direct";
+
+const CACHE_MIN_VALIDITY_MS = 60_000;
+const ACCESS_TOKEN_MIN_VALIDITY_SECONDS = 60;
+const DEFAULT_HTTP_TIMEOUT_MS = 95_000;
+const ORCHES_OAUTH_REDIRECT_URI = "https://agents-anywhere.local/orches-cli";
+
+export class OrchesClientError extends Error {
+  readonly code: string;
+  readonly exitCode: number;
+  readonly hint?: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    code: string,
+    message: string,
+    options: { exitCode?: number; hint?: string; details?: Record<string, unknown> } = {},
+  ) {
+    super(message);
+    this.name = "OrchesClientError";
+    this.code = code;
+    this.exitCode = options.exitCode ?? EXIT_ERROR;
+    if (options.hint !== undefined) this.hint = options.hint;
+    if (options.details !== undefined) this.details = options.details;
+  }
+}
+
+interface CachedOrchesMcpAuth {
+  v: 1;
+  server_url: string;
+  user_id: string;
+  scopes: string[];
+  mcp_url: string;
+  client_id: string;
+  access_token: string;
+  expires_at_ms: number;
+  updated_at: string;
+}
+
+export interface OrchesEndpoint {
+  mode: OrchesResolvedMode;
+  url: string;
+  token: string;
+  server_url: string | null;
+  user: LocalAdminUser | null;
+  access_level: LocalAdminAccessLevel | null;
+  connector_running: boolean;
+  local_mcp_available: boolean;
+  local_mcp_url: string | null;
+  device_id: string | null;
+  scopes: string[];
+}
+
+export interface OrchesResolveOptions {
+  dataDir: string;
+  preference?: OrchesTransportPreference;
+  endpointOverride?: string;
+  tokenOverride?: string;
+  scopes?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  /** Skip cached `orches-mcp-auth.json` and provision a fresh Cloud MCP token. */
+  forceRefreshMcpToken?: boolean;
+}
+
+export interface OrchesStatusSnapshot {
+  mode: OrchesResolvedMode | "unconfigured";
+  ready: boolean;
+  endpoint: string | null;
+  data_dir: string;
+  connector_running: boolean;
+  logged_in: boolean;
+  server_url: string | null;
+  user: LocalAdminUser | null;
+  access_level: LocalAdminAccessLevel | null;
+  local_mcp_available: boolean;
+  local_mcp_url: string | null;
+  device_id: string | null;
+  scopes: string[];
+  tool_count?: number;
+  server_info?: { name?: string; version?: string };
+  warning?: string;
+  hint?: string;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description?: string;
+  annotations?: Record<string, unknown>;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpToolCallOutput {
+  mode: OrchesResolvedMode;
+  tool: string;
+  data: unknown;
+  raw_text?: string;
+}
+
+function canonicalScopes(raw?: readonly string[], env?: NodeJS.ProcessEnv): string[] {
+  const fromRaw = raw && raw.length > 0 ? [...raw] : [];
+  const fromEnv =
+    fromRaw.length === 0 && env?.ORCHES_MCP_SCOPES
+      ? env.ORCHES_MCP_SCOPES.split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+  const chosen = fromRaw.length > 0 ? fromRaw : fromEnv.length > 0 ? fromEnv : [...ALL_ORCHES_MCP_SCOPES];
+  const unique = [...new Set(chosen)].sort();
+  if (unique.length === 0) return [...ALL_ORCHES_MCP_SCOPES].sort();
+  return unique;
+}
+
+function cacheFilePath(dataDir: string): string {
+  return path.join(dataDir, ORCHES_MCP_AUTH_FILE);
+}
+
+export interface OrchesCliConfig {
+  v: 1;
+  default_device?: string;
+  updated_at?: string;
+}
+
+export function readOrchesConfig(dataDir: string): OrchesCliConfig {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(dataDir, ORCHES_CONFIG_FILE), "utf8")) as Partial<OrchesCliConfig>;
+    if (raw && raw.v === 1) {
+      return {
+        v: 1,
+        ...(typeof raw.default_device === "string" && raw.default_device.trim()
+          ? { default_device: raw.default_device.trim() }
+          : {}),
+        ...(typeof raw.updated_at === "string" ? { updated_at: raw.updated_at } : {}),
+      };
+    }
+  } catch {
+    // missing or corrupt config -> defaults
+  }
+  return { v: 1 };
+}
+
+export function writeOrchesConfig(dataDir: string, patch: { default_device?: string | null }): OrchesCliConfig {
+  const current = readOrchesConfig(dataDir);
+  const next: OrchesCliConfig = {
+    v: 1,
+    ...(current.default_device ? { default_device: current.default_device } : {}),
+    updated_at: new Date().toISOString(),
+  };
+  if (patch.default_device === null || patch.default_device === "") {
+    delete next.default_device;
+  } else if (typeof patch.default_device === "string") {
+    next.default_device = patch.default_device.trim();
+  }
+  writeAtomicFileSync(path.join(dataDir, ORCHES_CONFIG_FILE), `${JSON.stringify(next, null, 2)}\n`, 0o600);
+  return next;
+}
+
+export function clearOrchesMcpCache(dataDir: string): boolean {
+  try {
+    unlinkSync(cacheFilePath(dataDir));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readCachedMcpAuth(dataDir: string): CachedOrchesMcpAuth | null {
+  try {
+    const raw = JSON.parse(readFileSync(cacheFilePath(dataDir), "utf8")) as Partial<CachedOrchesMcpAuth>;
+    if (
+      raw.v !== 1 ||
+      typeof raw.server_url !== "string" ||
+      typeof raw.user_id !== "string" ||
+      !Array.isArray(raw.scopes) ||
+      typeof raw.mcp_url !== "string" ||
+      typeof raw.access_token !== "string" ||
+      typeof raw.expires_at_ms !== "number"
+    ) {
+      return null;
+    }
+    return raw as CachedOrchesMcpAuth;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedMcpAuth(dataDir: string, entry: CachedOrchesMcpAuth): void {
+  writeAtomicFileSync(cacheFilePath(dataDir), `${JSON.stringify(entry, null, 2)}\n`, 0o600);
+}
+
+function scopesEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((v, i) => v === sb[i]);
+}
+
+function base64Url(buf: Buffer): string {
+  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function sha256Base64Url(input: string): string {
+  return base64Url(createHash("sha256").update(input, "utf8").digest());
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function provisionCloudMcpToken(params: {
+  serverUrl: string;
+  userAccessToken: string;
+  scopes: string[];
+  fetchImpl: typeof fetch;
+}): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresAtMs: number }> {
+  const base = canonicalizeServerUrl(params.serverUrl);
+  if (!base) {
+    throw new OrchesClientError("invalid_server_url", "Connector profile is missing a valid server_url");
+  }
+
+  // 1. Dynamic client registration
+  const regRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      client_name: "Orches CLI",
+      redirect_uris: [ORCHES_OAUTH_REDIRECT_URI],
+    }),
+  });
+  const regBody = (await regRes.json().catch(() => null)) as { client_id?: string; detail?: unknown } | null;
+  if (!regRes.ok || !regBody?.client_id) {
+    throw new OrchesClientError(
+      "mcp_oauth_register_failed",
+      `Failed to register Orches CLI OAuth client (HTTP ${regRes.status})`,
+      { details: { status: regRes.status, body: regBody } },
+    );
+  }
+
+  // 2. PKCE authorization approval using Connector's shared `full` access token
+  const verifier = base64Url(randomBytes(32));
+  const challenge = sha256Base64Url(verifier);
+  const authRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/authorize`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${params.userAccessToken}`,
+    },
+    body: JSON.stringify({
+      client_id: regBody.client_id,
+      redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      scopes: params.scopes,
+      device_ids: [],
+    }),
+  });
+  const authBody = (await authRes.json().catch(() => null)) as {
+    code?: string;
+    detail?: unknown;
+    error?: string;
+  } | null;
+  if (!authRes.ok || !authBody?.code) {
+    const code = authRes.status === 401 ? "session_expired" : authRes.status === 403 ? "full_access_required" : "mcp_oauth_authorize_failed";
+    const hint =
+      authRes.status === 401 || authRes.status === 403
+        ? "Run 'orches login' (or sign in via Agents Anywhere Desktop) to refresh full-access credentials."
+        : undefined;
+    throw new OrchesClientError(
+      code,
+      `Failed to authorize Orches CLI MCP session (HTTP ${authRes.status})`,
+      {
+        exitCode: authRes.status === 401 ? EXIT_ORCHES_AUTH : authRes.status === 403 ? EXIT_ORCHES_FORBIDDEN : EXIT_ERROR,
+        ...(hint ? { hint } : {}),
+        details: { status: authRes.status, body: authBody },
+      },
+    );
+  }
+
+  // 3. Exchange authorization code for scoped `aamcp_...` Bearer token
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    client_id: regBody.client_id,
+    code: authBody.code,
+    redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
+    code_verifier: verifier,
+  });
+  const tokRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: form.toString(),
+  });
+  const tokBody = (await tokRes.json().catch(() => null)) as {
+    access_token?: string;
+    expires_in?: number;
+    error?: string;
+  } | null;
+  if (!tokRes.ok || !tokBody?.access_token) {
+    throw new OrchesClientError(
+      "mcp_oauth_token_failed",
+      `Failed to exchange Orches CLI MCP token (HTTP ${tokRes.status})`,
+      { details: { status: tokRes.status, body: tokBody } },
+    );
+  }
+  const expiresIn =
+    typeof tokBody.expires_in === "number" && Number.isFinite(tokBody.expires_in) && tokBody.expires_in > 0
+      ? tokBody.expires_in
+      : 3600;
+
+  return {
+    accessToken: tokBody.access_token,
+    mcpUrl: `${base}/mcp`,
+    clientId: regBody.client_id,
+    expiresAtMs: Date.now() + expiresIn * 1000,
+  };
+}
+
+interface ConnectorAuthSnapshot {
+  connectorRunning: boolean;
+  loggedIn: boolean;
+  serverUrl: string | null;
+  user: LocalAdminUser | null;
+  accessLevel: LocalAdminAccessLevel | null;
+  deviceId: string | null;
+  mode: "normal" | "encrypted" | null;
+  allowMcp: boolean;
+  mcpUrl: string | null;
+  getFreshAccessToken: () => Promise<{ accessToken: string; serverUrl: string; userId: string; accessLevel: LocalAdminAccessLevel }>;
+}
+
+async function readConnectorAuthSnapshot(
+  dataDir: string,
+  fetchImpl: typeof fetch,
+  env: NodeJS.ProcessEnv,
+): Promise<ConnectorAuthSnapshot> {
+  // 1. Live `serve` via LocalAdmin RPC (single-writer safe — never opens SQLite).
+  const discovery = readLocalAdminDiscovery(dataDir);
+  if (discovery) {
+    const probe = await probeLocalAdminOverMesh(discovery, 1500);
+    if (probe) {
+      const mesh = await Mesh.connect(new Router(discovery.router_url), {
+        token: discovery.admin_token,
+        retry: false,
+      });
+      try {
+        const localAdmin = new LocalAdminClient(mesh);
+        const [st, auth] = await Promise.all([localAdmin.status(), localAdmin.auth_status()]);
+        let cachedToken: { accessToken: string; serverUrl: string; userId: string; accessLevel: LocalAdminAccessLevel } | null = null;
+        if (auth.logged_in && auth.access_level === "full") {
+          try {
+            const tok = await localAdmin.get_access_token(ACCESS_TOKEN_MIN_VALIDITY_SECONDS);
+            cachedToken = {
+              accessToken: tok.access_token,
+              serverUrl: tok.server_url,
+              userId: tok.user_id,
+              accessLevel: tok.access_level,
+            };
+          } catch {
+            // Defer error until cloud resolution actually needs the token (may fall back to local MCP).
+          }
+        }
+        return {
+          connectorRunning: true,
+          loggedIn: auth.logged_in,
+          serverUrl: auth.server_url ?? st.server_url,
+          user: auth.user ?? st.user,
+          accessLevel: auth.access_level,
+          deviceId: st.device_id,
+          mode: st.mode,
+          allowMcp: st.allow_mcp,
+          mcpUrl: st.mcp_url,
+          getFreshAccessToken: async () => {
+            if (cachedToken) return cachedToken;
+            // Reconnect briefly if we need to surface the exact LocalAdmin error.
+            const mesh2 = await Mesh.connect(new Router(discovery.router_url), {
+              token: discovery.admin_token,
+              retry: false,
+            });
+            try {
+              const tok = await new LocalAdminClient(mesh2).get_access_token(ACCESS_TOKEN_MIN_VALIDITY_SECONDS);
+              return {
+                accessToken: tok.access_token,
+                serverUrl: tok.server_url,
+                userId: tok.user_id,
+                accessLevel: tok.access_level,
+              };
+            } finally {
+              await mesh2.close().catch(() => undefined);
+            }
+          },
+        };
+      } finally {
+        await mesh.close().catch(() => undefined);
+      }
+    }
+  }
+
+  // 2. Offline path: read Connector's shared `state.db`.
+  const db = new StateDb(dataDir);
+  try {
+    const activeId = db.getActiveProfileId();
+    const profile = activeId ? db.getProfile(activeId) : null;
+    const binding = profile?.binding ?? null;
+    const auth = profile?.auth ?? null;
+    const allowMcp = db.getEffectiveAllowMcp(binding);
+    const user: LocalAdminUser | null = auth
+      ? {
+          id: profile!.userId,
+          ...(auth.user.email ? { email: auth.user.email } : {}),
+          ...(auth.user.name ? { name: auth.user.name } : {}),
+        }
+      : null;
+
+    return {
+      connectorRunning: false,
+      loggedIn: Boolean(auth),
+      serverUrl: profile?.serverUrl ?? null,
+      user,
+      accessLevel: auth?.accessLevel ?? null,
+      deviceId: binding?.deviceId ?? null,
+      mode: binding?.mode ?? null,
+      allowMcp,
+      mcpUrl: null,
+      getFreshAccessToken: async () => {
+        if (!profile || !auth) {
+          throw new OrchesClientError(
+            "not_authenticated",
+            "No signed-in Connector account found.",
+            { hint: "Run 'orches login --server <url>' or sign in via Agents Anywhere Desktop." },
+          );
+        }
+        const expiresAtMs = auth.expiresAt ? Date.parse(auth.expiresAt) : NaN;
+        const stillValid =
+          !Number.isFinite(expiresAtMs) ||
+          expiresAtMs - Date.now() > ACCESS_TOKEN_MIN_VALIDITY_SECONDS * 1000;
+        if (stillValid) {
+          return {
+            accessToken: auth.accessToken,
+            serverUrl: profile.serverUrl,
+            userId: profile.userId,
+            accessLevel: auth.accessLevel,
+          };
+        }
+        if (!auth.refreshToken) {
+          throw new OrchesClientError(
+            "session_expired",
+            "Saved Connector access token has expired and no refresh token is available.",
+            { hint: "Run 'orches login' to sign in again." },
+          );
+        }
+        await assertNotWedged({ dataDir, env, fetchImpl });
+        const cloud = new CloudClient({ fetchImpl });
+        let refreshed;
+        try {
+          refreshed = await cloud.refreshAccessToken(profile.serverUrl, auth.refreshToken, auth.accessLevel);
+        } catch (err) {
+          if (err instanceof CloudHttpError && err.isUnauthorized) {
+            throw new OrchesClientError(
+              "session_expired",
+              "Saved Connector session expired and could not be refreshed.",
+              { hint: "Run 'orches login' to sign in again." },
+            );
+          }
+          throw err;
+        }
+        const writeDb = new StateDb(dataDir);
+        try {
+          writeDb.upsertProfileAuth(profile.profileId, profile.serverUrl, profile.userId, {
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken ?? auth.refreshToken,
+            accessLevel: refreshed.accessLevel ?? auth.accessLevel,
+            ...(refreshed.expiresAt ? { expiresAt: refreshed.expiresAt } : {}),
+            user: refreshed.user ?? auth.user,
+          });
+        } finally {
+          writeDb.close();
+        }
+        return {
+          accessToken: refreshed.accessToken,
+          serverUrl: profile.serverUrl,
+          userId: profile.userId,
+          accessLevel: refreshed.accessLevel ?? auth.accessLevel,
+        };
+      },
+    };
+  } finally {
+    db.close();
+  }
+}
+
+function buildLocalEndpoint(
+  localMcp: LocalMcpDiscovery,
+  snap: ConnectorAuthSnapshot,
+  scopes: string[],
+): OrchesEndpoint {
+  return {
+    mode: "local",
+    url: localMcp.url,
+    token: localMcp.token,
+    server_url: snap.serverUrl,
+    user: snap.user,
+    access_level: snap.accessLevel,
+    connector_running: snap.connectorRunning,
+    local_mcp_available: true,
+    local_mcp_url: localMcp.url,
+    device_id: localMcp.device_id || snap.deviceId,
+    scopes,
+  };
+}
+
+function localUnavailableError(snap: ConnectorAuthSnapshot): OrchesClientError {
+  if (!snap.connectorRunning) {
+    return new OrchesClientError(
+      "local_mcp_unavailable",
+      "Local Connector MCP is not running.",
+      {
+        exitCode: EXIT_ORCHES_AUTH,
+        hint: "Start Agents Anywhere Desktop or run 'aa-connector serve', or sign in for Cloud mode via 'orches login'.",
+      },
+    );
+  }
+  if (snap.mode === "encrypted") {
+    return new OrchesClientError(
+      "local_mcp_encrypted_mode",
+      "Local MCP is disabled while this device is in encrypted (E2EE) mode.",
+      {
+        exitCode: EXIT_ORCHES_FORBIDDEN,
+        hint: "Switch to normal mode ('aa-connector mode normal') or use Cloud mode ('--cloud') to target other normal-mode devices.",
+      },
+    );
+  }
+  if (!snap.allowMcp) {
+    return new OrchesClientError(
+      "local_mcp_disabled",
+      "Local MCP is disabled in Connector settings.",
+      {
+        exitCode: EXIT_ORCHES_FORBIDDEN,
+        hint: "Enable MCP via 'aa-connector mcp on' or Desktop Settings -> Local.",
+      },
+    );
+  }
+  return new OrchesClientError(
+    "local_mcp_unavailable",
+    "Local Connector MCP discovery file (local-mcp.json) was not found.",
+    {
+      exitCode: EXIT_ORCHES_AUTH,
+      hint: "Verify MCP is enabled ('aa-connector mcp on') and Connector is running.",
+    },
+  );
+}
+
+export async function resolveOrchesEndpoint(options: OrchesResolveOptions): Promise<OrchesEndpoint> {
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const scopes = canonicalScopes(options.scopes, env);
+
+  const explicitEndpoint = options.endpointOverride?.trim() || env.ORCHES_MCP_URL?.trim();
+  const explicitToken = options.tokenOverride?.trim() || env.ORCHES_MCP_TOKEN?.trim();
+  if (explicitEndpoint) {
+    if (!explicitToken) {
+      throw new OrchesClientError(
+        "missing_token",
+        "Direct --endpoint / ORCHES_MCP_URL requires --token or ORCHES_MCP_TOKEN.",
+      );
+    }
+    return {
+      mode: "direct",
+      url: explicitEndpoint,
+      token: explicitToken,
+      server_url: null,
+      user: null,
+      access_level: null,
+      connector_running: false,
+      local_mcp_available: false,
+      local_mcp_url: null,
+      device_id: null,
+      scopes,
+    };
+  }
+
+  const envPref = env.ORCHES_MODE?.trim().toLowerCase();
+  const preference: OrchesTransportPreference =
+    options.preference ??
+    (envPref === "local" || envPref === "cloud" ? envPref : "auto");
+
+  const snap = await readConnectorAuthSnapshot(options.dataDir, fetchImpl, env);
+  const localMcp = readLocalMcpDiscovery(options.dataDir);
+
+  if (preference === "local") {
+    if (!localMcp) throw localUnavailableError(snap);
+    return buildLocalEndpoint(localMcp, snap, scopes);
+  }
+
+  // Try Cloud `/mcp` when Connector holds a `full` user session.
+  const canTryCloud = snap.loggedIn && snap.serverUrl && snap.accessLevel === "full";
+  if (canTryCloud) {
+    const serverBase = canonicalizeServerUrl(snap.serverUrl!);
+    const userId = snap.user?.id ?? "";
+    const cached = options.forceRefreshMcpToken ? null : readCachedMcpAuth(options.dataDir);
+    if (
+      cached &&
+      canonicalizeServerUrl(cached.server_url) === serverBase &&
+      cached.user_id === userId &&
+      scopesEqual(cached.scopes, scopes) &&
+      cached.expires_at_ms > Date.now() + CACHE_MIN_VALIDITY_MS
+    ) {
+      return {
+        mode: "cloud",
+        url: cached.mcp_url,
+        token: cached.access_token,
+        server_url: serverBase,
+        user: snap.user,
+        access_level: snap.accessLevel,
+        connector_running: snap.connectorRunning,
+        local_mcp_available: Boolean(localMcp),
+        local_mcp_url: localMcp?.url ?? snap.mcpUrl,
+        device_id: snap.deviceId,
+        scopes,
+      };
+    }
+
+    try {
+      const fresh = await snap.getFreshAccessToken();
+      if (fresh.accessLevel !== "full") {
+        throw new OrchesClientError(
+          "full_access_required",
+          "Cloud orchestration requires full account access (current Connector session is device-only).",
+          { hint: "Run 'orches login' (or sign in via Agents Anywhere Desktop) to upgrade credentials." },
+        );
+      }
+      const provisioned = await provisionCloudMcpToken({
+        serverUrl: fresh.serverUrl,
+        userAccessToken: fresh.accessToken,
+        scopes,
+        fetchImpl,
+      });
+      writeCachedMcpAuth(options.dataDir, {
+        v: 1,
+        server_url: canonicalizeServerUrl(fresh.serverUrl),
+        user_id: fresh.userId,
+        scopes,
+        mcp_url: provisioned.mcpUrl,
+        client_id: provisioned.clientId,
+        access_token: provisioned.accessToken,
+        expires_at_ms: provisioned.expiresAtMs,
+        updated_at: new Date().toISOString(),
+      });
+      return {
+        mode: "cloud",
+        url: provisioned.mcpUrl,
+        token: provisioned.accessToken,
+        server_url: canonicalizeServerUrl(fresh.serverUrl),
+        user: snap.user,
+        access_level: fresh.accessLevel,
+        connector_running: snap.connectorRunning,
+        local_mcp_available: Boolean(localMcp),
+        local_mcp_url: localMcp?.url ?? snap.mcpUrl,
+        device_id: snap.deviceId,
+        scopes,
+      };
+    } catch (err) {
+      if (preference === "cloud") throw err;
+      // In auto mode, gracefully fall back to Local MCP if cloud is unreachable (e.g. offline laptop).
+      if (localMcp) {
+        return buildLocalEndpoint(localMcp, snap, scopes);
+      }
+      throw err;
+    }
+  }
+
+  // Cloud unavailable due to missing login or device-only tier.
+  if (preference === "cloud") {
+    if (snap.loggedIn && snap.accessLevel !== "full") {
+      throw new OrchesClientError(
+        "full_access_required",
+        "Connector is signed in with device-only credentials; Cloud orchestration requires full access.",
+        {
+          exitCode: EXIT_ORCHES_AUTH,
+          hint: "Run 'orches login' (which requests full access) or sign in via Agents Anywhere Desktop.",
+        },
+      );
+    }
+    throw new OrchesClientError(
+      "not_authenticated",
+      "Not signed in to Agents Anywhere.",
+      {
+        exitCode: EXIT_ORCHES_AUTH,
+        hint: "Run 'orches login --server <url>' or sign in via Agents Anywhere Desktop.",
+      },
+    );
+  }
+
+  // Auto mode fallback to Local MCP.
+  if (localMcp) {
+    return buildLocalEndpoint(localMcp, snap, scopes);
+  }
+
+  if (snap.loggedIn && snap.accessLevel !== "full") {
+    throw new OrchesClientError(
+      "full_access_required",
+      "Connector is signed in with device-only credentials and Local MCP is not running.",
+      {
+        exitCode: EXIT_ORCHES_AUTH,
+        hint: "Run 'orches login' to unlock cross-device Cloud orchestration, or start 'aa-connector serve' with MCP enabled for local mode.",
+      },
+    );
+  }
+
+  throw new OrchesClientError(
+    "not_authenticated",
+    "Not signed in and no local Connector MCP server is running.",
+    {
+      exitCode: EXIT_ORCHES_AUTH,
+      hint: "Run 'orches login --server <url>' or sign in via Agents Anywhere Desktop.",
+    },
+  );
+}
+
+interface JsonRpcResponse {
+  jsonrpc?: string;
+  id?: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+function parseMcpHttpBody(contentType: string, text: string): JsonRpcResponse {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new OrchesClientError("mcp_empty_response", "MCP server returned an empty response body");
+  }
+  if (contentType.includes("text/event-stream") || trimmed.startsWith("event:") || trimmed.startsWith("data:")) {
+    // Parse Streamable HTTP SSE frames; pick the last JSON-RPC message carrying result or error.
+    let lastMsg: JsonRpcResponse | null = null;
+    for (const line of trimmed.split(/\r?\n/u)) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(payload) as JsonRpcResponse;
+        if (parsed && typeof parsed === "object" && ("result" in parsed || "error" in parsed)) {
+          lastMsg = parsed;
+        }
+      } catch {
+        // Ignore non-JSON keepalive frames
+      }
+    }
+    if (lastMsg) return lastMsg;
+    throw new OrchesClientError("mcp_invalid_sse", `Could not parse MCP SSE response: ${trimmed.slice(0, 200)}`);
+  }
+  try {
+    return JSON.parse(trimmed) as JsonRpcResponse;
+  } catch {
+    throw new OrchesClientError("mcp_invalid_json", `MCP server returned invalid JSON: ${trimmed.slice(0, 200)}`);
+  }
+}
+
+export class OrchesMcpClient {
+  #options: OrchesResolveOptions;
+  #fetchImpl: typeof fetch;
+  #endpoint: OrchesEndpoint | null = null;
+  #nextId = 1;
+
+  constructor(options: OrchesResolveOptions) {
+    this.#options = options;
+    this.#fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  async resolveEndpoint(forceRefresh = false): Promise<OrchesEndpoint> {
+    if (!forceRefresh && this.#endpoint) return this.#endpoint;
+    this.#endpoint = await resolveOrchesEndpoint({
+      ...this.#options,
+      forceRefreshMcpToken: forceRefresh,
+    });
+    return this.#endpoint;
+  }
+
+  async rpc(method: string, params: Record<string, unknown> = {}): Promise<{ endpoint: OrchesEndpoint; result: unknown }> {
+    let endpoint = await this.resolveEndpoint(false);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const id = this.#nextId++;
+      const res = await fetchWithTimeout(this.#fetchImpl, endpoint.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${endpoint.token}`,
+          "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method,
+          params,
+        }),
+      });
+
+      if (res.status === 401 && attempt === 0 && endpoint.mode !== "direct") {
+        // Cloud `aamcp_...` expired/revoked OR local MCP token rotated: re-resolve once and retry.
+        if (endpoint.mode === "cloud") {
+          clearOrchesMcpCache(this.#options.dataDir);
+        }
+        this.#endpoint = null;
+        endpoint = await this.resolveEndpoint(true);
+        continue;
+      }
+
+      const bodyText = await res.text();
+      if (!res.ok) {
+        let message = `MCP endpoint returned HTTP ${res.status}`;
+        try {
+          const errJson = JSON.parse(bodyText) as { error?: { message?: string } | string; detail?: string };
+          if (typeof errJson.detail === "string") message = errJson.detail;
+          else if (typeof errJson.error === "string") message = errJson.error;
+          else if (errJson.error && typeof errJson.error.message === "string") message = errJson.error.message;
+        } catch {
+          if (bodyText.trim()) message = `${message}: ${bodyText.trim().slice(0, 200)}`;
+        }
+        throw new OrchesClientError(
+          res.status === 401 ? "mcp_unauthorized" : res.status === 403 ? "mcp_forbidden" : `mcp_http_${res.status}`,
+          message,
+          { details: { status: res.status, mode: endpoint.mode } },
+        );
+      }
+
+      const contentType = res.headers.get("content-type") ?? "";
+      const parsed = parseMcpHttpBody(contentType, bodyText);
+      if (parsed.error) {
+        const rpcCode = parsed.error.code;
+        const exitCode = rpcCode === -32003 ? EXIT_ORCHES_FORBIDDEN : EXIT_ERROR;
+        throw new OrchesClientError(
+          "mcp_rpc_error",
+          parsed.error.message || `MCP RPC error ${rpcCode}`,
+          {
+            exitCode,
+            details: {
+              rpc_code: rpcCode,
+              mode: endpoint.mode,
+              ...(parsed.error.data !== undefined ? { data: parsed.error.data } : {}),
+            },
+          },
+        );
+      }
+      return { endpoint, result: parsed.result };
+    }
+
+    throw new OrchesClientError("mcp_unauthorized", "MCP authentication failed after retry");
+  }
+
+  async initialize(): Promise<{
+    endpoint: OrchesEndpoint;
+    protocolVersion?: string;
+    serverInfo?: { name?: string; version?: string };
+    instructions?: string;
+  }> {
+    const { endpoint, result } = await this.rpc("initialize", {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "orches-cli", version: CONNECTOR_VERSION },
+    });
+    const rec = (result ?? {}) as Record<string, unknown>;
+    return {
+      endpoint,
+      ...(typeof rec.protocolVersion === "string" ? { protocolVersion: rec.protocolVersion } : {}),
+      ...(rec.serverInfo && typeof rec.serverInfo === "object"
+        ? { serverInfo: rec.serverInfo as { name?: string; version?: string } }
+        : {}),
+      ...(typeof rec.instructions === "string" ? { instructions: rec.instructions } : {}),
+    };
+  }
+
+  async listTools(): Promise<{ endpoint: OrchesEndpoint; tools: McpToolInfo[] }> {
+    const { endpoint, result } = await this.rpc("tools/list", {});
+    const rec = (result ?? {}) as { tools?: McpToolInfo[] };
+    return { endpoint, tools: Array.isArray(rec.tools) ? rec.tools : [] };
+  }
+
+  async callTool(name: string, args: Record<string, unknown> = {}): Promise<McpToolCallOutput> {
+    const { endpoint, result } = await this.rpc("tools/call", {
+      name,
+      arguments: args,
+    });
+    const rec = (result ?? {}) as {
+      content?: Array<{ type?: string; text?: string }>;
+      structuredContent?: unknown;
+      isError?: boolean;
+    };
+    const textParts = Array.isArray(rec.content)
+      ? rec.content
+          .filter((item) => item && typeof item.text === "string")
+          .map((item) => item.text as string)
+      : [];
+    const combinedText = textParts.join("\n");
+
+    let parsedData: unknown = rec.structuredContent;
+    if (parsedData === undefined) {
+      if (combinedText) {
+        try {
+          parsedData = JSON.parse(combinedText);
+        } catch {
+          parsedData = combinedText;
+        }
+      } else {
+        parsedData = rec;
+      }
+    }
+
+    if (rec.isError) {
+      const errMsg =
+        typeof parsedData === "string"
+          ? parsedData
+          : typeof (parsedData as Record<string, unknown>)?.message === "string"
+            ? String((parsedData as Record<string, unknown>).message)
+            : combinedText || `Tool '${name}' failed`;
+      const isForbidden = /read[- ]only|locked_by_other_writer|allow_mcp|encrypted|forbidden|scope/iu.test(errMsg);
+      throw new OrchesClientError("mcp_tool_error", errMsg, {
+        exitCode: isForbidden ? EXIT_ORCHES_FORBIDDEN : EXIT_ERROR,
+        details: { tool: name, mode: endpoint.mode, payload: parsedData },
+      });
+    }
+
+    return {
+      mode: endpoint.mode,
+      tool: name,
+      data: parsedData,
+      ...(combinedText ? { raw_text: combinedText } : {}),
+    };
+  }
+}
+
+export async function inspectOrchesStatus(
+  options: OrchesResolveOptions & { probe?: boolean },
+): Promise<OrchesStatusSnapshot> {
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const scopes = canonicalScopes(options.scopes, env);
+  const shouldProbe = options.probe !== false;
+
+  // Inspect local state without throwing so `orches status` always yields a complete diagnostic report.
+  let snap: ConnectorAuthSnapshot | null = null;
+  try {
+    snap = await readConnectorAuthSnapshot(options.dataDir, fetchImpl, env);
+  } catch {
+    snap = null;
+  }
+  const localMcp = readLocalMcpDiscovery(options.dataDir);
+
+  let endpoint: OrchesEndpoint | null = null;
+  let resolveErr: OrchesClientError | null = null;
+  try {
+    endpoint = await resolveOrchesEndpoint(options);
+  } catch (err) {
+    resolveErr =
+      err instanceof OrchesClientError
+        ? err
+        : new OrchesClientError("resolve_failed", err instanceof Error ? err.message : String(err));
+  }
+
+  if (!endpoint) {
+    return {
+      mode: "unconfigured",
+      ready: false,
+      endpoint: null,
+      data_dir: options.dataDir,
+      connector_running: snap?.connectorRunning ?? false,
+      logged_in: snap?.loggedIn ?? false,
+      server_url: snap?.serverUrl ?? null,
+      user: snap?.user ?? null,
+      access_level: snap?.accessLevel ?? null,
+      local_mcp_available: Boolean(localMcp),
+      local_mcp_url: localMcp?.url ?? snap?.mcpUrl ?? null,
+      device_id: snap?.deviceId ?? null,
+      scopes,
+      warning: resolveErr?.message,
+      ...(resolveErr?.hint ? { hint: resolveErr.hint } : {}),
+    };
+  }
+
+  const base: OrchesStatusSnapshot = {
+    mode: endpoint.mode,
+    ready: true,
+    endpoint: endpoint.url,
+    data_dir: options.dataDir,
+    connector_running: endpoint.connector_running,
+    logged_in: snap?.loggedIn ?? endpoint.mode === "cloud",
+    server_url: endpoint.server_url,
+    user: endpoint.user,
+    access_level: endpoint.access_level,
+    local_mcp_available: endpoint.local_mcp_available,
+    local_mcp_url: endpoint.local_mcp_url,
+    device_id: endpoint.device_id,
+    scopes: endpoint.scopes,
+  };
+
+  if (endpoint.mode === "local" && snap?.loggedIn && snap.accessLevel !== "full") {
+    base.hint = "Using Local MCP (single machine). Run 'orches login' for cross-device Cloud orchestration.";
+  }
+
+  if (!shouldProbe) {
+    return base;
+  }
+
+  try {
+    const client = new OrchesMcpClient(options);
+    const [init, tools] = await Promise.all([client.initialize(), client.listTools()]);
+    base.tool_count = tools.tools.length;
+    if (init.serverInfo) base.server_info = init.serverInfo;
+    return base;
+  } catch (err) {
+    base.ready = false;
+    base.warning = err instanceof Error ? err.message : String(err);
+    if (err instanceof OrchesClientError && err.hint) {
+      base.hint = err.hint;
+    }
+    return base;
+  }
+}
