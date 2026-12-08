@@ -30,7 +30,6 @@ import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
-import { SideQuestionCard, type SideQuestion } from "@/components/conversation/side-question-card"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
@@ -77,6 +76,7 @@ import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
+import { useSideQuestions } from "@/lib/workbench/use-side-questions"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addBrowserTab,
@@ -1121,40 +1121,24 @@ export default function SessionWorkspacePage() {
   )
 
   // ── Side questions (/btw) ──
-  // Answered on the device from this conversation's context, never added to it and never interrupting a turn. One at a
-  // time: a new one replaces the card, dismissing it cancels the run on the device.
+  // Answered on the device from this conversation's context, never added to it and never interrupting a turn. They
+  // live in the side panel's btw tab: `/btw <question>` opens it and asks there, a bare `/btw` opens it to type.
   const canSideQuestion = Boolean(info.status?.runtimes?.find((r) => r.id === agentId)?.side_question)
-  const [sideQuestion, setSideQuestion] = useState<(SideQuestion & { run?: AbortController }) | null>(null)
-  // The run in flight ends with the card (replaced, dismissed, or the page left); a finished one has nothing to stop.
-  const sideQuestionRun = sideQuestion?.run
-  useEffect(() => () => sideQuestionRun?.abort(), [sideQuestionRun])
-  const dismissSideQuestion = useCallback(() => setSideQuestion(null), [])
-  const askSideQuestion = useCallback(
-    async (question: string) => {
-      if (!tunnelManager || !tunnelDevice) return
-      if (!question) {
-        toast.info(t("btw.empty"))
-        return
-      }
-      const run = new AbortController()
-      const id = Date.now()
-      setSideQuestion({ id, question, state: "asking", run })
-      try {
-        const answer = await tunnelManager.sideQuestion(tunnelDevice, sessionId, question, run.signal)
-        if (!run.signal.aborted) setSideQuestion({ id, question, state: "answered", answer })
-      } catch (err) {
-        if (run.signal.aborted) return
-        const { reason, code, meshCode, message } = inspectRpcError(err)
-        const error =
-          reason === "side_question_timeout" || code === "deadline_exceeded" || meshCode === "deadline_exceeded"
-            ? t("btw.timeout")
-            : reason === "side_question_unsupported"
-              ? t("btw.unsupported", { agent: agentName || "Agent" })
-              : message
-        setSideQuestion({ id, question, state: "failed", error })
-      }
+  const sideQuestions = useSideQuestions({ tunnelManager, device: tunnelDevice, sessionId })
+  const askSideQuestion = sideQuestions.ask
+  const [sideQuestionFocus, setSideQuestionFocus] = useState(0)
+  const openSideQuestions = useCallback(
+    (question: string) => {
+      const active = panelTabs.find((tab) => tab.id === panelActiveId)
+      const next =
+        active?.kind === "blank"
+          ? navigatePanelTab(panelTabs, active.id, "btw")
+          : addPanelTab(panelTabs, panelActiveId, "btw", newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+      setSideQuestionFocus((n) => n + 1)
+      if (question) void askSideQuestion(question)
     },
-    [agentName, sessionId, t, tunnelDevice, tunnelManager]
+    [askSideQuestion, panelActiveId, panelTabs, persistPanel]
   )
 
   const commands = useMemo<ComposerCommand[]>(() => {
@@ -1163,7 +1147,7 @@ export default function SessionWorkspacePage() {
     // Ours, not the agent's: an agent command of the same name would go into the conversation as a turn.
     if (canSideQuestion) {
       seen.add("btw")
-      list.push({ name: "btw", description: t("composer.cmdBtw"), run: (arg) => askSideQuestion(arg) })
+      list.push({ name: "btw", description: t("composer.cmdBtw"), run: (arg) => openSideQuestions(arg) })
     }
     for (const cmd of session?.commands ?? []) {
       if (cmd.disabled) continue
@@ -1209,7 +1193,7 @@ export default function SessionWorkspacePage() {
       list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
     }
     return list
-  }, [askSideQuestion, call, canCompact, canFork, canInterrupt, canRename, canSideQuestion, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
+  }, [call, canCompact, canFork, canInterrupt, canRename, canSideQuestion, compact, forkAt, handleStop, handleSubmit, lastAssistantId, openSideQuestions, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -1270,6 +1254,13 @@ export default function SessionWorkspacePage() {
       onTerminal={setPanelTabTerminal}
       onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}
+      sideQuestions={{
+        questions: sideQuestions,
+        available: canSideQuestion,
+        disabled: readOnly,
+        agent: agentName || "Agent",
+        focusNonce: sideQuestionFocus,
+      }}
       className="h-full"
     />
   )
@@ -1622,19 +1613,9 @@ export default function SessionWorkspacePage() {
                         }}
                       />
                     )
-                    // A side question's card stays in view while an approval stands in for the composer.
-                    const sideQuestionCard = sideQuestion && (
-                      <SideQuestionCard
-                        key={sideQuestion.id}
-                        entry={sideQuestion}
-                        onDismiss={dismissSideQuestion}
-                        onCopy={copy}
-                      />
-                    )
                     if (hasBlockingApproval) {
                       return (
                         <>
-                          {sideQuestionCard}
                           {queueTray}
                           {approvalDock}
                         </>
@@ -1669,12 +1650,7 @@ export default function SessionWorkspacePage() {
                           canSetSelections={canSetSelections}
                           onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
                           context={<ContextMeter usage={control?.usage} />}
-                          above={
-                            <>
-                              {sideQuestionCard}
-                              {queueTray}
-                            </>
-                          }
+                          above={queueTray}
                           onSubmit={handleSubmit}
                           onStop={canInterrupt ? handleStop : undefined}
                           autoFocus={centered}

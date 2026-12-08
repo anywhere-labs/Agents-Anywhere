@@ -5,7 +5,7 @@
 import type { SessionLayout } from "@/lib/generated/device"
 import { canonicalFileTabPathKey, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
 
-export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser"
+export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser" | "btw"
 
 /** What a blank tab's new-tab page offers, in the order it lists them (plus the terminal). */
 export const PANEL_VIEW_KINDS: readonly PanelViewKind[] = ["files", "diff", "terminal"]
@@ -26,7 +26,17 @@ export interface PanelTabSpec {
 }
 
 /** Kinds that are open at most once; blank, terminal, and browser tabs may be opened again and again. */
-const SINGLETON_KINDS: ReadonlySet<PanelViewKind> = new Set(["files", "diff"])
+const SINGLETON_KINDS: ReadonlySet<PanelViewKind> = new Set(["files", "diff", "btw"])
+
+/**
+ * Kinds kept only in this client, never in the layout saved with the conversation on the device: Desktop's side
+ * browser, and side questions (`/btw`), whose answers live only as long as the page.
+ */
+const LOCAL_ONLY_KINDS: ReadonlySet<PanelViewKind> = new Set(["browser", "btw"])
+
+export function isLocalOnlyPanelKind(kind: PanelViewKind): boolean {
+  return LOCAL_ONLY_KINDS.has(kind)
+}
 
 export const DEFAULT_PANEL_TABS: readonly PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
 
@@ -47,6 +57,7 @@ export function isPanelViewKind(value: unknown): value is PanelViewKind {
       value === "file" ||
       value === "subagent" ||
       value === "browser" ||
+      value === "btw" ||
       (PANEL_VIEW_KINDS as readonly string[]).includes(value))
   )
 }
@@ -347,7 +358,8 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
 
 /**
  * A panel tab set as the layout saved with the conversation on the device.
- * Desktop-only `"browser"` tabs stay local in client preferences and are excluded from the cross-device contract.
+ * Local-only tabs (Desktop's `"browser"`, side questions' `"btw"`) stay in client preferences and are excluded from
+ * the cross-device contract.
  */
 export function toSessionLayout(
   tabs: readonly PanelTabSpec[],
@@ -355,7 +367,7 @@ export function toSessionLayout(
   width?: number | null,
   open?: boolean | null
 ): SessionLayout {
-  const synced = tabs.filter((tab) => tab.kind !== "browser")
+  const synced = tabs.filter((tab) => !isLocalOnlyPanelKind(tab.kind))
   const normalizedWidth =
     typeof width === "number" && Number.isFinite(width) && width >= 200 && width <= 2000
       ? Math.round(width)
@@ -408,7 +420,8 @@ export function writeCachedSessionPanel(sessionKey: string, panel: CachedSession
 }
 
 /**
- * Merges the authoritative device `SessionLayout` with any Desktop-only local `browser` tabs cached for the same session.
+ * Merges the authoritative device `SessionLayout` with the local-only tabs (Desktop `browser`, side questions `btw`)
+ * cached for the same session.
  */
 export function mergeSessionPanelTabs(
   remoteLayout: SessionLayout | null | undefined,
@@ -416,12 +429,12 @@ export function mergeSessionPanelTabs(
 ): { tabs: PanelTabSpec[]; active: string | null } {
   if (remoteLayout) {
     const remoteTabs = fromSessionLayout(remoteLayout)
-    const localBrowsers = (localCached?.tabs ?? []).filter(
-      (t) => t.kind === "browser" && !remoteTabs.some((r) => r.id === t.id)
+    const localOnly = (localCached?.tabs ?? []).filter(
+      (t) => isLocalOnlyPanelKind(t.kind) && !remoteTabs.some((r) => r.id === t.id)
     )
-    const tabs = [...remoteTabs, ...localBrowsers]
+    const tabs = [...remoteTabs, ...localOnly]
     const preferredActive =
-      localCached?.active && localBrowsers.some((b) => b.id === localCached.active)
+      localCached?.active && localOnly.some((b) => b.id === localCached.active)
         ? localCached.active
         : (remoteLayout.active ?? null)
     const active = preferredActive && tabs.some((t) => t.id === preferredActive) ? preferredActive : (tabs[0]?.id ?? null)
