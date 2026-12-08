@@ -57,13 +57,53 @@ export function mergeAuthMethods(
   return [...byId.values()]
 }
 
-/** Repeat a call that joins what is running on the device until it answers. */
-export async function untilAnswered<T>(call: () => Promise<T>): Promise<T> {
+export interface UntilAnsweredOptions {
+  signal?: AbortSignal
+  /** Max DeadlineExceeded retry attempts before propagating the timeout (default: 40). */
+  maxAttempts?: number
+  /** Initial delay before retrying after a DeadlineExceededError (default: 500ms). */
+  baseDelayMs?: number
+  /** Upper bound for retry backoff delay (default: 5000ms). */
+  maxDelayMs?: number
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+/** Repeat a call that joins what is running on the device until it answers (with abort & backoff). */
+export async function untilAnswered<T>(
+  call: () => Promise<T>,
+  opts?: UntilAnsweredOptions
+): Promise<T> {
+  const signal = opts?.signal
+  const maxAttempts = opts?.maxAttempts ?? 40
+  const baseDelayMs = opts?.baseDelayMs ?? 500
+  const maxDelayMs = opts?.maxDelayMs ?? 5_000
+  let attempt = 0
   for (;;) {
+    if (signal?.aborted) {
+      throw new DOMException("Sign-in cancelled", "AbortError")
+    }
     try {
       return await call()
     } catch (error) {
       if (!(error instanceof DeadlineExceededError)) throw error
+      attempt += 1
+      if (signal?.aborted || attempt >= maxAttempts) throw error
+      const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** Math.min(attempt - 1, 4))
+      await sleepAbortable(delayMs, signal)
     }
   }
 }

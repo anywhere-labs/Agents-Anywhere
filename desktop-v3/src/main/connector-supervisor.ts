@@ -268,21 +268,29 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async #probeDiscovery(discovery: LocalAdminDiscoveryFile, timeoutMs = PROBE_TIMEOUT_MS): Promise<LocalAdminStatus | null> {
     let mesh: Mesh | undefined;
+    let finished = false;
     const work = (async () => {
-      mesh = await Mesh.connect(new Router(discovery.router_url), {
+      const connected = await Mesh.connect(new Router(discovery.router_url), {
         token: discovery.admin_token,
         retry: false,
       });
-      const client = new LocalAdminClient(mesh);
+      if (finished) {
+        await connected.close().catch(() => undefined);
+        return null;
+      }
+      mesh = connected;
+      const client = new LocalAdminClient(connected);
       return await client.status({ timeoutMs });
     })();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), timeoutMs);
+      timer.unref?.();
     });
     try {
       return await Promise.race([work.catch(() => null), timeout]);
     } finally {
+      finished = true;
       if (timer) clearTimeout(timer);
       void work.catch(() => undefined);
       if (mesh) await mesh.close().catch(() => undefined);
@@ -617,65 +625,97 @@ export class ConnectorSupervisor extends EventEmitter {
   }
 
   async #runStatusWatch(generation: number, signal: AbortSignal): Promise<void> {
-    const admin = this.#localAdmin;
-    if (!admin) return;
-    try {
-      for await (const st of admin.watch_status({ signal })) {
-        if (signal.aborted || generation !== this.#generation) return;
-        const prevDeviceId = this.#lastObservedDeviceId;
-        this.#status = st;
-        this.#lastObservedDeviceId = st.device_id;
+    let retryAttempt = 0;
+    while (!signal.aborted && !this.#stopping && generation === this.#generation) {
+      const admin = this.#localAdmin;
+      if (!admin) return;
+      let receivedAny = false;
+      try {
+        for await (const st of admin.watch_status({ signal })) {
+          if (signal.aborted || generation !== this.#generation) return;
+          receivedAny = true;
+          retryAttempt = 0;
+          const prevDeviceId = this.#lastObservedDeviceId;
+          this.#status = st;
+          this.#lastObservedDeviceId = st.device_id;
 
-        const instanceChanged =
-          (st.device_id !== null && this.#localConnection?.deviceId !== st.device_id) ||
-          (st.device_id === null && prevDeviceId !== undefined && prevDeviceId !== null);
-        const expiringSoon =
-          !this.#localConnection ||
-          Date.parse(this.#localConnection.expiresAt) - Date.now() <= LOCAL_TUNNEL_REFRESH_MARGIN_MS;
+          const instanceChanged =
+            (st.device_id !== null && this.#localConnection?.deviceId !== st.device_id) ||
+            (st.device_id === null && prevDeviceId !== undefined && prevDeviceId !== null);
+          const expiringSoon =
+            !this.#localConnection ||
+            Date.parse(this.#localConnection.expiresAt) - Date.now() <= LOCAL_TUNNEL_REFRESH_MARGIN_MS;
 
-        if (instanceChanged || expiringSoon) {
-          await this.#refreshLocalConnectionInternal(generation).catch(() => undefined);
+          if (instanceChanged || expiringSoon) {
+            await this.#refreshLocalConnectionInternal(generation).catch(() => undefined);
+          }
+          this.#emitState();
         }
-        this.#emitState();
+      } catch {
+        if (signal.aborted || this.#stopping || generation !== this.#generation) return;
       }
-    } catch {
-      if (signal.aborted || this.#stopping || generation !== this.#generation) return;
-    }
 
-    // If an external Connector shut down while attached, clear attached state cleanly.
-    if (!signal.aborted && !this.#stopping && generation === this.#generation && this.#ownership === "attached") {
-      await this.#teardownStreamsAndMesh();
-      this.#ownership = "stopped";
-      this.#status = null;
-      this.#localConnection = null;
-      this.#pendingPairings = [];
-      this.#emitLocalConnection();
-      this.#emitState();
+      // If an external Connector shut down while attached, clear attached state cleanly.
+      if (!signal.aborted && !this.#stopping && generation === this.#generation && this.#ownership === "attached") {
+        await this.#teardownStreamsAndMesh();
+        this.#ownership = "stopped";
+        this.#status = null;
+        this.#localConnection = null;
+        this.#pendingPairings = [];
+        this.#emitLocalConnection();
+        this.#emitState();
+        return;
+      }
+
+      // In managed mode, transient stream errors must reconnect with backoff instead of dying permanently.
+      if (this.#ownership !== "managed") return;
+      retryAttempt = receivedAny ? 1 : retryAttempt + 1;
+      const backoffMs = Math.min(15_000, 1_000 * 2 ** Math.min(retryAttempt - 1, 4));
+      await delay(backoffMs, undefined, { signal }).catch(() => undefined);
     }
   }
 
   async #runPairingsWatch(generation: number, signal: AbortSignal): Promise<void> {
-    const admin = this.#localAdmin;
-    if (!admin) return;
-    try {
-      for await (const ev of admin.watch_pairings({ signal })) {
-        if (signal.aborted || generation !== this.#generation) return;
-        if (ev.type === "snapshot" && ev.pairings) {
-          this.#pendingPairings = ev.pairings.filter(isActivePairing);
-          for (const p of this.#pendingPairings) this.#maybeNotifyPairing(p);
-        } else if (ev.type === "pairing_updated" && ev.pairing) {
-          const updated = ev.pairing;
-          const rest = this.#pendingPairings.filter((p) => p.pairing_id !== updated.pairing_id);
-          this.#pendingPairings = isActivePairing(updated) ? [...rest, updated] : rest;
-          this.#maybeNotifyPairing(updated);
-        } else if (ev.type === "lockout") {
-          this.options.onPairingLockout?.(ev);
+    let retryAttempt = 0;
+    while (!signal.aborted && !this.#stopping && generation === this.#generation) {
+      const admin = this.#localAdmin;
+      if (!admin) return;
+      let receivedAny = false;
+      try {
+        for await (const ev of admin.watch_pairings({ signal })) {
+          if (signal.aborted || generation !== this.#generation) return;
+          receivedAny = true;
+          retryAttempt = 0;
+          if (ev.type === "snapshot" && ev.pairings) {
+            this.#pendingPairings = ev.pairings.filter(isActivePairing);
+            const activeIds = new Set(this.#pendingPairings.map((p) => p.pairing_id));
+            for (const id of [...this.#notifiedPairingIds]) {
+              if (!activeIds.has(id)) this.#notifiedPairingIds.delete(id);
+            }
+            for (const p of this.#pendingPairings) this.#maybeNotifyPairing(p);
+          } else if (ev.type === "pairing_updated" && ev.pairing) {
+            const updated = ev.pairing;
+            const rest = this.#pendingPairings.filter((p) => p.pairing_id !== updated.pairing_id);
+            if (isActivePairing(updated)) {
+              this.#pendingPairings = [...rest, updated];
+            } else {
+              this.#pendingPairings = rest;
+              this.#notifiedPairingIds.delete(updated.pairing_id);
+            }
+            this.#maybeNotifyPairing(updated);
+          } else if (ev.type === "lockout") {
+            this.options.onPairingLockout?.(ev);
+          }
+          this.emit("pairingEvent", ev);
+          this.#emitState();
         }
-        this.emit("pairingEvent", ev);
-        this.#emitState();
+      } catch {
+        if (signal.aborted || this.#stopping || generation !== this.#generation) return;
       }
-    } catch {
-      // Stream closes on disconnect/abort.
+      if (this.#ownership !== "managed") return;
+      retryAttempt = receivedAny ? 1 : retryAttempt + 1;
+      const backoffMs = Math.min(15_000, 1_000 * 2 ** Math.min(retryAttempt - 1, 4));
+      await delay(backoffMs, undefined, { signal }).catch(() => undefined);
     }
   }
 
@@ -855,16 +895,19 @@ export class ConnectorSupervisor extends EventEmitter {
    *   (or spawns a managed Connector if the external one exited).
    */
   async restart(): Promise<DesktopStateSnapshot> {
+    // Preempt any in-flight start wait immediately before entering the mutex.
+    this.#stopping = true;
+    this.#generation += 1;
+    this.#clearTimers();
     return this.#exclusive(async () => {
       this.#stopping = true;
       this.#generation += 1;
       this.#clearTimers();
-      const prevMode = this.#ownership;
       const child = this.#child;
       this.#child = null;
 
       await this.#teardownStreamsAndMesh();
-      if (prevMode === "managed" && child) {
+      if (child) {
         await this.#terminateChild(child);
       }
 
@@ -889,16 +932,19 @@ export class ConnectorSupervisor extends EventEmitter {
    * - In `managed` mode: closes child stdin (`--shutdown-on-stdin-close`) and waits for clean exit.
    */
   async stop(): Promise<DesktopStateSnapshot> {
+    // Preempt any in-flight startup immediately so stop() does not wait behind a 20s spawn timeout.
+    this.#stopping = true;
+    this.#generation += 1;
+    this.#clearTimers();
     return this.#exclusive(async () => {
       this.#stopping = true;
       this.#generation += 1;
       this.#clearTimers();
-      const prevMode = this.#ownership;
       const child = this.#child;
       this.#child = null;
 
       await this.#teardownStreamsAndMesh();
-      if (prevMode === "managed" && child) {
+      if (child) {
         await this.#terminateChild(child);
       }
 
@@ -928,6 +974,9 @@ export class ConnectorSupervisor extends EventEmitter {
    *    if a stubborn external process cannot be stopped (prevents half-reset state).
    */
   async stopForFactoryReset(): Promise<void> {
+    this.#stopping = true;
+    this.#generation += 1;
+    this.#clearTimers();
     return this.#exclusive(async () => {
       // Best-effort remote unbind before tearing down local state.
       if (this.#localAdmin && this.#status?.logged_in) {
@@ -935,6 +984,7 @@ export class ConnectorSupervisor extends EventEmitter {
         let timer: NodeJS.Timeout | undefined;
         const timeout = new Promise<void>((resolve) => {
           timer = setTimeout(resolve, 4_000);
+          timer.unref?.();
         });
         try {
           await Promise.race([logoutWork, timeout]);
@@ -951,7 +1001,7 @@ export class ConnectorSupervisor extends EventEmitter {
       this.#child = null;
 
       await this.#teardownStreamsAndMesh();
-      if (prevMode === "managed" && child) {
+      if (child) {
         await this.#terminateChild(child);
       }
 
@@ -1003,30 +1053,70 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async #terminateChild(child: ChildProcess): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    const exited = new Promise<void>((resolve) => {
-      child.once("exit", () => resolve());
-    });
+    const waitExit = async (ms: number): Promise<boolean> => {
+      if (child.exitCode !== null || child.signalCode !== null) return true;
+      return await new Promise<boolean>((resolve) => {
+        const onExit = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          child.off("exit", onExit);
+          resolve(false);
+        }, ms);
+        timer.unref?.();
+        child.once("exit", onExit);
+      });
+    };
+
     // Preferred graceful path: close stdin (`--shutdown-on-stdin-close`).
     try {
       child.stdin?.end();
     } catch {
       // ignore broken pipe
     }
-    const soft = await Promise.race([exited.then(() => true), delay(STOP_TIMEOUT_MS).then(() => false)]);
-    if (soft) return;
+    if (await waitExit(STOP_TIMEOUT_MS)) return;
     try {
       child.kill("SIGTERM");
     } catch {
       return;
     }
-    const term = await Promise.race([exited.then(() => true), delay(2_000).then(() => false)]);
-    if (term) return;
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // already gone
+    if (await waitExit(2_000)) return;
+    // Escalate to SIGKILL on process tree (Windows taskkill /T /F or POSIX group/pid kill).
+    if (process.platform === "win32" && child.pid) {
+      try {
+        const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+          stdio: "ignore",
+        });
+        killer.on("error", () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already gone
+          }
+        });
+        killer.unref?.();
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    } else {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // not a process group leader
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
     }
-    await Promise.race([exited, delay(1_000)]);
+    await waitExit(1_000);
   }
 
   // ── Delegated LocalAdmin RPCs (SSO, enrollment, pairings) ──────────────────────────────────────────────────────

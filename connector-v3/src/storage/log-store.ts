@@ -6,6 +6,7 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 
 import { ensureSecureDirSync, setSecureFileModeSync } from "../common/paths.js";
@@ -54,6 +55,8 @@ export interface LogStoreOptions {
   ringBufferSize?: number;
   /** Echo logs to stderr only in CLI foreground mode when not `--quiet`; NEVER true in `--rpc`. */
   stderrEcho?: boolean;
+  /** Buffer disk appends onto an async write queue instead of per-line appendFileSync. */
+  asyncWrite?: boolean;
 }
 
 const DEFAULT_MAX_SEGMENT_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -185,12 +188,17 @@ export class LogStore {
   private readonly maxEntryBytes: number;
   private readonly ringBufferSize: number;
   private readonly stderrEcho: boolean;
+  private readonly asyncWrite: boolean;
 
   private nextSeq = 1;
   private currentSegmentIndex = 1;
   private currentSegmentSize = 0;
   private readonly ring: LogEntry[] = [];
   private readonly subscribers = new Set<Subscriber>();
+  private hasOlderDiskEntries = false;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private pendingBatch: Array<{ segmentPath: string; line: string; isNewSegment: boolean }> = [];
+  private flushScheduled = false;
 
   constructor(dataDir: string, options: LogStoreOptions = {}) {
     this.logsDir = path.join(dataDir, "logs");
@@ -200,6 +208,7 @@ export class LogStore {
     this.maxEntryBytes = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
     this.ringBufferSize = options.ringBufferSize ?? DEFAULT_RING_BUFFER_SIZE;
     this.stderrEcho = options.stderrEcho ?? false;
+    this.asyncWrite = options.asyncWrite ?? false;
 
     this.restoreFromDisk();
   }
@@ -233,11 +242,17 @@ export class LogStore {
 
     // Seed ring buffer and nextSeq from tail segments.
     const loaded: LogEntry[] = [];
-    for (let i = segments.length - 1; i >= 0 && loaded.length < this.ringBufferSize; i -= 1) {
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
       const entries = parseNdjsonFile(segments[i]!.filePath);
-      for (let j = entries.length - 1; j >= 0 && loaded.length < this.ringBufferSize; j -= 1) {
-        loaded.push(entries[j]!);
+      for (let j = entries.length - 1; j >= 0; j -= 1) {
+        if (loaded.length < this.ringBufferSize) {
+          loaded.push(entries[j]!);
+        } else {
+          this.hasOlderDiskEntries = true;
+          break;
+        }
       }
+      if (this.hasOlderDiskEntries) break;
     }
     loaded.reverse();
     for (const entry of loaded) {
@@ -311,23 +326,33 @@ export class LogStore {
     const { entry, line } = this.sanitizeAndBoundEntry(seq, level, source, message, fields);
     const lineBytes = Buffer.byteLength(line, "utf8");
 
-    if (this.currentSegmentSize > 0 && this.currentSegmentSize + lineBytes > this.maxSegmentBytes) {
+    const rotated =
+      this.currentSegmentSize > 0 && this.currentSegmentSize + lineBytes > this.maxSegmentBytes;
+    if (rotated) {
       this.currentSegmentIndex += 1;
       this.currentSegmentSize = 0;
     }
 
     const segmentPath = path.join(this.logsDir, formatSegmentName(this.currentSegmentIndex));
-    const isNew = !existsSync(segmentPath);
-    appendFileSync(segmentPath, line, { encoding: "utf8", mode: 0o600 });
-    if (isNew) {
-      setSecureFileModeSync(segmentPath, 0o600);
-      this.pruneOldSegments();
-    }
+    const isNewSegment = rotated || this.currentSegmentSize === 0;
     this.currentSegmentSize += lineBytes;
+
+    if (this.asyncWrite) {
+      this.pendingBatch.push({ segmentPath, line, isNewSegment });
+      this.scheduleAsyncFlush();
+    } else {
+      const isNew = !existsSync(segmentPath);
+      appendFileSync(segmentPath, line, { encoding: "utf8", mode: 0o600 });
+      if (isNew) {
+        setSecureFileModeSync(segmentPath, 0o600);
+        this.pruneOldSegments();
+      }
+    }
 
     this.ring.push(entry);
     if (this.ring.length > this.ringBufferSize) {
       this.ring.shift();
+      this.hasOlderDiskEntries = true;
     }
 
     if (this.stderrEcho) {
@@ -347,6 +372,73 @@ export class LogStore {
     return entry;
   }
 
+  private scheduleAsyncFlush(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      this.enqueueBatchWrite();
+    });
+  }
+
+  private enqueueBatchWrite(): void {
+    if (this.pendingBatch.length === 0) return;
+    const batch = this.pendingBatch.splice(0, this.pendingBatch.length);
+    this.writeQueue = this.writeQueue
+      .then(async () => {
+        // Coalesce consecutive writes targeting the same segment into one appendFile call.
+        let i = 0;
+        while (i < batch.length) {
+          const segPath = batch[i]!.segmentPath;
+          let needsModeAndPrune = batch[i]!.isNewSegment;
+          let combined = batch[i]!.line;
+          i += 1;
+          while (i < batch.length && batch[i]!.segmentPath === segPath) {
+            if (batch[i]!.isNewSegment) needsModeAndPrune = true;
+            combined += batch[i]!.line;
+            i += 1;
+          }
+          try {
+            await fsPromises.appendFile(segPath, combined, { encoding: "utf8", mode: 0o600 });
+            if (needsModeAndPrune) {
+              if (process.platform !== "win32") {
+                await fsPromises.chmod(segPath, 0o600).catch(() => undefined);
+              }
+              await this.pruneOldSegmentsAsync();
+            }
+          } catch {
+            // isolate disk I/O errors from crashing the connector process
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  /** Wait until all queued asynchronous log writes have been persisted to disk. */
+  async flush(): Promise<void> {
+    this.enqueueBatchWrite();
+    await this.writeQueue;
+  }
+
+  private async pruneOldSegmentsAsync(): Promise<void> {
+    try {
+      const entries = await fsPromises.readdir(this.logsDir);
+      const segments: Array<{ index: number; filePath: string }> = [];
+      for (const name of entries) {
+        const match = SEGMENT_RE.exec(name);
+        if (!match) continue;
+        segments.push({ index: Number(match[1]), filePath: path.join(this.logsDir, name) });
+      }
+      segments.sort((a, b) => a.index - b.index);
+      while (segments.length > this.maxSegments) {
+        const oldest = segments.shift()!;
+        await fsPromises.unlink(oldest.filePath).catch(() => undefined);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   private pruneOldSegments(): void {
     const segments = listSegmentFiles(this.logsDir);
     while (segments.length > this.maxSegments) {
@@ -357,6 +449,43 @@ export class LogStore {
         // ignore
       }
     }
+  }
+
+  private tryListFromRing(options: LogListOptions): LogListResult | null {
+    const limit = Math.max(1, Math.min(options.limit ?? 100, 1000));
+    const oldestRingSeq = this.ring[0]?.seq;
+    if (
+      this.hasOlderDiskEntries &&
+      options.before_seq !== undefined &&
+      oldestRingSeq !== undefined &&
+      options.before_seq <= oldestRingSeq
+    ) {
+      return null;
+    }
+
+    const collected: LogEntry[] = [];
+    let hasMoreInRing = false;
+    for (let i = this.ring.length - 1; i >= 0; i -= 1) {
+      const entry = this.ring[i]!;
+      if (options.before_seq !== undefined && entry.seq >= options.before_seq) {
+        continue;
+      }
+      if (!matchesFilter(entry, options)) {
+        continue;
+      }
+      if (collected.length < limit) {
+        collected.push(entry);
+      } else {
+        hasMoreInRing = true;
+        break;
+      }
+    }
+
+    if (hasMoreInRing || !this.hasOlderDiskEntries) {
+      collected.reverse();
+      return { entries: collected, has_more: hasMoreInRing };
+    }
+    return null;
   }
 
   debug(source: string, message: string, fields?: Record<string, unknown>): LogEntry {
@@ -376,7 +505,19 @@ export class LogStore {
   }
 
   list(options: LogListOptions = {}): LogListResult {
+    const fromRing = this.tryListFromRing(options);
+    if (fromRing) return fromRing;
     return LogStore.readFromDir(this.logsDir, options);
+  }
+
+  /** Non-blocking list that serves recent entries from RAM and reads older segments asynchronously. */
+  async listAsync(options: LogListOptions = {}): Promise<LogListResult> {
+    const fromRing = this.tryListFromRing(options);
+    if (fromRing) return fromRing;
+    if (this.asyncWrite) {
+      await this.flush();
+    }
+    return LogStore.readFromDirAsync(this.logsDir, options);
   }
 
   subscribe(options: LogWatchOptions, listener: (entry: LogEntry) => void): () => void {
@@ -386,9 +527,18 @@ export class LogStore {
     };
 
     if (options.after_seq !== undefined) {
-      const allMatching = LogStore.readAllMatchingAfter(this.logsDir, options.after_seq, filter);
-      for (const item of allMatching) {
-        listener(item);
+      const oldestRingSeq = this.ring[0]?.seq;
+      if (!this.hasOlderDiskEntries || (oldestRingSeq !== undefined && options.after_seq >= oldestRingSeq - 1)) {
+        for (const entry of this.ring) {
+          if (entry.seq > options.after_seq && matchesFilter(entry, filter)) {
+            listener(entry);
+          }
+        }
+      } else {
+        const allMatching = LogStore.readAllMatchingAfter(this.logsDir, options.after_seq, filter);
+        for (const item of allMatching) {
+          listener(item);
+        }
       }
     } else if (options.tail !== undefined && options.tail > 0) {
       const recent = this.list({
@@ -410,6 +560,72 @@ export class LogStore {
 
   static readOffline(dataDir: string, options: LogListOptions = {}): LogListResult {
     return LogStore.readFromDir(path.join(dataDir, "logs"), options);
+  }
+
+  private static async readFromDirAsync(logsDir: string, options: LogListOptions): Promise<LogListResult> {
+    const limit = Math.max(1, Math.min(options.limit ?? 100, 1000));
+    let names: string[];
+    try {
+      names = await fsPromises.readdir(logsDir);
+    } catch {
+      return { entries: [], has_more: false };
+    }
+    const segments: Array<{ index: number; filePath: string }> = [];
+    for (const name of names) {
+      const match = SEGMENT_RE.exec(name);
+      if (!match) continue;
+      segments.push({ index: Number(match[1]), filePath: path.join(logsDir, name) });
+    }
+    segments.sort((a, b) => a.index - b.index);
+
+    const collected: LogEntry[] = [];
+    let hasMore = false;
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      let content: string;
+      try {
+        content = await fsPromises.readFile(segments[i]!.filePath, "utf8");
+      } catch {
+        continue;
+      }
+      const entries: LogEntry[] = [];
+      for (const line of content.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed) as Partial<LogEntry>;
+          if (
+            typeof parsed.seq === "number" &&
+            typeof parsed.ts === "string" &&
+            typeof parsed.level === "string" &&
+            typeof parsed.source === "string" &&
+            typeof parsed.message === "string"
+          ) {
+            entries.push(parsed as LogEntry);
+          }
+        } catch {
+          // skip malformed line
+        }
+      }
+      for (let j = entries.length - 1; j >= 0; j -= 1) {
+        const entry = entries[j]!;
+        if (options.before_seq !== undefined && entry.seq >= options.before_seq) {
+          continue;
+        }
+        if (!matchesFilter(entry, options)) {
+          continue;
+        }
+        if (collected.length < limit) {
+          collected.push(entry);
+        } else {
+          hasMore = true;
+          break;
+        }
+      }
+      if (hasMore) break;
+    }
+
+    collected.reverse();
+    return { entries: collected, has_more: hasMore };
   }
 
   private static readFromDir(logsDir: string, options: LogListOptions): LogListResult {

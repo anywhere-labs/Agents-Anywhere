@@ -156,12 +156,18 @@ export async function probeLocalAdminOverMesh(
   timeoutMs: number,
 ): Promise<LocalAdminProbeResult | null> {
   let mesh: Mesh | undefined;
+  let finished = false;
   const work = (async (): Promise<LocalAdminProbeResult | null> => {
-    mesh = await Mesh.connect(new Router(discovery.router_url), {
+    const connected = await Mesh.connect(new Router(discovery.router_url), {
       token: discovery.admin_token,
       retry: false,
     });
-    const status = await mesh.unary<Record<string, never>, LocalAdminStatus>(
+    if (finished) {
+      await connected.close().catch(() => undefined);
+      return null;
+    }
+    mesh = connected;
+    const status = await connected.unary<Record<string, never>, LocalAdminStatus>(
       "aa.v3.LocalAdmin",
       "status",
       {},
@@ -179,10 +185,12 @@ export async function probeLocalAdminOverMesh(
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), timeoutMs);
+    timer.unref?.();
   });
   try {
     return await Promise.race([work.catch(() => null), timeout]);
   } finally {
+    finished = true;
     if (timer) clearTimeout(timer);
     void work.catch(() => undefined);
     if (mesh) await mesh.close().catch(() => undefined);
@@ -229,6 +237,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   readonly connectorVersion: string;
 
   #started = false;
+  #startInFlight: Promise<ConnectorReadyPayload> | null = null;
+  #stopRequested = false;
   #stopping: Promise<void> | null = null;
   #startedAt = new Date().toISOString();
   #instanceNonce = randomUUID();
@@ -342,104 +352,132 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async start(): Promise<ConnectorReadyPayload> {
     if (this.#started) return this.ready;
+    if (this.#startInFlight) return this.#startInFlight;
+    if (this.#stopRequested) {
+      throw new Error("ConnectorHost was stopped before start completed");
+    }
     this.#started = true;
-    try {
-      if (!this.options.skipLock) {
-        this.#lock = await ConnectorLock.acquire({
-          dataDir: this.dataDir,
-          mode: this.hostMode,
-          connectorVersion: this.connectorVersion,
-          probeLocalAdmin: probeLocalAdminOverMesh,
-        });
+    const checkNotStopped = () => {
+      if (this.#stopRequested) {
+        throw new Error("ConnectorHost was stopped while starting");
       }
+    };
+    const run = (async (): Promise<ConnectorReadyPayload> => {
+      try {
+        if (!this.options.skipLock) {
+          this.#lock = await ConnectorLock.acquire({
+            dataDir: this.dataDir,
+            mode: this.hostMode,
+            connectorVersion: this.connectorVersion,
+            probeLocalAdmin: probeLocalAdminOverMesh,
+          });
+          checkNotStopped();
+        }
 
-      this.#stateDb = new StateDb(this.dataDir);
-      const savedPending = this.#stateDb.getKv<PersistedPendingLogin>(PENDING_LOGIN_KV_KEY);
-      if (savedPending && typeof savedPending.expiresAtMs === "number") {
-        if (savedPending.expiresAtMs > Date.now()) {
-          this.#pendingLogin = { ...savedPending, settled: null };
-        } else {
+        this.#stateDb = new StateDb(this.dataDir);
+        const savedPending = this.#stateDb.getKv<PersistedPendingLogin>(PENDING_LOGIN_KV_KEY);
+        if (savedPending && typeof savedPending.expiresAtMs === "number" && Number.isFinite(savedPending.expiresAtMs)) {
+          if (savedPending.expiresAtMs > Date.now()) {
+            this.#pendingLogin = { ...savedPending, settled: null };
+          } else {
+            this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+          }
+        } else if (savedPending) {
           this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
         }
+        this.#cacheDb = new CacheDb(this.dataDir);
+        this.#logStore = new LogStore(this.dataDir, {
+          stderrEcho: this.hostMode === "cli",
+          asyncWrite: true,
+        });
+        this.#cloud = this.options.cloudClient ?? new CloudClient({ ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}) });
+        this.#ccSwitch = new CcSwitchStore(this.options.ccSwitchDir);
+        this.#sas = new SasPairingManager({ stateDb: this.#stateDb, ...(this.options.sasOptions ?? {}) });
+        this.#gate = new DeviceGate({ stateDb: this.#stateDb });
+        this.#terminals = new TerminalManager();
+        this.#previews = new PreviewManager({
+          controlApi: this.#cloud.createPreviewControlApi(() => this.#cloudCredentials()),
+          logStore: this.#logStore,
+          dataDir: this.dataDir,
+          ...(this.options.frpcRunner ? { frpcRunner: this.options.frpcRunner } : {}),
+        });
+        this.#hub = new MultiAgentAapHub({
+          stateDb: this.#stateDb,
+          cacheDb: this.#cacheDb,
+          dataDir: this.dataDir,
+          logStore: this.#logStore,
+          ccSwitch: this.#ccSwitch,
+          catalog: AGENT_CATALOG,
+          ...(this.options.agentHandlerFactory ? { handlerFactory: this.options.agentHandlerFactory } : {}),
+          ...(this.options.hubOptions ?? {}),
+        });
+
+        this.#buildServices();
+
+        this.#localMcp = new LocalMcpHttpServer({
+          dataDir: this.dataDir,
+          connectorVersion: this.connectorVersion,
+          stateDb: this.#stateDb,
+          hub: this.#hub,
+          terminals: this.#terminals,
+          getDeviceId: () => this.#activeInstanceId(),
+          getDeviceName: () => this.#activeDeviceName(),
+          getMode: () => this.#activeProfile()?.binding?.mode ?? null,
+          isMcpAllowed: () => this.#effectiveAllowMcp(),
+          getToken: () => this.#stateDb.getOrCreateLocalMcpToken(),
+          httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
+          preferredPort: this.#resolveLocalMcpPort(),
+          onLog: (level, message, fields) => this.#log(level, message, fields),
+        });
+
+        this.#router = new LocalRouterHost({
+          dataDir: this.dataDir,
+          ...(this.options.host ? { host: this.options.host } : {}),
+          ...(this.options.port !== undefined ? { port: this.options.port } : {}),
+          ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
+          httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
+        });
+        await this.#router.start();
+        checkNotStopped();
+        await this.#mountLocalAdmin();
+        checkNotStopped();
+        await this.#mountLocalBusiness();
+        checkNotStopped();
+
+        this.#hub.start();
+        await this.#syncLocalMcpServer();
+        checkNotStopped();
+
+        const admin = await this.#router.issueAdminToken(ADMIN_TOKEN_TTL_SECONDS);
+        checkNotStopped();
+        this.#adminToken = admin.token;
+        const tunnel = await this.#router.openLocalTunnel({
+          instanceId: this.#activeInstanceId(),
+          ttlSeconds: LOCAL_TUNNEL_TTL_SECONDS,
+          principal: "desktop",
+        });
+        checkNotStopped();
+        this.#lock?.writeLocalAdminDiscovery({
+          routerUrl: this.#router.url,
+          httpUrl: this.#router.httpUrl,
+          adminToken: admin.token,
+        });
+
+        this.#readyPayload = this.#buildReady(tunnel.credential, tunnel.expires_at_unix_ms);
+        this.#log("info", "connector ready", { mode: this.hostMode });
+
+        void this.#maybeAutoConnectRemote();
+        return this.#readyPayload;
+      } catch (error) {
+        this.#stopRequested = true;
+        await this.#doStop().catch(() => undefined);
+        throw error;
+      } finally {
+        this.#startInFlight = null;
       }
-      this.#cacheDb = new CacheDb(this.dataDir);
-      this.#logStore = new LogStore(this.dataDir, { stderrEcho: this.hostMode === "cli" });
-      this.#cloud = this.options.cloudClient ?? new CloudClient({ ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}) });
-      this.#ccSwitch = new CcSwitchStore(this.options.ccSwitchDir);
-      this.#sas = new SasPairingManager({ stateDb: this.#stateDb, ...(this.options.sasOptions ?? {}) });
-      this.#gate = new DeviceGate({ stateDb: this.#stateDb });
-      this.#terminals = new TerminalManager();
-      this.#previews = new PreviewManager({
-        controlApi: this.#cloud.createPreviewControlApi(() => this.#cloudCredentials()),
-        logStore: this.#logStore,
-        dataDir: this.dataDir,
-        ...(this.options.frpcRunner ? { frpcRunner: this.options.frpcRunner } : {}),
-      });
-      this.#hub = new MultiAgentAapHub({
-        stateDb: this.#stateDb,
-        cacheDb: this.#cacheDb,
-        dataDir: this.dataDir,
-        logStore: this.#logStore,
-        ccSwitch: this.#ccSwitch,
-        catalog: AGENT_CATALOG,
-        ...(this.options.agentHandlerFactory ? { handlerFactory: this.options.agentHandlerFactory } : {}),
-        ...(this.options.hubOptions ?? {}),
-      });
-
-      this.#buildServices();
-
-      this.#localMcp = new LocalMcpHttpServer({
-        dataDir: this.dataDir,
-        connectorVersion: this.connectorVersion,
-        stateDb: this.#stateDb,
-        hub: this.#hub,
-        terminals: this.#terminals,
-        getDeviceId: () => this.#activeInstanceId(),
-        getDeviceName: () => this.#activeDeviceName(),
-        getMode: () => this.#activeProfile()?.binding?.mode ?? null,
-        isMcpAllowed: () => this.#effectiveAllowMcp(),
-        getToken: () => this.#stateDb.getOrCreateLocalMcpToken(),
-        httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
-        preferredPort: this.#resolveLocalMcpPort(),
-        onLog: (level, message, fields) => this.#log(level, message, fields),
-      });
-
-      this.#router = new LocalRouterHost({
-        dataDir: this.dataDir,
-        ...(this.options.host ? { host: this.options.host } : {}),
-        ...(this.options.port !== undefined ? { port: this.options.port } : {}),
-        ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
-        httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
-      });
-      await this.#router.start();
-      await this.#mountLocalAdmin();
-      await this.#mountLocalBusiness();
-
-      this.#hub.start();
-      await this.#syncLocalMcpServer();
-
-      const admin = await this.#router.issueAdminToken(ADMIN_TOKEN_TTL_SECONDS);
-      this.#adminToken = admin.token;
-      const tunnel = await this.#router.openLocalTunnel({
-        instanceId: this.#activeInstanceId(),
-        ttlSeconds: LOCAL_TUNNEL_TTL_SECONDS,
-        principal: "desktop",
-      });
-      this.#lock?.writeLocalAdminDiscovery({
-        routerUrl: this.#router.url,
-        httpUrl: this.#router.httpUrl,
-        adminToken: admin.token,
-      });
-
-      this.#readyPayload = this.#buildReady(tunnel.credential, tunnel.expires_at_unix_ms);
-      this.#log("info", "connector ready", { mode: this.hostMode });
-
-      void this.#maybeAutoConnectRemote();
-      return this.#readyPayload;
-    } catch (error) {
-      await this.stop().catch(() => undefined);
-      throw error;
-    }
+    })();
+    this.#startInFlight = run;
+    return run;
   }
 
   #buildReady(credential: string, expiresAtUnixMs: number): ConnectorReadyPayload {
@@ -466,7 +504,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   /** Idempotent graceful teardown (reverse order of start). */
   stop(): Promise<void> {
-    this.#stopping ??= this.#doStop();
+    this.#stopRequested = true;
+    this.#stopping ??= (async () => {
+      if (this.#startInFlight) {
+        await this.#startInFlight.catch(() => undefined);
+      }
+      await this.#doStop();
+    })();
     return this.#stopping;
   }
 
@@ -479,6 +523,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         // best-effort teardown
       }
     };
+    for (const ac of [...this.#loginWatchAborts]) {
+      ac.abort();
+    }
+    this.#loginWatchAborts.clear();
     if (this.#remoteRetryTimer) clearTimeout(this.#remoteRetryTimer);
     this.#remoteRetryTimer = null;
     if (this.#remoteLinkMonitor) clearInterval(this.#remoteLinkMonitor);
@@ -498,6 +546,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#router?.stop());
     await quiet(() => this.#gate?.dispose());
     await quiet(() => this.#sas?.dispose());
+    await quiet(() => this.#logStore?.flush());
     await quiet(() => this.#cacheDb?.close());
     await quiet(() => this.#stateDb?.close());
     this.#lock?.release();
@@ -746,8 +795,37 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       throw new MeshCallError("unauthenticated", "Not logged in", { retryable: false, details: { reason: "not_logged_in" } });
     }
     const expiresAt = auth.expiresAt ? Date.parse(auth.expiresAt) : Number.POSITIVE_INFINITY;
-    if (expiresAt - Date.now() > minValidityMs || !auth.refreshToken) return profile;
-    const tokens = await this.#cloud.refreshAccessToken(profile.serverUrl, auth.refreshToken, auth.accessLevel);
+    if (Number.isFinite(expiresAt) && expiresAt - Date.now() > minValidityMs) return profile;
+    if (!auth.refreshToken) {
+      if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+        this.#stateDb.clearProfileAuth(profile.profileId);
+        this.#emitStatus();
+        throw new MeshCallError("unauthenticated", "Session expired; please sign in again", {
+          retryable: false,
+          details: { reason: "session_expired" },
+        });
+      }
+      return profile;
+    }
+    let tokens;
+    try {
+      tokens = await this.#cloud.refreshAccessToken(profile.serverUrl, auth.refreshToken, auth.accessLevel);
+    } catch (err) {
+      if (err instanceof CloudHttpError && (err.status === 401 || err.status === 403)) {
+        // Clear invalidated credentials immediately so Desktop SSO / background callers stop spamming /auth/refresh 401.
+        this.#log("warn", "refresh token rejected by control plane; clearing stored auth", {
+          status: err.status,
+          profile_id: profile.profileId,
+        });
+        this.#stateDb.clearProfileAuth(profile.profileId);
+        this.#emitStatus();
+        throw new MeshCallError("unauthenticated", "Session expired; please sign in again", {
+          retryable: false,
+          details: { reason: "session_expired" },
+        });
+      }
+      throw err;
+    }
     return this.#stateDb.upsertProfileAuth(profile.profileId, profile.serverUrl, profile.userId, {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken ?? auth.refreshToken,
@@ -857,72 +935,84 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   async loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart> {
-    let serverUrl = canonicalizeServerUrl(
-      input.serverUrl ?? this.#activeProfile()?.serverUrl ?? this.options.defaultServerUrl ?? process.env.AA_SERVER_URL ?? "",
-    );
-    if (serverUrl === "") {
-      throw new InvalidArgumentError("server_url is required (no active profile or default server configured)", {
-        details: { reason: "server_url_required" },
+    return this.#exclusive(async () => {
+      let serverUrl = canonicalizeServerUrl(
+        input.serverUrl ?? this.#activeProfile()?.serverUrl ?? this.options.defaultServerUrl ?? process.env.AA_SERVER_URL ?? "",
+      );
+      if (serverUrl === "") {
+        throw new InvalidArgumentError("server_url is required (no active profile or default server configured)", {
+          details: { reason: "server_url_required" },
+        });
+      }
+      const clientName = resolveOnlineDeviceName({
+        localDeviceName: this.#stateDb.getSettings().deviceName,
+        optionDeviceName: this.options.deviceName,
+        bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
       });
-    }
-    const clientName = resolveOnlineDeviceName({
-      localDeviceName: this.#stateDb.getSettings().deviceName,
-      optionDeviceName: this.options.deviceName,
-      bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
-    });
-    let started;
-    try {
-      started = await this.#cloud.startDeviceLogin(serverUrl, {
-        accessLevel: input.accessLevel,
-        clientName,
-      });
-    } catch (err) {
-      // Single-domain deployments expose the control API at `/api/control`; transparently retry
-      // once when a bare root origin answers 404.
-      let rootOnly = false;
+      let started;
       try {
-        const parsed = new URL(serverUrl);
-        rootOnly = parsed.pathname === "/" || parsed.pathname === "";
-      } catch {
-        rootOnly = false;
-      }
-      if (err instanceof CloudHttpError && err.status === 404 && rootOnly) {
-        const prefixed = `${serverUrl}/api/control`;
+        started = await this.#cloud.startDeviceLogin(serverUrl, {
+          accessLevel: input.accessLevel,
+          clientName,
+        });
+      } catch (err) {
+        // Single-domain deployments expose the control API at `/api/control`; transparently retry
+        // once when a bare root origin answers 404.
+        let rootOnly = false;
         try {
-          started = await this.#cloud.startDeviceLogin(prefixed, {
-            accessLevel: input.accessLevel,
-            clientName,
-          });
-          serverUrl = prefixed;
-        } catch (retryErr) {
-          throw classifyLoginError(retryErr);
+          const parsed = new URL(serverUrl);
+          rootOnly = parsed.pathname === "/" || parsed.pathname === "";
+        } catch {
+          rootOnly = false;
         }
-      } else {
-        throw classifyLoginError(err);
+        if (err instanceof CloudHttpError && err.status === 404 && rootOnly) {
+          const prefixed = `${serverUrl}/api/control`;
+          try {
+            started = await this.#cloud.startDeviceLogin(prefixed, {
+              accessLevel: input.accessLevel,
+              clientName,
+            });
+            serverUrl = prefixed;
+          } catch (retryErr) {
+            throw classifyLoginError(retryErr);
+          }
+        } else {
+          throw classifyLoginError(err);
+        }
       }
-    }
-    const persisted: PersistedPendingLogin = {
-      serverUrl,
-      deviceCode: started.deviceCode,
-      userCode: started.userCode,
-      verificationUri: started.verificationUri,
-      verificationUriComplete: started.verificationUriComplete ?? null,
-      accessLevel: input.accessLevel,
-      expiresAtMs: Date.parse(started.expiresAt),
-      intervalSeconds: started.intervalSeconds,
-    };
-    this.#pendingLogin = { ...persisted, settled: null };
-    this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, persisted);
-    this.#emitStatus();
-    return {
-      server_url: serverUrl,
-      user_code: started.userCode,
-      verification_uri: started.verificationUri,
-      verification_uri_complete: started.verificationUriComplete ?? null,
-      access_level: input.accessLevel,
-      expires_at: started.expiresAt,
-      interval_seconds: started.intervalSeconds,
-    };
+      // Abort any stale login watchers from previous attempts so they do not multiply /auth/device/poll traffic.
+      for (const ac of [...this.#loginWatchAborts]) {
+        ac.abort();
+      }
+      this.#loginWatchAborts.clear();
+
+      const parsedExpiresAt = Date.parse(started.expiresAt);
+      const expiresAtMs = Number.isFinite(parsedExpiresAt)
+        ? parsedExpiresAt
+        : Date.now() + 10 * 60_000;
+      const persisted: PersistedPendingLogin = {
+        serverUrl,
+        deviceCode: started.deviceCode,
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+        verificationUriComplete: started.verificationUriComplete ?? null,
+        accessLevel: input.accessLevel,
+        expiresAtMs,
+        intervalSeconds: started.intervalSeconds,
+      };
+      this.#pendingLogin = { ...persisted, settled: null };
+      this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, persisted);
+      this.#emitStatus();
+      return {
+        server_url: serverUrl,
+        user_code: started.userCode,
+        verification_uri: started.verificationUri,
+        verification_uri_complete: started.verificationUriComplete ?? null,
+        access_level: input.accessLevel,
+        expires_at: new Date(expiresAtMs).toISOString(),
+        interval_seconds: started.intervalSeconds,
+      };
+    });
   }
 
   async loginPoll(): Promise<LocalAdminLoginState> {
@@ -932,7 +1022,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         return { status: "none", interval_seconds: null, auth: this.#authStatusSync().logged_in ? this.#authStatusSync() : null };
       }
       if (pending.settled) return pending.settled;
-      if (pending.expiresAtMs <= Date.now()) {
+      if (!Number.isFinite(pending.expiresAtMs) || pending.expiresAtMs <= Date.now()) {
         this.#pendingLogin = null;
         this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
         return { status: "expired", interval_seconds: null, auth: null };
@@ -941,8 +1031,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       switch (result.status) {
         case "pending":
         case "slow_down": {
-          if (result.intervalSeconds && result.intervalSeconds !== pending.intervalSeconds) {
-            pending.intervalSeconds = result.intervalSeconds;
+          const nextInterval =
+            result.intervalSeconds ??
+            (result.status === "slow_down"
+              ? Math.min(60, Math.max(5, (pending.intervalSeconds || 5) + 5))
+              : pending.intervalSeconds);
+          if (nextInterval !== pending.intervalSeconds) {
+            pending.intervalSeconds = nextInterval;
             const { settled: _settled, ...persisted } = pending;
             this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, persisted);
           }
@@ -1440,7 +1535,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
             }
           : {}),
       });
-      const serving = await mesh.startServing({ instanceId: binding.deviceId, accessLog: false, strict: true });
+      let serving: RunningServer;
+      try {
+        serving = await mesh.startServing({ instanceId: binding.deviceId, accessLog: false, strict: true });
+      } catch (serveErr) {
+        await mesh.close().catch(() => undefined);
+        throw serveErr;
+      }
       if (this.#stopping || generation !== this.#remoteGeneration) {
         await serving.close({ drain: false }).catch(() => undefined);
         await mesh.close().catch(() => undefined);
@@ -1494,10 +1595,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       getMode: () => this.#activeProfile()?.binding?.mode ?? binding.mode,
       e2ePublicKey: binding.e2ePublicKey,
       getSnapshot: (): PresenceSnapshot => {
-        const sessions = this.#stateDb
-          .listSessionsMeta()
-          .filter((s) => !s.hidden)
-          .slice(0, 50);
+        const sessions = this.#stateDb.listSessionsMeta({
+          excludeHidden: true,
+          limit: 50,
+        });
         return {
           projects: this.#stateDb.listProjects().map((p) => ({ id: p.id, cwd: p.cwd, name: p.name, updated_at: p.updated_at })),
           sessions: sessions.map((s) => ({ id: s.id, agent_id: s.agent_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at })),

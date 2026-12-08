@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -199,6 +199,7 @@ export function buildFrpcToml(params: FrpcStartParams, certPaths: FrpcCertPaths 
   const lines: string[] = [
     `serverAddr = ${tomlString(host)}`,
     `serverPort = ${port}`,
+    `loginFailExit = true`,
     "",
     `[transport.tls]`,
     `enable = ${tlsEnable ? "true" : "false"}`,
@@ -240,33 +241,103 @@ export function buildFrpcToml(params: FrpcStartParams, certPaths: FrpcCertPaths 
   return lines.join("\n");
 }
 
+const FATAL_FRPC_REJECTION_RE =
+  /preview slot not found or expired|invalid preview ticket|register control error:.*(?:not found|expired|revoked|unauthorized|forbidden)/i;
+
 function pipeLinesToLogStore(
   stream: NodeJS.ReadableStream | null,
   logStore: LogStore | undefined,
   level: "info" | "warn",
   previewId: string,
+  onFatalRejection?: (line: string) => void,
 ): void {
-  if (!stream || !logStore) return;
+  if (!stream) return;
+  if (!logStore && !onFatalRejection) {
+    // Always drain child pipes so frpc cannot deadlock on a full OS pipe buffer.
+    stream.resume();
+    return;
+  }
   let remainder = "";
+  let fatalFired = false;
+  const handleLine = (line: string) => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return;
+    logStore?.log(level, "frpc", trimmed, { preview_id: previewId });
+    if (!fatalFired && onFatalRejection && FATAL_FRPC_REJECTION_RE.test(trimmed)) {
+      fatalFired = true;
+      onFatalRejection(trimmed);
+    }
+  };
   stream.setEncoding("utf8");
   stream.on("data", (chunk: string) => {
     remainder += chunk;
     const lines = remainder.split(/\r?\n/);
     remainder = lines.pop() ?? "";
     for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.length > 0) {
-        logStore.log(level, "frpc", trimmed, { preview_id: previewId });
-      }
+      handleLine(line);
     }
   });
   stream.on("end", () => {
-    const trimmed = remainder.trim();
-    if (trimmed.length > 0) {
-      logStore.log(level, "frpc", trimmed, { preview_id: previewId });
-    }
+    handleLine(remainder);
     remainder = "";
   });
+}
+
+function sweepOrphanedFrpcDirs(baseTempDir: string, logStore?: LogStore): void {
+  if (!existsSync(baseTempDir)) return;
+  let entries: string[];
+  try {
+    entries = readdirSync(baseTempDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const runDir = path.join(baseTempDir, name);
+    const pidFile = path.join(runDir, "frpc.pid");
+    if (!existsSync(pidFile)) continue;
+    let pid = 0;
+    try {
+      pid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+    } catch {
+      pid = 0;
+    }
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
+      try {
+        rmSync(runDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+      continue;
+    }
+    const cleanupDir = () => {
+      try {
+        rmSync(runDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    };
+    const isWindows = process.platform === "win32";
+    const checkCmd = isWindows ? "tasklist" : "ps";
+    const checkArgs = isWindows
+      ? ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]
+      : ["-p", String(pid), "-o", "command="];
+    try {
+      const proc = execFile(checkCmd, checkArgs, { timeout: 1500, windowsHide: true }, (err, stdout) => {
+        if (!err && /frpc/i.test(stdout)) {
+          try {
+            process.kill(pid, "SIGTERM");
+            logStore?.warn("frpc", `terminated orphaned frpc process from previous run`, { pid });
+          } catch {
+            // already gone
+          }
+        }
+        cleanupDir();
+      });
+      proc.unref?.();
+    } catch {
+      cleanupDir();
+    }
+  }
 }
 
 export class DefaultFrpcRunner implements FrpcRunner {
@@ -284,6 +355,9 @@ export class DefaultFrpcRunner implements FrpcRunner {
     this.extraArgs = options.extraArgs ?? [];
     this.logStore = options.logStore;
     this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+    if (options.dataDir) {
+      sweepOrphanedFrpcDirs(this.baseTempDir, this.logStore);
+    }
   }
 
   async start(params: FrpcStartParams): Promise<FrpcProcessHandle> {
@@ -345,8 +419,31 @@ export class DefaultFrpcRunner implements FrpcRunner {
       });
     }
 
-    pipeLinesToLogStore(child.stderr, this.logStore, "warn", params.previewId);
-    pipeLinesToLogStore(child.stdout, this.logStore, "info", params.previewId);
+    let exited = false;
+    let stopping = false;
+    let fatalReason: string | null = null;
+    const onFatalRejection = (line: string) => {
+      if (exited || stopping) return;
+      fatalReason = line;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // already dead
+      }
+      const forceTimer = setTimeout(() => {
+        if (!exited) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+      }, this.killGraceMs);
+      forceTimer.unref();
+    };
+
+    pipeLinesToLogStore(child.stderr, this.logStore, "warn", params.previewId, onFatalRejection);
+    pipeLinesToLogStore(child.stdout, this.logStore, "info", params.previewId, onFatalRejection);
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -368,8 +465,14 @@ export class DefaultFrpcRunner implements FrpcRunner {
       });
     }
 
-    let exited = false;
-    let stopping = false;
+    if (child.pid !== undefined) {
+      try {
+        writeAtomicFileSync(path.join(runDir, "frpc.pid"), `${child.pid}\n`, 0o600);
+      } catch {
+        // best-effort pid tracking for crash recovery
+      }
+    }
+
     let resolveExit: (() => void) | undefined;
     const exitPromise = new Promise<void>((resolve) => {
       resolveExit = resolve;
@@ -380,7 +483,7 @@ export class DefaultFrpcRunner implements FrpcRunner {
       cleanupFiles();
       resolveExit?.();
       if (!stopping) {
-        params.onExit(code, signal);
+        params.onExit(code, signal, fatalReason ? new Error(fatalReason) : undefined);
       }
     });
 
@@ -542,6 +645,11 @@ export class PreviewManager {
       );
     }
 
+    if (this.disposed) {
+      await this.controlApi.closeSlot(grant.preview_id).catch(() => undefined);
+      throw new PreviewError("preview_manager_closed", "preview manager is disposed");
+    }
+
     let handle: FrpcProcessHandle;
     try {
       handle = await this.frpcRunner.start({
@@ -566,6 +674,18 @@ export class PreviewManager {
       );
     }
 
+    if (this.disposed || this.previews.size >= this.maxPreviews) {
+      const closed = this.disposed;
+      await handle.stop().catch(() => undefined);
+      await this.controlApi.closeSlot(grant.preview_id).catch(() => undefined);
+      throw closed
+        ? new PreviewError("preview_manager_closed", "preview manager is disposed")
+        : new PreviewError(
+            "preview_limit_reached",
+            `maximum of ${this.maxPreviews} active previews reached`,
+          );
+    }
+
     const info: PreviewInfo = {
       preview_id: grant.preview_id,
       url: grant.url,
@@ -585,21 +705,40 @@ export class PreviewManager {
       closing: false,
     };
 
-    const expiresMs = Date.parse(grant.expires_at) - Date.now();
-    if (Number.isFinite(expiresMs) && expiresMs > 0 && expiresMs <= 7 * 24 * 3600 * 1000) {
-      entry.expiryTimer = setTimeout(() => {
-        void this.close(grant.preview_id).catch(() => undefined);
-      }, expiresMs);
-      entry.expiryTimer.unref();
-    }
-
     this.previews.set(grant.preview_id, entry);
+    this.armExpiryTimer(entry);
     this.logStore?.info("previews", `opened preview ${grant.preview_id} -> ${localHost}:${localPort}`, {
       preview_id: grant.preview_id,
       visibility: info.visibility,
     });
     this.emit({ type: "opened", preview: { ...info }, preview_id: info.preview_id });
     return { ...info };
+  }
+
+  private armExpiryTimer(entry: ActivePreview): void {
+    if (entry.expiryTimer) {
+      clearTimeout(entry.expiryTimer);
+      entry.expiryTimer = undefined;
+    }
+    const expiresAtMs = Date.parse(entry.info.expires_at);
+    if (!Number.isFinite(expiresAtMs)) return;
+    if (expiresAtMs - Date.now() > 7 * 24 * 3600 * 1000) return;
+
+    const scheduleCheck = () => {
+      if (this.disposed || entry.closing || this.previews.get(entry.info.preview_id) !== entry) {
+        return;
+      }
+      const remainingMs = expiresAtMs - Date.now();
+      if (remainingMs <= 0) {
+        entry.expiryTimer = undefined;
+        void this.close(entry.info.preview_id).catch(() => undefined);
+        return;
+      }
+      // Cap each monotonic slice at 60s so laptop sleep/wake notices wall-clock expiry promptly.
+      entry.expiryTimer = setTimeout(scheduleCheck, Math.min(remainingMs, 60_000));
+      entry.expiryTimer.unref();
+    };
+    scheduleCheck();
   }
 
   async update(previewId: string, options: UpdatePreviewOptions): Promise<PreviewInfo> {
@@ -646,6 +785,9 @@ export class PreviewManager {
       expires_at: updated.expires_at ?? entry.info.expires_at,
       url: updated.url ?? entry.info.url,
     };
+    if (updated.expires_at !== undefined) {
+      this.armExpiryTimer(entry);
+    }
 
     const snapshot = { ...entry.info };
     this.emit({ type: "updated", preview: snapshot, preview_id: previewId });
@@ -702,10 +844,12 @@ export class PreviewManager {
   ): void {
     const entry = this.previews.get(previewId);
     if (!entry || entry.closing) return;
+    entry.closing = true;
     if (entry.expiryTimer) {
       clearTimeout(entry.expiryTimer);
       entry.expiryTimer = undefined;
     }
+    this.previews.delete(previewId);
     const reason = error
       ? `frpc error: ${error.message}`
       : `frpc exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`;
@@ -721,6 +865,9 @@ export class PreviewManager {
       preview: { ...entry.info },
       error: reason,
     });
+    if (this.controlApi) {
+      void this.controlApi.closeSlot(previewId).catch(() => undefined);
+    }
   }
 
   private emit(event: PreviewEvent): void {

@@ -1,10 +1,13 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { StringDecoder } from "node:string_decoder";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 import serializeModule from "@xterm/addon-serialize";
 import headlessModule from "@xterm/headless";
@@ -449,6 +452,7 @@ interface OutputChunk {
 
 class ChunkLog {
   private readonly cap: number;
+  private readonly hardCap: number;
   private readonly chunks: OutputChunk[] = [];
   private head = 0;
   private totalBytes = 0;
@@ -456,6 +460,8 @@ class ChunkLog {
 
   constructor(cap: number) {
     this.cap = cap;
+    // Hard ceiling protects against unbounded memory growth if xterm parsing lags behind high-throughput output.
+    this.hardCap = Math.max(cap * 4, 8 * 1024 * 1024);
   }
 
   get firstSeq(): number {
@@ -468,6 +474,16 @@ class ChunkLog {
     const chunk: OutputChunk = { seq, data, byteLength };
     this.chunks.push(chunk);
     this.totalBytes += byteLength;
+    while (this.totalBytes > this.hardCap) {
+      const oldest = this.chunks[this.head];
+      if (!oldest || oldest.seq === this.lastSeq) break;
+      this.totalBytes -= oldest.byteLength;
+      this.head += 1;
+    }
+    if (this.head > 1024 && this.head * 2 > this.chunks.length) {
+      this.chunks.splice(0, this.head);
+      this.head = 0;
+    }
     return chunk;
   }
 
@@ -742,6 +758,13 @@ export class TerminalManager {
 
     if (mode === "pty") {
       const pty = await this.getPtyModule();
+      if (this.closed) {
+        throw new TerminalError("terminal_manager_closed", "terminal manager is disposed");
+      }
+      this.pruneExited();
+      if (this.terminals.size >= this.maxTerminals) {
+        throw new TerminalError("terminal_limit_reached", `at most ${this.maxTerminals} terminals`);
+      }
       if (pty) {
         const executable = resolveExecutable(shell, opts.env?.PATH ?? baseEnv.PATH);
         if (!executable) {
@@ -813,6 +836,25 @@ export class TerminalManager {
         child.once("error", onError);
       });
       proc = wrapChild(child, handlers);
+    }
+
+    // Re-check lifecycle & capacity after async spawn completes so concurrent create/dispose calls
+    // never leak an untracked shell process or exceed maxTerminals.
+    this.pruneExited();
+    if (this.closed || this.terminals.size >= this.maxTerminals) {
+      const closed = this.closed;
+      if (IS_WINDOWS) {
+        proc.endInput();
+        killTreeWindows(proc);
+      } else {
+        signalGroup(proc, "SIGTERM");
+        signalGroup(proc, "SIGKILL");
+        proc.endInput();
+      }
+      proc.dispose();
+      throw closed
+        ? new TerminalError("terminal_manager_closed", "terminal manager is disposed")
+        : new TerminalError("terminal_limit_reached", `at most ${this.maxTerminals} terminals`);
     }
 
     const screen = new HeadlessTerminalCtor({
@@ -1276,7 +1318,9 @@ export class TerminalManager {
       this.stopGraceTimer(t);
       this.stopDrainTimer(t);
     }
-    await Promise.all(all.map((t) => this.terminateTerminal(t)));
+    const hasRunningUnix = !IS_WINDOWS && all.some((t) => t.running && !t.closing);
+    const processTable = hasRunningUnix ? await snapshotProcessTableAsync() : null;
+    await Promise.all(all.map((t) => this.terminateTerminal(t, processTable)));
     for (const t of [...this.terminals.values()]) {
       this.forgetTerminal(t);
     }
@@ -1413,13 +1457,20 @@ export class TerminalManager {
     if (!terminal.running || !terminal.controller) return;
 
     terminal.controller = { ...terminal.controller, connected: false };
-    terminal.graceTimer = setTimeout(() => {
-      terminal.graceTimer = undefined;
-      if (terminal.controlStream === undefined && terminal.controller !== null) {
-        this.clearControl(terminal);
+    const graceDeadlineMs = Date.now() + this.controlGraceMs;
+    const armGrace = () => {
+      const remaining = graceDeadlineMs - Date.now();
+      if (remaining <= 0) {
+        terminal.graceTimer = undefined;
+        if (terminal.controlStream === undefined && terminal.controller !== null) {
+          this.clearControl(terminal);
+        }
+        return;
       }
-    }, this.controlGraceMs);
-    terminal.graceTimer.unref();
+      terminal.graceTimer = setTimeout(armGrace, Math.min(remaining, 30_000));
+      terminal.graceTimer.unref();
+    };
+    armGrace();
     this.broadcastControl(terminal);
   }
 
@@ -1649,10 +1700,20 @@ export class TerminalManager {
     }
   }
 
-  private async terminateTerminal(terminal: ManagedTerminal): Promise<void> {
+  private async terminateTerminal(
+    terminal: ManagedTerminal,
+    precomputedProcessTable?: Map<number, DescendantEntry[]> | null,
+  ): Promise<void> {
     if (terminal.running && !terminal.closing) {
       terminal.closing = true;
-      const descendants = IS_WINDOWS ? [] : snapshotDescendants(terminal.proc.pid);
+      const processTable =
+        IS_WINDOWS
+          ? null
+          : precomputedProcessTable !== undefined
+            ? precomputedProcessTable
+            : await snapshotProcessTableAsync();
+      const descendants =
+        IS_WINDOWS || !processTable ? [] : collectDescendants(processTable, terminal.proc.pid);
       if (IS_WINDOWS) {
         terminal.proc.endInput();
         killTreeWindows(terminal.proc);
@@ -1782,17 +1843,16 @@ interface DescendantEntry {
   pgid: number;
 }
 
-function snapshotDescendants(rootPid: number | undefined): DescendantEntry[] {
-  if (rootPid === undefined || IS_WINDOWS) return [];
+async function snapshotProcessTableAsync(): Promise<Map<number, DescendantEntry[]>> {
+  const byParent = new Map<number, DescendantEntry[]>();
+  if (IS_WINDOWS) return byParent;
   try {
-    const out = spawnSync("ps", ["-axo", "pid=,ppid=,pgid="], {
+    const { stdout } = await execFileAsync("ps", ["-axo", "pid=,ppid=,pgid="], {
       encoding: "utf8",
       timeout: 1500,
-      stdio: ["ignore", "pipe", "ignore"],
     });
-    if (out.status !== 0 || !out.stdout) return [];
-    const byParent = new Map<number, DescendantEntry[]>();
-    for (const line of out.stdout.split(/\r?\n/u)) {
+    if (!stdout) return byParent;
+    for (const line of stdout.split(/\r?\n/u)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const parts = trimmed.split(/\s+/u);
@@ -1805,22 +1865,30 @@ function snapshotDescendants(rootPid: number | undefined): DescendantEntry[] {
       if (list) list.push({ pid, pgid });
       else byParent.set(ppid, [{ pid, pgid }]);
     }
-    const found: DescendantEntry[] = [];
-    const seen = new Set<number>([rootPid]);
-    const queue = [rootPid];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const entry of byParent.get(current) ?? []) {
-        if (seen.has(entry.pid)) continue;
-        seen.add(entry.pid);
-        found.push(entry);
-        queue.push(entry.pid);
-      }
-    }
-    return found;
   } catch {
-    return [];
+    // ignore ps errors/timeouts
   }
+  return byParent;
+}
+
+function collectDescendants(
+  byParent: Map<number, DescendantEntry[]>,
+  rootPid: number | undefined,
+): DescendantEntry[] {
+  if (rootPid === undefined || IS_WINDOWS) return [];
+  const found: DescendantEntry[] = [];
+  const seen = new Set<number>([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const entry of byParent.get(current) ?? []) {
+      if (seen.has(entry.pid)) continue;
+      seen.add(entry.pid);
+      found.push(entry);
+      queue.push(entry.pid);
+    }
+  }
+  return found;
 }
 
 function signalDescendants(entries: readonly DescendantEntry[], signal: NodeJS.Signals): void {
@@ -1849,9 +1917,9 @@ function killTreeWindows(proc: ShellProcess, sync = false): void {
   try {
     if (sync) spawnSync("taskkill", args, { windowsHide: true, stdio: "ignore" });
     else {
-      spawn("taskkill", args, { windowsHide: true, stdio: "ignore" }).on("error", () =>
-        proc.kill(),
-      );
+      const killer = spawn("taskkill", args, { windowsHide: true, stdio: "ignore" });
+      killer.on("error", () => proc.kill());
+      killer.unref?.();
     }
   } catch {
     proc.kill();

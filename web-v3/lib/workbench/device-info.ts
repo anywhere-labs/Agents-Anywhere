@@ -6,7 +6,8 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react"
 
-import { fetchDriveQuota } from "@/lib/api/control-http"
+import { ControlApiError, fetchDriveQuota } from "@/lib/api/control-http"
+import { SessionExpiredError } from "@/lib/auth/session"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -277,6 +278,7 @@ export function invalidateDriveQuota(opts?: { clear?: boolean }): void {
 export function useDriveQuota(): DriveQuotaView | null {
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const key = activeAccount?.accountId ?? ""
+  const serverUrl = activeAccount?.serverUrl ?? ""
   const version = useSyncExternalStore(
     (l) => {
       quotaListeners.add(l)
@@ -298,7 +300,7 @@ export function useDriveQuota(): DriveQuotaView | null {
     () => null
   )
   useEffect(() => {
-    if (!activeAccount) return
+    if (!key || !serverUrl) return
     if (quotaState?.key === key && Date.now() - quotaState.at < 60_000) return
     if (quotaInflight?.key === key) return
     const abort = new AbortController()
@@ -329,13 +331,19 @@ export function useDriveQuota(): DriveQuotaView | null {
         try {
           const token = await getFreshAccessToken()
           if (abort.signal.aborted || seq !== quotaSeq) return
-          quota = await fetchDriveQuota(activeAccount.serverUrl, token)
-        } catch {
+          quota = await fetchDriveQuota(serverUrl, token)
+        } catch (err) {
+          if (
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403))
+          ) {
+            break
+          }
           if (attempt < 2 && !(await waitAbortable(2000 * (attempt + 1)))) return
         }
       }
       if (abort.signal.aborted || seq !== quotaSeq) return
-      quotaState = { key, quota, at: quota ? Date.now() : Date.now() - 45_000 }
+      quotaState = { key, quota, at: Date.now() }
       if (quotaInflight?.seq === seq) quotaInflight = null
       for (const l of quotaListeners) l()
     })()
@@ -343,6 +351,6 @@ export function useDriveQuota(): DriveQuotaView | null {
       abort.abort()
       if (quotaInflight?.seq === seq) quotaInflight = null
     }
-  }, [activeAccount, getFreshAccessToken, key, version])
+  }, [getFreshAccessToken, key, serverUrl, version])
   return snap
 }

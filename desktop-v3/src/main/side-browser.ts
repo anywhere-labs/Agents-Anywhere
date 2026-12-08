@@ -61,6 +61,9 @@ export interface SideBrowserManagerOptions {
   onEvent: (event: SideBrowserEvent) => void;
 }
 
+const MAX_SIDE_BROWSER_VIEWS = 16;
+const CAPTURE_OVERLAY_TIMEOUT_MS = 500;
+
 export class SideBrowserManager extends EventEmitter {
   private readonly getWindow: () => BrowserWindow | null;
   private readonly openExternal: (url: string) => Promise<void>;
@@ -72,6 +75,7 @@ export class SideBrowserManager extends EventEmitter {
   private lastBounds: SideBrowserBounds | null = null;
   private lastPreset: SideBrowserViewportPreset = "responsive";
   private visible = false;
+  private layoutGen = 0;
 
   constructor(options: SideBrowserManagerOptions) {
     super();
@@ -152,6 +156,16 @@ export class SideBrowserManager extends EventEmitter {
     }
     if (existing) {
       this.views.delete(cleanId);
+    }
+
+    // Evict oldest inactive view if view pool exceeds cap so memory stays bounded.
+    if (this.views.size >= MAX_SIDE_BROWSER_VIEWS) {
+      for (const candidateId of this.views.keys()) {
+        if (candidateId !== this.activeTabId) {
+          this.closeTab(candidateId);
+          break;
+        }
+      }
     }
 
     const ses = this.ensureSession();
@@ -244,6 +258,21 @@ export class SideBrowserManager extends EventEmitter {
     wc.on("devtools-closed", () => {
       entry.state.devToolsOpen = false;
       this.emitState(entry);
+    });
+    wc.on("render-process-gone", (_event, details) => {
+      if (this.views.get(cleanId) !== entry) return;
+      entry.state.loading = false;
+      entry.state.lastError = `Renderer exited (${details.reason})`;
+      this.detachEntry(entry);
+      this.emitState(entry);
+    });
+    wc.on("destroyed", () => {
+      if (this.views.get(cleanId) === entry) {
+        this.views.delete(cleanId);
+        if (this.activeTabId === cleanId) {
+          this.activeTabId = null;
+        }
+      }
     });
 
     wc.on("context-menu", (_event, params) => {
@@ -436,6 +465,7 @@ export class SideBrowserManager extends EventEmitter {
     visible: boolean;
     viewportPreset?: SideBrowserViewportPreset;
   }): void {
+    this.layoutGen += 1;
     this.activeTabId = input.activeTabId;
     this.lastBounds = input.bounds;
     this.visible = input.visible;
@@ -462,16 +492,30 @@ export class SideBrowserManager extends EventEmitter {
   async freezeForOverlay(tabId: string): Promise<string | null> {
     const entry = this.views.get(tabId);
     if (!entry || entry.view.webContents.isDestroyed()) return null;
+    const gen = this.layoutGen;
     let dataUrl: string | null = null;
     if (entry.attached) {
+      let timer: NodeJS.Timeout | undefined;
       try {
-        const image = await entry.view.webContents.capturePage();
-        if (!image.isEmpty()) {
+        const image = await Promise.race([
+          entry.view.webContents.capturePage(),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), CAPTURE_OVERLAY_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+        if (image && !image.isEmpty()) {
           dataUrl = image.toDataURL();
         }
       } catch {
         dataUrl = null;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
+    }
+    // If syncLayout ran while capturePage() was in flight, do not clobber the newer layout state.
+    if (this.layoutGen !== gen) {
+      return dataUrl;
     }
     this.visible = false;
     this.detachEntry(entry);
@@ -552,6 +596,7 @@ export class SideBrowserManager extends EventEmitter {
   }
 
   hideAll(): void {
+    this.layoutGen += 1;
     this.visible = false;
     for (const entry of this.views.values()) {
       this.detachEntry(entry);

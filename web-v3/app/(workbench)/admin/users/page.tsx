@@ -91,13 +91,16 @@ export default function AdminUsersPage() {
   const [newRole, setNewRole] = useState<"member" | "admin">("member")
   const [creating, setCreating] = useState(false)
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setError(null)
     try {
       const token = await getFreshAccessToken()
-      const res = await listAdminUsers(activeAccount.serverUrl, token, {
+      const res = await listAdminUsers(activeServerUrl, token, {
         ...(query ? { q: query } : {}),
         ...(roleFilter !== "all" ? { role: roleFilter } : {}),
         ...(statusFilter === "active"
@@ -116,7 +119,7 @@ export default function AdminUsersPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, page, query, roleFilter, sortBy, statusFilter])
+  }, [activeAccountId, activeServerUrl, getFreshAccessToken, page, query, roleFilter, sortBy, statusFilter])
 
   useEffect(() => {
     let alive = true

@@ -793,7 +793,12 @@ export class DeviceTunnelManager {
           const mesh = new Mesh(new Router(toWebSocketUrl(localConn.routerUrl)), {
             tunnel: tunnelSource,
           })
-          await mesh.connect()
+          try {
+            await mesh.connect()
+          } catch (err) {
+            await mesh.close().catch(() => undefined)
+            throw err
+          }
           if (this.connectGen.get(device.id) !== gen) {
             await mesh.close().catch(() => undefined)
             const replacement = this.pool.get(device.id)
@@ -952,7 +957,12 @@ export class DeviceTunnelManager {
       const mesh = new Mesh(new Router(remoteRouterUrl), {
         tunnel: tunnelSource,
       })
-      await mesh.connect()
+      try {
+        await mesh.connect()
+      } catch (err) {
+        await mesh.close().catch(() => undefined)
+        throw err
+      }
       if (this.connectGen.get(device.id) !== gen) {
         await mesh.close().catch(() => undefined)
         const replacement = this.pool.get(device.id)

@@ -97,6 +97,7 @@ import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
 const TABS = ["overview", "conversations", "terminals", "files", "previews", "logs"] as const
 type Tab = (typeof TABS)[number]
+const EMPTY_PROJECT_RECORDS: ProjectRecordView[] = []
 
 function uptime(seconds: number, zh: boolean): string {
   const d = Math.floor(seconds / 86400)
@@ -382,7 +383,10 @@ function DeviceWorkbenchPageInner() {
     setCwdFilter(searchCwdParam)
   }
 
-  const projectRecords = useMemo(() => deviceProjectsMap[deviceId] ?? [], [deviceProjectsMap, deviceId])
+  const projectRecords = useMemo(
+    () => deviceProjectsMap[deviceId] ?? EMPTY_PROJECT_RECORDS,
+    [deviceProjectsMap, deviceId]
+  )
 
   const loadArchivedProjects = useCallback(async () => {
     if (!tunnelManager || !tunnelDevice || tunnelDevice.presence !== "online" || unpaired) {

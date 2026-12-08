@@ -63,6 +63,8 @@ import {
   LOCKED_SESSION_POLL_INTERVAL_MS,
 } from "@/lib/aap/session-lock"
 import { AapClientError, type CommandInvocation, type SelectionValue } from "@/lib/aap/web-client"
+import { ControlApiError } from "@/lib/api/control-http"
+import { SessionExpiredError } from "@/lib/auth/session"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
@@ -226,9 +228,19 @@ export default function SessionWorkspacePage() {
         } catch (err) {
           if (abort.signal.aborted) return
           setConnecting(false)
-          // Pairing problems need the reader; a failed handshake (the device restarting, a network blip) is retried.
+          // Pairing, auth, or terminal not-found errors need user action; do not retry forever.
           if (err instanceof PairingError && err.code !== "e2e_handshake_failed") {
             setConnectError({ code: err.code, message: err.message })
+            return
+          }
+          const rpcInfo = inspectRpcError(err)
+          if (
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403 || err.status === 404)) ||
+            rpcInfo.code === "not_found" ||
+            rpcInfo.code === "permission_denied"
+          ) {
+            setConnectError({ code: rpcInfo.code ?? "watch_error", message: errorText(err) })
             return
           }
           setConnectError(

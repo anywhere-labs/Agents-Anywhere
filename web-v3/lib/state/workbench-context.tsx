@@ -28,6 +28,7 @@ import { clearAttachmentPreviews } from "@/lib/attachments/previews"
 import { threadMemory } from "@/components/conversation/virtual"
 import { ControlPlaneClient } from "@/lib/mesh/control-client"
 import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import {
   applyDeviceSessionsWatchEvent,
@@ -309,18 +310,24 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // Synthesize Desktop SSO account when Connector is logged in (spec §2.3).
+  // Depend only on primitive status fields so routine watch_status ticks never churn activeAccount references.
+  const desktopLoggedIn = Boolean(desktopState?.status?.logged_in)
+  const desktopStatusServerUrl = desktopState?.status?.server_url ?? null
+  const desktopStatusUserId = desktopState?.status?.user?.id ?? null
+  const desktopStatusUserEmail = desktopState?.status?.user?.email ?? null
+  const desktopStatusUserName = desktopState?.status?.user?.name ?? null
+  const desktopStatusDeviceName = desktopState?.status?.device_name ?? null
   const desktopSsoAccount = useMemo<StoredAccountSession | null>(() => {
-    const status = desktopState?.status
-    if (!status?.logged_in || !status.server_url || !status.user?.id) return null
-    const serverUrl = normalizeServerUrl(status.server_url)
-    const accountId = `${serverUrl}::${status.user.id}`
+    if (!desktopLoggedIn || !desktopStatusServerUrl || !desktopStatusUserId) return null
+    const serverUrl = normalizeServerUrl(desktopStatusServerUrl)
+    const accountId = `${serverUrl}::${desktopStatusUserId}`
     const user: UserView =
       desktopSsoUser?.accountId === accountId
         ? desktopSsoUser.user
         : {
-            id: status.user.id,
-            email: status.user.email ?? null,
-            display_name: status.user.name || status.device_name || status.user.id,
+            id: desktopStatusUserId,
+            email: desktopStatusUserEmail,
+            display_name: desktopStatusUserName || desktopStatusDeviceName || desktopStatusUserId,
             avatar: null,
             role: "user",
             created_at: new Date(0).toISOString(),
@@ -338,7 +345,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       user,
       lastUsedAt: 0,
     }
-  }, [desktopState?.status, desktopSsoUser])
+  }, [
+    desktopLoggedIn,
+    desktopStatusServerUrl,
+    desktopStatusUserId,
+    desktopStatusUserEmail,
+    desktopStatusUserName,
+    desktopStatusDeviceName,
+    desktopSsoUser,
+  ])
 
   const allAccounts = useMemo(() => {
     if (!desktopSsoAccount) return accounts
@@ -364,25 +379,28 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [deviceTrusts])
 
   // Synthesize Local Desktop device & merge with cloud devices (local ALWAYS wins on duplicate device_id).
+  const localConnDeviceId = desktopState?.localConnection?.deviceId ?? null
+  const localConnectorVersion = desktopState?.status?.connector_version ?? null
+  const localMode = desktopState?.status?.mode ?? "normal"
+  const localE2ePublicKey = desktopState?.status?.e2e_public_key ?? null
+  const localMountTimestampRef = useRef<string>(new Date().toISOString())
   const localDevice = useMemo<DeviceRecord | null>(() => {
-    const conn = desktopState?.localConnection
-    if (!conn) return null
-    const status = desktopState?.status
+    if (!localConnDeviceId) return null
     const bridge = getDesktopBridge()
-    const now = new Date().toISOString()
+    const ts = localMountTimestampRef.current
     return {
-      id: conn.deviceId,
-      name: status?.device_name || "This Computer",
+      id: localConnDeviceId,
+      name: desktopStatusDeviceName || "This Computer",
       platform: mapPlatformToDevicePlatform(bridge?.platform),
-      connector_version: status?.connector_version ?? bridge?.version ?? "3.0.0",
-      mode_hint: status?.mode ?? "normal",
+      connector_version: localConnectorVersion ?? bridge?.version ?? "3.0.0",
+      mode_hint: localMode,
       presence: "online",
-      created_at: now,
-      last_seen_at: now,
-      e2e_public_key_hint: status?.e2e_public_key ?? null,
+      created_at: ts,
+      last_seen_at: ts,
+      e2e_public_key_hint: localE2ePublicKey,
       is_local: true,
     }
-  }, [desktopState?.localConnection, desktopState?.status])
+  }, [localConnDeviceId, desktopStatusDeviceName, localConnectorVersion, localMode, localE2ePublicKey])
 
   const devices = useMemo<DeviceRecord[]>(() => {
     if (!localDevice) return cloudDevices
@@ -557,8 +575,36 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (current.authMode === "desktop_sso") {
       const bridge = getDesktopBridge()
       if (!bridge) throw new Error("Desktop bridge unavailable")
-      const tok = await bridge.auth.getAccessToken(60)
-      return tok.access_token
+      const inflight = refreshInFlightRef.current.get(current.accountId)
+      if (inflight) return inflight
+      const task = (async () => {
+        try {
+          const tok = await bridge.auth.getAccessToken(60)
+          return tok.access_token
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403)) ||
+            /(not signed in|not logged in|unauthenticated|session expired|refresh failed|invalid_grant|\b401\b|\b403\b)/iu.test(
+              msg
+            )
+          ) {
+            setDesktopSsoUser(null)
+            void refreshDesktopState()
+            throw new SessionExpiredError(msg)
+          }
+          throw err
+        }
+      })()
+      refreshInFlightRef.current.set(current.accountId, task)
+      try {
+        return await task
+      } finally {
+        if (refreshInFlightRef.current.get(current.accountId) === task) {
+          refreshInFlightRef.current.delete(current.accountId)
+        }
+      }
     }
 
     if (expiredAccountsRef.current.has(current.accountId)) throw new SessionExpiredError()
@@ -621,8 +667,17 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         invalidateDriveQuota()
         broadcastAuthSync({ type: "session_updated", accountId: next.accountId })
       }
-      if (activeAccountRef.current?.accountId === next.accountId) activeAccountRef.current = next
-      setAccounts((prev) => prev.map((a) => (a.accountId === next.accountId ? next : a)))
+      const tokenChanged =
+        didRefresh ||
+        next.accessToken !== current.accessToken ||
+        next.expiresAt !== current.expiresAt ||
+        next.refreshToken !== current.refreshToken
+      if (activeAccountRef.current?.accountId === next.accountId && tokenChanged) {
+        activeAccountRef.current = next
+      }
+      if (tokenChanged) {
+        setAccounts((prev) => prev.map((a) => (a.accountId === next.accountId ? next : a)))
+      }
       return next.accessToken
     })
     refreshInFlightRef.current.set(current.accountId, task)
@@ -633,7 +688,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         refreshInFlightRef.current.delete(current.accountId)
       }
     }
-  }, [broadcastAuthSync, expireSession])
+  }, [broadcastAuthSync, expireSession, refreshDesktopState])
 
   const lastMeRefreshRef = useRef<{ accountId: string; at: number }>({ accountId: "", at: 0 })
 
@@ -655,29 +710,40 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         const freshUser = await fetchMe(acct.serverUrl, tok, { force })
         if (activeAccountRef.current?.accountId !== acct.accountId) return null
         const prevUser = activeAccountRef.current.user
+        const userChanged = JSON.stringify(prevUser) !== JSON.stringify(freshUser)
         const entitlementsChanged =
           prevUser.plan !== freshUser.plan ||
           JSON.stringify(prevUser.entitlements ?? {}) !== JSON.stringify(freshUser.entitlements ?? {})
-        if (acct.authMode === "desktop_sso") {
-          setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
-        } else {
-          await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
-            const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
-            if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
-          })
-          const live = activeAccountRef.current
-          if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
-          setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
+        if (userChanged) {
+          if (acct.authMode === "desktop_sso") {
+            setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
+          } else {
+            await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
+              const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
+              if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
+            })
+            const live = activeAccountRef.current
+            if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
+            setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
+          }
         }
         if (force || entitlementsChanged) {
           invalidateDriveQuota()
         }
         return freshUser
-      } catch {
+      } catch (err) {
+        if (err instanceof ControlApiError && err.status === 401) {
+          if (acct.authMode === "desktop_sso") {
+            setDesktopSsoUser(null)
+            void refreshDesktopState()
+          } else {
+            void expireSession(acct)
+          }
+        }
         return null
       }
     },
-    [getFreshAccessToken]
+    [expireSession, getFreshAccessToken, refreshDesktopState]
   )
 
   const refreshSessionsOnce = useCallback(
@@ -1074,6 +1140,17 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           if (abort.signal.aborted) break
+          if (
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403))
+          ) {
+            if (err instanceof ControlApiError && err.status === 401 && acct.authMode !== "desktop_sso") {
+              void expireSession(acct)
+            }
+            setMeshConnected(false)
+            setMeshError(err.message)
+            break
+          }
           setMeshError(err instanceof Error ? err.message : String(err))
         }
         if (abort.signal.aborted) break
@@ -1101,13 +1178,19 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, currentAccountId, desktopMode, clientIdentity, getFreshAccessToken, refreshAccountProfile, refreshSessionsInternal])
 
-  // Whenever the local Desktop connection becomes ready or changes deviceId, refresh local device sessions immediately.
+  // Whenever the local Desktop connection becomes ready or changes deviceId/mode, refresh local device sessions immediately.
   const localDeviceId = localDevice?.id ?? null
+  const localDeviceMode = localDevice?.mode_hint ?? null
+  const localDeviceRef = useRef<DeviceRecord | null>(localDevice)
+  useIsomorphicLayoutEffect(() => {
+    localDeviceRef.current = localDevice
+  }, [localDevice])
   useEffect(() => {
-    if (!localDevice || !tunnelManager) return
+    const dev = localDeviceRef.current
+    if (!dev || !localDeviceId || !tunnelManager) return
     const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
     if (!activeAccountRef.current) {
-      const validIds = new Set([localDevice.id])
+      const validIds = new Set([dev.id])
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
       void vault.pruneDeviceSessionCaches(effectiveAccountId, validIds)
     }
@@ -1115,13 +1198,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       effectiveAccountId,
       null,
       tunnelManager,
-      [localDevice],
+      [dev],
       deviceTrustsRef.current
     )
     if (!activeAccountRef.current) {
       setMeshConnected(true)
     }
-  }, [localDeviceId, localDevice, tunnelManager, refreshSessionsInternal])
+  }, [localDeviceId, localDeviceMode, tunnelManager, refreshSessionsInternal])
 
   const refreshDeviceProjects = useCallback(async (deviceId?: string) => {
     const tunnels = tunnelsRef.current
@@ -1229,8 +1312,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             }
           } catch (err) {
             if (
-              err instanceof PairingError &&
-              (err.code === "tunnel_revoked" || err.code === "e2e_not_paired" || err.code === "e2e_required_locally")
+              err instanceof SessionExpiredError ||
+              (err instanceof ControlApiError && (err.status === 401 || err.status === 403)) ||
+              isMethodNotFound(err) ||
+              (err instanceof PairingError &&
+                (err.code === "tunnel_revoked" || err.code === "e2e_not_paired" || err.code === "e2e_required_locally"))
             ) {
               return
             }
@@ -1582,6 +1668,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (!target) return
       if (target.authMode !== "desktop_sso") {
         await vault.saveAccountSession({ ...target, lastUsedAt: Date.now() })
+      } else {
+        await vault.setActiveAccountId(accountId)
       }
       invalidateDriveQuota({ clear: true })
       setActiveAccountId(accountId)

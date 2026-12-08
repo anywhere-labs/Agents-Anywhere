@@ -409,3 +409,81 @@ test("checkNowIfOverdue() immediately checks after OS sleep advances wall clock 
   assert.equal(res.status, "upToDate");
   assert.equal(feedCalls, 1);
 });
+
+test("cleans stale downloads on startup, ignores stale-version installer cache, and cancels cleanly on factory reset", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-cleanup-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const downloadsDir = path.join(dir, "downloads");
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  const stalePart = path.join(downloadsDir, "AgentsAnywhere-3.0.0.dmg.part");
+  const staleOld = path.join(downloadsDir, "AgentsAnywhere-2.9.0.dmg");
+  fs.writeFileSync(stalePart, "partial");
+  fs.writeFileSync(staleOld, "old-installer");
+
+  let feedVersion = "3.1.0";
+  let downloadRequests = 0;
+  let abortedInFlight = false;
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: false,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://updates.example.com/v3",
+      downloadUrls: { darwin: "https://updates.example.com/v3/mac/latest" },
+    },
+    fetcher: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("latest-mac.yml")) {
+        return fakeResponse(`version: ${feedVersion}\npath: AgentsAnywhere-${feedVersion}.dmg\n`);
+      }
+      if (url.endsWith(".dmg") || url === "https://updates.example.com/v3/mac/latest") {
+        downloadRequests += 1;
+        if (downloadRequests === 1) {
+          return fakeResponse(new Uint8Array([1, 2, 3, 4]), {
+            contentType: "application/octet-stream",
+            url: `https://updates.example.com/v3/AgentsAnywhere-${feedVersion}.dmg`,
+          });
+        }
+        // Second download hangs until aborted by cancelForFactoryReset().
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            abortedInFlight = true;
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  // Startup sweeps orphaned files from updates/downloads.
+  assert.equal(fs.existsSync(stalePart), false);
+  assert.equal(fs.existsSync(staleOld), false);
+
+  await svc.check({ manual: true });
+  const downloaded = await svc.download({ silent: true });
+  assert.equal(downloaded.status, "ready");
+  assert.equal(downloadRequests, 1);
+
+  // When a newer version appears, the cached 3.1.0 installer must NOT be reused.
+  feedVersion = "3.2.0";
+  const checkedNew = await svc.check({ manual: true });
+  assert.equal(checkedNew.status, "available");
+  assert.equal(checkedNew.latestVersion, "3.2.0");
+
+  // Start downloading 3.2.0 and cancel via factory reset while in flight.
+  const inflight = svc.download({ silent: true });
+  await new Promise((r) => setTimeout(r, 10));
+  svc.cancelForFactoryReset();
+  await inflight;
+  assert.equal(abortedInFlight, true);
+  assert.equal(svc.getState().status, "idle");
+  assert.equal(fs.existsSync(downloadsDir) ? fs.readdirSync(downloadsDir).length : 0, 0);
+});

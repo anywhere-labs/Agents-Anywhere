@@ -238,9 +238,12 @@ export default function AdminOverviewPage() {
     return () => window.clearInterval(id)
   }, [])
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(
     async (opts?: { fresh?: boolean }) => {
-      if (!activeAccount) return
+      if (!activeAccountId || !activeServerUrl) return
       const fresh = Boolean(opts?.fresh)
       setLoading(true)
       if (fresh) setForcingFresh(true)
@@ -248,8 +251,8 @@ export default function AdminOverviewPage() {
       try {
         const token = await getFreshAccessToken()
         const [liveRes, trendsRes] = await Promise.all([
-          fetchAdminAnalyticsLive(activeAccount.serverUrl, token, { fresh }),
-          fetchAdminAnalyticsTrends(activeAccount.serverUrl, token, { days, tz, fresh }),
+          fetchAdminAnalyticsLive(activeServerUrl, token, { fresh }),
+          fetchAdminAnalyticsTrends(activeServerUrl, token, { days, tz, fresh }),
         ])
         setLive(liveRes)
         setTrends(trendsRes)
@@ -261,7 +264,7 @@ export default function AdminOverviewPage() {
         setForcingFresh(false)
       }
     },
-    [activeAccount, days, getFreshAccessToken, tz]
+    [activeAccountId, activeServerUrl, days, getFreshAccessToken, tz]
   )
 
   useEffect(() => {

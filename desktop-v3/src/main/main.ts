@@ -376,9 +376,11 @@ function flushBoundsSave(win: BrowserWindow | null | undefined): void {
 }
 
 function scheduleBoundsSave(win: BrowserWindow): void {
+  if (quitting) return;
   if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
   boundsSaveTimer = setTimeout(() => {
     boundsSaveTimer = null;
+    if (quitting) return;
     saveWindowBoundsNow(win);
   }, 300);
 }
@@ -473,6 +475,14 @@ function createWindow(): BrowserWindow {
       rendererReadyForDeepLinks = false;
     }
     sideBrowser?.hideAll();
+  });
+  win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      sideBrowser?.disposeAll();
+    }
+  });
+  win.webContents.on("render-process-gone", () => {
+    sideBrowser?.disposeAll();
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -691,7 +701,9 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
     u?.status ?? null,
     u?.latestVersion ?? null,
     u?.mode ?? null,
-    u?.status === "downloading" ? u.progressPercent : null,
+    u?.status === "downloading" && u.progressPercent !== null
+      ? Math.floor(u.progressPercent / 10) * 10
+      : null,
   ]);
   if (!force && signature === lastTraySignature) return;
   lastTraySignature = signature;
@@ -1050,6 +1062,7 @@ function installIpc(): void {
         connectorDataDir: supervisor.dataDir,
         updatesDir,
         disposeSideBrowser: () => {
+          updates?.cancelForFactoryReset();
           sideBrowser.disposeAll();
         },
         stopConnector: async () => {
@@ -1170,6 +1183,7 @@ if (!app.requestSingleInstanceLock()) {
       delete env.ELECTRON_RUN_AS_NODE;
       return env;
     });
+    if (quitting) return;
 
     supervisor = new ConnectorSupervisor({
       entry: resolveConnectorEntry({
@@ -1205,6 +1219,7 @@ if (!app.requestSingleInstanceLock()) {
     const autoUpdaterAdapter = app.isPackaged
       ? await createElectronAutoUpdaterAdapter().catch(() => null)
       : null;
+    if (quitting) return;
     const currentSettings = settings.get();
     updates = new DesktopUpdateService({
       directory: path.join(app.getPath("userData"), "updates"),
@@ -1247,7 +1262,11 @@ if (!app.requestSingleInstanceLock()) {
       onState: (state: DesktopUpdateState) => {
         broadcast(IPC.updatesStateEvent, state);
         refreshTray();
-        const menuSig = `${state.status}:${state.latestVersion ?? ""}:${state.mode}:${state.status === "downloading" ? state.progressPercent ?? "" : ""}`;
+        const quantizedPct =
+          state.status === "downloading" && state.progressPercent !== null
+            ? Math.floor(state.progressPercent / 10) * 10
+            : "";
+        const menuSig = `${state.status}:${state.latestVersion ?? ""}:${state.mode}:${quantizedPct}`;
         if (menuSig !== lastMenuUpdateSignature) {
           lastMenuUpdateSignature = menuSig;
           createMenu();

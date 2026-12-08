@@ -19,7 +19,7 @@ import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutable } from "../../common/executable.js";
+import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 
@@ -406,10 +406,18 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
 
 /** Default probe: the program on PATH / installer folders, and what it says for `--version`. */
 export const defaultProbeBinary: ProbeBinary = async (programs, { folders, env }) => {
-  const found = findProgram(programs, { folders, env });
+  const found = await findExecutableAsync(programs, { folders, env });
   if (found === undefined) return { path: undefined, version: null };
   return { path: found, version: await probeVersion(found, env).catch(() => null) };
 };
+
+function createCachedDefaultProbe(dirCache: AsyncDirEntriesCache): ProbeBinary {
+  return async (programs, { folders, env }) => {
+    const found = await findExecutableAsync(programs, { folders, env, dirCache });
+    if (found === undefined) return { path: undefined, version: null };
+    return { path: found, version: await probeVersion(found, env).catch(() => null) };
+  };
+}
 
 function scanEntryOfCatalog(agent: CatalogAgent, probe: ProbeResult, platform: AgentPlatform): AgentScanEntry {
   return {
@@ -448,7 +456,8 @@ function scanEntryOfCustom(agent: CustomAgentRecord, probe: ProbeResult): AgentS
 export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanEntry[]> {
   const now = options.now ?? Date.now;
   const env = inheritedEnv(options.env ?? process.env);
-  const probe = options.probeBinary ?? defaultProbeBinary;
+  const dirCache: AsyncDirEntriesCache = new Map();
+  const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache);
   const platform = options.platform ?? platformOf();
   const expectedIds = [...options.catalog.map((a) => a.id), ...options.customAgents.map((a) => a.agentId)];
 

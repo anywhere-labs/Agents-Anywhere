@@ -182,16 +182,19 @@ export default function AdminPreviewsPage() {
     if (uid) setFilterUserId(uid)
   }, [])
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setError(null)
     try {
       const token = await getFreshAccessToken()
       const filterParam = filterUserId ? { user_id: filterUserId } : undefined
       const [pRes, polRes] = await Promise.all([
-        listAdminPreviews(activeAccount.serverUrl, token, filterParam),
-        listAdminPreviewPolicies(activeAccount.serverUrl, token, filterParam),
+        listAdminPreviews(activeServerUrl, token, filterParam),
+        listAdminPreviewPolicies(activeServerUrl, token, filterParam),
       ])
       setPreviews(pRes.previews)
       setPolicies(polRes.policies)
@@ -200,7 +203,7 @@ export default function AdminPreviewsPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, filterUserId, getFreshAccessToken])
+  }, [activeAccountId, activeServerUrl, filterUserId, getFreshAccessToken])
 
   useEffect(() => {
     let alive = true

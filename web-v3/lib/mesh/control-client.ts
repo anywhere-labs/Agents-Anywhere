@@ -46,6 +46,7 @@ export class ControlPlaneClient {
   private readonly options: ControlPlaneClientOptions
   private mesh: Mesh | null = null
   private activeToken: RouterTokenEntry | null = null
+  private unavailableRefreshedTokens = new Set<string>()
   private connectInFlight: { promise: Promise<Mesh>; forced: boolean } | null = null
   private tokenRefreshInFlight: Promise<RouterTokenEntry> | null = null
   private generation = 0
@@ -68,8 +69,19 @@ export class ControlPlaneClient {
   private shouldRefreshOnError(err: unknown): boolean {
     if (err instanceof UnauthenticatedError) return true
     // Reverse proxies turn HTTP 401 on WS upgrade into close 1006 -> UnavailableError.
-    if (err instanceof UnavailableError && this.activeToken && !this.isTokenFresh(this.activeToken)) {
-      return true
+    // Allow refresh when the cached token is nearing expiry OR once per token (e.g. Router restarted
+    // and lost its in-memory tokens while the cached token still has >60s left).
+    if (err instanceof UnavailableError) {
+      if (!this.activeToken || !this.isTokenFresh(this.activeToken)) {
+        return true
+      }
+      if (!this.unavailableRefreshedTokens.has(this.activeToken.token)) {
+        if (this.unavailableRefreshedTokens.size >= 32) {
+          this.unavailableRefreshedTokens.clear()
+        }
+        this.unavailableRefreshedTokens.add(this.activeToken.token)
+        return true
+      }
     }
     return false
   }
@@ -143,7 +155,12 @@ export class ControlPlaneClient {
       const mesh = this.options.createMesh
         ? this.options.createMesh(routerUrl, tokenSource)
         : new Mesh(router, { token: tokenSource })
-      await mesh.connect()
+      try {
+        await mesh.connect()
+      } catch (err) {
+        await mesh.close().catch(() => undefined)
+        throw err
+      }
       if (gen !== this.generation) {
         await mesh.close().catch(() => undefined)
         if (this.mesh) return this.mesh
@@ -201,6 +218,7 @@ export class ControlPlaneClient {
     const m = this.mesh
     this.mesh = null
     this.activeToken = null
+    this.unavailableRefreshedTokens.clear()
     this.connectInFlight = null
     if (m) {
       await m.close().catch(() => undefined)

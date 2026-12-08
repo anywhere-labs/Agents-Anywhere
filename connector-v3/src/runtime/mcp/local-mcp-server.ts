@@ -55,6 +55,7 @@ export const LOCAL_MCP_SERVER_INSTRUCTIONS =
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
+const MAX_BATCH_REQUESTS = 32;
 
 const DEFAULT_DEVICES_LIMIT = 50;
 const MAX_DEVICES_LIMIT = 200;
@@ -709,6 +710,7 @@ export function readLocalMcpDiscovery(dataDir: string): LocalMcpDiscovery | null
 export async function handleLocalMcpJsonRpc(
   ctx: LocalMcpContext,
   request: JsonRpcRequest,
+  signal?: AbortSignal,
 ): Promise<JsonRpcResponse | null> {
   const reqId = request.id ?? null;
   const method = request.method;
@@ -775,7 +777,7 @@ export async function handleLocalMcpJsonRpc(
       return rpcError(reqId, -32602, "arguments must be an object");
     }
     try {
-      const payload = await executeLocalMcpTool(ctx, toolName, args as Record<string, unknown>);
+      const payload = await executeLocalMcpTool(ctx, toolName, args as Record<string, unknown>, signal);
       return rpcResult(reqId, {
         content: [{ type: "text", text: JSON.stringify(payload) }],
         structuredContent: payload,
@@ -1100,6 +1102,7 @@ async function executeLocalMcpTool(
   ctx: LocalMcpContext,
   toolName: string,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const deviceId = ctx.getDeviceId();
   const deviceName = ctx.getDeviceName();
@@ -1392,6 +1395,9 @@ async function executeLocalMcpTool(
       const startedAt = performance.now();
       const deadlineMs = startedAt + timeoutSeconds * 1000;
       const ac = new AbortController();
+      const onCallerAbort = () => ac.abort();
+      if (signal?.aborted) ac.abort();
+      else signal?.addEventListener("abort", onCallerAbort, { once: true });
       const clearDeadline = armMonotonicAbort(ac, deadlineMs);
 
       let latestSession: Record<string, unknown> | undefined;
@@ -1439,6 +1445,7 @@ async function executeLocalMcpTool(
         if (!ac.signal.aborted) throw err;
       } finally {
         clearDeadline();
+        signal?.removeEventListener("abort", onCallerAbort);
       }
 
       // Fetch one clean final snapshot so turn items & interactions are complete.
@@ -1732,6 +1739,7 @@ async function executeLocalMcpTool(
         ...(shell ? { shell } : {}),
         timeoutMs: timeoutSeconds * 1000,
         maxOutputChars,
+        ...(signal ? { signal } : {}),
       });
       return {
         device_id: deviceId,
@@ -1773,12 +1781,14 @@ async function executeLocalMcpTool(
           pressEnter: true,
           waitMs,
           maxChars: DEFAULT_TERMINAL_MAX_CHARS,
+          ...(signal ? { signal } : {}),
         })) as unknown as Record<string, unknown>;
       } else if (waitMs > 0) {
         initialOutput = (await ctx.terminals.readOutput(created.id, {
           mode: "screen",
           waitMs: Math.min(waitMs, 1_000),
           maxChars: DEFAULT_TERMINAL_MAX_CHARS,
+          ...(signal ? { signal } : {}),
         })) as unknown as Record<string, unknown>;
       }
       return {
@@ -1806,6 +1816,7 @@ async function executeLocalMcpTool(
         ...(afterSeq !== undefined ? { afterSeq } : {}),
         maxChars,
         waitMs,
+        ...(signal ? { signal } : {}),
       });
       return {
         device_id: deviceId,
@@ -1827,6 +1838,7 @@ async function executeLocalMcpTool(
         pressEnter,
         waitMs,
         maxChars,
+        ...(signal ? { signal } : {}),
       });
       return {
         device_id: deviceId,
@@ -2121,46 +2133,75 @@ export class LocalMcpHttpServer {
       return;
     }
 
-    // Support both single JSON-RPC request and batch array.
-    if (Array.isArray(parsed)) {
-      if (parsed.length === 0) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(rpcError(null, -32600, "Invalid Request: empty batch")));
+    // Support both single JSON-RPC request and bounded batch array, aborting in-flight work if client disconnects.
+    const reqAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on("close", onClose);
+    try {
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 0) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(rpcError(null, -32600, "Invalid Request: empty batch")));
+          return;
+        }
+        if (parsed.length > MAX_BATCH_REQUESTS) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify(
+              rpcError(null, -32600, `Invalid Request: batch exceeds max size ${MAX_BATCH_REQUESTS}`),
+            ),
+          );
+          return;
+        }
+        const replies: JsonRpcResponse[] = [];
+        for (const item of parsed) {
+          if (reqAbort.signal.aborted) return;
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            replies.push(rpcError(null, -32600, "Invalid Request"));
+            continue;
+          }
+          const reply = await handleLocalMcpJsonRpc(
+            this.#ctx,
+            item as JsonRpcRequest,
+            reqAbort.signal,
+          );
+          if (reply !== null) replies.push(reply);
+        }
+        if (reqAbort.signal.aborted || res.writableEnded) return;
+        if (replies.length === 0) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(replies));
         return;
       }
-      const replies: JsonRpcResponse[] = [];
-      for (const item of parsed) {
-        if (!item || typeof item !== "object" || Array.isArray(item)) {
-          replies.push(rpcError(null, -32600, "Invalid Request"));
-          continue;
-        }
-        const reply = await handleLocalMcpJsonRpc(this.#ctx, item as JsonRpcRequest);
-        if (reply !== null) replies.push(reply);
+
+      if (!parsed || typeof parsed !== "object") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(rpcError(null, -32600, "Invalid Request")));
+        return;
       }
-      if (replies.length === 0) {
+
+      const reply = await handleLocalMcpJsonRpc(
+        this.#ctx,
+        parsed as JsonRpcRequest,
+        reqAbort.signal,
+      );
+      if (reqAbort.signal.aborted || res.writableEnded) return;
+      if (reply === null) {
         res.writeHead(202);
         res.end();
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(replies));
-      return;
+      res.end(JSON.stringify(reply));
+    } finally {
+      res.off("close", onClose);
     }
-
-    if (!parsed || typeof parsed !== "object") {
-      res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(rpcError(null, -32600, "Invalid Request")));
-      return;
-    }
-
-    const reply = await handleLocalMcpJsonRpc(this.#ctx, parsed as JsonRpcRequest);
-    if (reply === null) {
-      res.writeHead(202);
-      res.end();
-      return;
-    }
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify(reply));
   }
 }
 

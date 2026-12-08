@@ -5,8 +5,11 @@
 // not start over.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
+import { ControlApiError } from "@/lib/api/control-http"
+import { SessionExpiredError } from "@/lib/auth/session"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { PairingError } from "@/lib/mesh/pairing"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
@@ -167,10 +170,44 @@ export function useDeviceAgents({
 
   const installing = current?.entries.some((e) => isInstalling(e.install?.job)) ?? false
   useEffect(() => {
-    if (!installing || !online) return
-    const timer = window.setInterval(() => void load(), INSTALL_POLL_MS)
-    return () => window.clearInterval(timer)
-  }, [installing, load, online])
+    if (!installing || !online || !tunnelManager || !device) return
+    let alive = true
+    let inFlight = false
+    const tick = () => {
+      if (!alive || inFlight || document.visibilityState === "hidden") return
+      inFlight = true
+      void tunnelManager
+        .listAgents(device)
+        .then((res) => {
+          if (!alive) return
+          setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
+          setList({ deviceId: device.id, managed: true, entries: res.agents })
+        })
+        .catch((err) => {
+          if (!alive) return
+          const info = inspectRpcError(err)
+          if (
+            err instanceof PairingError ||
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403))
+          ) {
+            alive = false
+            window.clearInterval(timer)
+            setErrorState({ deviceId: device.id, message: info.message })
+          }
+        })
+        .finally(() => {
+          inFlight = false
+        })
+    }
+    const timer = window.setInterval(tick, INSTALL_POLL_MS)
+    document.addEventListener("visibilitychange", tick)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", tick)
+    }
+  }, [device, installing, online, tunnelManager])
 
   // Keep `deviceInfoCache.status.runtimes` in sync with authoritative agent entries without firing a racy pre-RPC reload.
   useEffect(() => {

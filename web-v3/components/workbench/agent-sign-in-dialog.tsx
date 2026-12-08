@@ -90,6 +90,7 @@ function SignInBody({
   const [failure, setFailure] = useState<string | null>(null)
   const open = useRef(true)
   const waitingRef = useRef(false)
+  const signInAbortRef = useRef<AbortController | null>(null)
   const terminalRef = useRef<string | null>(null)
   const label = useMemo(() => clientLabel(navigator.userAgent), [])
   const transport = useMemo(() => createMeshTerminalTransport(tunnelManager, device), [device, tunnelManager])
@@ -164,11 +165,17 @@ function SignInBody({
 
   const submitAgentSignIn = async (method: SignInMethod, input?: Record<string, string>) => {
     setFailure(null)
+    signInAbortRef.current?.abort()
+    const abort = new AbortController()
+    signInAbortRef.current = abort
     waitingRef.current = true
     setWaiting(true)
     try {
-      const res = await untilAnswered(() => tunnelManager.signInAgent(device, target.id, method.id, input))
-      if (!open.current) return
+      const res = await untilAnswered(
+        () => tunnelManager.signInAgent(device, target.id, method.id, input),
+        { signal: abort.signal }
+      )
+      if (!open.current || abort.signal.aborted) return
       waitingRef.current = false
       setWaiting(false)
       if (res.status === "authenticated") {
@@ -263,6 +270,8 @@ function SignInBody({
     open.current = true
     return () => {
       open.current = false
+      signInAbortRef.current?.abort()
+      signInAbortRef.current = null
       const shouldCancel = waitingRef.current
       waitingRef.current = false
       window.setTimeout(() => {

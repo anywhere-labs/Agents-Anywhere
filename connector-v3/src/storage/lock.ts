@@ -3,9 +3,11 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   fsyncSync,
+  linkSync,
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -194,7 +196,7 @@ export async function defaultIsConnectorProcess(pid: number): Promise<boolean> {
     });
     const cmd = stdout.trim();
     if (!cmd) return false;
-    return /aa-connector|connector-v3/i.test(cmd);
+    return /aa-connector|connector-v3|desktop-entry\.mjs|serve\s+--rpc/i.test(cmd);
   } catch {
     // If inspection fails while PID is alive, err on the safe side and treat as stuck Connector.
     return true;
@@ -202,31 +204,121 @@ export async function defaultIsConnectorProcess(pid: number): Promise<boolean> {
 }
 
 function tryAtomicCreateLock(filePath: string, payload: ConnectorLockFile): boolean {
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  const tmpPath = `${filePath}.tmp.${payload.instance_nonce}`;
+  let tmpCreated = false;
   try {
-    const fd = openSync(filePath, "wx", 0o600);
+    const fd = openSync(tmpPath, "wx", 0o600);
+    tmpCreated = true;
     try {
-      writeSync(fd, `${JSON.stringify(payload, null, 2)}\n`, undefined, "utf8");
+      writeSync(fd, serialized, undefined, "utf8");
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    setSecureFileModeSync(tmpPath, 0o600);
+    linkSync(tmpPath, filePath);
     setSecureFileModeSync(filePath, 0o600);
     return true;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
       return false;
     }
+    if (
+      code === "EXDEV" ||
+      code === "EPERM" ||
+      code === "ENOSYS" ||
+      code === "ENOTSUP" ||
+      code === "EROFS"
+    ) {
+      // Fallback for filesystems that do not support hardlinks (e.g. FAT32/exFAT/network mounts).
+      try {
+        const fd = openSync(filePath, "wx", 0o600);
+        try {
+          writeSync(fd, serialized, undefined, "utf8");
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        setSecureFileModeSync(filePath, 0o600);
+        return true;
+      } catch (fallbackErr) {
+        if ((fallbackErr as NodeJS.ErrnoException).code === "EEXIST") {
+          return false;
+        }
+        throw fallbackErr;
+      }
+    }
     throw err;
+  } finally {
+    if (tmpCreated) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
   }
 }
 
-function reclaimStaleLock(filePath: string, myNonce: string): void {
+interface LockFileSnapshot {
+  lock: ConnectorLockFile | null;
+  ino?: number;
+  mtimeMs?: number;
+  size?: number;
+}
+
+function readLockSnapshot(dataDir: string): LockFileSnapshot {
+  const lPath = lockFilePath(dataDir);
+  let st: ReturnType<typeof statSync> | null = null;
+  try {
+    st = statSync(lPath);
+  } catch {
+    return { lock: null };
+  }
+  const lock = readLockFile(dataDir);
+  return {
+    lock,
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+  };
+}
+
+function reclaimStaleLock(
+  dataDir: string,
+  filePath: string,
+  myNonce: string,
+  expected: LockFileSnapshot,
+): boolean {
+  // Re-verify the lock file still represents the exact stale/corrupt file we inspected
+  // so two concurrent reclaimers cannot rename away each other's newly created live lock.
+  const current = readLockSnapshot(dataDir);
+  if (expected.lock) {
+    if (!current.lock || current.lock.instance_nonce !== expected.lock.instance_nonce) {
+      return false;
+    }
+  } else {
+    if (current.lock) {
+      return false;
+    }
+    if (
+      expected.ino !== undefined &&
+      (current.ino !== expected.ino ||
+        current.mtimeMs !== expected.mtimeMs ||
+        current.size !== expected.size)
+    ) {
+      return false;
+    }
+  }
+
   const stalePath = `${filePath}.stale.${myNonce}`;
   try {
     renameSync(filePath, stalePath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return;
+      return false;
     }
     throw err;
   }
@@ -235,6 +327,7 @@ function reclaimStaleLock(filePath: string, myNonce: string): void {
   } catch {
     // ignore cleanup failure
   }
+  return true;
 }
 
 export class ConnectorLock {
@@ -291,7 +384,8 @@ export class ConnectorLock {
       }
 
       // Step 2: Prefer live LocalAdmin/status probe before checking PID.
-      const existingLock = readLockFile(options.dataDir);
+      let existingSnap = readLockSnapshot(options.dataDir);
+      let existingLock = existingSnap.lock;
       const discovery = readLocalAdminDiscovery(options.dataDir);
       if (discovery && options.probeLocalAdmin) {
         const probe = await options.probeLocalAdmin(discovery, probeTimeoutMs).catch(() => null);
@@ -309,15 +403,23 @@ export class ConnectorLock {
         }
       }
 
-      // Unreadable / corrupt lock file: reclaim atomically and retry.
+      // Unreadable / corrupt lock file: wait briefly once in case an older writer is mid-flush,
+      // then reclaim atomically only if the exact same unreadable file is still present.
       if (!existingLock) {
-        reclaimStaleLock(lPath, myNonce);
-        continue;
+        if (existingSnap.size === 0) {
+          await delay(50);
+          existingSnap = readLockSnapshot(options.dataDir);
+          existingLock = existingSnap.lock;
+        }
+        if (!existingLock) {
+          reclaimStaleLock(options.dataDir, lPath, myNonce, existingSnap);
+          continue;
+        }
       }
 
       // Step 3a: Dead PID -> stale lock, reclaim via atomic rename.
       if (!isPidAlive(existingLock.pid)) {
-        reclaimStaleLock(lPath, myNonce);
+        reclaimStaleLock(options.dataDir, lPath, myNonce, existingSnap);
         continue;
       }
 
@@ -354,16 +456,17 @@ export class ConnectorLock {
       }
 
       // Re-check after grace window.
-      const postGraceLock = readLockFile(options.dataDir);
+      const postGraceSnap = readLockSnapshot(options.dataDir);
+      const postGraceLock = postGraceSnap.lock;
       if (!postGraceLock || !isPidAlive(postGraceLock.pid)) {
-        reclaimStaleLock(lPath, myNonce);
+        reclaimStaleLock(options.dataDir, lPath, myNonce, postGraceSnap);
         continue;
       }
 
       // Step 3c: Alive past grace window -> check OS PID reuse vs wedged Connector.
       const stillConnector = await isConnectorProcess(postGraceLock.pid);
       if (!stillConnector) {
-        reclaimStaleLock(lPath, myNonce);
+        reclaimStaleLock(options.dataDir, lPath, myNonce, postGraceSnap);
         continue;
       }
 

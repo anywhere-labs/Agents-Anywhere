@@ -271,10 +271,18 @@ export function controlProxyTarget(
 
 export type FetchLike = (input: string, init: RequestInit & { duplex?: "half" }) => Promise<Response>;
 
+export interface ProxyRequestOptions {
+  /** Max time to wait for upstream response headers before returning 504 (default: 30s; 0 disables). */
+  headersTimeoutMs?: number;
+}
+
+const DEFAULT_PROXY_HEADERS_TIMEOUT_MS = 30_000;
+
 export async function proxyRequest(
   request: Request,
   target: string,
   fetchImpl: FetchLike,
+  options?: ProxyRequestOptions,
 ): Promise<Response> {
   const headers = new Headers();
   request.headers.forEach((value, key) => {
@@ -288,6 +296,16 @@ export async function proxyRequest(
   } else {
     request.signal.addEventListener("abort", onRequestAbort, { once: true });
   }
+  const headersTimeoutMs = options?.headersTimeoutMs ?? DEFAULT_PROXY_HEADERS_TIMEOUT_MS;
+  let timedOut = false;
+  let headersTimer: NodeJS.Timeout | null = null;
+  if (headersTimeoutMs > 0) {
+    headersTimer = setTimeout(() => {
+      timedOut = true;
+      upstreamAbort.abort();
+    }, headersTimeoutMs);
+    headersTimer.unref?.();
+  }
   let upstream: Response;
   try {
     upstream = await fetchImpl(target, {
@@ -299,11 +317,25 @@ export async function proxyRequest(
     });
   } catch (error) {
     request.signal.removeEventListener("abort", onRequestAbort);
+    if (timedOut) {
+      return new Response(
+        JSON.stringify({
+          code: "control_timeout",
+          detail: `Control server timed out after ${headersTimeoutMs}ms`,
+        }),
+        { status: 504, headers: { "content-type": "application/json" } },
+      );
+    }
     const message = error instanceof Error ? error.message : String(error);
     return new Response(
       JSON.stringify({ code: "control_unreachable", detail: `Cannot reach the control server: ${message}` }),
       { status: 502, headers: { "content-type": "application/json" } },
     );
+  } finally {
+    if (headersTimer) {
+      clearTimeout(headersTimer);
+      headersTimer = null;
+    }
   }
   const out = new Headers();
   upstream.headers.forEach((value, key) => {

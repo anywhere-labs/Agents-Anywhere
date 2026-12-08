@@ -16,6 +16,7 @@ import { SessionExpiredError } from "@/lib/auth/session"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useI18n } from "@/components/i18n-provider"
 import {
+  ControlApiError,
   deleteAssistantEncryption,
   fetchAssistantEncryption,
   normalizeServerUrl,
@@ -1023,7 +1024,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             abort.signal
           )
         } catch (err) {
-          if (abort.signal.aborted || err instanceof SessionExpiredError) break
+          if (
+            abort.signal.aborted ||
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError &&
+              (err.status === 401 || err.status === 403 || err.status === 404 || err.status === 501))
+          ) {
+            break
+          }
         }
         if (abort.signal.aborted) break
         if (Date.now() - startedAt >= HEALTHY_SSE_RESET_MS) {

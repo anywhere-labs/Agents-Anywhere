@@ -2,6 +2,8 @@
 
 import { MeshCallError, UnauthenticatedError, type RpcDuplex } from "meshcall/web"
 
+import { ControlApiError } from "@/lib/api/control-http"
+import { SessionExpiredError } from "@/lib/auth/session"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import type { TerminalLink, TerminalLinkHandlers, TerminalTransport } from "@/lib/terminal/session"
@@ -17,8 +19,11 @@ const FATAL_CODES = new Set([
 
 /** Errors after which reconnecting cannot help: the terminal is gone or this client may not attach. */
 export function isFatalAttachError(error: unknown): boolean {
-  if (error instanceof PairingError) return true
-  if (error instanceof UnauthenticatedError) return false // the tunnel is refreshed on the next attach
+  if (error instanceof PairingError || error instanceof SessionExpiredError) return true
+  if (error instanceof ControlApiError && (error.status === 401 || error.status === 403 || error.status === 404)) {
+    return true
+  }
+  if (error instanceof UnauthenticatedError) return true // DeviceTunnelManager already refreshed once before throwing
   return error instanceof MeshCallError && FATAL_CODES.has(error.code)
 }
 

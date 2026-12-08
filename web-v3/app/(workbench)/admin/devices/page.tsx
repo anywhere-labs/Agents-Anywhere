@@ -60,13 +60,16 @@ export default function AdminDevicesPage() {
     if (uid) setUserIdFilter(uid)
   }, [])
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setError(null)
     try {
       const token = await getFreshAccessToken()
-      const res = await listAdminDevices(activeAccount.serverUrl, token, {
+      const res = await listAdminDevices(activeServerUrl, token, {
         ...(query ? { q: query } : {}),
         ...(userIdFilter ? { user_id: userIdFilter } : {}),
         ...(presenceFilter !== "all" ? { presence: presenceFilter } : {}),
@@ -82,7 +85,7 @@ export default function AdminDevicesPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, modeFilter, page, presenceFilter, query, userIdFilter])
+  }, [activeAccountId, activeServerUrl, getFreshAccessToken, modeFilter, page, presenceFilter, query, userIdFilter])
 
   useEffect(() => {
     let alive = true

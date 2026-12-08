@@ -354,6 +354,10 @@ export class DeviceGate {
 
     const scopeKey = peerScopeKey(profileId, clientPubKey);
     this.revokedPeers.add(scopeKey);
+    if (this.revokedPeers.size > 512) {
+      const oldest = this.revokedPeers.values().next().value;
+      if (oldest !== undefined) this.revokedPeers.delete(oldest);
+    }
 
     const controller = this.peerControllers.get(scopeKey);
     if (controller) {
@@ -607,6 +611,14 @@ export class DeviceGate {
       const nextCount = (this.activeCallCounts.get(scopeKey) ?? 1) - 1;
       if (nextCount <= 0) {
         this.activeCallCounts.delete(scopeKey);
+        if (this.peerControllers.size > 512) {
+          for (const [k, ctrl] of this.peerControllers) {
+            if (this.peerControllers.size <= 256) break;
+            if ((this.activeCallCounts.get(k) ?? 0) === 0 && !ctrl.signal.aborted) {
+              this.peerControllers.delete(k);
+            }
+          }
+        }
       } else {
         this.activeCallCounts.set(scopeKey, nextCount);
       }

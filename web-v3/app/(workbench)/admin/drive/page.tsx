@@ -51,13 +51,16 @@ export default function AdminDrivePage() {
   const [listFilterUserId, setListFilterUserId] = useState("")
   const [listFilterUser, setListFilterUser] = useState<AdminUserSearchHit | null>(null)
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const loadAccounts = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setAccountsLoading(true)
     setAccountsError(null)
     try {
       const token = await getFreshAccessToken()
-      const res = await listAdminDrivePolicies(activeAccount.serverUrl, token, {
+      const res = await listAdminDrivePolicies(activeServerUrl, token, {
         ...(listFilterUserId ? { user_id: listFilterUserId } : {}),
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
@@ -69,7 +72,7 @@ export default function AdminDrivePage() {
     } finally {
       setAccountsLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, listFilterUserId, page])
+  }, [activeAccountId, activeServerUrl, getFreshAccessToken, listFilterUserId, page])
 
   const show = useCallback((res: AdminDrivePolicyResponse) => {
     setPolicy(res)
@@ -85,10 +88,10 @@ export default function AdminDrivePage() {
       explicitId?: string
     ) => {
       const targetId = (explicitId ?? userId).trim()
-      if (!activeAccount || !targetId) return
+      if (!activeAccountId || !activeServerUrl || !targetId) return
       setBusy(true)
       try {
-        show(await fn(await getFreshAccessToken(), activeAccount.serverUrl, targetId))
+        show(await fn(await getFreshAccessToken(), activeServerUrl, targetId))
         if (saved) {
           toast.success(t("common.saved"))
           void loadAccounts()
@@ -99,7 +102,7 @@ export default function AdminDrivePage() {
         setBusy(false)
       }
     },
-    [activeAccount, getFreshAccessToken, loadAccounts, show, t, userId]
+    [activeAccountId, activeServerUrl, getFreshAccessToken, loadAccounts, show, t, userId]
   )
 
   useEffect(() => {
@@ -116,11 +119,11 @@ export default function AdminDrivePage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const uid = params.get("user_id")
-    if (uid && activeAccount) {
+    if (uid && activeAccountId && activeServerUrl) {
       setUserId(uid)
       void run((tok, server, id) => fetchAdminDrivePolicy(server, tok, id), false, uid)
     }
-  }, [activeAccount]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeAccountId, activeServerUrl]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const size = (bytes: number | null | undefined) =>
     bytes && bytes > 0 ? formatBytes(bytes) : t("common.unlimited")
