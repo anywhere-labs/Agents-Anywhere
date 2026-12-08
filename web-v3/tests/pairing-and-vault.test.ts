@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { generateE2EKey } from "meshcall/web"
+import { generateE2EKey, UnauthenticatedError } from "meshcall/web"
 import { describe, expect, it } from "vitest"
 
+import { AapClientError } from "@/lib/aap/web-client"
 import type { ControlPlaneClient } from "@/lib/mesh/control-client"
-import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { DeviceTunnelManager, isClientRevokedRpcError } from "@/lib/mesh/device-tunnel"
 import {
   buildTrustRecord,
   computeSasCode,
@@ -310,5 +311,109 @@ describe("SAS pairing trust pin & downgrade protection", () => {
     const poll3 = await manager.pollSasPairingStatus("dev_4stage", started.pairingId)
     expect(poll3.status).toBe("approved")
     expect(poll3.challenge).toBeUndefined()
+  })
+
+  it("classifies client_revoked, client_not_paired, and same-key server handshake refusal as revocation while ignoring router refusals", () => {
+    expect(
+      isClientRevokedRpcError(
+        new UnauthenticatedError("Client access was revoked", { details: { reason: "client_revoked" } })
+      )
+    ).toBe(true)
+    expect(
+      isClientRevokedRpcError(
+        new AapClientError("unauthenticated", "Client access was revoked", {
+          details: { reason: "client_revoked" },
+        })
+      )
+    ).toBe(true)
+    expect(
+      isClientRevokedRpcError(
+        new UnauthenticatedError("Client peer key is not paired", { details: { reason: "client_not_paired" } })
+      )
+    ).toBe(true)
+    // Router refusal (token expired) must NEVER trigger revocation / trust deletion.
+    expect(
+      isClientRevokedRpcError(
+        new UnauthenticatedError("token expired", { details: { source: "router", reason: "client_revoked" } })
+      )
+    ).toBe(false)
+    // Cold reconnect after revocation: server rejects Noise_IK with e2e_handshake_failed while advertising the same pubkey.
+    const handshakeErr = new UnauthenticatedError("End-to-end handshake failed", {
+      details: { source: "server", reason: "e2e_handshake_failed" },
+    })
+    expect(isClientRevokedRpcError(handshakeErr, { devicePubHint: "pub-same", pinnedPub: "pub-same" })).toBe(true)
+    // Different pubkey (possible key change or MITM) must NOT silently auto-clear pin.
+    expect(isClientRevokedRpcError(handshakeErr, { devicePubHint: "pub-other", pinnedPub: "pub-same" })).toBe(false)
+    expect(isClientRevokedRpcError(handshakeErr)).toBe(false)
+  })
+
+  it("evicts pooled E2EE tunnel, emits onClientRevoked, and throws PairingError(tunnel_revoked) on client_revoked RPC error", async () => {
+    const devKey = await generateE2EKey()
+    const manager = new DeviceTunnelManager(accountId, plaintextControl)
+    let closed = false
+    const fakeMesh = {
+      unary: async () => {
+        throw new UnauthenticatedError("Client access was revoked", {
+          details: { reason: "client_revoked" },
+        })
+      },
+      close: async () => {
+        closed = true
+      },
+    }
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set("dev_revoked_live", {
+      deviceId: "dev_revoked_live",
+      mode: "encrypted",
+      tunnelId: "tun_enc_1",
+      expiresAtMs: Date.now() + 3600_000,
+      mesh: fakeMesh,
+      pinnedPub: devKey.publicKey,
+    })
+
+    const revokedIds: string[] = []
+    manager.onClientRevoked((id) => revokedIds.push(id))
+
+    const err = await manager
+      .getDeviceInfo({ id: "dev_revoked_live", mode_hint: "encrypted", presence: "online" })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(PairingError)
+    expect((err as PairingError).code).toBe("tunnel_revoked")
+    expect(revokedIds).toEqual(["dev_revoked_live"])
+    expect(closed).toBe(true)
+  })
+
+  it("fails fast with e2e_required_locally when a pinned device reports mode_hint=normal without silently wiping trust", async () => {
+    const devKey = await generateE2EKey()
+    await vault.saveDeviceTrust(
+      accountId,
+      buildTrustRecord({ deviceId: "dev_normal_fallback", devicePub: devKey.publicKey, deviceNameHint: "Mac" })
+    )
+    let openTunnelCalled = false
+    const spyControl = {
+      openTunnel: async () => {
+        openTunnelCalled = true
+        return {
+          router_url: "wss://router.invalid",
+          credential: "mtun_plain_credential",
+          tunnel_id: "tun_plain",
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          mode: "normal" as const,
+        }
+      },
+    } as unknown as ControlPlaneClient
+
+    const manager = new DeviceTunnelManager(accountId, spyControl)
+    const err = await manager
+      .getDeviceInfo({ id: "dev_normal_fallback", mode_hint: "normal", presence: "online" })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(PairingError)
+    expect((err as PairingError).code).toBe("e2e_required_locally")
+    // Must not call openTunnel or silently delete require_e2ee pin before user confirms.
+    expect(openTunnelCalled).toBe(false)
+    expect((await vault.getDeviceTrust(accountId, "dev_normal_fallback"))?.require_e2ee).toBe(true)
+
+    // Once user explicitly confirms and clears the pin, require_e2ee is gone.
+    await vault.removeDeviceTrust(accountId, "dev_normal_fallback")
+    expect(await vault.getDeviceTrust(accountId, "dev_normal_fallback")).toBeNull()
   })
 })

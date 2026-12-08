@@ -12,6 +12,7 @@ export interface WorkbenchUi {
   openSettings: (section?: SettingsSection) => void
   openSignIn: (opts?: { addAccount?: boolean }) => void
   openOnboarding: () => void
+  requestNormalFallbackConfirm: (deviceId: string) => void
   orchesEnabled: boolean
   orchesSheetOpen: boolean
   toggleOrches: () => void
@@ -26,6 +27,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openSettings: noop,
   openSignIn: noop,
   openOnboarding: noop,
+  requestNormalFallbackConfirm: noop,
   orchesEnabled: true,
   orchesSheetOpen: false,
   toggleOrches: noop,

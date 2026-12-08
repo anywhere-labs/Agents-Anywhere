@@ -14,7 +14,9 @@ import type { AgentEntry, DeviceRecord, DeviceSettings, DeviceStatus, DriveQuota
 import { isInstalled } from "@/lib/workbench/agents"
 import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
-export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
+  e2e_public_key_hint?: string | null
+}
 
 export interface DeviceInfoState {
   status: DeviceStatus | null
@@ -97,6 +99,16 @@ class DeviceInfoCache {
     this.set(manager, deviceId, { settings })
   }
 
+  clear(manager: DeviceTunnelManager, deviceId: string) {
+    const map = this.entries.get(manager)
+    const hadEntry = Boolean(map?.delete(deviceId))
+    const hadFail = Boolean(this.failedAt.get(manager)?.delete(deviceId))
+    if (hadEntry || hadFail) {
+      this.rev += 1
+      for (const l of this.listeners) l()
+    }
+  }
+
   /** Keep cached `status.runtimes` and `status.agent_scratch_dirs` synchronized with authoritative `aa.v3.Agents` entries. */
   syncAgentEntries(manager: DeviceTunnelManager, deviceId: string, entries: readonly AgentEntry[]) {
     const current = this.get(manager, deviceId)
@@ -151,9 +163,17 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
   )
   // The record is replaced on every presence heartbeat (~20 s); tunnel calls must not restart on that.
   const tunnelDevice = useMemo<TunnelDevice | null>(
-    () => (device ? { id: device.id, mode_hint: device.mode_hint, presence: device.presence } : null),
+    () =>
+      device
+        ? {
+            id: device.id,
+            mode_hint: device.mode_hint,
+            presence: device.presence,
+            e2e_public_key_hint: device.e2e_public_key_hint ?? null,
+          }
+        : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [device?.id, device?.mode_hint, device?.presence]
+    [device?.id, device?.mode_hint, device?.presence, device?.e2e_public_key_hint]
   )
   const trust = deviceId ? deviceTrusts[deviceId] : undefined
   const encrypted = device?.mode_hint === "encrypted" || Boolean(trust)
@@ -163,12 +183,15 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
     () => EMPTY
   )
   const shouldLoad = opts.load !== false
-  // Pairing in this browser clears an "unpaired" failure at once.
+  // Pairing in this browser clears an "unpaired" failure at once; clearing a pin for normal mode retries immediately.
   const paired = Boolean(trust)
   useEffect(() => {
     if (!shouldLoad || !tunnelManager || !tunnelDevice || tunnelDevice.presence !== "online") return
-    const unpaired = deviceInfoCache.get(tunnelManager, tunnelDevice.id).error?.code === "e2e_not_paired"
-    void deviceInfoCache.load(tunnelManager, tunnelDevice, paired && unpaired)
+    const prevCode = deviceInfoCache.get(tunnelManager, tunnelDevice.id).error?.code
+    const force =
+      (paired && (prevCode === "e2e_not_paired" || prevCode === "tunnel_revoked")) ||
+      (!paired && tunnelDevice.mode_hint === "normal" && prevCode === "e2e_required_locally")
+    void deviceInfoCache.load(tunnelManager, tunnelDevice, force)
   }, [paired, shouldLoad, tunnelDevice, tunnelManager])
   const reload = useCallback(() => {
     if (!tunnelManager || !tunnelDevice) return Promise.resolve()

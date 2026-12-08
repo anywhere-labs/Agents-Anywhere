@@ -405,3 +405,77 @@ test("StateDb persists scratchDirs, manual project flags, prunes auto scratch pr
   assert.ok(db.getProject(manualScratch.id));
   assert.ok(db.getProject(autoRepo.id));
 });
+
+test("StateDb inserts new sessions at start in manual mode, normalizes empty/older updated_at, and breaks timestamp ties by id ASC", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  const pinned = db.upsertSessionMeta({
+    nativeSessionId: "pinned-1",
+    agentId: "claude",
+    cwd: "/tmp/proj",
+    title: "Pinned",
+    pinned: true,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+  const older = db.upsertSessionMeta({
+    nativeSessionId: "old-1",
+    agentId: "claude",
+    cwd: "/tmp/proj",
+    title: "Older",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  });
+  const newerExisting = db.upsertSessionMeta({
+    nativeSessionId: "old-2",
+    agentId: "claude",
+    cwd: "/tmp/proj",
+    title: "Newer Existing",
+    updatedAt: "2026-12-03T00:00:00.000Z",
+  });
+
+  // Brand-new session inserted with insertAt: "start" + empty updatedAt must normalize updated_at >= created_at
+  // and receive a sort_key strictly before existing unpinned sessions.
+  const created = db.upsertSessionMeta({
+    nativeSessionId: "fresh-1",
+    agentId: "claude",
+    cwd: "/tmp/proj",
+    title: "Fresh",
+    createdAt: "2026-12-08T01:00:00.000Z",
+    updatedAt: "",
+    insertAt: "start",
+  });
+  assert.equal(created.updated_at, "2026-12-08T01:00:00.000Z");
+  assert.equal(created.pinned, false);
+  assert.ok(created.sort_key < older.sort_key);
+  assert.ok(created.sort_key < newerExisting.sort_key);
+
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "manual" }).map((s) => s.id),
+    [pinned.id, created.id, older.id, newerExisting.id],
+  );
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "recent" }).map((s) => s.id),
+    [pinned.id, created.id, newerExisting.id, older.id],
+  );
+
+  // Identical updated_at ties are broken deterministically by id ASC.
+  const tieZ = db.upsertSessionMeta({
+    nativeSessionId: "tie-z",
+    agentId: "codex",
+    cwd: "/tmp/ties",
+    title: "Z",
+    updatedAt: "2026-12-08T02:00:00.000Z",
+  });
+  const tieA = db.upsertSessionMeta({
+    nativeSessionId: "tie-a",
+    agentId: "codex",
+    cwd: "/tmp/ties",
+    title: "A",
+    updatedAt: "2026-12-08T02:00:00.000Z",
+  });
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/ties", sortMode: "recent" }).map((s) => s.id),
+    [tieA.id, tieZ.id],
+  );
+});

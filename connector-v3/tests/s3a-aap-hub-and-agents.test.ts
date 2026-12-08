@@ -1833,3 +1833,60 @@ test("S3a: locked_by_other_writer read-only session never pollutes cached agent 
   assert.equal(cached.commands.find((c) => c.id === "compact")?.disabled, undefined);
   assert.equal(cached.selections.find((s) => s.id === "model")?.options?.length, 2);
 });
+
+test("S3a: createSession places new conversation first in both recent and manual modes and persists post-initial_send updated_at", async (t) => {
+  const h = makeHarness(t);
+  const { hub, stateDb } = h;
+  await hub.enableAgent("claude");
+
+  const projectCwd = path.join(h.dataDir, "work");
+  mkdirSync(projectCwd, { recursive: true });
+
+  // Seed existing older sessions + switch device sortMode to manual (as happens after any drag reorder).
+  const oldA = stateDb.upsertSessionMeta({
+    nativeSessionId: "old-a",
+    agentId: "claude",
+    cwd: projectCwd,
+    title: "Old A",
+    updatedAt: "2026-12-01T01:00:00.000Z",
+  });
+  const oldB = stateDb.upsertSessionMeta({
+    nativeSessionId: "old-b",
+    agentId: "claude",
+    cwd: projectCwd,
+    title: "Old B",
+    updatedAt: "2026-12-02T01:00:00.000Z",
+  });
+  stateDb.updateSettings({ sortMode: "manual" });
+
+  // Advance hub clock past seeded sessions and create a new session with initial_send.
+  h.clock.now += 5_000;
+  const res = await hub.createSession(
+    {
+      agent: "claude",
+      cwd: projectCwd,
+      title: "Brand New",
+      initial_send: {
+        client_msg_id: "msg-initial-1",
+        parts: [{ type: "text", text: "Hello from test" }],
+      },
+    },
+    {},
+  );
+  assert.equal(res.session.ext?.["aa/pinned"], false);
+  assert.ok(res.session.updated_at >= res.session.created_at);
+
+  // StateDb itself must persist the post-send updated_at and place the new session first in BOTH manual and recent modes.
+  const meta = stateDb.getSessionMeta(res.session.id);
+  assert.ok(meta);
+  assert.equal(meta.updated_at, res.session.updated_at);
+  assert.ok(meta.sort_key < oldA.sort_key);
+  assert.ok(meta.sort_key < oldB.sort_key);
+
+  const manualList = await hub.getSessions({ cwd: projectCwd }, {});
+  assert.equal(manualList.sessions[0]?.id, res.session.id);
+
+  stateDb.updateSettings({ sortMode: "recent" });
+  const recentList = await hub.getSessions({ cwd: projectCwd }, {});
+  assert.equal(recentList.sessions[0]?.id, res.session.id);
+});

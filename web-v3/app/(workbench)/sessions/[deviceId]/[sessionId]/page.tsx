@@ -50,6 +50,7 @@ import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picke
 import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -117,11 +118,13 @@ export default function SessionWorkspacePage() {
   const router = useRouter()
   const { t, locale } = useI18n()
   const { state: sidebarState } = useSidebar()
+  const { requestNormalFallbackConfirm } = useWorkbenchUi()
   const { ready: workbenchReady, activeAccount, clientIdentity, sessions, isLocalDevice, refreshSessions } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const sessionId = decodeURIComponent(params.sessionId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, tunnelManager } = useDevice(deviceId)
+  const paired = Boolean(trust)
   const quota = useDriveQuota()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
 
@@ -228,7 +231,7 @@ export default function SessionWorkspacePage() {
     return () => {
       abort.abort()
     }
-  }, [retryNonce, sessionId, store, tunnelDevice, tunnelManager])
+  }, [paired, retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
   const loadOlder = useCallback(async () => {
     if (!tunnelManager || !tunnelDevice) return
@@ -1304,7 +1307,7 @@ export default function SessionWorkspacePage() {
             </div>
           )}
 
-          {connectError?.code === "e2e_not_paired" ? (
+          {connectError?.code === "e2e_not_paired" || connectError?.code === "tunnel_revoked" ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
               <LockIcon className="size-8 stroke-[1.5] text-warning" />
               <h2 className="mt-4 text-base font-semibold text-foreground">{t("devices.unpaired")}</h2>
@@ -1318,10 +1321,21 @@ export default function SessionWorkspacePage() {
                   ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
                   : connectError.message}
               </p>
-              <Button variant="outline" size="sm" className="mt-4" onClick={() => setRetryNonce((n) => n + 1)}>
-                <RefreshCwIcon className="size-3.5" />
-                {t("common.refresh")}
-              </Button>
+              {connectError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-4"
+                  onClick={() => requestNormalFallbackConfirm(device.id)}
+                >
+                  {t("devices.normalFallbackAction")}
+                </Button>
+              ) : (
+                <Button variant="outline" size="sm" className="mt-4" onClick={() => setRetryNonce((n) => n + 1)}>
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("common.refresh")}
+                </Button>
+              )}
             </div>
           ) : !connecting && control?.load?.state === "failed" && noMessages ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
@@ -1417,15 +1431,26 @@ export default function SessionWorkspacePage() {
                           ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
                           : t("conv.connectionLost", { error: connectError.message })}
                       </span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 gap-1 rounded-full px-2.5 text-xs"
-                        onClick={() => setRetryNonce((n) => n + 1)}
-                      >
-                        <RefreshCwIcon className="size-3.5" />
-                        {t("common.refresh")}
-                      </Button>
+                      {connectError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1 rounded-full px-2.5 text-xs"
+                          onClick={() => requestNormalFallbackConfirm(device.id)}
+                        >
+                          {t("devices.normalFallbackAction")}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1 rounded-full px-2.5 text-xs"
+                          onClick={() => setRetryNonce((n) => n + 1)}
+                        >
+                          <RefreshCwIcon className="size-3.5" />
+                          {t("common.refresh")}
+                        </Button>
+                      )}
                     </div>
                   )}
                   {(() => {
