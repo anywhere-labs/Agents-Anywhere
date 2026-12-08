@@ -174,7 +174,7 @@ export default function AdminAuditPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
         <AdminUserPicker
           value={userFilter}
           selectedUser={selectedUser}
@@ -212,7 +212,7 @@ export default function AdminAuditPage() {
         tabIndex={0}
         role="region"
         aria-label={t("admin.audit.title")}
-        className="overflow-x-auto rounded-card bg-card p-2"
+        className="min-w-0 max-w-full overflow-x-auto rounded-card bg-card p-2"
       >
         <DataTable
           rows={logs}

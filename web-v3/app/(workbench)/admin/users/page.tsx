@@ -325,7 +325,7 @@ export default function AdminUsersPage() {
         title={t("admin.users.title")}
         description={t("admin.users.desc")}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
               <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
               {t("common.refresh")}
@@ -338,7 +338,7 @@ export default function AdminUsersPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-2.5">
         <SearchInput
           label={t("admin.users.search")}
           placeholder={t("admin.users.search")}
@@ -397,7 +397,7 @@ export default function AdminUsersPage() {
         tabIndex={0}
         role="region"
         aria-label={t("admin.users.title")}
-        className="overflow-x-auto rounded-card bg-card p-2"
+        className="min-w-0 max-w-full overflow-x-auto rounded-card bg-card p-2"
       >
         <DataTable
           rows={users}

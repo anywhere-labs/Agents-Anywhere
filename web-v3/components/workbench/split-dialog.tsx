@@ -86,11 +86,13 @@ export function SplitDialog<Id extends string>({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
+        data-split-dialog="true"
+        data-phone-fullscreen={phone ? "true" : undefined}
         className={cn(
           "flex gap-0 overflow-hidden p-0",
           phone
             ? "top-0 left-0 h-dvh w-screen max-w-none translate-x-0 translate-y-0 rounded-none sm:max-w-none"
-            : "h-[min(680px,calc(100dvh-4rem))] w-[calc(100%-3rem)] max-w-[56rem] sm:max-w-[56rem]"
+            : "h-[min(620px,calc(100dvh-7rem))] w-[calc(100%-3rem)] max-w-[56rem] sm:max-w-[56rem]"
         )}
       >
         <DialogDescription className="sr-only">{description}</DialogDescription>

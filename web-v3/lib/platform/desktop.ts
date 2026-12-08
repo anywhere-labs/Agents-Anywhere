@@ -425,6 +425,15 @@ export function isDesktopApp(): boolean {
   return getDesktopBridge() !== null
 }
 
+/** True when running inside Electron on Windows (`titleBarOverlay` occupies the top-right corner). */
+export function isWindowsDesktop(): boolean {
+  if (typeof window === "undefined") return false
+  const platform =
+    getDesktopBridge()?.platform ??
+    (typeof document !== "undefined" ? document.documentElement.dataset.desktopPlatform : undefined)
+  return platform === "win32"
+}
+
 /** Open an external URL via Electron shell in Desktop, or a safe new tab in the browser. */
 export function openExternalUrl(url: string): void {
   const bridge = getDesktopBridge()

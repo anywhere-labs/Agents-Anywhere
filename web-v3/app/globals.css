@@ -587,6 +587,21 @@ html[data-desktop-platform="win32"] [data-slot="sheet-content"][data-side="right
   height: calc(100% - 3.5rem);
 }
 
+/* Keep centered dialogs & settings modals clear of Windows' 56px native titleBarOverlay (— □ ×). */
+html[data-desktop-platform="win32"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]) {
+  top: calc(50% + 1.75rem);
+  max-height: calc(100dvh - 5rem);
+}
+
+html[data-desktop-platform="win32"] [data-slot="dialog-content"][data-split-dialog="true"]:not([data-phone-fullscreen="true"]) {
+  height: min(620px, calc(100dvh - 6rem));
+}
+
+/* Suppress top-bar button tooltips on Windows Desktop so they never collide with native window controls. */
+html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topbar-hidden="true"] {
+  display: none;
+}
+
 /* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
 * {
   scrollbar-width: thin;

@@ -1018,7 +1018,7 @@ export function OrchesWorkspace({
 
               <GlassPillGroup aria-label={t("conv.more")}>
                 {!isSheet && conversation && (
-                  <Tooltip>
+                  <Tooltip hideOnWindowsDesktop>
                     <TooltipTrigger
                       render={
                         <Button
@@ -1039,7 +1039,7 @@ export function OrchesWorkspace({
                 )}
 
                 {isSheet ? (
-                  <Tooltip>
+                  <Tooltip hideOnWindowsDesktop>
                     <TooltipTrigger
                       render={
                         <Button
@@ -1058,7 +1058,7 @@ export function OrchesWorkspace({
                     <TooltipContent>{t("shell.openOrchesFullPage")}</TooltipContent>
                   </Tooltip>
                 ) : (
-                  <Tooltip>
+                  <Tooltip hideOnWindowsDesktop>
                     <TooltipTrigger
                       render={
                         <Button
@@ -1118,7 +1118,7 @@ export function OrchesWorkspace({
                 </DropdownMenu>
 
                 {isSheet && onClose && (
-                  <Tooltip>
+                  <Tooltip hideOnWindowsDesktop>
                     <TooltipTrigger
                       render={
                         <Button

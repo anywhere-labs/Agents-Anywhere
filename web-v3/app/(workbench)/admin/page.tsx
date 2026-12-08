@@ -167,7 +167,7 @@ function StatCard({
   loading?: boolean
 }) {
   const inner = (
-    <div className="flex h-full flex-col justify-between gap-3 rounded-card bg-card p-5 transition-colors hover:bg-card/80">
+    <div className="flex h-full min-w-0 flex-col justify-between gap-3 rounded-card bg-card p-4 transition-colors hover:bg-card/80 sm:p-5">
       <div className="flex items-center justify-between gap-2 text-muted-foreground">
         <span className="text-xs font-medium">{label}</span>
         <Icon className="size-4 shrink-0" />
@@ -199,7 +199,7 @@ function StatCard({
     return (
       <Link
         href={href}
-        className="block rounded-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="block min-w-0 rounded-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {inner}
       </Link>
@@ -460,8 +460,8 @@ export default function AdminOverviewPage() {
         title={t("admin.overview.title")}
         description={t("admin.overview.description")}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-full bg-card p-1">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <div className="inline-flex max-w-full items-center overflow-x-auto rounded-full bg-card p-1">
               {DAY_WINDOWS.map((w) => (
                 <button
                   key={w}
@@ -497,8 +497,8 @@ export default function AdminOverviewPage() {
 
       {/* Cache Freshness & Rollup Performance Strip */}
       {(live || trends) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-4 py-2.5 text-xs text-muted-foreground">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-4 py-2.5 text-xs text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Badge
               variant={
                 (trends?.cache_source ?? live?.cache_source) === "prewarm"
@@ -517,8 +517,8 @@ export default function AdminOverviewPage() {
             </span>
           </div>
           {trends && (
-            <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
-              <DatabaseIcon className="size-3 text-muted-foreground/80" />
+            <span className="flex min-w-0 items-center gap-1.5 font-mono text-xs tabular-nums break-words">
+              <DatabaseIcon className="size-3 shrink-0 text-muted-foreground/80" />
               {t("admin.analytics.rollupHint", {
                 reused: trends.rollup_days_reused,
                 computed: trends.rollup_days_computed,
@@ -635,8 +635,8 @@ export default function AdminOverviewPage() {
       </div>
 
       {/* Row 2: Daily Activity Trends + Cumulative Growth Curve */}
-      <div className="grid gap-4 xl:grid-cols-12">
-        <section className="space-y-4 rounded-card bg-card p-5 xl:col-span-7">
+      <div className="grid min-w-0 gap-4 xl:grid-cols-12">
+        <section className="min-w-0 space-y-4 rounded-card bg-card p-4 sm:p-5 xl:col-span-7">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-0.5">
               <h2 className="text-sm font-semibold text-foreground">
@@ -719,7 +719,7 @@ export default function AdminOverviewPage() {
           )}
         </section>
 
-        <section className="flex flex-col justify-between gap-4 rounded-card bg-card p-5 xl:col-span-5">
+        <section className="flex min-w-0 flex-col justify-between gap-4 rounded-card bg-card p-4 sm:p-5 xl:col-span-5">
           <div className="space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">
@@ -796,8 +796,8 @@ export default function AdminOverviewPage() {
       </div>
 
       {/* Row 3: 24-Hour Peak Distribution & Weekly Retention Cohorts */}
-      <div className="grid gap-4 lg:grid-cols-12">
-        <section className="flex flex-col justify-between gap-4 rounded-card bg-card p-5 lg:col-span-6">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-12">
+        <section className="flex min-w-0 flex-col justify-between gap-4 rounded-card bg-card p-4 sm:p-5 lg:col-span-6">
           <div className="space-y-0.5">
             <h3 className="text-sm font-semibold text-foreground">
               {t("admin.analytics.hourlyTitle")}
@@ -816,7 +816,7 @@ export default function AdminOverviewPage() {
           )}
         </section>
 
-        <div className="lg:col-span-6">
+        <div className="min-w-0 lg:col-span-6">
           <RetentionCohortCard
             title={t("admin.analytics.retentionTitle")}
             description={t("admin.analytics.retentionDesc")}
@@ -834,8 +834,8 @@ export default function AdminOverviewPage() {
       </div>
 
       {/* Row 4: Fleet + Client Ecosystem, Top Drive Consumers & Ranked Control Actions */}
-      <div className="grid gap-4 md:grid-cols-12">
-        <div className="flex md:col-span-5">
+      <div className="grid min-w-0 gap-4 md:grid-cols-12">
+        <div className="flex min-w-0 md:col-span-5">
           <FleetCompositionCard
             title={t("admin.analytics.fleetDistribution")}
             modeHeading={t("admin.analytics.byMode")}
@@ -850,7 +850,7 @@ export default function AdminOverviewPage() {
             versions={versionSlices}
           />
         </div>
-        <div className="flex flex-col gap-4 md:col-span-7">
+        <div className="flex min-w-0 flex-col gap-4 md:col-span-7">
           {live?.drive_enabled && (
             <TopDriveConsumersCard
               title={t("admin.analytics.topDriveTitle")}
@@ -869,7 +869,7 @@ export default function AdminOverviewPage() {
       </div>
 
       {/* Row 5: Infrastructure, Push Queues & Prewarmer Health Bar */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card px-5 py-4 text-xs">
+      <section className="flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-card bg-card px-4 py-4 text-xs sm:px-5">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="flex items-center gap-1.5 font-semibold text-foreground">
             <ServerIcon className="size-3.5 text-muted-foreground" />

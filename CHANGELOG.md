@@ -57,7 +57,7 @@
 
 ### 本机连接
 
-- 修复 Windows 上通过 npm 安装的 Pi 在启动时出现「ACP connection is closed」的问题。
+- 修复通过 npm 或官方托管安装器（`~/.pi/agent/install`）安装的 Pi 在 Windows 等平台启动时因适配器路径探测失败而出现「ACP connection is closed」的问题。
 - 修复 Desktop 登录账号后开启远程控制、切换加密/普通模式、下线或退出登录时，因旧订阅流触发 30 秒等待而长时间卡住的问题，并将上线弹窗的设备列表刷新改为后台执行，启用远程控制可在 1 秒内完成。（[#920](https://github.com/anywhere-labs/Agents-Anywhere/pull/920)）
 - 修复 Windows 下通过 npm 或 `.cmd`/`.bat` 封装安装的 Claude Code、Codex、Pi、Cursor 等 Agent 因优先命中无后缀脚本或缺少命令行解析而无法探测与启动的问题，停止时同步清理子进程树；Windows 设备概览页中未安装的内置 Agent（如 Amp、goose、DSH）现已正确归入「未安装」折叠区，点击后展示手动安装指引。（[#909](https://github.com/anywhere-labs/Agents-Anywhere/pull/909)）
 - 普通模式（未加密）设备在首次接入云端或从加密模式切回普通模式时，现在默认开启「允许 MCP 外部调度」（加密模式仍始终关闭），仍可随时在本机手动开关。（[81c61e45](https://github.com/anywhere-labs/Agents-Anywhere/commit/81c61e458860c331c4ceb421a374974b1ce32112)）
@@ -65,6 +65,10 @@
 - 准备 Pi 时会复用本机 Node 22.19 及以上版本（包括 Node 24），不再强制下载；需要下载时，官方源连不上会自动改用 npmmirror，Python 安装源选了镜像的设备会优先使用 npmmirror；Windows 上多个进程同时准备不再报 `Resource deadlock avoided`，而是排队等待；数据目录通过 Junction 挂到其他盘时，不再误报「Node 安装包路径无效」；Node 下载失败时会提示检查网络。（[#657](https://github.com/anywhere-labs/Agents-Anywhere/pull/657)）
 
 ### Web 与 Desktop 界面
+
+- 重构输入框模型与对话模式选择器：模型入口与思考强度合并为滑条上方的一行，模型列表与对话模式（如 DSH 的「Agent 模式」，位于「订阅用量」下方）均默认折叠，桌面端点击后从主卡片左右侧展开、移动端切换为带返回的二级页，不再拉长浮窗。
+- 修复移动端浏览管理后台各页面时因图表间距、宽表格或固定宽度筛选栏导致页面整体可横向滚动的问题，以及移动端点击附件图片预览时图片向右偏移、底部路径与关闭按钮被裁切的问题。
+- Windows 桌面端顶栏按钮不再弹出遮挡系统标题栏控件的悬浮提示，设置弹窗与各类高弹窗整体下移，避免右上角关闭按钮与系统窗口控制按钮重叠。
 
 - Web 端 Orches「连接 Tokens Anywhere」支持选择国际站（`tokens-anywhere.com`）与中国站（`tokens-anywhere.cn`），并在服务端按用户所选站点持久化与自动续期/撤销授权；同步修复授权回调页因首帧账号引用尚未同步而误报「Not signed in」的问题。（[#921](https://github.com/anywhere-labs/Agents-Anywhere/pull/921)、[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
 - 修复回溯或重连期间加载更早消息时，已经移除的消息可能重新出现在时间线的问题。（[fcdeebea](https://github.com/anywhere-labs/Agents-Anywhere/commit/fcdeebea40f56a38c4e48a0ef4f0d76c535f4ee8)）
@@ -258,6 +262,10 @@
 
 ### Web 与 Desktop 界面
 
+- 重构输入框模型与对话模式选择器：模型入口与思考强度合并为滑条上方的一行，模型列表与对话模式（如 DSH 的「Agent 模式」，位于「订阅用量」下方）均默认折叠，桌面端点击后从主卡片左右侧展开、移动端切换为带返回的二级页，不再拉长浮窗。
+- 修复移动端浏览管理后台各页面时因图表间距、宽表格或固定宽度筛选栏导致页面整体可横向滚动的问题，以及移动端点击附件图片预览时图片向右偏移、底部路径与关闭按钮被裁切的问题。
+- Windows 桌面端顶栏按钮不再弹出遮挡系统标题栏控件的悬浮提示，设置弹窗与各类高弹窗整体下移，避免右上角关闭按钮与系统窗口控制按钮重叠。
+
 - 新标签页的搜索框现在会在工作设备上按文件名搜索这个对话的目录（跳过 `node_modules`、`.git` 等重目录），点结果直接在新标签页打开；新标签页还会列出其他打开的标签页、最近打开过的文件，以及 Git 分支和未提交的改动文件。（[0f41db2b](https://github.com/anywhere-labs/Agents-Anywhere/commit/0f41db2b1ad328a56dda984c7cd6105d654fb083)）
 - 对话右侧的面板改成标签页，可以像浏览器一样新开、关闭和切换：空白标签页提供搜索框和打开文件、改动、终端的快捷入口，下面列出这个对话的计划、任务清单、产物、命令日志、后台任务和改动过的文件，点开即可查看；产物和日志默认收起，长对话也不会被大量日志淹没。打开文件会在新的标签页里显示，不再替换当前的文件标签，文件面板也改成可以逐层展开的文件树。（[e149b8b3](https://github.com/anywhere-labs/Agents-Anywhere/commit/e149b8b31d8dca3f4d18751016ca2783daceb75a)、[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
 - 终端的控制栏移到了终端下方；没有人在控制的终端打开后会自动接管，不用再点「接管」或先敲一下键盘。（[1b52cf52](https://github.com/anywhere-labs/Agents-Anywhere/commit/1b52cf52a007870635b6fe1da6d1f824cba37828)）
@@ -406,6 +414,10 @@
 - 修复代理环境下 `NO_PROXY` 里 IPv6 回环地址的兼容问题。（[#373](https://github.com/anywhere-labs/Agents-Anywhere/pull/373)）
 
 ### Web 与 Desktop 界面
+
+- 重构输入框模型与对话模式选择器：模型入口与思考强度合并为滑条上方的一行，模型列表与对话模式（如 DSH 的「Agent 模式」，位于「订阅用量」下方）均默认折叠，桌面端点击后从主卡片左右侧展开、移动端切换为带返回的二级页，不再拉长浮窗。
+- 修复移动端浏览管理后台各页面时因图表间距、宽表格或固定宽度筛选栏导致页面整体可横向滚动的问题，以及移动端点击附件图片预览时图片向右偏移、底部路径与关闭按钮被裁切的问题。
+- Windows 桌面端顶栏按钮不再弹出遮挡系统标题栏控件的悬浮提示，设置弹窗与各类高弹窗整体下移，避免右上角关闭按钮与系统窗口控制按钮重叠。
 
 - 跳过教程或未添加 Agent 就继续时会提醒配置，进入主界面仍无 Agent 时可直接在弹窗中添加，已添加但离线的 Agent 不会触发空配置提醒，添加期间设备离线也可关闭弹窗。（[#513](https://github.com/anywhere-labs/Agents-Anywhere/pull/513)）
 

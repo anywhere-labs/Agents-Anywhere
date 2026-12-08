@@ -386,6 +386,7 @@ export interface ConfigOption {
   description?: string
   category?: "mode" | "model" | "thought_level" | "model_config" | (string & {})
   kind?: "single" | "multi" | "toggle"
+  placement?: "primary" | "overflow"
   disabled?: boolean
   disabled_reason?: string
   current: string

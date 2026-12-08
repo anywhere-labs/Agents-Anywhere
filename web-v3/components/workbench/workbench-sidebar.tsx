@@ -1322,7 +1322,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           closeOnMobile()
         }}
       >
-        <Tooltip>
+        <Tooltip hideOnWindowsDesktop>
           <TooltipTrigger
             render={
               <Button
@@ -1343,7 +1343,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </TooltipContent>
         </Tooltip>
         {!isMobile && (
-          <Tooltip>
+          <Tooltip hideOnWindowsDesktop>
             <TooltipTrigger
               render={
                 <Button

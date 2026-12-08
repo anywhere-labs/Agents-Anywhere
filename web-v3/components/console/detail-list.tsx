@@ -48,7 +48,7 @@ export function DetailList({
               </p>
             )}
           </dt>
-          <dd className="shrink-0 text-sm font-semibold tabular-nums text-foreground sm:pt-0.5 sm:text-right">
+          <dd className="min-w-0 break-words text-sm font-semibold tabular-nums text-foreground sm:max-w-[60%] sm:shrink-0 sm:pt-0.5 sm:text-right">
             {item.value}
           </dd>
         </div>

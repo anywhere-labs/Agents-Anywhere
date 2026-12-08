@@ -7,7 +7,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
-    <ScrollArea data-slot="table-container" className="w-full">
+    <ScrollArea data-slot="table-container" className="min-w-0 w-full max-w-full">
       <table
         data-slot="table"
         className={cn("w-full caption-bottom text-sm", className)}

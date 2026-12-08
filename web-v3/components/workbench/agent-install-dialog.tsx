@@ -46,7 +46,7 @@ export function AgentInstallDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(760px,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-xl">
+      <DialogContent className="flex max-h-[min(680px,calc(100dvh-6rem))] flex-col gap-0 p-0 sm:max-w-xl">
         {open && entry && (
           <AgentInstallBody
             key={`${device?.id}:${entry.id}`}
