@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { argumentsText } from "@/components/conversation/text"
+import { argumentsText, hasAnsiColor, stripAnsi, terminalText } from "@/components/conversation/text"
 import type { ToolPart } from "@/lib/types/v3"
 
 const call = (input: unknown): ToolPart => ({ type: "tool", id: "call_1", title: "deploy", kind: "other", status: "pending", input })
@@ -25,5 +25,29 @@ describe("a call's arguments, on its approval card", () => {
     expect(argumentsText(call({ env: "prod", count: 1 }), "deploy to nonprod")).toBe("env: prod\ncount: 1")
     expect(argumentsText(call({ env: "prod" }), "prod deploy")).toBe("env: prod")
     expect(argumentsText(call({ content: "" }), "Write notes.md")).toBe('content: ""')
+  })
+})
+
+describe("a command's output, in its terminal block", () => {
+  const E = "\u001b"
+  it("is left alone when it has no control characters", () => {
+    const text = "total 8\n\tsrc\n"
+    expect(terminalText(text)).toBe(text)
+    expect(hasAnsiColor(text)).toBe(false)
+  })
+  it("keeps colour codes and drops every other escape sequence", () => {
+    const raw = `${E}]0;title${E}\\${E}[?25l${E}[1;32mPASS${E}[0m ok${E}[K${E}(B${E}]8;;https://x${E}\\link${E}]8;;${E}\\\u0007`
+    const clean = terminalText(raw)
+    expect(clean).toBe(`${E}[1;32mPASS${E}[0m oklink`)
+    expect(hasAnsiColor(clean)).toBe(true)
+    expect(stripAnsi(clean)).toBe("PASS oklink")
+  })
+  it("turns CRLF into LF and keeps only where a redrawn line ended", () => {
+    expect(terminalText("a\r\nb\r\n")).toBe("a\nb\n")
+    expect(terminalText(`10%\r50%\r100%${E}[K\ndone`)).toBe("100%\ndone")
+    expect(terminalText(`done\r${E}[0m`)).toBe(`done`)
+  })
+  it("drops a colour code still being streamed", () => {
+    expect(terminalText(`ok ${E}[3`)).toBe("ok ")
   })
 })
