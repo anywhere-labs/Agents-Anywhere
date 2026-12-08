@@ -9,6 +9,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复 Google Antigravity（以及支持表单提问的 ACP Agent）向用户提问时退化为纯文本回复的问题，现在会弹出单选、多选及自定义「其他」选项的交互卡片并自动回传作答。
 - 云端与本机 MCP 工具面统一升级为 22 个编排工具：补齐 `list_agents`、`list_projects` 与有界等待 `wait_session`，新增设备文件读写（`list_files` / `search_files` / `read_file` / `write_file`）、设备文件直传云盘（`list_drive_files` / `save_to_drive`）、一次性非交互命令（`run_shell`）与持久交互式 PTY 终端（`list_terminals` / `open_terminal` / `terminal_read` / `terminal_write` / `close_terminal`），`create_session` 支持直接附带首条 `prompt` 与 `selections`，`read_session` 透出只读锁状态，`answer_approval` 支持结构化表单回复；登录账号后 Orches 始终自动使用远程云端 MCP 端点并自动续期，云盘默认空间提升至 2 GiB 且客户端直传改为流式上传并跟随当前用户云盘上限；同时提供官方 `agents-anywhere` Skill、接入指南与 Orches 动态系统提示词。
 - 优化 Orches 助手中的 MCP、脚本与工具调用展示：步骤折叠汇总与单步摘要均改为自然语言显示，不再直接平铺原始工具名与参数键值对，展开后仍保留完整格式化参数与输出。
 - 修复 Windows 会话中点击 Markdown 文件链接（如 `file:///D:/...`）时盘符前导 `/` 被错拼为 `C:\D:\...` 导致右侧文件预览报「找不到文件」的问题，并同步兼容裸 Windows 盘符路径、UNC 共享路径与标签/最近文件去重。

@@ -11,13 +11,13 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `8e020d76f6aacdf2df7d66704a1a82d5cc51f4f7` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `51ef9ced39987878d432dc6d4c103721e979dca5` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `8f67b7849b9326c9e35d23a0c31da90917bd6cf8` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `8bd0e41848aa201fa2f2d9855ab2c90695cf079f` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `503208d4d40e49d12ff967b166749e9fc73d1e12` | `adapters/codex` |
+| `anywhere-labs-aap-0.1.0.tgz` | `49fc919eb237c3078582ddb5d6cb949a709dfd0d` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `49fc919eb237c3078582ddb5d6cb949a709dfd0d` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `49fc919eb237c3078582ddb5d6cb949a709dfd0d` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `49fc919eb237c3078582ddb5d6cb949a709dfd0d` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `49fc919eb237c3078582ddb5d6cb949a709dfd0d` | `adapters/codex` |
 
-`503208d` is "feat(codex): degrade locked threads to read-only via thread/read with silent poll recovery", on top of `8f67b78` ("fix(agy): match transcript checkpoints by user text instead of piling onto last turn"), on top of `8e020d7` ("fix(aap,codex): match %~dp0 in npx.cmd shims and kill Windows process trees on close"), on top of `8bd0e41` ("fix(adapters): support Codex /compact, AGY compaction notices, and Windows npm .cmd shim launching"), on top of `51ef9ce` ("feat(acp): probe pre-session catalog via deletable or promotable draft session and map legacy models"), on top of `d628120` ("feat(claude,codex): expose the agent's own archive and unarchive as session actions"), on top of `eb74c63` ("fix(agy): steer running turns via concurrent session/prompt instead of unsupported _session/steering"), on top of `ad6f2ad` ("refactor(aap+adapters): extract shared adapter primitives, restore AGY per-session model, and fix cross-adapter gaps"), on top of `0750633` ("fix(claude): read permissions.defaultMode from Claude settings.json for inspectContext and createSession"), on top of `13a7fab` ("fix(claude): preserve local_command transcript outputs and sync effort selection on /effort"), on top of `12fff37` ("fix(agy): eliminate fs.watch session/list loop and pre-warm primary/secondary backends"), on top of `2b6eae8` ("fix(agy): match Antigravity App Local Permissions presets and sync settings.json") on `agy`, on top of `cf5aafa` ("fix(codex,claude): handle Codex thread resume/eviction & Claude early idle on delayed result" across `codex` and `claude`), on top of `65b1d14` ("feat(adapters): support idle single-session reload via runSessionAction" across `acp`, `agy`, `claude`, and `codex`), on top of `03e572c` ("fix(claude): reject missing cwd before starting a turn and log query failures"), on top of
+`49fc919` is "fix(agy+acp): advertise elicitation capabilities and map titled enum ask_question forms" (on top of `43f0c2c` "fix(aap+codex): preserve session requests and watch delivery (#1)", `44101b7`, `92e3319`, and `503208d`), on top of `503208d` ("feat(codex): degrade locked threads to read-only via thread/read with silent poll recovery"), on top of `8f67b78` ("fix(agy): match transcript checkpoints by user text instead of piling onto last turn"), on top of `8e020d7` ("fix(aap,codex): match %~dp0 in npx.cmd shims and kill Windows process trees on close"), on top of `8bd0e41` ("fix(adapters): support Codex /compact, AGY compaction notices, and Windows npm .cmd shim launching"), on top of `51ef9ce` ("feat(acp): probe pre-session catalog via deletable or promotable draft session and map legacy models"), on top of `d628120` ("feat(claude,codex): expose the agent's own archive and unarchive as session actions"), on top of `eb74c63` ("fix(agy): steer running turns via concurrent session/prompt instead of unsupported _session/steering"), on top of `ad6f2ad` ("refactor(aap+adapters): extract shared adapter primitives, restore AGY per-session model, and fix cross-adapter gaps"), on top of `0750633` ("fix(claude): read permissions.defaultMode from Claude settings.json for inspectContext and createSession"), on top of `13a7fab` ("fix(claude): preserve local_command transcript outputs and sync effort selection on /effort"), on top of `12fff37` ("fix(agy): eliminate fs.watch session/list loop and pre-warm primary/secondary backends"), on top of `2b6eae8` ("fix(agy): match Antigravity App Local Permissions presets and sync settings.json") on `agy`, on top of `cf5aafa` ("fix(codex,claude): handle Codex thread resume/eviction & Claude early idle on delayed result" across `codex` and `claude`), on top of `65b1d14` ("feat(adapters): support idle single-session reload via runSessionAction" across `acp`, `agy`, `claude`, and `codex`), on top of `03e572c` ("fix(claude): reject missing cwd before starting a turn and log query failures"), on top of
 `8839fef` ("fix(claude): model picker on early-listed sessions, context of stored conversations"),
 on top of `3984e23` "feat(claude): name models with their version, from the wire id",
 on top of `937adbb` "fix(claude): keep a compacted conversation whole: full history, summary notice, no duplicate copies",
@@ -37,11 +37,11 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-46174d9411aa4336baa1c8848f1b596a064c061b7510bed1bbcc47d763c16f63  anywhere-labs-aap-0.1.0.tgz
-bfe9aea786613f51b344e3cac355b229cbb4da75d09921c5bf503318c1b6b02d  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-5a68be1cb751e859b3234db63e3cc0cd250b8b8ae032725180a8e76259edba5b  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-04aabb9b37530f3ebbff232c0005fa208662d2f966bf99bd18be5cb20b9de012  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-72cf536da3bc059d849626b209a2eac607826eb5f9264f144460c02696a7c802  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+af736b3238d3cba79d304c12132a584fabda552d3f46aff73135fe8699224c9d  anywhere-labs-aap-0.1.0.tgz
+63f87a678e7a5f0d1288af2d54cbd17b8553dcd21403cb15361cc90baa3357cc  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+7adb52b5f5c451f1409fc339b3d815096a094246f752bdb8370913715816d2d2  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+9a74a5af4ecca5b042eb148ce3d5fac3cb39156650f32a31da8bacb5a830bff6  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+6bcbab22b69e3e176b52b77dc0d48f67d08010922e7679a7e1bacdeec796cf36  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
