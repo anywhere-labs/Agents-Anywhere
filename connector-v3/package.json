@@ -20,7 +20,8 @@
     "test": "yarn build && node --no-warnings=ExperimentalWarning --test dist/tests/*.test.js",
     "contracts:generate": "MESHCALL_STRICT=1 yarn build && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs generate && yarn build",
     "contracts:check": "MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs check",
-    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check"
+    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check",
+    "pack:npm": "node scripts/pack-npm.mjs"
   },
   "dependencies": {
     "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
@@ -40,6 +41,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.8.3"
   }
 }

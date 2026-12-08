@@ -69,4 +69,5 @@ node dist/src/cli.js local-token [--scopes s1,s2] [--tunnel]
 ## 相关文档
 
 - [AA v3 新版全栈架构整理方案](../docs/v3/next-architecture-proposal.md)
+- [v3 CI/CD 编译与发布指南](../docs/v3/release-cicd.md)
 - [跨语言 SAS 测试向量](../contracts/aa-v3/sas-vectors.json)

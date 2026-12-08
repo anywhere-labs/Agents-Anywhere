@@ -124,6 +124,8 @@ jobs:
                   [[ -f "$path" ]] || run_everything "independent workflow removed: $path"
                   ;;
                 .github/workflows/dsh-bridge.yml) plugin=true ;;
+                .github/workflows/release-v3.yml)
+                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true ;;
                 .github/actions/setup-yarn/action.yml)
                   plugin=true; web=true; desktop=true
                   connector_v3=true; web_v3=true; desktop_v3=true ;;
