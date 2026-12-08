@@ -1,0 +1,90 @@
+# Agents Anywhere v3 3-Node HA Cluster Reverse Proxy (Caddy 2)
+# Companion to compose.cluster.yml: load-balances across control-{1,2,3} and router-{1,2,3}.
+{
+	on_demand_tls {
+		ask http://control-1:8080/internal/previews/tls-ask
+	}
+}
+
+{$AA_DOMAIN} {
+	handle /api/control/internal/* {
+		respond 404
+	}
+	handle /internal/* {
+		respond 404
+	}
+
+	# Control plane HTTP + SSE + MCP API load-balanced across 3 multi-worker nodes
+	handle_path /api/control/* {
+		encode zstd gzip
+		reverse_proxy control-1:8080 control-2:8080 control-3:8080 {
+			flush_interval -1
+			health_uri /readyz
+			health_interval 10s
+			health_timeout 3s
+			fail_duration 15s
+		}
+	}
+
+	@well_known_protected path /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+	handle @well_known_protected {
+		rewrite * /.well-known/oauth-protected-resource
+		reverse_proxy control-1:8080 control-2:8080 control-3:8080
+	}
+	@well_known_auth path /.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/*
+	handle @well_known_auth {
+		rewrite * /.well-known/oauth-authorization-server
+		reverse_proxy control-1:8080 control-2:8080 control-3:8080
+	}
+	handle /mcp {
+		reverse_proxy control-1:8080 control-2:8080 control-3:8080 {
+			flush_interval -1
+		}
+	}
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy control-1:8080 control-2:8080 control-3:8080
+	}
+
+	# MeshCall 3-node Router cluster (WebSocket at /mesh and HTTP /v1/call under /mesh/*)
+	handle /mesh {
+		rewrite * /
+		reverse_proxy router-1:8765 router-2:8765 router-3:8765 {
+			flush_interval -1
+			lb_policy least_conn
+			fail_duration 10s
+		}
+	}
+	handle_path /mesh/* {
+		reverse_proxy router-1:8765 router-2:8765 router-3:8765 {
+			flush_interval -1
+			lb_policy least_conn
+			fail_duration 10s
+		}
+	}
+
+	# Bundled Cloud Drive S3 (RustFS, path-style) aligned with 2 GiB server-v3 upload limit
+	handle /{$AA_S3_BUCKET:aa-drive}/* {
+		@s3_preflight method OPTIONS
+		handle @s3_preflight {
+			header Access-Control-Allow-Origin "*"
+			header Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+			header Access-Control-Allow-Headers "Content-Type, Content-MD5, Content-Disposition, Content-Length, Authorization, X-Amz-Content-Sha256, X-Amz-Date, X-Amz-Security-Token, X-Amz-User-Agent"
+			header Access-Control-Max-Age "86400"
+			respond 204
+		}
+		request_body {
+			max_size 2GB
+		}
+		header Content-Security-Policy "default-src 'none'; sandbox"
+		header X-Content-Type-Options "nosniff"
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Expose-Headers "ETag, Content-Length, Content-Type"
+		reverse_proxy s3:9000
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
+	}
+}

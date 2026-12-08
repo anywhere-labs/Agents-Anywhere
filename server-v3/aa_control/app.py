@@ -48,7 +48,7 @@ from aa_control.services.device_service import DeviceService
 from aa_control.services.drive_service import DriveService
 from aa_control.services.fanout_service import FanoutService
 from aa_control.services.mcp_service import McpService
-from aa_control.services.preview_service import PreviewService
+from aa_control.services.preview_service import PreviewCleanupWorker, PreviewService
 from aa_control.services.push_service import PushService
 from aa_control.services.tunnel_service import TunnelService
 
@@ -65,6 +65,7 @@ def create_app(
     tokens_client: TokensAnywhereClientPort | None = None,
     start_push_worker: bool = True,
     start_drive_cleanup_worker: bool | None = None,
+    start_preview_cleanup_worker: bool | None = None,
     start_oidc_sync_worker: bool = True,
     start_analytics_prewarm_worker: bool | None = None,
 ) -> FastAPI:
@@ -200,6 +201,11 @@ def create_app(
         interval_seconds=cfg.drive.cleanup_interval_seconds,
         redis_store=redis_store,
     )
+    preview_cleanup_worker = PreviewCleanupWorker(
+        sweep_fn=preview_service.close_expired_slots,
+        interval_seconds=cfg.previews.cleanup_interval_seconds,
+        redis_store=redis_store,
+    )
     analytics_prewarm_worker = AnalyticsPrewarmWorker(
         admin_service=admin_service,
         redis_store=redis_store,
@@ -210,6 +216,11 @@ def create_app(
         start_drive_cleanup_worker
         if start_drive_cleanup_worker is not None
         else (start_push_worker and store is not None)
+    )
+    run_preview_cleanup = (
+        start_preview_cleanup_worker
+        if start_preview_cleanup_worker is not None
+        else start_push_worker
     )
     run_oidc_sync = (
         start_oidc_sync_worker
@@ -229,6 +240,7 @@ def create_app(
         app.state.started_at_iso = utc_now_iso()
         push_task: asyncio.Task[None] | None = None
         cleanup_task: asyncio.Task[None] | None = None
+        preview_cleanup_task: asyncio.Task[None] | None = None
         oidc_sync_task: asyncio.Task[None] | None = None
         analytics_prewarm_task: asyncio.Task[None] | None = None
         try:
@@ -243,6 +255,11 @@ def create_app(
                 cleanup_task = asyncio.create_task(
                     drive_cleanup_worker.run_forever(),
                     name="aa-control-drive-cleanup-worker",
+                )
+            if run_preview_cleanup:
+                preview_cleanup_task = asyncio.create_task(
+                    preview_cleanup_worker.run_forever(),
+                    name="aa-control-preview-cleanup-worker",
                 )
             if run_oidc_sync:
                 oidc_sync_task = asyncio.create_task(
@@ -266,7 +283,8 @@ def create_app(
             )
             yield
         finally:
-            for bg_task in (push_task, cleanup_task, oidc_sync_task, analytics_prewarm_task):
+            control_rpc.mark_shutting_down()
+            for bg_task in (push_task, cleanup_task, preview_cleanup_task, oidc_sync_task, analytics_prewarm_task):
                 if bg_task is not None:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -335,6 +353,7 @@ def create_app(
     app.state.push_provider = provider
     app.state.push_status = push_status
     app.state.drive_cleanup_worker = drive_cleanup_worker
+    app.state.preview_cleanup_worker = preview_cleanup_worker
     app.state.analytics_prewarm_worker = analytics_prewarm_worker
     app.state.started_at_monotonic = time.monotonic()
     app.state.started_at_iso = utc_now_iso()

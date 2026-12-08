@@ -21,10 +21,13 @@ x-control-env: &control-env
   AA_CONTROL_ROUTER_USERNAME: control
   AA_CONTROL_ROUTER_PASSWORD: ${AA_ROUTER_PASSWORD:?set AA_ROUTER_PASSWORD in .env}
   # Connection pools, multi-worker concurrency & per-user live stream caps
+  # Sizing formula: nodes * AA_CONTROL_WORKERS * (DB_POOL_SIZE + DB_MAX_OVERFLOW) < postgres max_connections
+  # Default (10 + 15 = 25/worker): 3 nodes * 4 workers = 300 < 400 max_connections.
   AA_CONTROL_WORKERS: ${AA_CONTROL_WORKERS:-1}
+  AA_CONTROL_FORWARDED_ALLOW_IPS: ${AA_CONTROL_FORWARDED_ALLOW_IPS:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
   AA_CONTROL_REDIS_MAX_CONNECTIONS: ${AA_CONTROL_REDIS_MAX_CONNECTIONS:-512}
-  AA_CONTROL_DB_POOL_SIZE: ${AA_CONTROL_DB_POOL_SIZE:-20}
-  AA_CONTROL_DB_MAX_OVERFLOW: ${AA_CONTROL_DB_MAX_OVERFLOW:-30}
+  AA_CONTROL_DB_POOL_SIZE: ${AA_CONTROL_DB_POOL_SIZE:-10}
+  AA_CONTROL_DB_MAX_OVERFLOW: ${AA_CONTROL_DB_MAX_OVERFLOW:-15}
   AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER: ${AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER:-16}
   AA_CONTROL_MAX_WATCH_STREAMS_PER_USER: ${AA_CONTROL_MAX_WATCH_STREAMS_PER_USER:-16}
   # Optional OIDC mode (e.g. account.agents-anywhere.com)
@@ -64,12 +67,14 @@ x-control-env: &control-env
   AA_CONTROL_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-}
   AA_CONTROL_PREVIEW_FRP_SERVER_ADDR: ${AA_PREVIEW_FRP_SERVER_ADDR:-}
   AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
+  AA_CONTROL_PREVIEW_TLS_ASK_SECRET: ${AA_PREVIEW_TLS_ASK_SECRET:-}
+  AA_CONTROL_PREVIEW_CLEANUP_INTERVAL: ${AA_PREVIEW_CLEANUP_INTERVAL:-60}
 
 services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
-    command: ["postgres", "-c", "max_connections=200"]
+    command: ["postgres", "-c", "max_connections=400"]
     environment:
       POSTGRES_USER: aa
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -101,10 +106,10 @@ services:
       MESHCALL_ROUTER_MAX_CALLS_PER_CONNECTION: ${MESHCALL_ROUTER_MAX_CALLS_PER_CONNECTION:-10000}
       # Reclaim half-open TCP registrations faster than the 45s default (still > 2x 15s client ping).
       MESHCALL_ROUTER_IDLE_TIMEOUT: ${MESHCALL_ROUTER_IDLE_TIMEOUT:-30s}
-      # Disable circuit breaking on critical singleton services (e.g. aa.v3.Control):
-      # meshcall-router v0.5.0 requires threshold >= 1, so Int32 max effectively disables tripping.
-      MESHCALL_ROUTER_BREAKER_THRESHOLD: ${MESHCALL_ROUTER_BREAKER_THRESHOLD:-2147483647}
-      MESHCALL_ROUTER_BREAKER_COOLDOWN: ${MESHCALL_ROUTER_BREAKER_COOLDOWN:-1ms}
+      # Circuit breaker defaults: ControlRpcService returns app-level `device_offline` (never tripping
+      # the breaker on offline devices), so a generous threshold protects against stuck backends.
+      MESHCALL_ROUTER_BREAKER_THRESHOLD: ${MESHCALL_ROUTER_BREAKER_THRESHOLD:-50}
+      MESHCALL_ROUTER_BREAKER_COOLDOWN: ${MESHCALL_ROUTER_BREAKER_COOLDOWN:-5s}
 
   migrate:
     build: { context: ../../server-v3 }
@@ -136,6 +141,11 @@ services:
         COREPACK_NPM_REGISTRY: ${COREPACK_NPM_REGISTRY:-https://registry.npmjs.org}
     restart: unless-stopped
     depends_on: [control]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
 
   caddy:
     image: caddy:2

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -49,8 +48,13 @@ class OAuthStartResponse(BaseModel):
 class OAuthCallbackRequest(BaseModel):
     code: str
     redirect_uri: str
+    state: str
     client_id: str | None = None
     client_platform: ClientPlatform = "web"
+
+
+def _client_host(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 @router.get("/auth/config", response_model=AuthConfigResponse)
@@ -60,26 +64,29 @@ async def auth_config(auth: Annotated[AuthService, Depends(get_auth_service)]) -
 
 @router.post("/auth/register", response_model=AuthTokenResponse)
 async def register(
+    request: Request,
     payload: RegisterRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> AuthTokenResponse:
-    return await auth.register(payload)
+    return await auth.register(payload, rate_key=_client_host(request))
 
 
 @router.post("/auth/login", response_model=AuthTokenResponse)
 async def login(
+    request: Request,
     payload: LoginRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> AuthTokenResponse:
-    return await auth.login(payload)
+    return await auth.login(payload, rate_key=_client_host(request))
 
 
 @router.post("/auth/refresh", response_model=AuthTokenResponse)
 async def refresh(
+    request: Request,
     payload: RefreshRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> AuthTokenResponse:
-    return await auth.refresh(payload.refresh_token)
+    return await auth.refresh(payload.refresh_token, rate_key=_client_host(request))
 
 
 @router.post("/auth/logout", response_model=OkResponse)
@@ -124,10 +131,10 @@ async def device_auth_start(
 @router.get("/auth/device/preview", response_model=DeviceAuthPreviewResponse)
 async def device_auth_preview(
     user_code: Annotated[str, Query(min_length=4, max_length=32)],
-    _user: Annotated[UserView, Depends(require_full_user)],
+    user: Annotated[UserView, Depends(require_full_user)],
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> DeviceAuthPreviewResponse:
-    return await auth.preview_device_flow(raw_user_code=user_code)
+    return await auth.preview_device_flow(raw_user_code=user_code, rate_key=user.id)
 
 
 @router.post("/auth/device/claim", response_model=DeviceAuthClaimResponse)
@@ -145,10 +152,11 @@ async def device_auth_claim(
 
 @router.post("/auth/device/poll", response_model=None)
 async def device_auth_poll(
+    request: Request,
     payload: DeviceAuthPollRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> JSONResponse:
-    result = await auth.poll_device_flow(device_code=payload.device_code)
+    result = await auth.poll_device_flow(device_code=payload.device_code, rate_key=_client_host(request))
     if result.status == "approved" and result.tokens is not None:
         return JSONResponse(
             status_code=200,
@@ -207,22 +215,26 @@ async def device_auth_poll(
 
 @router.get("/auth/oauth/start", response_model=OAuthStartResponse)
 async def oauth_start(
+    request: Request,
     redirect_uri: str,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> OAuthStartResponse:
-    state = secrets.token_urlsafe(24)
-    url = auth.oauth_authorize_url(state=state, redirect_uri=redirect_uri)
+    url, state = await auth.start_oauth_login(redirect_uri=redirect_uri, rate_key=_client_host(request))
     return OAuthStartResponse(authorize_url=url, state=state)
 
 
 @router.post("/auth/oauth/callback", response_model=AuthTokenResponse)
 async def oauth_callback(
+    request: Request,
     payload: OAuthCallbackRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> AuthTokenResponse:
     return await auth.oauth_complete_login(
         code=payload.code,
         redirect_uri=payload.redirect_uri,
+        state=payload.state,
+        require_state=True,
+        rate_key=_client_host(request),
         client_id=payload.client_id,
         client_platform=payload.client_platform,
     )

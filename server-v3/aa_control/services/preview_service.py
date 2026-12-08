@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlencode
+
+from loguru import logger
 
 from aa_control.core.auth import generate_opaque_token, hash_secret_digest, verify_secret_digest
 from aa_control.core.config import ControlSettings
@@ -385,6 +388,9 @@ class PreviewService:
         row = await self._repo.get_preview_by_subdomain(sub)
         if row is None or row.status != "active" or row.expires_at <= int(time.time()):
             return False, None, "preview_not_found"
+        owner = await self._repo.get_user_by_id(row.user_id)
+        if owner is None or owner.disabled:
+            return False, None, "preview_not_found"
         if row.visibility == "public":
             return True, row, "public"
         if not cookie_value:
@@ -439,9 +445,16 @@ class PreviewService:
                 return {"reject": True, "reject_reason": "preview slot closed or expired"}
             if row.subdomain.lower() != subdomain:
                 return {"reject": True, "reject_reason": "subdomain does not match granted preview slot"}
+            owner = await self._repo.get_user_by_id(row.user_id)
+            if owner is None or owner.disabled:
+                return {"reject": True, "reject_reason": "account disabled"}
             return {"reject": False, "unchange": True}
 
         return {"reject": False, "unchange": True}
+
+    async def close_expired_slots(self, *, now_unix: int | None = None) -> int:
+        """Mark expired active preview rows as closed in Postgres."""
+        return await self._repo.close_expired_previews(now_unix=now_unix)
 
     # ------------------------------------------------------------------
     # Admin Console: Active Previews & Per-User Policies
@@ -601,3 +614,47 @@ class PreviewService:
             max_active=pol.max_active,
             max_ttl_minutes=pol.max_ttl_minutes,
         )
+
+
+class PreviewCleanupWorker:
+    """Periodic background sweeper closing expired active preview rows across multi-worker fleets."""
+
+    def __init__(
+        self,
+        *,
+        sweep_fn: Callable[[], Awaitable[int]],
+        interval_seconds: float = 60.0,
+        redis_store: RedisControlStore | None = None,
+    ) -> None:
+        self._sweep_fn = sweep_fn
+        self._interval = max(1.0, interval_seconds)
+        self._redis = redis_store
+
+    async def run_once(self) -> int:
+        token: str | None = None
+        if self._redis is not None:
+            ttl = max(30, min(600, int(self._interval)))
+            token = await self._redis.acquire_lock("preview_cleanup", ttl_seconds=ttl)
+            if token is None:
+                return 0
+        try:
+            closed = await self._sweep_fn()
+            if closed:
+                logger.info("preview cleanup worker closed {} expired preview slots", closed)
+            return closed
+        finally:
+            if self._redis is not None and token is not None:
+                try:
+                    await self._redis.release_lock("preview_cleanup", token)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("preview cleanup lock release failed: {}", exc)
+
+    async def run_forever(self) -> None:
+        while True:
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("preview cleanup sweep failed: {}", exc)
+            await asyncio.sleep(self._interval)

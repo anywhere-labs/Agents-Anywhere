@@ -1,0 +1,285 @@
+# 3-Node HA Cluster Reference Topology for Agents Anywhere v3
+#
+# Topology:
+#   - 3-node etcd quorum (etcd-1, etcd-2, etcd-3)
+#   - 3-node meshcall-router cluster (router-1, router-2, router-3) backed by etcd
+#   - 3-node multi-worker server-v3 control plane (control-1, control-2, control-3),
+#     each connecting to all 3 routers via comma-separated AA_CONTROL_ROUTER_URL failover
+#     (one logical RouterEndpoint -> zero duplicate tokens, automatic MeshCall edge discovery)
+#   - Caddy load balancing across control-{1,2,3} and router-{1,2,3}
+#
+# Connection budget (default):
+#   3 control nodes * 2 workers * (10 pool + 15 overflow) = 150 max Postgres connections (< 400).
+#   For 4 workers/node: 3 * 4 * 25 = 300 < 400 (or place PgBouncer in front of Postgres for larger fleets).
+#
+# Usage:
+#   Set AA_ROUTER_CLUSTER_KEY (at least 16 random bytes) in .env, then run:
+#   docker compose -f compose.cluster.yml up -d --build
+name: agents-anywhere-v3-cluster
+
+x-etcd-common: &etcd-common
+  image: quay.io/coreos/etcd:v3.5.17
+  restart: unless-stopped
+  environment:
+    ETCD_INITIAL_CLUSTER_TOKEN: aa-v3-etcd-cluster
+    ETCD_INITIAL_CLUSTER_STATE: new
+    ETCD_INITIAL_CLUSTER: etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+    ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+    ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+    ETCD_AUTO_COMPACTION_RETENTION: "1"
+  healthcheck:
+    test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+    interval: 10s
+    timeout: 5s
+    retries: 15
+
+x-router-env: &router-env
+  MESHCALL_ROUTER_AUTH: ${MESHCALL_ROUTER_AUTH:?set MESHCALL_ROUTER_AUTH in .env}
+  MESHCALL_ROUTER_HTTP_CORS_ORIGIN: https://${AA_DOMAIN:?set AA_DOMAIN in .env}
+  MESHCALL_ROUTER_MAX_TOKENS: ${MESHCALL_ROUTER_MAX_TOKENS:-65536}
+  MESHCALL_ROUTER_MAX_CONNECTIONS: ${MESHCALL_ROUTER_MAX_CONNECTIONS:-50000}
+  MESHCALL_ROUTER_MAX_CALLS_PER_CONNECTION: ${MESHCALL_ROUTER_MAX_CALLS_PER_CONNECTION:-10000}
+  MESHCALL_ROUTER_IDLE_TIMEOUT: ${MESHCALL_ROUTER_IDLE_TIMEOUT:-30s}
+  MESHCALL_ROUTER_BREAKER_THRESHOLD: ${MESHCALL_ROUTER_BREAKER_THRESHOLD:-50}
+  MESHCALL_ROUTER_BREAKER_COOLDOWN: ${MESHCALL_ROUTER_BREAKER_COOLDOWN:-5s}
+  MESHCALL_ROUTER_CLUSTER_ETCD: http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379
+  MESHCALL_ROUTER_CLUSTER_NAME: ${AA_ROUTER_CLUSTER_NAME:-aa-v3}
+  MESHCALL_ROUTER_CLUSTER_LISTEN: 0.0.0.0:9765
+  MESHCALL_ROUTER_CLUSTER_KEY: ${AA_ROUTER_CLUSTER_KEY:?set AA_ROUTER_CLUSTER_KEY (16+ bytes) in .env}
+  MESHCALL_ROUTER_CLUSTER_PUBLIC_URL: ${AA_CONTROL_ROUTER_PUBLIC_URL:-wss://${AA_DOMAIN}/mesh}
+
+x-control-env: &control-env
+  AA_CONTROL_DB_URL: postgresql+asyncpg://aa:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/aa
+  AA_CONTROL_REDIS_URL: redis://redis:6379/0
+  AA_CONTROL_SECRET: ${AA_CONTROL_SECRET:?set AA_CONTROL_SECRET in .env}
+  AA_CONTROL_AUTH_MODE: ${AA_CONTROL_AUTH_MODE:-local}
+  AA_CONTROL_SETUP_TOKEN: ${AA_CONTROL_SETUP_TOKEN:-}
+  AA_CONTROL_REGISTRATION_OPEN: ${AA_CONTROL_REGISTRATION_OPEN:-false}
+  AA_CONTROL_PUBLIC_ORIGIN: https://${AA_DOMAIN}/api/control
+  AA_CONTROL_WEB_ORIGIN: https://${AA_DOMAIN}
+  AA_CONTROL_CORS_ORIGINS: https://${AA_DOMAIN}
+  # Comma-separated bootstrap URLs for the 3-node MeshCall cluster (1 logical RouterEndpoint).
+  AA_CONTROL_ROUTER_URL: ws://router-1:8765,ws://router-2:8765,ws://router-3:8765
+  AA_CONTROL_ROUTER_PUBLIC_URL: ${AA_CONTROL_ROUTER_PUBLIC_URL:-wss://${AA_DOMAIN}/mesh}
+  AA_CONTROL_ROUTER_USERNAME: control
+  AA_CONTROL_ROUTER_PASSWORD: ${AA_ROUTER_PASSWORD:?set AA_ROUTER_PASSWORD in .env}
+  AA_CONTROL_WORKERS: ${AA_CONTROL_WORKERS:-2}
+  AA_CONTROL_FORWARDED_ALLOW_IPS: ${AA_CONTROL_FORWARDED_ALLOW_IPS:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  AA_CONTROL_REDIS_MAX_CONNECTIONS: ${AA_CONTROL_REDIS_MAX_CONNECTIONS:-512}
+  AA_CONTROL_DB_POOL_SIZE: ${AA_CONTROL_DB_POOL_SIZE:-10}
+  AA_CONTROL_DB_MAX_OVERFLOW: ${AA_CONTROL_DB_MAX_OVERFLOW:-15}
+  AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER: ${AA_CONTROL_ASSISTANT_MAX_SSE_PER_USER:-16}
+  AA_CONTROL_MAX_WATCH_STREAMS_PER_USER: ${AA_CONTROL_MAX_WATCH_STREAMS_PER_USER:-16}
+  AA_CONTROL_OIDC_ISSUER: ${AA_CONTROL_OIDC_ISSUER:-}
+  AA_CONTROL_OIDC_CLIENT_ID: ${AA_CONTROL_OIDC_CLIENT_ID:-}
+  AA_CONTROL_OIDC_CLIENT_SECRET: ${AA_CONTROL_OIDC_CLIENT_SECRET:-}
+  AA_CONTROL_OIDC_AUDIENCE: ${AA_CONTROL_OIDC_AUDIENCE:-}
+  AA_CONTROL_OIDC_STATUS_SYNC_URL: ${AA_CONTROL_OIDC_STATUS_SYNC_URL:-}
+  AA_CONTROL_OIDC_STATUS_SYNC_API_KEY: ${AA_CONTROL_OIDC_STATUS_SYNC_API_KEY:-}
+  AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_ID: ${AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_ID:-}
+  AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_SECRET: ${AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_SECRET:-}
+  AA_CONTROL_TOKENS_URL: ${AA_TOKENS_URL:-https://tokens-anywhere.com}
+  AA_CONTROL_TOKENS_URLS: ${AA_TOKENS_URLS:-}
+  AA_CONTROL_TOKENS_CLIENT_ID: ${AA_TOKENS_CLIENT_ID:-}
+  AA_CONTROL_TOKENS_CLIENT_SECRET: ${AA_TOKENS_CLIENT_SECRET:-}
+  AA_CONTROL_TOKENS_ENCRYPTION_SECRET: ${AA_TOKENS_ENCRYPTION_SECRET:-}
+  AA_CONTROL_ANALYTICS_PREWARM_ENABLED: ${AA_ANALYTICS_PREWARM_ENABLED:-true}
+  AA_CONTROL_S3_ENDPOINT: ${AA_S3_ENDPOINT:-}
+  AA_CONTROL_S3_PUBLIC_ENDPOINT: ${AA_S3_PUBLIC_ENDPOINT:-}
+  AA_CONTROL_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
+  AA_CONTROL_S3_REGION: ${AA_S3_REGION:-us-east-1}
+  AA_CONTROL_S3_ACCESS_KEY_ID: ${AA_S3_ACCESS_KEY_ID:-}
+  AA_CONTROL_S3_SECRET_ACCESS_KEY: ${AA_S3_SECRET_ACCESS_KEY:-}
+  AA_CONTROL_S3_PATH_STYLE: ${AA_S3_PATH_STYLE:-true}
+  AA_CONTROL_PREVIEW_ENABLED: ${AA_PREVIEW_ENABLED:-false}
+  AA_CONTROL_PREVIEW_PUBLIC_ENABLED: ${AA_PREVIEW_PUBLIC_ENABLED:-false}
+  AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PRIVATE: ${AA_PREVIEW_DEFAULT_ALLOW_PRIVATE:-true}
+  AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PUBLIC: ${AA_PREVIEW_DEFAULT_ALLOW_PUBLIC:-false}
+  AA_CONTROL_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-}
+  AA_CONTROL_PREVIEW_FRP_SERVER_ADDR: ${AA_PREVIEW_FRP_SERVER_ADDR:-}
+  AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
+  AA_CONTROL_PREVIEW_TLS_ASK_SECRET: ${AA_PREVIEW_TLS_ASK_SECRET:-}
+  AA_CONTROL_PREVIEW_CLEANUP_INTERVAL: ${AA_PREVIEW_CLEANUP_INTERVAL:-60}
+
+x-control-service: &control-service
+  build: { context: ../../server-v3 }
+  restart: unless-stopped
+  environment: *control-env
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+    router-1: { condition: service_started }
+    router-2: { condition: service_started }
+    router-3: { condition: service_started }
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz')"]
+    interval: 10s
+    timeout: 5s
+    retries: 30
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=400"]
+    environment:
+      POSTGRES_USER: aa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: aa
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aa -d aa"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 30
+
+  etcd-1:
+    <<: *etcd-common
+    environment:
+      ETCD_NAME: etcd-1
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd-1:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd-1:2379
+      ETCD_INITIAL_CLUSTER_TOKEN: aa-v3-etcd-cluster
+      ETCD_INITIAL_CLUSTER_STATE: new
+      ETCD_INITIAL_CLUSTER: etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_AUTO_COMPACTION_RETENTION: "1"
+    volumes: [etcd-1:/etcd-data]
+
+  etcd-2:
+    <<: *etcd-common
+    environment:
+      ETCD_NAME: etcd-2
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd-2:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd-2:2379
+      ETCD_INITIAL_CLUSTER_TOKEN: aa-v3-etcd-cluster
+      ETCD_INITIAL_CLUSTER_STATE: new
+      ETCD_INITIAL_CLUSTER: etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_AUTO_COMPACTION_RETENTION: "1"
+    volumes: [etcd-2:/etcd-data]
+
+  etcd-3:
+    <<: *etcd-common
+    environment:
+      ETCD_NAME: etcd-3
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd-3:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd-3:2379
+      ETCD_INITIAL_CLUSTER_TOKEN: aa-v3-etcd-cluster
+      ETCD_INITIAL_CLUSTER_STATE: new
+      ETCD_INITIAL_CLUSTER: etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_AUTO_COMPACTION_RETENTION: "1"
+    volumes: [etcd-3:/etcd-data]
+
+  router-1:
+    build: { context: ., dockerfile: router.Dockerfile }
+    restart: unless-stopped
+    environment:
+      <<: *router-env
+      MESHCALL_ROUTER_NODE_ID: router-1
+      MESHCALL_ROUTER_CLUSTER_ADVERTISE: router-1:9765
+    depends_on:
+      etcd-1: { condition: service_healthy }
+      etcd-2: { condition: service_healthy }
+      etcd-3: { condition: service_healthy }
+
+  router-2:
+    build: { context: ., dockerfile: router.Dockerfile }
+    restart: unless-stopped
+    environment:
+      <<: *router-env
+      MESHCALL_ROUTER_NODE_ID: router-2
+      MESHCALL_ROUTER_CLUSTER_ADVERTISE: router-2:9765
+    depends_on:
+      etcd-1: { condition: service_healthy }
+      etcd-2: { condition: service_healthy }
+      etcd-3: { condition: service_healthy }
+
+  router-3:
+    build: { context: ., dockerfile: router.Dockerfile }
+    restart: unless-stopped
+    environment:
+      <<: *router-env
+      MESHCALL_ROUTER_NODE_ID: router-3
+      MESHCALL_ROUTER_CLUSTER_ADVERTISE: router-3:9765
+    depends_on:
+      etcd-1: { condition: service_healthy }
+      etcd-2: { condition: service_healthy }
+      etcd-3: { condition: service_healthy }
+
+  migrate:
+    build: { context: ../../server-v3 }
+    environment: *control-env
+    command: ["uv", "run", "--no-sync", "alembic", "upgrade", "head"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  control-1:
+    <<: *control-service
+  control-2:
+    <<: *control-service
+  control-3:
+    <<: *control-service
+
+  web:
+    build:
+      context: ../..
+      dockerfile: docker/v3/web.Dockerfile
+      args:
+        NEXT_PUBLIC_AA_CONTROL_URL: /api/control
+        YARN_NPM_REGISTRY_SERVER: ${YARN_NPM_REGISTRY_SERVER:-https://registry.npmjs.org}
+        COREPACK_NPM_REGISTRY: ${COREPACK_NPM_REGISTRY:-https://registry.npmjs.org}
+    restart: unless-stopped
+    depends_on: [control-1, control-2, control-3]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      AA_DOMAIN: ${AA_DOMAIN}
+      AA_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
+      AA_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-preview.localhost}
+      AA_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
+    volumes:
+      - ./Caddyfile.cluster:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [web, control-1, control-2, control-3, router-1, router-2, router-3]
+
+  s3:
+    profiles: [drive]
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${AA_S3_ACCESS_KEY_ID:-aa-drive}
+      RUSTFS_SECRET_KEY: ${AA_S3_SECRET_ACCESS_KEY:-}
+    volumes: [s3:/data]
+
+volumes:
+  postgres:
+  redis:
+  etcd-1:
+  etcd-2:
+  etcd-3:
+  caddy-data:
+  caddy-config:
+  s3:

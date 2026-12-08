@@ -7,6 +7,8 @@
 #   https://*.{$AA_PREVIEW_DOMAIN}       -> Optional Port Previews gateway (`--profile previews`)
 {
 	on_demand_tls {
+		# Set AA_PREVIEW_TLS_ASK_SECRET in .env and append `?secret={$AA_PREVIEW_TLS_ASK_SECRET}` if
+		# control:8080 is reachable outside the private Docker network.
 		ask http://control:8080/internal/previews/tls-ask
 	}
 }
@@ -76,7 +78,8 @@
 			respond 204
 		}
 		request_body {
-			max_size 1GB
+			# Align with server-v3 default AA_CONTROL_DRIVE_MAX_FILE_MB=2048 (2 GiB).
+			max_size 2GB
 		}
 		header Content-Security-Policy "default-src 'none'; sandbox"
 		header X-Content-Type-Options "nosniff"

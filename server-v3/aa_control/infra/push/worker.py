@@ -45,10 +45,11 @@ class PushRetryWorker:
         self._max_attempts = max_attempts
         self._base_backoff = base_backoff_seconds
 
-    async def process_once(self, *, now_unix: float | None = None) -> bool:
-        """Promote due retries and process a single ready job. Returns True if a job was processed."""
+    async def process_once(self, *, now_unix: float | None = None, promote_due: bool = True) -> bool:
+        """Promote due retries (optional) and process a single ready job. Returns True if a job was processed."""
         now = now_unix if now_unix is not None else time.time()
-        await self._redis.promote_due_push_retries(now_unix=now)
+        if promote_due:
+            await self._redis.promote_due_push_retries(now_unix=now)
         job = await self._redis.pop_push_job(timeout=0.0)
         if job is None:
             return False
@@ -140,19 +141,30 @@ class PushRetryWorker:
         self,
         *,
         poll_interval: float = 0.5,
+        max_idle_interval: float = 2.0,
         max_error_backoff: float = 30.0,
     ) -> None:
         consecutive_errors = 0
+        idle_sleep = poll_interval
+        max_idle = max(poll_interval, max_idle_interval)
         while True:
             try:
-                processed = await self.process_once()
+                # Coordinate delayed-ZSET promotion across multi-worker / multi-node fleets via a short
+                # Redis lease so only one worker scans the ZSET per second, while all workers still drain
+                # the ready list immediately.
+                should_promote = (await self._redis.acquire_lock("push_retry_promote", ttl_seconds=1)) is not None
+                processed = await self.process_once(promote_due=should_promote)
                 consecutive_errors = 0
-                if not processed:
-                    await asyncio.sleep(poll_interval)
+                if processed:
+                    idle_sleep = poll_interval
+                else:
+                    await asyncio.sleep(idle_sleep)
+                    idle_sleep = min(max_idle, idle_sleep * 1.5)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
                 consecutive_errors += 1
+                idle_sleep = poll_interval
                 backoff = min(
                     max(poll_interval, 1.0) * (2 ** min(consecutive_errors - 1, 6)),
                     max(max_error_backoff, poll_interval),
