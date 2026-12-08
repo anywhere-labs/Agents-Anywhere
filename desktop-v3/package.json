@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "electron-updater": "6.8.11",
-    "meshcall": "^0.5.0"
+    "meshcall": "^0.5.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
