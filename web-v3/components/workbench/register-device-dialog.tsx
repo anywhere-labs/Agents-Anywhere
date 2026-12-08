@@ -42,6 +42,7 @@ import {
   previewDeviceAuthorization,
   registerDevice,
 } from "@/lib/api/control-http"
+import { formatCliLoginCommand } from "@/lib/cli-commands"
 import { formatCrockfordCode8, normalizeCrockfordCode8 } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type {
@@ -91,10 +92,7 @@ export function RegisterDeviceDialog({
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState<RegisterDeviceResponse | null>(null)
 
-  const serverUrl = activeAccount?.serverUrl ?? ""
-  const loginCommand = serverUrl
-    ? `aa-connector login --server ${serverUrl}`
-    : "aa-connector login"
+  const loginCommand = formatCliLoginCommand("aa-connector", activeAccount?.serverUrl)
 
   const normalized = normalizeCrockfordCode8(codeInput)
   const formatted = normalized ? `${normalized.slice(0, 4)}-${normalized.slice(4)}` : null

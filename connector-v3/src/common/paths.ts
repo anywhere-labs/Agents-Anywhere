@@ -252,6 +252,10 @@ export function resolveCanonicalProjectCwd(
   return canonicalizePath(project);
 }
 
+export const DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control";
+
+const OFFICIAL_CLOUD_HOSTS = new Set(["v3.agents-anywhere.com", "agents-anywhere.com"]);
+
 export function canonicalizeServerUrl(serverUrl: string): string {
   const trimmed = serverUrl.trim();
   try {
@@ -261,6 +265,54 @@ export function canonicalizeServerUrl(serverUrl: string): string {
   } catch {
     return trimmed.replace(/\/+$/, "").toLowerCase();
   }
+}
+
+/**
+ * Normalizes a human-supplied `--server` URL:
+ * - Bare hostnames (`v3.agents-anywhere.com`, `aa.company.com`) get `https://` (`http://` for loopback).
+ * - Official cloud hosts without a path automatically resolve to `/api/control`.
+ * - Explicit paths (e.g. `https://my.host/api/control`, `https://aa.example.test`) are preserved verbatim.
+ */
+export function normalizeCliServerUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed);
+  const candidate = hasScheme
+    ? trimmed
+    : /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/iu.test(trimmed)
+      ? `http://${trimmed}`
+      : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    const cleanPath = parsed.pathname.replace(/\/+$/u, "");
+    const host = parsed.host.toLowerCase();
+    if (cleanPath === "" && OFFICIAL_CLOUD_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return `${parsed.protocol.toLowerCase()}//${host}/api/control`;
+    }
+    return `${parsed.protocol.toLowerCase()}//${host}${cleanPath}`;
+  } catch {
+    return canonicalizeServerUrl(trimmed);
+  }
+}
+
+/**
+ * If `serverUrl` is a bare origin (`https://my.host` with no path), returns `${origin}/api/control`
+ * as a secondary probe candidate for self-hosted reverse-proxied deployments; otherwise `null`.
+ */
+export function bareOriginControlFallback(serverUrl: string): string | null {
+  try {
+    const parsed = new URL(serverUrl);
+    const cleanPath = parsed.pathname.replace(/\/+$/u, "");
+    if (cleanPath !== "") return null;
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}/api/control`;
+  } catch {
+    return null;
+  }
+}
+
+/** Strips `/api/control` suffix when showing a server URL to a human. */
+export function displayServerUrl(serverUrl: string): string {
+  return serverUrl.replace(/\/api\/control\/?$/iu, "");
 }
 
 export function computeProfileId(serverUrl: string, userId: string): string {

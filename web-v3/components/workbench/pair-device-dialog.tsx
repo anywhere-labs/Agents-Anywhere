@@ -23,6 +23,7 @@ import {
 import { MeshCallError } from "meshcall/web"
 import { toast } from "sonner"
 
+import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -364,9 +365,33 @@ export function PairDeviceDialog({
                   <ChevronDownIcon className={`size-3.5 transition-transform ${showCliHelp ? "rotate-180" : ""}`} />
                 </button>
                 {showCliHelp && (
-                  <div className="mt-2 space-y-1 border-t border-border pt-2 font-mono break-all text-muted-foreground">
-                    <p>aa-connector pair list</p>
-                    <p>aa-connector pair allow {pairingId}</p>
+                  <div className="mt-2 space-y-2.5 border-t border-border pt-2.5">
+                    <div className="space-y-1">
+                      <p className="text-muted-foreground">{t("devices.sasCliInteractiveHint")}</p>
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-foreground">
+                        <code className="min-w-0 truncate select-all">aa-connector pair</code>
+                        <CopyButton
+                          value="aa-connector pair"
+                          copyLabel={t("common.copy")}
+                          copyFailedLabel={t("common.copyFailed")}
+                          size="icon-xs"
+                          className="shrink-0"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-muted-foreground">{t("devices.sasCliNonInteractiveHint")}</p>
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-muted-foreground">
+                        <code className="min-w-0 truncate select-all">aa-connector pair allow</code>
+                        <CopyButton
+                          value="aa-connector pair allow"
+                          copyLabel={t("common.copy")}
+                          copyFailedLabel={t("common.copyFailed")}
+                          size="icon-xs"
+                          className="shrink-0"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -437,10 +462,20 @@ export function PairDeviceDialog({
                 <ChevronDownIcon className={`size-3.5 transition-transform ${showCliHelp ? "rotate-180" : ""}`} />
               </button>
               {showCliHelp && (
-                <div className="mt-2 space-y-1 border-t border-border pt-2 font-mono break-all text-muted-foreground">
-                  <p>
-                    aa-connector pair approve {challenge.pairingId} --code {challenge.sasCode}
-                  </p>
+                <div className="mt-2 space-y-1.5 border-t border-border pt-2.5">
+                  <p className="text-muted-foreground">{t("devices.sasCliApproveHint")}</p>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-foreground">
+                    <code className="min-w-0 break-all select-all">
+                      aa-connector pair approve --code {challenge.sasCode}
+                    </code>
+                    <CopyButton
+                      value={`aa-connector pair approve --code ${challenge.sasCode}`}
+                      copyLabel={t("common.copy")}
+                      copyFailedLabel={t("common.copyFailed")}
+                      size="icon-xs"
+                      className="shrink-0"
+                    />
+                  </div>
                 </div>
               )}
             </div>

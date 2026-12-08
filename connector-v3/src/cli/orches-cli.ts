@@ -158,6 +158,7 @@ const BOOLEAN_FLAGS = new Set([
   "help",
   "version",
   "no-probe",
+  "no-browser",
   "probe",
   "wait",
   "unbind",
@@ -337,7 +338,7 @@ function mainHelpText(): string {
     "",
     "Setup & Account (shares Connector credentials):",
     "  status [--no-probe]      Show active mode (cloud/local), account & MCP tool count",
-    "  login [--server URL]     Sign in with full access (shared with Connector & Desktop)",
+    "  login [--server URL] [--no-browser]  Sign in with full access (shared with Connector & Desktop)",
     "  logout [--cache-only]    Clear cached MCP token (and sign out Connector unless --cache-only)",
     "  use [<device>|--clear]   Show, set, or clear the default device (name or ID)",
     "  skill [status|print|install]  Inspect, print, or install the agents-anywhere agent Skill",
@@ -895,6 +896,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           loginArgv.push("--access-level", accessLevel);
         }
         if (parsed.booleans.has("wait")) loginArgv.push("--wait");
+        if (parsed.booleans.has("no-browser")) loginArgv.push("--no-browser");
         return await rawIo.delegateConnectorCli(loginArgv);
       }
 

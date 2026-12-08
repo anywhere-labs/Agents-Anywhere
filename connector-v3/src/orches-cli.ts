@@ -22,7 +22,7 @@ function isMainModule(metaUrl: string, argv1: string | undefined): boolean {
 
 if (isMainModule(import.meta.url, process.argv[1])) {
   runOrchesCli(process.argv.slice(2), {
-    delegateConnectorCli: (connectorArgv) => runCli(connectorArgv),
+    delegateConnectorCli: (connectorArgv) => runCli(connectorArgv, { fromOrches: true }),
   }).then(
     (code) => {
       process.exit(code);

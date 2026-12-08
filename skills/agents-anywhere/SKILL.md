@@ -22,7 +22,7 @@ orches status --json
 ```
 
 - If `orches` is not found in `PATH`, check `aa-connector orches status --json` or ask the user to install the CLI from **Agents Anywhere Desktop → Orches** (one-click install to PATH) or via `@anywhere-labs/aa-connector-v3`.
-- If `mode` is `"unconfigured"` or `"local"` when the user needs cross-device access, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login --server <server-url>` (which signs in with `full` access and shares credentials with Connector).
+- If `mode` is `"unconfigured"` or `"local"` when the user needs cross-device access, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login` (pass `--server <url>` for self-hosted deployments; signs in with `full` access and shares credentials with Connector).
 
 ## Core Principles
 

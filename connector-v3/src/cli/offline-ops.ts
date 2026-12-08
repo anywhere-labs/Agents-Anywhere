@@ -11,17 +11,19 @@ import { InvalidArgumentError, MeshCallError } from "meshcall";
 import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
 import { resolveOnlineDeviceName } from "../common/device-name.js";
 import {
-  canonicalizeServerUrl,
+  bareOriginControlFallback,
   computeProfileId,
+  DEFAULT_CLOUD_SERVER_URL,
   isPathWithinDir,
   isTempCwd,
   isWorktreeCwd,
+  normalizeCliServerUrl,
   resolveScratchDir,
   resolveScratchWorkspacesDir,
 } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
-import { CloudClient } from "../host/cloud-client.js";
+import { CloudClient, CloudHttpError } from "../host/cloud-client.js";
 import {
   PENDING_LOGIN_KV_KEY,
   type PersistedPendingLogin,
@@ -252,8 +254,13 @@ export async function offlineLoginStart(
   const env = ctx.env ?? process.env;
   return withStateDbAsync(ctx.dataDir, async (db) => {
     const rawServer =
-      input.serverUrl ?? activeProfileOf(db)?.serverUrl ?? ctx.defaultServerUrl ?? env.AA_SERVER_URL ?? "";
-    const serverUrl = canonicalizeServerUrl(rawServer);
+      input.serverUrl !== undefined
+        ? input.serverUrl
+        : (activeProfileOf(db)?.serverUrl ||
+            ctx.defaultServerUrl ||
+            env.AA_SERVER_URL?.trim() ||
+            DEFAULT_CLOUD_SERVER_URL);
+    let serverUrl = normalizeCliServerUrl(rawServer);
     if (serverUrl === "") {
       throw new InvalidArgumentError("server_url is required (pass --server or set AA_SERVER_URL)", {
         details: { field: "server_url", reason: "server_url_required" },
@@ -265,14 +272,35 @@ export async function offlineLoginStart(
       });
     }
     const cloud = createCloud(ctx);
-    const started = await cloud.startDeviceLogin(serverUrl, {
-      accessLevel,
-      clientName: resolveOnlineDeviceName({
-        localDeviceName: db.getSettings().deviceName,
-        optionDeviceName: ctx.deviceName,
-        bindingDeviceName: activeProfileOf(db)?.binding?.deviceName,
-      }),
+    const clientName = resolveOnlineDeviceName({
+      localDeviceName: db.getSettings().deviceName,
+      optionDeviceName: ctx.deviceName,
+      bindingDeviceName: activeProfileOf(db)?.binding?.deviceName,
     });
+    let started;
+    try {
+      started = await cloud.startDeviceLogin(serverUrl, {
+        accessLevel,
+        clientName,
+      });
+    } catch (err) {
+      const fallbackUrl = bareOriginControlFallback(serverUrl);
+      const shouldRetryWithControlPrefix =
+        fallbackUrl !== null &&
+        err instanceof CloudHttpError &&
+        (err.status === 404 ||
+          err.status === 405 ||
+          (err.status === 502 && err.message.includes("answered without device_code")));
+      if (shouldRetryWithControlPrefix && fallbackUrl) {
+        started = await cloud.startDeviceLogin(fallbackUrl, {
+          accessLevel,
+          clientName,
+        });
+        serverUrl = fallbackUrl;
+      } else {
+        throw err;
+      }
+    }
     const persisted: PersistedPendingLogin = {
       serverUrl,
       deviceCode: started.deviceCode,

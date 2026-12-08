@@ -25,7 +25,14 @@ import {
 import type { RunningServer } from "meshcall";
 
 import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../common/device-name.js";
-import { canonicalizeServerUrl, computeProfileId, resolveDataDir } from "../common/paths.js";
+import {
+  bareOriginControlFallback,
+  canonicalizeServerUrl,
+  computeProfileId,
+  DEFAULT_CLOUD_SERVER_URL,
+  normalizeCliServerUrl,
+  resolveDataDir,
+} from "../common/paths.js";
 import { devicePlatform } from "../runtime/device/device-ops.js";
 import { DEFAULT_LOCAL_MCP_PORT, LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
 import { TerminalManager } from "../runtime/terminal/terminal-manager.js";
@@ -936,9 +943,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart> {
     return this.#exclusive(async () => {
-      let serverUrl = canonicalizeServerUrl(
-        input.serverUrl ?? this.#activeProfile()?.serverUrl ?? this.options.defaultServerUrl ?? process.env.AA_SERVER_URL ?? "",
-      );
+      const rawServer =
+        input.serverUrl !== undefined
+          ? input.serverUrl
+          : (this.#activeProfile()?.serverUrl ||
+              this.options.defaultServerUrl ||
+              process.env.AA_SERVER_URL?.trim() ||
+              DEFAULT_CLOUD_SERVER_URL);
+      let serverUrl = normalizeCliServerUrl(rawServer);
       if (serverUrl === "") {
         throw new InvalidArgumentError("server_url is required (no active profile or default server configured)", {
           details: { reason: "server_url_required" },
@@ -957,22 +969,21 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
       } catch (err) {
         // Single-domain deployments expose the control API at `/api/control`; transparently retry
-        // once when a bare root origin answers 404.
-        let rootOnly = false;
-        try {
-          const parsed = new URL(serverUrl);
-          rootOnly = parsed.pathname === "/" || parsed.pathname === "";
-        } catch {
-          rootOnly = false;
-        }
-        if (err instanceof CloudHttpError && err.status === 404 && rootOnly) {
-          const prefixed = `${serverUrl}/api/control`;
+        // once when a bare root origin answers 404, 405, or non-JSON SPA HTML.
+        const fallbackUrl = bareOriginControlFallback(serverUrl);
+        const shouldRetryWithControlPrefix =
+          fallbackUrl !== null &&
+          err instanceof CloudHttpError &&
+          (err.status === 404 ||
+            err.status === 405 ||
+            (err.status === 502 && err.message.includes("answered without device_code")));
+        if (shouldRetryWithControlPrefix && fallbackUrl) {
           try {
-            started = await this.#cloud.startDeviceLogin(prefixed, {
+            started = await this.#cloud.startDeviceLogin(fallbackUrl, {
               accessLevel: input.accessLevel,
               clientName,
             });
-            serverUrl = prefixed;
+            serverUrl = fallbackUrl;
           } catch (retryErr) {
             throw classifyLoginError(retryErr);
           }
