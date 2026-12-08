@@ -270,6 +270,7 @@ export type LocalAdminLocalTunnel = z.infer<typeof LocalAdminLocalTunnelSchema>;
 export type LocalAdminLocalToken = z.infer<typeof LocalAdminLocalTokenSchema>;
 export type LocalAdminLocalMcpConfig = z.infer<typeof LocalAdminLocalMcpConfigSchema>;
 export type LocalAdminAccessLevel = z.infer<typeof LocalAdminAccessLevelSchema>;
+export type LocalAdminPairing = z.infer<typeof LocalAdminPairingSchema>;
 
 // ── controller ───────────────────────────────────────────────────────────────────────────────────────────────────
 

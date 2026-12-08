@@ -28,7 +28,7 @@ import {
   EXIT_OK,
   EXIT_USAGE,
 } from "../common/caller.js";
-import { resolveDataDir } from "../common/paths.js";
+import { normalizeCliServerUrl, resolveDataDir } from "../common/paths.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 import { CloudHttpError } from "../host/cloud-client.js";
 import {
@@ -39,7 +39,7 @@ import {
 } from "../host/connector-host.js";
 import type { ProbeBinary } from "../runtime/agents/agent-catalog.js";
 import { runStdioMcpBridge } from "../runtime/mcp/local-mcp-server.js";
-import type { LocalAdminAccessLevel } from "../services/local-admin-service.js";
+import type { LocalAdminAccessLevel, LocalAdminPairing } from "../services/local-admin-service.js";
 import {
   ConnectorLockError,
   defaultIsPidAlive,
@@ -50,6 +50,17 @@ import {
   type LocalAdminProbeResult,
 } from "../storage/lock.js";
 import type { LogLevel } from "../storage/log-store.js";
+import {
+  cliAnsi,
+  createStatusLine,
+  formatLoginBanner,
+  formatLoginSuccess,
+  formatPairingAllowBanner,
+  formatPairingSasBanner,
+  formatPairingsTable,
+  promptYesNo,
+  tryOpenBrowser,
+} from "./cli-interactive.js";
 import { clearOrchesMcpCache } from "./orches-client.js";
 import { runOrchesCli } from "./orches-cli.js";
 import {
@@ -83,8 +94,12 @@ export interface CliIo {
   probeBinary?: ProbeBinary;
   /** Test seam: extra options merged into `ConnectorHost` when running `serve`. */
   hostOptions?: Partial<ConnectorHostOptions>;
-  /** Override whether `serve` attaches process SIGINT/SIGTERM listeners (default true). */
+  /** Override whether `serve` / interactive flows attach process SIGINT/SIGTERM listeners (default true). */
   installSignalHandlers?: boolean;
+  /** Test seam: override detached browser launch during `login`. */
+  openUrl?: (url: string) => boolean | Promise<boolean>;
+  /** Internal hint when delegated from `orches login` so completion guidance references `orches`. */
+  fromOrches?: boolean;
 }
 
 class CliUsageError extends Error {
@@ -161,6 +176,8 @@ const BOOLEAN_FLAGS = new Set([
   "refresh",
   "all",
   "wait",
+  "no-browser",
+  "yes",
   "tunnel",
   "restart",
   "rotate",
@@ -175,6 +192,7 @@ const SHORT_FLAGS: Record<string, { name: string; takesValue: boolean }> = {
   v: { name: "version", takesValue: false },
   f: { name: "follow", takesValue: false },
   n: { name: "lines", takesValue: true },
+  y: { name: "yes", takesValue: false },
 };
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -332,7 +350,7 @@ function usageText(): string {
     "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H] [--port P] [--mcp-port P]",
     "  stop [--reason R] [--wait-ms N]",
     "  status [--watch]",
-    "  login [start|poll|status] [--server URL] [--access-level device|full] [--wait]",
+    "  login [start|poll|status] [--server URL] [--access-level device|full] [--wait] [--no-browser]",
     "  logout [--unbind]",
     "  online [--mode encrypted|normal]",
     "  offline",
@@ -340,7 +358,7 @@ function usageText(): string {
     "  mcp [on|off|true|false|config [--rotate]|serve]",
     "  agents [list [--refresh] | enable <id> | disable <id> | restart <id> | settings <id> ...]",
     "  logs [--lines N] [--follow] [--level debug|info|warn|error] [--source S]",
-    "  pair [list [--all] | watch | approve <id> [--code XXXX-XXXX] | reject <id>]",
+    "  pair [list [--all] | watch | allow [id] [--wait] | approve [id] --code XXXX-XXXX | reject [id]]",
     "  clients [list | add <pub_key> --label <label> [--platform P] | revoke <pub_key>]",
     "  previews [list | open <port> [--host H] [--visibility private|public] [--ttl-minutes M] [--title T] | update <id> ... | close <id>]",
     "  cache clear",
@@ -472,6 +490,264 @@ function formatTextOutput(command: string, data: unknown): string {
   return `${JSON.stringify(data, null, 2)}\n`;
 }
 
+async function withSigintAbort<T>(
+  installSignals: boolean,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const onSigint = () => controller.abort();
+  if (installSignals) {
+    process.on("SIGINT", onSigint);
+  }
+  try {
+    return await fn(controller.signal);
+  } finally {
+    if (installSignals) {
+      process.off("SIGINT", onSigint);
+    }
+  }
+}
+
+async function nextWithAbort<T>(
+  iterator: AsyncIterator<T>,
+  signal?: AbortSignal,
+): Promise<IteratorResult<T> | null> {
+  if (!signal) return iterator.next();
+  if (signal.aborted) return null;
+  return await new Promise<IteratorResult<T> | null>((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    iterator.next().then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function isActivePairingStatus(status: string): boolean {
+  return status === "awaiting_allow" || status === "pending_reveal" || status === "awaiting_approval";
+}
+
+function isTerminalPairingStatus(status: string): boolean {
+  return status === "approved" || status === "rejected" || status === "expired" || status === "invalidated";
+}
+
+async function resolvePairingIdArg(
+  live: LiveConnection,
+  rawId: string | undefined,
+  allowedStatuses: readonly string[],
+  action: "allow" | "approve" | "reject",
+): Promise<string> {
+  const { pairings } = await live.localAdmin.list_pairings(false);
+  if (rawId !== undefined) {
+    const trimmed = rawId.trim();
+    const exact = pairings.find((p) => p.pairing_id === trimmed);
+    if (exact) return exact.pairing_id;
+    const prefixLower = trimmed.toLowerCase();
+    const prefixMatches = pairings.filter((p) => p.pairing_id.toLowerCase().startsWith(prefixLower));
+    if (prefixMatches.length === 1) return prefixMatches[0]!.pairing_id;
+    if (prefixMatches.length > 1) {
+      throw new CliUsageError(
+        `Ambiguous pairing ID prefix "${trimmed}" (matches ${prefixMatches.length} active pairings). Run 'aa-connector pair list' to see full IDs.`,
+      );
+    }
+    return trimmed;
+  }
+
+  const candidates = pairings.filter((p) => allowedStatuses.includes(p.status));
+  if (candidates.length === 1) return candidates[0]!.pairing_id;
+  if (candidates.length > 1) {
+    throw new CliUsageError(
+      `Multiple active pairing requests found (${candidates.length}). Pass a pairing ID (or unique prefix) from 'aa-connector pair list'.`,
+    );
+  }
+
+  if (action === "allow") {
+    const ready = pairings.filter((p) => p.status === "awaiting_approval");
+    if (ready.length > 0) {
+      throw new CliUsageError(
+        `No pairing request is waiting to be allowed (${ready.length} request${ready.length === 1 ? " is" : "s are"} already awaiting code approval — run 'aa-connector pair' or 'aa-connector pair approve --code <XXXX-XXXX>').`,
+      );
+    }
+    throw new CliUsageError(
+      "No active pairing request waiting to be allowed. Start pairing from your Web or Mobile app first.",
+    );
+  }
+  if (action === "approve") {
+    const waitingAllow = pairings.filter((p) => p.status === "awaiting_allow" || p.status === "pending_reveal");
+    if (waitingAllow.length > 0) {
+      throw new CliUsageError(
+        `No pairing request is ready for code verification yet (${waitingAllow.length} request${waitingAllow.length === 1 ? " is" : "s are"} still awaiting allow — run 'aa-connector pair' or 'aa-connector pair allow --wait').`,
+      );
+    }
+    throw new CliUsageError("No active pairing request awaiting code approval.");
+  }
+  throw new CliUsageError("No active pairing requests to reject.");
+}
+
+async function waitForPairingReadyForApproval(
+  live: LiveConnection,
+  pairingId: string,
+  signal?: AbortSignal,
+): Promise<LocalAdminPairing | null> {
+  const iterable = live.localAdmin.watch_pairings();
+  const iterator = iterable[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const next = await nextWithAbort(iterator, signal);
+      if (!next || next.done) return null;
+      const ev = next.value;
+      if (ev.type === "snapshot") {
+        const match = ev.pairings.find((p) => p.pairing_id === pairingId);
+        if (match && ((match.status === "awaiting_approval" && match.sas_code) || isTerminalPairingStatus(match.status))) {
+          return match;
+        }
+      } else if (ev.type === "pairing_updated" && ev.pairing.pairing_id === pairingId) {
+        const p = ev.pairing;
+        if ((p.status === "awaiting_approval" && p.sas_code) || isTerminalPairingStatus(p.status)) {
+          return p;
+        }
+      }
+    }
+  } finally {
+    await iterator.return?.().catch(() => undefined);
+  }
+}
+
+async function waitForIncomingActivePairing(
+  live: LiveConnection,
+  signal?: AbortSignal,
+): Promise<LocalAdminPairing | null> {
+  const iterable = live.localAdmin.watch_pairings();
+  const iterator = iterable[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const next = await nextWithAbort(iterator, signal);
+      if (!next || next.done) return null;
+      const ev = next.value;
+      if (ev.type === "snapshot") {
+        const active = ev.pairings.find((p) => isActivePairingStatus(p.status));
+        if (active) return active;
+      } else if (ev.type === "pairing_updated" && isActivePairingStatus(ev.pairing.status)) {
+        return ev.pairing;
+      }
+    }
+  } finally {
+    await iterator.return?.().catch(() => undefined);
+  }
+}
+
+async function runInteractivePairingWizard(
+  live: LiveConnection,
+  io: {
+    stdin: Readable;
+    stdout: Pick<Writable, "write">;
+    stderr: Pick<Writable, "write">;
+    isTTY: boolean;
+    env: NodeJS.ProcessEnv;
+    installSignals: boolean;
+  },
+): Promise<number> {
+  const style = cliAnsi(io.isTTY, io.env);
+  return await withSigintAbort(io.installSignals, async (signal) => {
+    const initial = await live.localAdmin.list_pairings(false);
+    const active = initial.pairings.filter((p) => isActivePairingStatus(p.status));
+
+    if (active.length > 1) {
+      io.stdout.write(formatPairingsTable(active, style));
+      io.stderr.write(
+        "Multiple active pairing requests found. Run 'aa-connector pair allow <id> --wait' or reject stale requests first.\n",
+      );
+      return EXIT_USAGE;
+    }
+
+    let current: LocalAdminPairing | null = active[0] ?? null;
+    if (!current) {
+      const waitingLine = createStatusLine(io.stdout, io.isTTY);
+      waitingLine.update(style.dim("Waiting for a pairing request from Web or Mobile... (Press Ctrl+C to cancel)"));
+      try {
+        current = await waitForIncomingActivePairing(live, signal);
+      } finally {
+        waitingLine.clear();
+      }
+      if (!current) {
+        io.stdout.write(`${style.dim("Cancelled.")}\n`);
+        return EXIT_ERROR;
+      }
+    }
+
+    if (current.status === "awaiting_allow") {
+      io.stdout.write(formatPairingAllowBanner(current, style));
+      const allowIt = await promptYesNo(io.stdin, io.stdout, "Allow this device to start key exchange?", {
+        defaultYes: false,
+        signal,
+      });
+      if (signal.aborted) {
+        io.stdout.write(`${style.dim("Cancelled.")}\n`);
+        return EXIT_ERROR;
+      }
+      if (!allowIt) {
+        await live.localAdmin.resolve_pairing(current.pairing_id, "reject");
+        io.stdout.write(`${style.red("✗")} Pairing rejected.\n`);
+        return EXIT_OK;
+      }
+      const allowed = await live.localAdmin.resolve_pairing(current.pairing_id, "allow");
+      current = allowed.pairing;
+    }
+
+    if (current.status === "pending_reveal" || (current.status === "awaiting_approval" && !current.sas_code)) {
+      const revealLine = createStatusLine(io.stdout, io.isTTY);
+      revealLine.update(style.dim(`Waiting for ${current.client_label} to complete key exchange...`));
+      let revealed: LocalAdminPairing | null = null;
+      try {
+        revealed = await waitForPairingReadyForApproval(live, current.pairing_id, signal);
+      } finally {
+        revealLine.clear();
+      }
+      if (!revealed) {
+        io.stdout.write(`${style.dim("Cancelled.")}\n`);
+        return EXIT_ERROR;
+      }
+      current = revealed;
+    }
+
+    if (current.status !== "awaiting_approval") {
+      io.stderr.write(`${style.red("✗")} Pairing ended with status: ${current.status}\n`);
+      return EXIT_ERROR;
+    }
+
+    io.stdout.write(formatPairingSasBanner(current, style));
+    const matches = await promptYesNo(io.stdin, io.stdout, "Does the code on the other device match?", {
+      defaultYes: false,
+      signal,
+    });
+    if (signal.aborted) {
+      io.stdout.write(`${style.dim("Cancelled.")}\n`);
+      return EXIT_ERROR;
+    }
+    if (!matches) {
+      await live.localAdmin.resolve_pairing(current.pairing_id, "reject");
+      io.stdout.write(`${style.red("✗")} Pairing rejected.\n`);
+      return EXIT_OK;
+    }
+
+    const approved = await live.localAdmin.resolve_pairing(
+      current.pairing_id,
+      "approve",
+      current.sas_code ?? undefined,
+    );
+    const platformSuffix = approved.pairing.platform ? ` ${style.dim(`(${approved.pairing.platform})`)}` : "";
+    io.stdout.write(`${style.green("✓")} ${style.bold(`Paired with ${approved.pairing.client_label}`)}${platformSuffix}.\n`);
+    return EXIT_OK;
+  });
+}
+
 // ── serve ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async function runServe(
@@ -517,7 +793,7 @@ async function runServe(
     ...(hostOpt !== undefined ? { host: hostOpt } : {}),
     ...(portOpt !== undefined ? { port: portOpt } : {}),
     ...(mcpPortOpt !== undefined ? { mcpPort: mcpPortOpt } : {}),
-    ...(serverOpt !== undefined ? { defaultServerUrl: serverOpt } : {}),
+    ...(serverOpt !== undefined ? { defaultServerUrl: normalizeCliServerUrl(serverOpt) } : {}),
     ...(deviceNameOpt !== undefined ? { deviceName: deviceNameOpt } : {}),
     ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}),
     onShutdownRequested: async () => {
@@ -622,7 +898,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
       ...(rawIo.isTTY !== undefined ? { isTTY: rawIo.isTTY } : {}),
       ...(rawIo.env ? { env: rawIo.env } : {}),
       ...(rawIo.fetchImpl ? { fetchImpl: rawIo.fetchImpl } : {}),
-      delegateConnectorCli: (connectorArgv) => runCli(connectorArgv, rawIo),
+      delegateConnectorCli: (connectorArgv) => runCli(connectorArgv, { ...rawIo, fromOrches: true }),
     });
   }
 
@@ -759,10 +1035,12 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         if (sub !== undefined && sub !== "start") {
           throw new CliUsageError(`Unknown login subcommand: ${sub} (expected start|poll|status)`);
         }
-        const serverUrl = lastVal(parsed, "server");
+        const rawServer = lastVal(parsed, "server");
+        const serverUrl = rawServer !== undefined ? normalizeCliServerUrl(rawServer) : undefined;
         const accessRaw = lastVal(parsed, "access-level");
         const accessLevel = accessRaw !== undefined ? parseAccessLevel(accessRaw) : undefined;
         const shouldWait = parsed.booleans.has("wait") || (sub === undefined && !nonInteractive);
+        const noBrowser = parsed.booleans.has("no-browser") || nonInteractive;
 
         const started = live
           ? await live.localAdmin.login_start(serverUrl, accessLevel)
@@ -778,30 +1056,148 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
 
         if (isJson) {
           emitEvent({ type: "started", ...started });
-        } else {
-          stdout.write(
-            `Open ${started.verification_uri_complete ?? started.verification_uri} and confirm code ${started.user_code}\n`,
-          );
-        }
-
-        if (live) {
-          for await (const state of live.localAdmin.login_watch()) {
-            emitEvent(state, `Login status: ${state.status}`);
+          if (live) {
+            for await (const state of live.localAdmin.login_watch()) {
+              emitEvent(state);
+              if (state.status === "approved") return EXIT_OK;
+              if (state.status === "denied" || state.status === "expired") return EXIT_ERROR;
+            }
+            return EXIT_OK;
+          }
+          while (true) {
+            const state = await offlineLoginPoll(offlineCtx);
+            emitEvent(state);
             if (state.status === "approved") return EXIT_OK;
-            if (state.status === "denied" || state.status === "expired") return EXIT_ERROR;
+            if (state.status === "denied" || state.status === "expired" || state.status === "none") {
+              return EXIT_ERROR;
+            }
+            await delay((state.interval_seconds ?? 1) * 1000);
           }
-          return EXIT_OK;
         }
 
-        while (true) {
-          const state = await offlineLoginPoll(offlineCtx);
-          emitEvent(state, `Login status: ${state.status}`);
-          if (state.status === "approved") return EXIT_OK;
-          if (state.status === "denied" || state.status === "expired" || state.status === "none") {
-            return EXIT_ERROR;
+        const style = cliAnsi(isTTY, env);
+        const targetUrl = started.verification_uri_complete ?? started.verification_uri;
+        const browserOpened = await tryOpenBrowser(targetUrl, {
+          env,
+          noBrowser,
+          ...(rawIo.openUrl ? { openUrl: rawIo.openUrl } : {}),
+        });
+        stdout.write(
+          formatLoginBanner({
+            serverUrl: started.server_url,
+            userCode: started.user_code,
+            verificationUri: started.verification_uri,
+            verificationUriComplete: started.verification_uri_complete,
+            accessLevel: started.access_level,
+            browserOpened,
+            style,
+          }),
+        );
+
+        const installSignals = rawIo.installSignalHandlers !== false;
+        const retryCmd = rawIo.fromOrches ? "orches login" : "aa-connector login";
+        return await withSigintAbort(installSignals, async (signal) => {
+          const statusLine = createStatusLine(stdout, isTTY);
+          const startedAtMs = Date.now();
+          statusLine.update(style.dim("Waiting for approval in browser..."));
+          let tickTimer: ReturnType<typeof setInterval> | null = null;
+          if (isTTY) {
+            tickTimer = setInterval(() => {
+              const sec = Math.max(1, Math.floor((Date.now() - startedAtMs) / 1000));
+              statusLine.update(style.dim(`Waiting for approval in browser... (${sec}s)`));
+            }, 1000);
+            tickTimer.unref?.();
           }
-          await delay((state.interval_seconds ?? 1) * 1000);
-        }
+
+          const finishApproved = async (authHint: Awaited<ReturnType<typeof offlineLoginStatus>> | null) => {
+            const auth =
+              authHint ?? (live ? await live.localAdmin.auth_status() : await offlineLoginStatus(offlineCtx));
+            const liveStatus = live ? await live.localAdmin.status().catch(() => null) : null;
+            stdout.write(
+              formatLoginSuccess({
+                auth,
+                serverUrl: started.server_url,
+                online: Boolean(liveStatus?.online),
+                mode: liveStatus?.mode ?? null,
+                ...(rawIo.fromOrches ? { fromOrches: true } : {}),
+                style,
+              }),
+            );
+            return EXIT_OK;
+          };
+
+          try {
+            if (live) {
+              const iterable = live.localAdmin.login_watch();
+              const iterator = iterable[Symbol.asyncIterator]();
+              try {
+                while (true) {
+                  const next = await nextWithAbort(iterator, signal);
+                  if (!next) {
+                    statusLine.clear();
+                    stdout.write(`${style.dim("Cancelled.")}\n`);
+                    return EXIT_ERROR;
+                  }
+                  if (next.done) return EXIT_OK;
+                  const state = next.value;
+                  if (state.status === "approved") {
+                    statusLine.clear();
+                    return await finishApproved(state.auth);
+                  }
+                  if (state.status === "denied") {
+                    statusLine.clear();
+                    stderr.write(`${style.red("✗")} Login request was denied.\n`);
+                    return EXIT_ERROR;
+                  }
+                  if (state.status === "expired") {
+                    statusLine.clear();
+                    stderr.write(
+                      `${style.red("✗")} Login code expired. Run ${style.bold(retryCmd)} to try again.\n`,
+                    );
+                    return EXIT_ERROR;
+                  }
+                }
+              } finally {
+                await iterator.return?.().catch(() => undefined);
+              }
+            }
+
+            while (true) {
+              if (signal.aborted) {
+                statusLine.clear();
+                stdout.write(`${style.dim("Cancelled.")}\n`);
+                return EXIT_ERROR;
+              }
+              const state = await offlineLoginPoll(offlineCtx);
+              if (state.status === "approved") {
+                statusLine.clear();
+                return await finishApproved(state.auth);
+              }
+              if (state.status === "denied") {
+                statusLine.clear();
+                stderr.write(`${style.red("✗")} Login request was denied.\n`);
+                return EXIT_ERROR;
+              }
+              if (state.status === "expired" || state.status === "none") {
+                statusLine.clear();
+                stderr.write(
+                  `${style.red("✗")} Login code expired. Run ${style.bold(retryCmd)} to try again.\n`,
+                );
+                return EXIT_ERROR;
+              }
+              try {
+                await delay((state.interval_seconds ?? 1) * 1000, undefined, { signal });
+              } catch {
+                statusLine.clear();
+                stdout.write(`${style.dim("Cancelled.")}\n`);
+                return EXIT_ERROR;
+              }
+            }
+          } finally {
+            if (tickTimer) clearInterval(tickTimer);
+            statusLine.clear();
+          }
+        });
       }
 
       case "logout": {
@@ -969,25 +1365,137 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
 
       case "pair": {
         if (!live) throw new CliNotRunningError(dataDir, "pair");
-        const sub = rest[0] ?? "list";
-        if (sub === "list") {
+        const liveConn = live;
+        const style = cliAnsi(isTTY, env);
+        const sub = rest[0];
+
+        if (sub === undefined) {
+          if (!nonInteractive && !isJson) {
+            return await runInteractivePairingWizard(liveConn, {
+              stdin,
+              stdout,
+              stderr,
+              isTTY,
+              env,
+              installSignals: rawIo.installSignalHandlers !== false,
+            });
+          }
           const includeTerminal = parsed.booleans.has("all");
-          emitResult(await live.localAdmin.list_pairings(includeTerminal));
+          const res = await liveConn.localAdmin.list_pairings(includeTerminal);
+          if (isJson) emitResult(res);
+          else stdout.write(formatPairingsTable(res.pairings, style));
           return EXIT_OK;
         }
+
+        if (sub === "list") {
+          const includeTerminal = parsed.booleans.has("all");
+          const res = await liveConn.localAdmin.list_pairings(includeTerminal);
+          if (isJson) emitResult(res);
+          else stdout.write(formatPairingsTable(res.pairings, style));
+          return EXIT_OK;
+        }
+
         if (sub === "watch") {
-          for await (const ev of live.localAdmin.watch_pairings()) {
+          for await (const ev of liveConn.localAdmin.watch_pairings()) {
             emitEvent(ev);
           }
           return EXIT_OK;
         }
-        if (sub === "allow" || sub === "approve" || sub === "reject") {
-          const pairingId = rest[1];
-          if (!pairingId) throw new CliUsageError(`pair ${sub} requires <pairing_id>`);
-          const sasCode = lastVal(parsed, "code");
-          emitResult(await live.localAdmin.resolve_pairing(pairingId, sub, sasCode));
+
+        if (sub === "allow") {
+          const targetId = await resolvePairingIdArg(liveConn, rest[1], ["awaiting_allow"], "allow");
+          const res = await liveConn.localAdmin.resolve_pairing(targetId, "allow");
+          if (parsed.booleans.has("wait")) {
+            const installSignals = rawIo.installSignalHandlers !== false;
+            return await withSigintAbort(installSignals, async (signal) => {
+              const statusLine = isJson ? null : createStatusLine(stdout, isTTY);
+              statusLine?.update(
+                style.dim(`Waiting for ${res.pairing.client_label} to complete key exchange...`),
+              );
+              let settled: LocalAdminPairing | null = null;
+              try {
+                settled = await waitForPairingReadyForApproval(liveConn, res.pairing_id, signal);
+              } finally {
+                statusLine?.clear();
+              }
+              if (!settled) {
+                if (!isJson) stdout.write(`${style.dim("Cancelled.")}\n`);
+                return EXIT_ERROR;
+              }
+              if (isJson) {
+                emitResult({
+                  ...res,
+                  status: settled.status,
+                  expires_at: settled.expires_at,
+                  pairing: settled,
+                });
+                return settled.status === "awaiting_approval" || settled.status === "approved"
+                  ? EXIT_OK
+                  : EXIT_ERROR;
+              }
+              if (settled.status === "awaiting_approval") {
+                stdout.write(formatPairingSasBanner(settled, style));
+                stdout.write(
+                  `${style.dim("Next:")} Compare the code above, then run:\n  ${style.bold(
+                    `aa-connector pair approve --code ${settled.sas_code ?? "XXXX-XXXX"}`,
+                  )}\n`,
+                );
+                return EXIT_OK;
+              }
+              stderr.write(`${style.red("✗")} Pairing ended with status: ${settled.status}\n`);
+              return EXIT_ERROR;
+            });
+          }
+          if (isJson) {
+            emitResult(res);
+          } else {
+            stdout.write(
+              `${style.green("✓")} Allowed key exchange for ${style.bold(res.pairing.client_label)}.\n${style.dim(
+                "Next:",
+              )} Run ${style.bold("aa-connector pair")} (or ${style.bold("aa-connector pair list")}) to verify the code.\n`,
+            );
+          }
           return EXIT_OK;
         }
+
+        if (sub === "approve") {
+          const targetId = await resolvePairingIdArg(live, rest[1], ["awaiting_approval"], "approve");
+          const sasCode = lastVal(parsed, "code")?.trim();
+          if (!sasCode && !parsed.booleans.has("yes")) {
+            throw new CliUsageError(
+              "pair approve requires --code <XXXX-XXXX> to verify the SAS code (or run 'aa-connector pair' interactively; pass --yes to skip code check in automation)",
+            );
+          }
+          const res = await live.localAdmin.resolve_pairing(targetId, "approve", sasCode);
+          if (isJson) {
+            emitResult(res);
+          } else {
+            const platformSuffix = res.pairing.platform ? ` ${style.dim(`(${res.pairing.platform})`)}` : "";
+            stdout.write(
+              `${style.green("✓")} ${style.bold(`Paired with ${res.pairing.client_label}`)}${platformSuffix}.\n`,
+            );
+          }
+          return EXIT_OK;
+        }
+
+        if (sub === "reject") {
+          const targetId = await resolvePairingIdArg(
+            live,
+            rest[1],
+            ["awaiting_allow", "pending_reveal", "awaiting_approval"],
+            "reject",
+          );
+          const res = await live.localAdmin.resolve_pairing(targetId, "reject");
+          if (isJson) {
+            emitResult(res);
+          } else {
+            stdout.write(
+              `${style.red("✗")} Rejected pairing request from ${style.bold(res.pairing.client_label)}.\n`,
+            );
+          }
+          return EXIT_OK;
+        }
+
         throw new CliUsageError(`Unknown pair subcommand: ${sub} (expected list|watch|allow|approve|reject)`);
       }
 

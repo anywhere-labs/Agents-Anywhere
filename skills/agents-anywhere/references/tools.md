@@ -25,7 +25,7 @@
 
 ### Setup & Ergonomics Commands
 - `orches status [--no-probe] [--json]` — show resolved mode, account, server URL, default device, local MCP status, and live tool count.
-- `orches login [--server <url>] [--access-level full|device] [--wait]` — sign in via device login (defaults to `full` access for cross-device Cloud orchestration).
+- `orches login [--server <url>] [--access-level full|device] [--wait] [--no-browser]` — sign in via device login (defaults to official cloud and `full` access for cross-device Cloud orchestration).
 - `orches logout [--unbind] [--cache-only]` — clear cached MCP token (and sign out Connector unless `--cache-only`).
 - `orches use [<device_name_or_id> | --clear]` — save or clear a default device (also settable via `ORCHES_DEVICE`; device names and ID prefixes resolve automatically).
 - `orches skill status [--json]` — inspect where the `agents-anywhere` skill is installed.

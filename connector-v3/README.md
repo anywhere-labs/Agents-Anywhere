@@ -46,13 +46,13 @@ node dist/src/cli.js serve --rpc --shutdown-on-stdin-close [--data-dir <dir>]
 node dist/src/cli.js serve [--replace]
 node dist/src/cli.js stop
 node dist/src/cli.js status [--watch] [--json]
-node dist/src/cli.js login [start|poll|status] [--server <url>] [--access-level device|full]
+node dist/src/cli.js login [start|poll|status] [--server <url>] [--access-level device|full] [--no-browser]
 node dist/src/cli.js online --mode <encrypted|normal>
 node dist/src/cli.js offline
 node dist/src/cli.js mode [encrypted|normal]
 node dist/src/cli.js mcp [on|off]
 node dist/src/cli.js agents [list|enable|disable|restart|settings] ...
-node dist/src/cli.js pair [list|watch|approve|reject] ...
+node dist/src/cli.js pair [list [--all] | watch | allow [id] [--wait] | approve [id] --code XXXX-XXXX | reject [id]]
 node dist/src/cli.js clients [list|add|revoke] ...
 node dist/src/cli.js previews [list|open|update|close] ...
 node dist/src/cli.js logs [--lines N] [--follow]

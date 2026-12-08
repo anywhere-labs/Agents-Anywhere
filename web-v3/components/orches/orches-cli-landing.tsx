@@ -35,6 +35,7 @@ import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
+import { formatCliLoginCommand } from "@/lib/cli-commands"
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -243,17 +244,13 @@ export function OrchesCliLanding({
     }
   }
 
-  const serverOrigin = useMemo(() => {
-    if (activeAccount?.serverUrl) {
-      return activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
-    }
-    if (typeof window !== "undefined" && window.location.origin.startsWith("http")) {
-      return window.location.origin
-    }
-    return "https://v3.agents-anywhere.com"
-  }, [activeAccount?.serverUrl])
+  const serverOrigin = activeAccount?.serverUrl
+    ? activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
+    : typeof window !== "undefined" && window.location.origin.startsWith("http")
+      ? window.location.origin
+      : "https://v3.agents-anywhere.com"
 
-  const headlessLoginCommand = `orches login --server ${serverOrigin}`
+  const headlessLoginCommand = formatCliLoginCommand("orches", serverOrigin)
 
   const stages = useMemo<Record<StageTabId, StageSpec>>(
     () => ({
