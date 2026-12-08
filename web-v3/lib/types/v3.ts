@@ -279,6 +279,7 @@ export type PairingErrorCode =
   | "pairing_expired"
   | "pairing_used"
   | "pairing_rejected"
+  | "pairing_in_progress"
   | "pairing_rate_limited"
   | "pairing_invalidated"
   | "e2e_handshake_failed"

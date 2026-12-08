@@ -44,6 +44,7 @@ const PAIRING_ERROR_KEYS: Partial<Record<string, MessageKey>> = {
   e2e_handshake_failed: "devices.pairError.handshake",
   pairing_expired: "devices.pairError.expired",
   pairing_rejected: "devices.pairError.rejected",
+  pairing_in_progress: "devices.pairError.inProgress",
   pairing_rate_limited: "devices.pairError.rateLimited",
   device_pub_mismatch: "devices.pairError.keyMismatch",
   device_offline: "devices.pairError.noKey",

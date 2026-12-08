@@ -446,11 +446,23 @@ export class DeviceTunnelManager {
         platform: clientPlatform(),
       })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (/rate.?limit|pause|cooldown/i.test(msg)) {
+      const info = inspectRpcError(err)
+      const msg = info.message || (err instanceof Error ? err.message : String(err))
+      if (info.reason === "pairing_rate_limited" || /rate.?limit|pause|cooldown/i.test(msg)) {
         throw new PairingError("pairing_rate_limited", msg)
       }
-      if (/offline|not.?found|unavailable/i.test(msg)) {
+      if (
+        info.reason === "pairing_in_progress" ||
+        info.reason === "too_many_pending_pairings" ||
+        /already in progress|pairing_in_progress|too.?many.*pending/i.test(msg)
+      ) {
+        throw new PairingError("pairing_in_progress", msg)
+      }
+      if (
+        info.code === "not_found" ||
+        info.code === "unavailable" ||
+        /offline|not.?found|unavailable/i.test(msg)
+      ) {
         throw new PairingError("device_offline", msg)
       }
       throw new PairingError("e2e_handshake_failed", msg)

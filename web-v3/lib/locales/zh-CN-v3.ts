@@ -108,6 +108,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "devices.sasRestart": "重新发起请求",
   "devices.sasConfirmMatch": "验证码一致，确认",
   "devices.pairError.rejected": "配对请求已被设备端拒绝。",
+  "devices.pairError.inProgress": "该设备当前已有进行中的配对请求，请先在设备上完成、拒绝或等待其过期后再试。",
   "devices.pairError.rateLimited": "该设备短时间内失败次数过多，已暂停接受新配对 10 分钟。",
   "devices.copyId": "复制设备 ID",
   "devices.e2eeOnline": "在线 · 端到端加密",

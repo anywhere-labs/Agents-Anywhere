@@ -319,8 +319,28 @@ test("DeviceAdmin: full SAS pairing relay never leaks the SAS code and only loca
     (err: unknown) => err instanceof MeshCallError && err.code === "failed_precondition",
   );
 
+  // Concurrent pairing_start is rejected over the wire during awaiting_allow
+  const assertBlockedStart = async (blockedId: string) => {
+    await assert.rejects(
+      () =>
+        call("pairing_start", {
+          pairing_id: blockedId,
+          c_pub: clientKeys.publicKey,
+          client_label: "Competing Browser",
+          platform: "web",
+          commit: commitFor(blockedId, nonceC),
+        }),
+      (err: unknown) =>
+        err instanceof MeshCallError &&
+        err.code === "resource_exhausted" &&
+        err.reason === "pairing_in_progress",
+    );
+  };
+  await assertBlockedStart("pair-relay-dup-allow");
+
   // Host clicks Allow -> key exchange unlocked (pending_reveal)
   pairing.resolvePairing({ profileId: profile.profileId, pairingId, decision: "allow" });
+  await assertBlockedStart("pair-relay-dup-reveal");
   const pending = await call<{ status: string; d_pub: string | null; nonce_d: string | null }>("pairing_status", {
     pairing_id: pairingId,
   });
@@ -335,6 +355,7 @@ test("DeviceAdmin: full SAS pairing relay never leaks the SAS code and only loca
     nonce_c: Buffer.from(nonceC).toString("base64url"),
   });
   assert.equal(revealed["status"], "awaiting_approval");
+  await assertBlockedStart("pair-relay-dup-approval");
   assert.equal("sas_code" in revealed, false, "reveal response must not contain the SAS code");
   assert.doesNotMatch(JSON.stringify(revealed), /\b[0-9A-Z]{4}-[0-9A-Z]{4}\b/, "no XXXX-XXXX code anywhere in the reveal response");
 
