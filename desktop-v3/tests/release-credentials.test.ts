@@ -85,4 +85,29 @@ test("readWindowsReleaseCredentials and withoutReleaseSecrets enforce secret hyg
   assert.equal("APPLE_APP_SPECIFIC_PASSWORD" in sanitized, false);
   assert.equal("CSC_KEY_PASSWORD" in sanitized, false);
   assert.equal("WIN_CSC_KEY_PASSWORD" in sanitized, false);
+
+  // GitHub Actions populates unset secrets as empty strings; strip them so electron-builder
+  // never treats CSC_LINK="" as a path to the current directory.
+  const ciUnsetMac = mod.readMacReleaseCredentials({
+    PATH: "/usr/bin",
+    CSC_LINK: "",
+    CSC_KEY_PASSWORD: "",
+    CSC_NAME: "   ",
+    MAC_CERT_P12_BASE64: "",
+    APPLE_API_KEY: "",
+  });
+  assert.equal("CSC_LINK" in ciUnsetMac.environment, false);
+  assert.equal("CSC_KEY_PASSWORD" in ciUnsetMac.environment, false);
+  assert.equal("CSC_NAME" in ciUnsetMac.environment, false);
+  assert.equal("APPLE_API_KEY" in ciUnsetMac.environment, false);
+
+  const ciUnsetWin = mod.readWindowsReleaseCredentials({
+    PATH: "C:\\Windows",
+    WIN_CERT_P12_BASE64: "",
+    WIN_CSC_LINK: "",
+    WIN_CSC_KEY_PASSWORD: "",
+  });
+  assert.equal(ciUnsetWin.signing.source, "none");
+  assert.equal("WIN_CSC_LINK" in ciUnsetWin.environment, false);
+  assert.equal("WIN_CSC_KEY_PASSWORD" in ciUnsetWin.environment, false);
 });
