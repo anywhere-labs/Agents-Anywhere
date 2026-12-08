@@ -233,7 +233,7 @@ class VaultBackend {
 
   private open(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise
-    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    const pending = new Promise<IDBDatabase>((resolve, reject) => {
       const req = globalThis.indexedDB.open(DB_NAME, DB_VERSION)
       req.onupgradeneeded = () => {
         const db = req.result
@@ -243,10 +243,28 @@ class VaultBackend {
           }
         }
       }
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => reject(req.error ?? new Error("Failed to open IndexedDB vault"))
+      req.onsuccess = () => {
+        const db = req.result
+        db.onclose = () => {
+          if (this.dbPromise === pending) this.dbPromise = null
+        }
+        db.onversionchange = () => {
+          db.close()
+          if (this.dbPromise === pending) this.dbPromise = null
+        }
+        resolve(db)
+      }
+      req.onerror = () => {
+        if (this.dbPromise === pending) this.dbPromise = null
+        reject(req.error ?? new Error("Failed to open IndexedDB vault"))
+      }
+      req.onblocked = () => {
+        if (this.dbPromise === pending) this.dbPromise = null
+        reject(new Error("IndexedDB vault open blocked by another connection"))
+      }
     })
-    return this.dbPromise
+    this.dbPromise = pending
+    return pending
   }
 
   async get<T>(store: StoreName, key: string): Promise<T | null> {
@@ -328,6 +346,13 @@ class VaultBackend {
 }
 
 const backend = new VaultBackend()
+
+let prefsQueue: Promise<unknown> = Promise.resolve()
+function serializePrefsUpdate<T>(fn: () => Promise<T>): Promise<T> {
+  const next = prefsQueue.then(fn, fn)
+  prefsQueue = next.catch(() => undefined)
+  return next
+}
 
 function randomClientId(): string {
   const bytes = new Uint8Array(12)
@@ -722,60 +747,62 @@ export const vault = {
   },
 
   async updatePreferences(patch: Partial<UserPreferences>): Promise<UserPreferences> {
-    const current = await this.getPreferences()
-    const next: UserPreferences = {
-      ...current,
-      ...patch,
-      assistantByokModels: patch.assistantByokModels ?? current.assistantByokModels ?? [],
-      assistantMcpServers: patch.assistantMcpServers ?? current.assistantMcpServers,
-      assistantExperimental: { ...current.assistantExperimental, ...patch.assistantExperimental },
-    }
-    const sealedApiKey = next.assistantModel?.apiKey
-      ? (await sealSecret(ASSISTANT_MODEL_API_KEY_SECRET, next.assistantModel.apiKey)) ?? undefined
-      : undefined
-    if (!next.assistantModel?.apiKey) {
-      await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
-    }
-    const removedByok = (current.assistantByokModels ?? []).filter(
-      (oldEntry) => !(next.assistantByokModels ?? []).some((m) => m.id === oldEntry.id)
-    )
-    await Promise.all(removedByok.map((m) => forgetSecret(byokModelApiKeySecret(m.id))))
-    const sealedByok = await Promise.all(
-      (next.assistantByokModels ?? []).map(async (entry) => {
-        if (!entry.apiKey) {
-          await forgetSecret(byokModelApiKeySecret(entry.id))
-          return entry
-        }
-        return {
-          ...entry,
-          apiKey: (await sealSecret(byokModelApiKeySecret(entry.id), entry.apiKey)) ?? entry.apiKey,
-        }
-      })
-    )
-    const removedServers = current.assistantMcpServers.filter(
-      (oldSrv) => !next.assistantMcpServers.some((s) => s.id === oldSrv.id)
-    )
-    await Promise.all(removedServers.map((s) => forgetSecret(mcpServerTokenSecret(s.id))))
-    const sealedServers = await Promise.all(
-      next.assistantMcpServers.map(async (srv) => {
-        if (!srv.token) {
-          await forgetSecret(mcpServerTokenSecret(srv.id))
-          return srv
-        }
-        return {
-          ...srv,
-          token: (await sealSecret(mcpServerTokenSecret(srv.id), srv.token)) ?? undefined,
-        }
-      })
-    )
-    const toStore: UserPreferences = {
-      ...next,
-      assistantModel: next.assistantModel ? { ...next.assistantModel, apiKey: sealedApiKey } : undefined,
-      assistantByokModels: sealedByok,
-      assistantMcpServers: sealedServers,
-    }
-    await backend.put("meta", "preferences", toStore)
-    return next
+    return serializePrefsUpdate(async () => {
+      const current = await this.getPreferences()
+      const next: UserPreferences = {
+        ...current,
+        ...patch,
+        assistantByokModels: patch.assistantByokModels ?? current.assistantByokModels ?? [],
+        assistantMcpServers: patch.assistantMcpServers ?? current.assistantMcpServers,
+        assistantExperimental: { ...current.assistantExperimental, ...patch.assistantExperimental },
+      }
+      const sealedApiKey = next.assistantModel?.apiKey
+        ? (await sealSecret(ASSISTANT_MODEL_API_KEY_SECRET, next.assistantModel.apiKey)) ?? undefined
+        : undefined
+      if (!next.assistantModel?.apiKey) {
+        await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
+      }
+      const removedByok = (current.assistantByokModels ?? []).filter(
+        (oldEntry) => !(next.assistantByokModels ?? []).some((m) => m.id === oldEntry.id)
+      )
+      await Promise.all(removedByok.map((m) => forgetSecret(byokModelApiKeySecret(m.id))))
+      const sealedByok = await Promise.all(
+        (next.assistantByokModels ?? []).map(async (entry) => {
+          if (!entry.apiKey) {
+            await forgetSecret(byokModelApiKeySecret(entry.id))
+            return entry
+          }
+          return {
+            ...entry,
+            apiKey: (await sealSecret(byokModelApiKeySecret(entry.id), entry.apiKey)) ?? entry.apiKey,
+          }
+        })
+      )
+      const removedServers = current.assistantMcpServers.filter(
+        (oldSrv) => !next.assistantMcpServers.some((s) => s.id === oldSrv.id)
+      )
+      await Promise.all(removedServers.map((s) => forgetSecret(mcpServerTokenSecret(s.id))))
+      const sealedServers = await Promise.all(
+        next.assistantMcpServers.map(async (srv) => {
+          if (!srv.token) {
+            await forgetSecret(mcpServerTokenSecret(srv.id))
+            return srv
+          }
+          return {
+            ...srv,
+            token: (await sealSecret(mcpServerTokenSecret(srv.id), srv.token)) ?? undefined,
+          }
+        })
+      )
+      const toStore: UserPreferences = {
+        ...next,
+        assistantModel: next.assistantModel ? { ...next.assistantModel, apiKey: sealedApiKey } : undefined,
+        assistantByokModels: sealedByok,
+        assistantMcpServers: sealedServers,
+      }
+      await backend.put("meta", "preferences", toStore)
+      return next
+    })
   },
 
   async clearAll(): Promise<void> {

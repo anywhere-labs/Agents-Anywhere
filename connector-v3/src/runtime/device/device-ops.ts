@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, randomBytes, type DecipherGCM } from "node:crypto";
 import { createReadStream, type Dirent, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
@@ -10,7 +10,6 @@ import { pathToFileURL } from "node:url";
 import { MeshCallError } from "meshcall";
 
 import { inheritedEnv } from "../../common/child-env.js";
-import { ensureSecureDirSync, writeAtomicFileSync } from "../../common/paths.js";
 
 export type DevicePlatform = "macos" | "linux" | "windows";
 
@@ -104,6 +103,7 @@ export const MAX_FS_READ_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const MAX_FS_WRITE_BYTES = 8 * 1024 * 1024; // 8 MiB
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MiB
 export const DEFAULT_MAX_DRIVE_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB fallback for downloads
+export const DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS = 5 * 60_000; // 5 minutes per drive transfer
 export const DEFAULT_FS_LIST_MAX_ENTRIES = 5000;
 export const DEFAULT_GIT_DIFF_MAX_BYTES = 512 * 1024; // 512 KiB
 
@@ -1114,6 +1114,92 @@ export interface SaveAttachmentOptions {
   maxBytes?: number;
 }
 
+async function ensureSecureDirAsync(dirPath: string): Promise<void> {
+  await fs.mkdir(dirPath, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try {
+      await fs.chmod(dirPath, 0o700);
+    } catch {
+      // ignore chmod failures on restricted filesystems
+    }
+  }
+}
+
+async function setSecureFileModeAsync(filePath: string, mode = 0o600): Promise<void> {
+  if (process.platform === "win32") return;
+  try {
+    await fs.chmod(filePath, mode);
+  } catch {
+    // ignore chmod failures on restricted filesystems
+  }
+}
+
+async function writeAtomicFileAsync(
+  filePath: string,
+  content: Buffer,
+  mode = 0o600,
+): Promise<void> {
+  await ensureSecureDirAsync(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(tmpPath, "wx", mode);
+    await handle.writeFile(content);
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await setSecureFileModeAsync(tmpPath, mode);
+    await fs.rename(tmpPath, filePath);
+    await setSecureFileModeAsync(filePath, mode);
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => undefined);
+    }
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+function createTransferAbortController(
+  outerSignal?: AbortSignal,
+  timeoutMs = DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS,
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onOuterAbort = () => {
+    controller.abort(outerSignal?.reason ?? new Error("transfer aborted"));
+  };
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      onOuterAbort();
+    } else {
+      outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+
+  let timer: NodeJS.Timeout | undefined;
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`transfer timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+    timer.unref?.();
+  }
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      outerSignal?.removeEventListener("abort", onOuterAbort);
+    },
+  };
+}
+
 export async function saveAttachment(
   dataDir: string,
   opts: SaveAttachmentOptions,
@@ -1134,8 +1220,7 @@ export async function saveAttachment(
   const target = path.join(baseDir, `${uniquePrefix}-${safeName}`);
 
   try {
-    ensureSecureDirSync(baseDir);
-    writeAtomicFileSync(target, data, 0o600);
+    await writeAtomicFileAsync(target, data, 0o600);
   } catch (err) {
     throw mapFsError(err, target);
   }
@@ -1156,66 +1241,9 @@ export interface FetchDriveFileOptions {
   ivBase64Url?: string;
   aad?: string;
   maxBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
-}
-
-function decryptAes256Gcm(
-  raw: Buffer,
-  keyBase64Url: string,
-  ivBase64Url?: string,
-  aad?: string,
-): Buffer {
-  const key = Buffer.from(keyBase64Url, "base64url");
-  if (key.byteLength !== 32) {
-    throw new DeviceOpsError(
-      "invalid_argument",
-      "aes_gcm_key_base64url must decode to exactly 32 bytes",
-    );
-  }
-
-  let iv: Buffer;
-  let ciphertext: Buffer;
-  let authTag: Buffer;
-
-  if (ivBase64Url !== undefined && ivBase64Url.length > 0) {
-    iv = Buffer.from(ivBase64Url, "base64url");
-    if (iv.byteLength !== 12) {
-      throw new DeviceOpsError("invalid_argument", "iv_base64url must decode to exactly 12 bytes");
-    }
-    if (raw.byteLength < 16) {
-      throw new DeviceOpsError(
-        "integrity_failed",
-        "encrypted payload is too short to contain a 16-byte GCM authentication tag",
-      );
-    }
-    ciphertext = raw.subarray(0, raw.byteLength - 16);
-    authTag = raw.subarray(raw.byteLength - 16);
-  } else {
-    if (raw.byteLength < 28) {
-      throw new DeviceOpsError(
-        "integrity_failed",
-        "encrypted payload is too short to contain a 12-byte IV prefix and 16-byte GCM authentication tag",
-      );
-    }
-    iv = raw.subarray(0, 12);
-    ciphertext = raw.subarray(12, raw.byteLength - 16);
-    authTag = raw.subarray(raw.byteLength - 16);
-  }
-
-  try {
-    const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    if (aad !== undefined) {
-      decipher.setAAD(Buffer.from(aad, "utf8"));
-    }
-    decipher.setAuthTag(authTag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  } catch (err) {
-    throw new DeviceOpsError(
-      "integrity_failed",
-      "AES-256-GCM decryption failed (wrong key, IV, AAD, or corrupted ciphertext)",
-      { cause: err },
-    );
-  }
 }
 
 export async function fetchDriveFile(
@@ -1237,89 +1265,225 @@ export async function fetchDriveFile(
   }
 
   const maxBytes = requirePositiveInt(opts.maxBytes ?? DEFAULT_MAX_DRIVE_FILE_BYTES, "maxBytes");
+
+  const encrypted =
+    opts.aesGcmKeyBase64Url !== undefined && opts.aesGcmKeyBase64Url.length > 0;
+  let aesKey: Buffer | null = null;
+  let explicitIv: Buffer | null = null;
+  if (encrypted) {
+    aesKey = Buffer.from(opts.aesGcmKeyBase64Url!, "base64url");
+    if (aesKey.byteLength !== 32) {
+      throw new DeviceOpsError(
+        "invalid_argument",
+        "aes_gcm_key_base64url must decode to exactly 32 bytes",
+      );
+    }
+    if (opts.ivBase64Url !== undefined && opts.ivBase64Url.length > 0) {
+      explicitIv = Buffer.from(opts.ivBase64Url, "base64url");
+      if (explicitIv.byteLength !== 12) {
+        throw new DeviceOpsError("invalid_argument", "iv_base64url must decode to exactly 12 bytes");
+      }
+    }
+  }
+
   const fetchFn = opts.fetchImpl ?? fetch;
+  const transferAbort = createTransferAbortController(
+    opts.signal,
+    opts.timeoutMs ?? DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS,
+  );
 
   let res: Response;
   try {
-    res = await fetchFn(parsedUrl.toString());
+    res = await fetchFn(parsedUrl.toString(), { signal: transferAbort.signal });
   } catch (err) {
+    transferAbort.cleanup();
     throw new DeviceOpsError("drive_failed", `download failed: ${(err as Error).message}`, {
       cause: err,
     });
   }
 
   if (!res.ok) {
+    transferAbort.cleanup();
+    await res.body?.cancel().catch(() => undefined);
     throw new DeviceOpsError("drive_failed", `download failed with HTTP ${res.status}`);
-  }
-
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  if (res.body) {
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      total += chunk.byteLength;
-      if (total > maxBytes) {
-        throw new DeviceOpsError(
-          "attachment_too_large",
-          `downloaded file exceeds the ${maxBytes}-byte cap`,
-        );
-      }
-      chunks.push(chunk);
-    }
-  } else {
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength > maxBytes) {
-      throw new DeviceOpsError(
-        "attachment_too_large",
-        `downloaded file exceeds the ${maxBytes}-byte cap`,
-      );
-    }
-    total = buf.byteLength;
-    chunks.push(buf);
-  }
-
-  const rawBuffer = Buffer.concat(chunks, total);
-  const rawDigest = sha256Hex(rawBuffer);
-
-  let finalBuffer: Buffer = rawBuffer;
-  const encrypted =
-    opts.aesGcmKeyBase64Url !== undefined && opts.aesGcmKeyBase64Url.length > 0;
-  if (encrypted) {
-    finalBuffer = decryptAes256Gcm(
-      rawBuffer,
-      opts.aesGcmKeyBase64Url!,
-      opts.ivBase64Url,
-      opts.aad,
-    );
-  }
-
-  const finalDigest = sha256Hex(finalBuffer);
-
-  if (opts.sha256Hex !== undefined) {
-    const expected = opts.sha256Hex.trim().toLowerCase();
-    const matches = expected === finalDigest || (encrypted && expected === rawDigest);
-    if (!matches) {
-      throw new DeviceOpsError("integrity_failed", "SHA-256 verification failed");
-    }
   }
 
   const safeName = sanitizeFileName(opts.filename);
   const transfersDir = path.join(path.resolve(dataDir), "transfers");
   const uniquePrefix = `${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
   const target = path.join(transfersDir, `${uniquePrefix}-${safeName}`);
+  const tmpPath = `${target}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
 
-  try {
-    ensureSecureDirSync(transfersDir);
-    writeAtomicFileSync(target, finalBuffer, 0o600);
-  } catch (err) {
-    throw mapFsError(err, target);
+  let handle: fs.FileHandle | null = null;
+  let totalRawBytes = 0;
+  let finalBytes = 0;
+  const rawHasher = createHash("sha256");
+  const finalHasher = createHash("sha256");
+  let decipher: DecipherGCM | null = null;
+  let ivPrefix: Buffer = Buffer.alloc(0);
+  let trailingTag: Buffer = Buffer.alloc(0);
+
+  const initDecipher = (iv: Buffer) => {
+    const d = createDecipheriv("aes-256-gcm", aesKey!, iv);
+    if (opts.aad !== undefined) {
+      d.setAAD(Buffer.from(opts.aad, "utf8"));
+    }
+    decipher = d;
+  };
+
+  if (encrypted && explicitIv) {
+    initDecipher(explicitIv);
   }
 
-  return {
-    path: target,
-    uri: pathToFileURL(target).href,
-    size_bytes: finalBuffer.byteLength,
-    sha256: finalDigest,
+  const writePlain = async (buf: Buffer): Promise<void> => {
+    if (buf.byteLength === 0) return;
+    finalHasher.update(buf);
+    finalBytes += buf.byteLength;
+    let offset = 0;
+    while (offset < buf.byteLength) {
+      const written = await handle!.write(buf, offset, buf.byteLength - offset);
+      offset += written.bytesWritten;
+    }
   };
+
+  const processChunk = async (rawChunk: Uint8Array): Promise<void> => {
+    if (transferAbort.signal.aborted) {
+      throw new DeviceOpsError(
+        "drive_failed",
+        transferAbort.didTimeout() ? "download timed out" : "download aborted",
+      );
+    }
+    const chunk = Buffer.isBuffer(rawChunk)
+      ? rawChunk
+      : Buffer.from(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength);
+    if (chunk.byteLength === 0) return;
+    totalRawBytes += chunk.byteLength;
+    if (totalRawBytes > maxBytes) {
+      throw new DeviceOpsError(
+        "attachment_too_large",
+        `downloaded file exceeds the ${maxBytes}-byte cap`,
+      );
+    }
+    rawHasher.update(chunk);
+
+    if (!encrypted) {
+      await writePlain(chunk);
+      return;
+    }
+
+    let cursor = chunk;
+    if (!decipher) {
+      const needed = 12 - ivPrefix.byteLength;
+      if (cursor.byteLength < needed) {
+        ivPrefix = Buffer.concat([ivPrefix, cursor]);
+        return;
+      }
+      const iv = Buffer.concat([ivPrefix, cursor.subarray(0, needed)]);
+      ivPrefix = Buffer.alloc(0);
+      cursor = cursor.subarray(needed);
+      initDecipher(iv);
+    }
+
+    if (cursor.byteLength === 0) return;
+    const combined = trailingTag.byteLength > 0 ? Buffer.concat([trailingTag, cursor]) : cursor;
+    if (combined.byteLength <= 16) {
+      trailingTag = combined;
+      return;
+    }
+    const ciphertextSlice = combined.subarray(0, combined.byteLength - 16);
+    trailingTag = Buffer.from(combined.subarray(combined.byteLength - 16));
+    const plain = decipher!.update(ciphertextSlice);
+    await writePlain(plain);
+  };
+
+  try {
+    try {
+      await ensureSecureDirAsync(transfersDir);
+      handle = await fs.open(tmpPath, "wx", 0o600);
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+
+    if (res.body) {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        await processChunk(chunk);
+      }
+    } else {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      await processChunk(buf);
+    }
+
+    if (encrypted) {
+      if (!explicitIv && !decipher) {
+        throw new DeviceOpsError(
+          "integrity_failed",
+          "encrypted payload is too short to contain a 12-byte IV prefix and 16-byte GCM authentication tag",
+        );
+      }
+      if (trailingTag.byteLength < 16) {
+        throw new DeviceOpsError(
+          "integrity_failed",
+          explicitIv
+            ? "encrypted payload is too short to contain a 16-byte GCM authentication tag"
+            : "encrypted payload is too short to contain a 12-byte IV prefix and 16-byte GCM authentication tag",
+        );
+      }
+      try {
+        decipher!.setAuthTag(trailingTag);
+        const tailPlain = decipher!.final();
+        await writePlain(tailPlain);
+      } catch (err) {
+        throw new DeviceOpsError(
+          "integrity_failed",
+          "AES-256-GCM decryption failed (wrong key, IV, AAD, or corrupted ciphertext)",
+          { cause: err },
+        );
+      }
+    }
+
+    const rawDigest = rawHasher.digest("hex");
+    const finalDigest = encrypted ? finalHasher.digest("hex") : rawDigest;
+
+    if (opts.sha256Hex !== undefined) {
+      const expected = opts.sha256Hex.trim().toLowerCase();
+      const matches = expected === finalDigest || (encrypted && expected === rawDigest);
+      if (!matches) {
+        throw new DeviceOpsError("integrity_failed", "SHA-256 verification failed");
+      }
+    }
+
+    try {
+      await handle.sync();
+      await handle.close();
+      handle = null;
+      await setSecureFileModeAsync(tmpPath, 0o600);
+      await fs.rename(tmpPath, target);
+      await setSecureFileModeAsync(target, 0o600);
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+
+    return {
+      path: target,
+      uri: pathToFileURL(target).href,
+      size_bytes: finalBytes,
+      sha256: finalDigest,
+    };
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => undefined);
+    }
+    await fs.unlink(tmpPath).catch(() => undefined);
+    await res.body?.cancel().catch(() => undefined);
+    if (err instanceof DeviceOpsError) {
+      throw err;
+    }
+    throw new DeviceOpsError("drive_failed", `download failed: ${(err as Error).message}`, {
+      cause: err,
+    });
+  } finally {
+    transferAbort.cleanup();
+  }
 }
 
 export interface PushDriveFileOptions {
@@ -1327,6 +1491,8 @@ export interface PushDriveFileOptions {
   uploadUrl: string;
   headers?: Record<string, string>;
   maxBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }
 
@@ -1396,19 +1562,27 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
   }
 
   const fetchFn = opts.fetchImpl ?? fetch;
+  const transferAbort = createTransferAbortController(
+    opts.signal,
+    opts.timeoutMs ?? DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS,
+  );
   const useBufferBody = opts.fetchImpl !== undefined && stat.size <= 32 * 1024 * 1024;
   let body: BodyInit;
   let extraInit: Record<string, unknown> = {};
+  let fileReadStream: ReturnType<typeof createReadStream> | null = null;
   if (useBufferBody) {
     let data: Buffer;
     try {
       data = await fs.readFile(target);
     } catch (err) {
+      transferAbort.cleanup();
       throw mapFsError(err, target);
     }
     body = new Uint8Array(data);
   } else {
-    body = Readable.toWeb(createReadStream(target)) as unknown as BodyInit;
+    fileReadStream = createReadStream(target);
+    fileReadStream.on("error", () => undefined);
+    body = Readable.toWeb(fileReadStream) as unknown as BodyInit;
     extraInit = { duplex: "half" };
   }
 
@@ -1418,17 +1592,24 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
       method: "PUT",
       headers,
       body,
+      signal: transferAbort.signal,
       ...extraInit,
     });
   } catch (err) {
+    fileReadStream?.destroy();
+    transferAbort.cleanup();
     throw new DeviceOpsError("drive_failed", `upload failed: ${(err as Error).message}`, {
       cause: err,
     });
+  } finally {
+    transferAbort.cleanup();
   }
 
   if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
     throw new DeviceOpsError("drive_failed", `upload failed with HTTP ${res.status}`);
   }
+  await res.body?.cancel().catch(() => undefined);
 
   const rawEtag = res.headers.get("etag");
   const etag = rawEtag ? rawEtag.trim().replace(/^"+|"+$/g, "") || null : null;

@@ -42,6 +42,8 @@ export function usePreparedAgent({
     if (!key || !tunnelManager || !device || !agent) return
     let cancelled = false
     let timer: number | undefined
+    let deadlineRetries = 0
+    const MAX_DEADLINE_RETRIES = 25
     const run = async () => {
       try {
         const prepared = await tunnelManager.prepareSession(device, { agent, ...(cwd ? { cwd } : {}) })
@@ -49,9 +51,11 @@ export function usePreparedAgent({
         setResult({ key, status: "ready", prepared })
       } catch (err) {
         if (cancelled) return
-        // Still starting (a first download): ask again, which joins the start in progress.
-        if (isDeadlineExceeded(err)) {
-          timer = window.setTimeout(() => void run(), 0)
+        // Still starting (a first download): ask again with bounded backoff, joining the start in progress.
+        if (isDeadlineExceeded(err) && deadlineRetries < MAX_DEADLINE_RETRIES) {
+          deadlineRetries += 1
+          const delayMs = Math.min(5_000, 500 * 2 ** Math.min(deadlineRetries - 1, 3))
+          timer = window.setTimeout(() => void run(), delayMs)
           return
         }
         const info = inspectRpcError(err)

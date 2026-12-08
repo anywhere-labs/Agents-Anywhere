@@ -1,4 +1,5 @@
 import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -121,6 +122,100 @@ export function findExecutable(
         if (entrySet.has(name)) {
           const full = path.join(dir, name);
           if (isProgram(full, false)) return full;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+async function isProgramAsync(file: string, isWindows: boolean): Promise<boolean> {
+  try {
+    if (!(await fsPromises.stat(file)).isFile()) return false;
+    if (isWindows) {
+      if (path.extname(file) === "" && isWindowsPosixShim(file)) return false;
+      return true;
+    }
+    await fsPromises.access(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type AsyncDirEntriesCache = Map<string, Promise<string[] | null>>;
+
+/**
+ * Non-blocking counterpart to `findExecutable`, sharing an optional per-scan directory listing cache
+ * so scanning 14+ agents only reads each PATH directory once asynchronously.
+ */
+export async function findExecutableAsync(
+  names: readonly string[],
+  options: FindExecutableOptions & { dirCache?: AsyncDirEntriesCache } = {},
+): Promise<string | undefined> {
+  const env = options.env ?? process.env;
+  const isWindows = (options.platform ?? process.platform) === "win32";
+  const pathVar =
+    options.pathEnv !== undefined
+      ? options.pathEnv
+      : isWindows
+        ? (Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "")
+        : (env.PATH ?? "");
+  const pathExts = isWindows ? parseWindowsPathExts(env) : [];
+  const pathSep = isWindows ? ";" : path.delimiter;
+  const dirCache = options.dirCache ?? new Map<string, Promise<string[] | null>>();
+
+  const dirs = [
+    ...pathVar.split(pathSep).filter(Boolean),
+    ...(options.folders ?? []).map((f) => expandFolder(f, env)).filter((f): f is string => f !== undefined),
+  ];
+
+  const readDirCached = (dir: string): Promise<string[] | null> => {
+    let pending = dirCache.get(dir);
+    if (!pending) {
+      pending = fsPromises.readdir(dir).catch(() => null);
+      dirCache.set(dir, pending);
+    }
+    return pending;
+  };
+
+  for (const name of names) {
+    if (!name) continue;
+    const lowerName = name.toLowerCase();
+    const hasKnownWinExt = isWindows && pathExts.some((ext) => lowerName.endsWith(ext));
+    const exts = isWindows ? (hasKnownWinExt ? [""] : [...pathExts, ""]) : [""];
+
+    if (name.includes("/") || (isWindows && name.includes("\\"))) {
+      const direct = name.replace(/^~(?=$|[\\/])/u, () => os.homedir());
+      const resolved = path.resolve(direct);
+      for (const ext of exts) {
+        const candidate = ext && !resolved.toLowerCase().endsWith(ext) ? `${resolved}${ext}` : resolved;
+        if (await isProgramAsync(candidate, isWindows)) return candidate;
+      }
+      continue;
+    }
+
+    for (const dir of dirs) {
+      const entries = await readDirCached(dir);
+      if (!entries) continue;
+      if (isWindows) {
+        const lowerMap = new Map<string, string>();
+        for (const entry of entries) {
+          const key = entry.toLowerCase();
+          if (!lowerMap.has(key)) lowerMap.set(key, entry);
+        }
+        for (const ext of exts) {
+          const targetKey = ext && !lowerName.endsWith(ext) ? `${lowerName}${ext}` : lowerName;
+          const actual = lowerMap.get(targetKey);
+          if (actual) {
+            const full = path.join(dir, actual);
+            if (await isProgramAsync(full, true)) return full;
+          }
+        }
+      } else {
+        if (entries.includes(name)) {
+          const full = path.join(dir, name);
+          if (await isProgramAsync(full, false)) return full;
         }
       }
     }

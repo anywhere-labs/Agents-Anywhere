@@ -89,16 +89,32 @@ import type { CcSwitchStore } from "./cc-switch.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A push queue that is an async iterable (ends on `close`, throws on `fail`). */
+/** A bounded push queue that is an async iterable (ends on `close`, throws on `fail`). */
 class AsyncQueue<T> implements AsyncIterable<T> {
   private readonly items: T[] = [];
+  private readonly maxSize: number;
   private waiter: (() => void) | null = null;
   private closed = false;
   private failure: unknown = undefined;
   private failed = false;
 
+  constructor(maxSize = 2048) {
+    this.maxSize = maxSize;
+  }
+
   push(item: T): void {
     if (this.closed) return;
+    if (this.items.length >= this.maxSize) {
+      // Preserve an initial snapshot at index 0 if present, dropping the oldest queued delta.
+      const dropIndex =
+        this.items.length > 1 &&
+        typeof this.items[0] === "object" &&
+        this.items[0] !== null &&
+        (this.items[0] as { type?: string }).type === "snapshot"
+          ? 1
+          : 0;
+      this.items.splice(dropIndex, 1);
+    }
     this.items.push(item);
     this.wake();
   }
@@ -381,7 +397,9 @@ export class MultiAgentAapHub implements AapHandler {
   private lastActivityAt: number;
   private activeWatchers = 0;
   private lastScan: AgentScanEntry[] | null = null;
+  private scanInFlight: Promise<AgentScanEntry[]> | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private lastTickAt = 0;
   private started = false;
   private disposed = false;
 
@@ -415,7 +433,17 @@ export class MultiAgentAapHub implements AapHandler {
     this.pruneAutoScratchProjects();
     void this.startEnabledOnBoot().catch(noop);
     if (this.tickIntervalMs > 0) {
+      this.lastTickAt = this.now();
       this.timer = setInterval(() => {
+        const current = this.now();
+        const elapsed = current - this.lastTickAt;
+        this.lastTickAt = current;
+        // If wall-clock jumped far beyond the tick cadence (e.g. laptop lid closed / OS suspend),
+        // exclude the suspended duration from awake idle time so agents are not killed immediately on wake.
+        const sleepThreshold = Math.max(this.tickIntervalMs * 6, 60_000);
+        if (elapsed > sleepThreshold) {
+          this.lastActivityAt += elapsed - this.tickIntervalMs;
+        }
         this.idleTick();
         this.refreshTick();
       }, this.tickIntervalMs);
@@ -642,7 +670,10 @@ export class MultiAgentAapHub implements AapHandler {
   // ── Scan & launch ──────────────────────────────────────────────────────────────────────────────────────────────
 
   async scan(forceRefresh = false): Promise<AgentScanEntry[]> {
-    const entries = await scanAgents({
+    if (!forceRefresh && this.scanInFlight) {
+      return this.scanInFlight;
+    }
+    const run = scanAgents({
       catalog: this.catalog,
       customAgents: this.customAgents(),
       cacheDb: this.cacheDb,
@@ -650,9 +681,18 @@ export class MultiAgentAapHub implements AapHandler {
       ...(this.env ? { env: this.env } : {}),
       ...(this.probeBinary ? { probeBinary: this.probeBinary } : {}),
       now: this.now,
+    }).then((entries) => {
+      this.lastScan = entries;
+      return entries;
     });
-    this.lastScan = entries;
-    return entries;
+    if (!forceRefresh) {
+      const tracked = run.finally(() => {
+        if (this.scanInFlight === tracked) this.scanInFlight = null;
+      });
+      this.scanInFlight = tracked;
+      return tracked;
+    }
+    return run;
   }
 
   async resolveSpec(agentId: string): Promise<AgentLaunchResolution> {
@@ -675,6 +715,9 @@ export class MultiAgentAapHub implements AapHandler {
     if (rt.startPromise) return rt.startPromise;
     const promise = (async () => {
       const resolved = await this.resolveSpec(rt.id);
+      if (this.disposed || !this.isEnabled(rt.id)) {
+        throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
+      }
       if (!resolved.ok) {
         rt.process.fail(resolved.error);
         // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
@@ -1574,6 +1617,10 @@ export class MultiAgentAapHub implements AapHandler {
         });
       }
     }
+    if (this.overlays.size >= 200) {
+      const oldestKey = this.overlays.keys().next().value;
+      if (oldestKey !== undefined) this.overlays.delete(oldestKey);
+    }
     this.overlays.set(composite, overlay);
     return overlay;
   }
@@ -1609,7 +1656,16 @@ export class MultiAgentAapHub implements AapHandler {
     for (const i of interactions) index.set(i.id, i.item_id !== undefined ? { item_id: i.item_id } : {});
     // keep earlier entries: a late `interact` may name an interaction the latest upsert already dropped
     const previous = this.interactionIndex.get(composite);
-    if (previous) for (const [k, v] of previous) if (!index.has(k)) index.set(k, v);
+    if (previous) {
+      for (const [k, v] of previous) {
+        if (index.size >= 200) break;
+        if (!index.has(k)) index.set(k, v);
+      }
+    }
+    if (!this.interactionIndex.has(composite) && this.interactionIndex.size >= 200) {
+      const oldestKey = this.interactionIndex.keys().next().value;
+      if (oldestKey !== undefined) this.interactionIndex.delete(oldestKey);
+    }
     this.interactionIndex.set(composite, index);
   }
 
@@ -2140,7 +2196,9 @@ export class MultiAgentAapHub implements AapHandler {
     const composite = params.session_id;
     const { agentId, childId } = this.parseSessionId(composite);
     const rt = await this.ensureRunning(agentId);
+    if (ctx.signal?.aborted) return;
     await this.alignSession(rt, composite, childId);
+    if (ctx.signal?.aborted) return;
     const handler = this.handlerOf(rt);
 
     const inner = new AbortController();

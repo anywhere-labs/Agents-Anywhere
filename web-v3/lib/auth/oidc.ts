@@ -1,7 +1,7 @@
 // Browser OAuth 2.1 / OIDC PKCE S256 client for consuming `anywhere-auth` or any standard OIDC IdP.
 // AA v3 is strictly an OAuth/OIDC client — it does NOT provide IdP/OAuth provider services.
 
-import { fetchAuthConfig, fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
+import { ControlApiError, fetchAuthConfig, fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
 import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { StoredAccountSession } from "@/lib/storage/idb"
 import type { OidcPublicConfig } from "@/lib/types/v3"
@@ -194,11 +194,18 @@ export async function completeOidcCallback(params: {
   return { session, returnTo: pending.returnTo }
 }
 
+const TERMINAL_OIDC_REFRESH_ERRORS = new Set([
+  "invalid_grant",
+  "invalid_client",
+  "unauthorized_client",
+  "invalid_token",
+])
+
 export async function refreshOidcSession(
   session: StoredAccountSession
 ): Promise<StoredAccountSession> {
   if (!session.refreshToken || !session.tokenEndpoint || !session.oidcClientId) {
-    throw new Error("OIDC refresh token is unavailable; please sign in again")
+    throw new SessionExpiredError("OIDC refresh token is unavailable; please sign in again")
   }
   const form = new URLSearchParams({
     grant_type: "refresh_token",
@@ -219,14 +226,25 @@ export async function refreshOidcSession(
     error_description?: string
     error?: string
   }
-  if (json.error === "invalid_grant") {
+  if (
+    res.status === 401 ||
+    (json.error && TERMINAL_OIDC_REFRESH_ERRORS.has(json.error))
+  ) {
     // The provider no longer accepts this refresh token: only signing in again helps.
-    throw new SessionExpiredError(json.error_description ?? undefined)
+    throw new SessionExpiredError(json.error_description ?? json.error ?? undefined)
   }
   if (!res.ok || !json.access_token) {
     throw new Error(json.error_description ?? json.error ?? "OIDC token refresh failed")
   }
-  const user = await fetchMe(session.serverUrl, json.access_token, { force: true })
+  // Never discard a newly rotated single-use refresh_token if `/auth/me` hits a transient 5xx/network hiccup.
+  let user = session.user
+  try {
+    user = await fetchMe(session.serverUrl, json.access_token, { force: true })
+  } catch (err) {
+    if (err instanceof ControlApiError && err.status === 401) {
+      throw new SessionExpiredError(err.message)
+    }
+  }
   return {
     ...session,
     accessToken: json.access_token,

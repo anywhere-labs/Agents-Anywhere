@@ -180,15 +180,25 @@ export class LocalRouterHost {
     try {
       // Disable circuit breaking on the single-instance local router (`aa.v3.LocalAdmin` etc.):
       // meshcall-router v0.5.0 requires threshold >= 1, so Int32 max effectively disables tripping.
+      // Scope the env override strictly to `LocalRouter.start` so it does not leak to other children.
+      const prevThreshold = process.env.MESHCALL_ROUTER_BREAKER_THRESHOLD;
+      const prevCooldown = process.env.MESHCALL_ROUTER_BREAKER_COOLDOWN;
       process.env.MESHCALL_ROUTER_BREAKER_THRESHOLD ??= "2147483647";
       process.env.MESHCALL_ROUTER_BREAKER_COOLDOWN ??= "1ms";
-      router = await LocalRouter.start({
-        host: this.options.host ?? "127.0.0.1",
-        port: this.options.port ?? 0,
-        authFile: this.authFilePath,
-        binaryPath: findRouterBinary(this.options.binaryPath),
-        ...(this.options.httpCorsOrigins ? { httpCorsOrigins: this.options.httpCorsOrigins } : {}),
-      });
+      try {
+        router = await LocalRouter.start({
+          host: this.options.host ?? "127.0.0.1",
+          port: this.options.port ?? 0,
+          authFile: this.authFilePath,
+          binaryPath: findRouterBinary(this.options.binaryPath),
+          ...(this.options.httpCorsOrigins ? { httpCorsOrigins: this.options.httpCorsOrigins } : {}),
+        });
+      } finally {
+        if (prevThreshold === undefined) delete process.env.MESHCALL_ROUTER_BREAKER_THRESHOLD;
+        else process.env.MESHCALL_ROUTER_BREAKER_THRESHOLD = prevThreshold;
+        if (prevCooldown === undefined) delete process.env.MESHCALL_ROUTER_BREAKER_COOLDOWN;
+        else process.env.MESHCALL_ROUTER_BREAKER_COOLDOWN = prevCooldown;
+      }
       this.#router = router;
       this.#adminMesh = await Mesh.connect(new Router(router.url), {
         credentials: this.localServerCredentials(),

@@ -292,6 +292,7 @@ export class PreviewsService {
       return;
     }
 
+    const MAX_WATCH_QUEUE = 256;
     const queue: PreviewEvent[] = [];
     let closed = false;
     let notify: (() => void) | null = null;
@@ -313,6 +314,9 @@ export class PreviewsService {
 
     const unsubscribe = this.previews.subscribe((event) => {
       if (closed) return;
+      if (queue.length >= MAX_WATCH_QUEUE) {
+        queue.shift();
+      }
       queue.push(event);
       wake();
     });

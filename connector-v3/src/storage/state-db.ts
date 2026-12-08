@@ -188,10 +188,10 @@ export class StateDb {
     this.db = new DatabaseSync(this.dbPath);
     setSecureFileModeSync(this.dbPath, 0o600);
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
     `);
     this.migrate();
     this.ensureMachineId();
@@ -1110,6 +1110,8 @@ export class StateDb {
     cwd?: string;
     agentId?: string;
     sortMode?: SortMode;
+    excludeHidden?: boolean;
+    limit?: number;
   }): WorkbenchSessionMeta[] {
     const clauses: string[] = [];
     const params: SQLInputValue[] = [];
@@ -1121,14 +1123,24 @@ export class StateDb {
       clauses.push("agent_id = ?");
       params.push(opts.agentId);
     }
+    if (opts?.excludeHidden) {
+      clauses.push("hidden = 0");
+    }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const sortMode = opts?.sortMode ?? this.getSettings().sortMode;
     const orderBy =
       sortMode === "manual"
         ? "ORDER BY pinned DESC, sort_key ASC, updated_at DESC, id ASC"
         : "ORDER BY pinned DESC, CASE WHEN pinned = 1 THEN sort_key ELSE '' END ASC, updated_at DESC, id ASC";
+    const limitClause =
+      typeof opts?.limit === "number" && Number.isInteger(opts.limit) && opts.limit > 0
+        ? " LIMIT ?"
+        : "";
+    if (limitClause) {
+      params.push(opts!.limit!);
+    }
     const rows = this.db
-      .prepare(`SELECT * FROM sessions_meta ${where} ${orderBy}`)
+      .prepare(`SELECT * FROM sessions_meta ${where} ${orderBy}${limitClause}`)
       .all(...params) as SqlRow[];
     return rows.map((r) => this.mapSessionMeta(r));
   }

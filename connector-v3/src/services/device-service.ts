@@ -896,6 +896,7 @@ export class DeviceService {
           : {}),
         ...(iv_base64url !== undefined ? { ivBase64Url: iv_base64url } : {}),
         ...(aad !== undefined ? { aad } : {}),
+        signal: ctx.signal,
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       });
     } catch (err) {
@@ -926,6 +927,7 @@ export class DeviceService {
         filePath: file_path,
         uploadUrl: upload_url,
         ...(headers !== undefined ? { headers } : {}),
+        signal: ctx.signal,
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       });
     } catch (err) {

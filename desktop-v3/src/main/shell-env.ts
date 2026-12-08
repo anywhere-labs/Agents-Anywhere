@@ -34,17 +34,28 @@ function readFrom(shell: string): Promise<NodeJS.ProcessEnv | null> {
     delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(shell, ["-ilc", `printf '%s' '${MARKER}'; env -0`], {
       stdio: ["ignore", "pipe", "ignore"],
+      detached: true,
       env,
     });
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // fallback to direct kill
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
       finish(null);
     }, TIMEOUT_MS);
+    timer.unref?.();
     child.stdout.on("data", (chunk: Buffer) => {
       output += chunk.toString("utf8");
     });
     child.on("error", () => finish(null));
-    child.on("exit", (code) => {
+    child.on("close", (code) => {
       if (code !== 0 || !output.includes(MARKER)) return finish(null);
       const parsed = parseEnvOutput(output);
       finish(Object.keys(parsed).length > 0 ? parsed : null);

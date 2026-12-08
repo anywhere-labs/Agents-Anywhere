@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
@@ -17,7 +17,7 @@ import {
   type AgentScanEntry,
   type CatalogAgent,
 } from "../runtime/agents/agent-catalog.js";
-import { CcSwitchError, ccSwitchAppOf, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
+import { CcSwitchError, ccSwitchAppOf, type CcSwitchApp, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 
@@ -221,18 +221,58 @@ export interface InstallRunResult {
 }
 
 /** Runs an install command of the catalog (never a client's) and keeps the end of its output. */
-export type InstallRunner = (command: string, options: { timeoutMs: number }) => Promise<InstallRunResult>;
+export type InstallRunner = (
+  command: string,
+  options: { timeoutMs: number; signal?: AbortSignal },
+) => Promise<InstallRunResult>;
 
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
 const KEPT_OUTPUT = 8 * 1024;
 const USAGE_TTL_MS = 60_000;
+const MAX_AGENTS_WATCH_QUEUE = 512;
 
-export const defaultInstallRunner: InstallRunner = (command, { timeoutMs }) =>
+function killInstallTree(pid: number | undefined, force: boolean): void {
+  if (pid === undefined) return;
+  if (process.platform === "win32") {
+    const killer = execFile(
+      "taskkill",
+      ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])],
+      { windowsHide: true, timeout: 1500 },
+      (err) => {
+        if (!err) return;
+        try {
+          process.kill(pid, force ? "SIGKILL" : "SIGTERM");
+        } catch {
+          // already exited
+        }
+      },
+    );
+    killer.unref?.();
+    return;
+  }
+  const sig: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    try {
+      process.kill(pid, sig);
+    } catch {
+      // ESRCH
+    }
+  }
+}
+
+export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal }) =>
   new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ exitCode: null, output: "", error: "install cancelled" });
+      return;
+    }
     const windows = process.platform === "win32";
     const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
       stdio: ["ignore", "pipe", "pipe"],
       env: inheritedEnv(),
+      detached: !windows,
       windowsHide: true,
     });
     let output = "";
@@ -242,16 +282,27 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs }) =>
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
     let settled = false;
+    let killEscalation: NodeJS.Timeout | undefined;
     const finish = (result: InstallRunResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killEscalation) clearTimeout(killEscalation);
+      signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
+    const terminate = (errorMessage: string) => {
+      killInstallTree(child.pid, false);
+      killEscalation = setTimeout(() => killInstallTree(child.pid, true), 2_000);
+      killEscalation.unref?.();
+      finish({ exitCode: null, output, error: errorMessage });
+    };
+    const onAbort = () => terminate("install cancelled");
+    signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish({ exitCode: null, output, error: `the install did not finish in ${Math.round(timeoutMs / 60_000)} minutes` });
+      terminate(`the install did not finish in ${Math.round(timeoutMs / 60_000)} minutes`);
     }, timeoutMs);
+    timer.unref?.();
     child.on("error", (err) => finish({ exitCode: null, output, error: err.message }));
     child.on("close", (code) => finish({ exitCode: code, output }));
   });
@@ -370,16 +421,24 @@ export class AgentsService {
     }
   }
 
-  private infoOf(agentId: string, scan: readonly AgentScanEntry[]) {
+  private infoOf(
+    agentId: string,
+    scan: readonly AgentScanEntry[],
+    ccProviderIds?: Partial<Record<CcSwitchApp, string>>,
+  ) {
     const runtime = this.hub.runtimeInfo(agentId);
     const entry = scan.find((e) => e.agent_id === agentId);
     const ccApp = ccSwitchAppOf(agentId);
     let currentProviderId = runtime.provider_id;
     if (ccApp) {
-      try {
-        currentProviderId = this.ccSwitch.currentId(ccApp) ?? runtime.provider_id;
-      } catch {
-        // Keep runtime value if CC Switch DB is temporarily unreadable.
+      if (ccProviderIds !== undefined) {
+        currentProviderId = ccProviderIds[ccApp] ?? runtime.provider_id;
+      } else {
+        try {
+          currentProviderId = this.ccSwitch.currentId(ccApp) ?? runtime.provider_id;
+        } catch {
+          // Keep runtime value if CC Switch DB is temporarily unreadable.
+        }
       }
     }
     return {
@@ -438,7 +497,17 @@ export class AgentsService {
 
   private async list_(force: boolean) {
     const scan = await this.hub.scan(force);
-    return { agents: this.hub.knownAgentIds().map((id) => this.infoOf(id, scan)) };
+    const ids = this.hub.knownAgentIds();
+    const ccApps = [...new Set(ids.map((id) => ccSwitchAppOf(id)).filter((a): a is CcSwitchApp => a !== undefined))];
+    let ccProviderIds: Partial<Record<CcSwitchApp, string>> = {};
+    if (ccApps.length > 0) {
+      try {
+        ccProviderIds = this.ccSwitch.currentIds(ccApps);
+      } catch {
+        // Keep runtime values if CC Switch DB is temporarily unreadable.
+      }
+    }
+    return { agents: ids.map((id) => this.infoOf(id, scan, ccProviderIds)) };
   }
 
   // ── Listing ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -464,6 +533,9 @@ export class AgentsService {
     const pending: string[] = [];
     let notify: (() => void) | null = null;
     const unsubscribe = this.hub.subscribeRuntime((agentId) => {
+      if (pending.length >= MAX_AGENTS_WATCH_QUEUE) {
+        pending.shift();
+      }
       pending.push(agentId);
       const fn = notify;
       notify = null;
@@ -787,7 +859,10 @@ export class AgentsService {
     }
     this.installing.add(agent_id);
     try {
-      const result = await this.installRunner(chosen.command, { timeoutMs: INSTALL_TIMEOUT_MS });
+      const result = await this.installRunner(chosen.command, {
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        signal: ctx.signal,
+      });
       const scan = await this.hub.scan(true);
       const installed = scan.find((e) => e.agent_id === agent_id)?.installed ?? false;
       const succeeded = result.exitCode === 0 && result.error === undefined;

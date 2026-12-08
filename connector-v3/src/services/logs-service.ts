@@ -74,7 +74,7 @@ export class LogsService {
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
-    return this.logStore.list({
+    return this.logStore.listAsync({
       ...(limit !== undefined ? { limit } : {}),
       ...(before_seq !== undefined ? { before_seq } : {}),
       ...(min_level !== undefined ? { min_level } : {}),
@@ -105,6 +105,7 @@ export class LogsService {
       return;
     }
 
+    const MAX_WATCH_QUEUE = 1000;
     const queue: LogEntry[] = [];
     let closed = false;
     let notify: (() => void) | null = null;
@@ -133,6 +134,9 @@ export class LogsService {
       },
       (entry) => {
         if (closed) return;
+        if (queue.length >= MAX_WATCH_QUEUE) {
+          queue.shift();
+        }
         queue.push(entry);
         wake();
       },

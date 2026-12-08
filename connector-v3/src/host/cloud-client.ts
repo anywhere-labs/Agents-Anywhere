@@ -212,7 +212,9 @@ function optionalString(body: unknown, field: string): string | undefined {
 
 function expiryIso(body: unknown, nowMs: number): string | undefined {
   const rec = asRecord(body);
-  if (typeof rec.expires_at === "string") return rec.expires_at;
+  if (typeof rec.expires_at === "string" && Number.isFinite(Date.parse(rec.expires_at))) {
+    return rec.expires_at;
+  }
   if (typeof rec.expires_in === "number" && Number.isFinite(rec.expires_in)) {
     return new Date(nowMs + rec.expires_in * 1000).toISOString();
   }
@@ -376,9 +378,17 @@ export class CloudClient {
     }
     const outcome =
       classifyPollCode(typeof rec.status === "string" ? rec.status : undefined) ??
-      classifyPollCode(errorCodeOf(body));
-    const interval =
-      typeof rec.interval === "number" && rec.interval > 0 ? { intervalSeconds: rec.interval } : {};
+      classifyPollCode(errorCodeOf(body)) ??
+      (status === 429 ? "slow_down" : undefined);
+    const rawInterval =
+      typeof rec.interval === "number" && Number.isFinite(rec.interval) && rec.interval > 0
+        ? rec.interval
+        : typeof rec.interval_seconds === "number" &&
+            Number.isFinite(rec.interval_seconds) &&
+            rec.interval_seconds > 0
+          ? rec.interval_seconds
+          : undefined;
+    const interval = rawInterval !== undefined ? { intervalSeconds: rawInterval } : {};
     if (outcome === "pending" || outcome === "slow_down") return { status: outcome, ...interval };
     if (outcome === "denied") return { status: "denied" };
     if (outcome === "expired") return { status: "expired" };

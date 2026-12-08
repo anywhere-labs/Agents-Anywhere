@@ -210,6 +210,7 @@ export class DesktopUpdateService {
   private checkAbort: AbortController | null = null;
   private downloadAbort: AbortController | null = null;
   private installerPath: string | null = null;
+  private installerVersion: string | null = null;
   private feedInstallerUrl: string | null = null;
   private serverDownloadUrls: Partial<Record<string, string>> | null = null;
   private serverFeedUrl: string | null = null;
@@ -287,8 +288,27 @@ export class DesktopUpdateService {
         }),
       );
     }
+    this.cleanupDownloadsDir(null);
   }
 
+  private cleanupDownloadsDir(keepPath: string | null): void {
+    const downloadsDir = path.join(this.options.directory, "downloads");
+    try {
+      if (!fs.existsSync(downloadsDir)) return;
+      const keepResolved = keepPath ? path.resolve(keepPath) : null;
+      for (const name of fs.readdirSync(downloadsDir)) {
+        const full = path.resolve(path.join(downloadsDir, name));
+        if (keepResolved && full === keepResolved) continue;
+        try {
+          fs.rmSync(full, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    } catch {
+      // ignore cleanup failure
+    }
+  }
   private now(): number {
     return this.options.now ? this.options.now() : Date.now();
   }
@@ -464,6 +484,11 @@ export class DesktopUpdateService {
 
         const checkedAt = new Date().toISOString();
         if (found) {
+          if (this.installerVersion !== found.version) {
+            this.cleanupDownloadsDir(null);
+            this.installerPath = null;
+            this.installerVersion = null;
+          }
           const ignored = !manual && this.isVersionIgnored(found.version);
           const canAutoInstall = found.mode === "auto" && this.canUseAutoUpdater();
           const mode: "auto" | "installer" = canAutoInstall ? "auto" : "installer";
@@ -634,9 +659,14 @@ export class DesktopUpdateService {
     }
 
     const timeoutMs = this.options.config.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     timeout.unref();
 
+    const targetVersion = this.state.latestVersion;
     this.publish({
       status: "downloading",
       mode: "installer",
@@ -652,7 +682,20 @@ export class DesktopUpdateService {
 
     const promise = (async () => {
       try {
-        if (!this.installerPath || !fs.existsSync(this.installerPath)) {
+        const canReuseExisting =
+          Boolean(this.installerPath) &&
+          this.installerVersion === targetVersion &&
+          fs.existsSync(this.installerPath!);
+        if (!canReuseExisting) {
+          if (this.installerPath) {
+            try {
+              fs.rmSync(this.installerPath, { force: true });
+            } catch {
+              // ignore stale installer cleanup failure
+            }
+            this.installerPath = null;
+            this.installerVersion = null;
+          }
           const downloadedPath = await downloadDesktopInstaller({
             url: downloadUrl,
             directory: path.join(this.options.directory, "downloads"),
@@ -676,9 +719,17 @@ export class DesktopUpdateService {
           });
           if (generation !== this.generation || controller.signal.aborted) {
             fs.rmSync(downloadedPath, { force: true });
+            if (timedOut && generation === this.generation) {
+              throw new Error(`Update download timed out after ${Math.round(timeoutMs / 1000)}s`);
+            }
             return this.getState();
           }
           this.installerPath = downloadedPath;
+          this.installerVersion = targetVersion;
+          this.cleanupDownloadsDir(downloadedPath);
+        }
+        if (timedOut) {
+          throw new Error(`Update download timed out after ${Math.round(timeoutMs / 1000)}s`);
         }
         controller.signal.throwIfAborted();
         if (generation !== this.generation) return this.getState();
@@ -694,13 +745,17 @@ export class DesktopUpdateService {
         }
         return this.getState();
       } catch (err) {
-        if (generation === this.generation && !controller.signal.aborted) {
+        if (generation === this.generation && (!controller.signal.aborted || timedOut)) {
           const code: DesktopUpdateErrorCode =
             this.state.status === "installing" ? "openFailed" : "downloadFailed";
           this.publish({
             status: "error",
             error: code,
-            errorDetail: err instanceof Error ? err.message : String(err),
+            errorDetail: timedOut
+              ? `Update download timed out after ${Math.round(timeoutMs / 1000)}s`
+              : err instanceof Error
+                ? err.message
+                : String(err),
           });
         }
         return this.getState();
@@ -1091,6 +1146,11 @@ export class DesktopUpdateService {
     this.armPeriodicTimer(intervalMs);
   }
 
+  /** Cancels any in-flight update check/download and cleans downloads before Factory Reset deletes `updatesDir`. */
+  cancelForFactoryReset(): void {
+    this.resetToIdle();
+  }
+
   private resetToIdle(): void {
     ++this.generation;
     this.checkAbort?.abort();
@@ -1099,7 +1159,9 @@ export class DesktopUpdateService {
     this.downloadAbort = null;
     this.checkPromise = null;
     this.downloadPromise = null;
+    this.cleanupDownloadsDir(null);
     this.installerPath = null;
+    this.installerVersion = null;
     this.publish({
       status: "idle",
       latestVersion: null,

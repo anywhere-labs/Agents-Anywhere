@@ -20,6 +20,7 @@ import {
   LockIcon,
   TerminalIcon,
 } from "lucide-react"
+import { MeshCallError } from "meshcall/web"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -33,6 +34,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { ControlApiError } from "@/lib/api/control-http"
+import { SessionExpiredError } from "@/lib/auth/session"
 import type { MessageKey } from "@/lib/i18n"
 import { PairingError } from "@/lib/mesh/pairing"
 import { isDesktopApp } from "@/lib/platform/desktop"
@@ -148,17 +151,18 @@ export function PairDeviceDialog({
     }
   }, [describeError, startSasPairing, target])
 
-  // Stage 1: auto-send pairing request immediately upon opening (no redundant first screen).
+  // Stage 1: auto-send pairing request immediately upon opening (StrictMode-safe: only latch once started).
   useEffect(() => {
     if (!open) {
       autoStartedRef.current = false
       return
     }
     if (autoStartedRef.current || !target || target.presence !== "online") return
-    autoStartedRef.current = true
     let alive = true
     queueMicrotask(() => {
-      if (alive) void beginRequest()
+      if (!alive || autoStartedRef.current) return
+      autoStartedRef.current = true
+      void beginRequest()
     })
     return () => {
       alive = false
@@ -198,7 +202,13 @@ export function PairDeviceDialog({
         })
         .catch((err) => {
           if (!alive) return
-          if (err instanceof PairingError) {
+          if (
+            err instanceof PairingError ||
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403 || err.status === 404)) ||
+            (err instanceof MeshCallError &&
+              (err.code === "not_found" || err.code === "unauthenticated" || err.code === "permission_denied"))
+          ) {
             setErrorMsg(describeError(err))
           }
         })

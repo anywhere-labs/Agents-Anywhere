@@ -113,6 +113,9 @@ function createExitChannel() {
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
   const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, onStderr, signal }) => {
+    if (signal?.aborted) {
+      throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+    }
     if (spec.native === "agy") {
       const exit = createExitChannel();
       const adapter = await AgyAgentAdapter.connect({
@@ -125,6 +128,10 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         onStderr,
         onExit: exit.fire,
       });
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
       return {
         handler: adapter,
         protocolVersion: null,
@@ -142,6 +149,10 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         env: childEnv(spec),
         onStderr,
       });
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
       return {
         handler: adapter,
         protocolVersion: null,
@@ -160,6 +171,10 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         onStderr,
         onExit: exit.fire,
       });
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
       return {
         handler: adapter,
         protocolVersion: null,
@@ -180,6 +195,10 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         onStderr,
         onExit: exit.fire,
       });
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
       return {
         handler: adapter,
         protocolVersion: null,
@@ -193,6 +212,10 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         env: childEnv(spec),
         onStderr,
       });
+      const onStartAbort = () => {
+        void rpc.close().catch(() => undefined);
+      };
+      signal?.addEventListener("abort", onStartAbort, { once: true });
       let adapter: AcpAgentAdapter;
       try {
         adapter = await AcpAgentAdapter.connect(rpc, {
@@ -206,6 +229,12 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       } catch (err) {
         await rpc.close().catch(() => undefined);
         throw err;
+      } finally {
+        signal?.removeEventListener("abort", onStartAbort);
+      }
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
       }
       return {
         handler: adapter,
@@ -225,26 +254,46 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       ...(resolvedSpawn.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     if (!child.stdin || !child.stdout || !child.stderr) {
-      child.kill();
+      killChildProcessTree(child, { signal: "SIGTERM" });
       throw new AapError("internal", `could not open stdio of ${spec.command}`);
     }
-    readline.createInterface({ input: child.stderr }).on("line", onStderr);
-    const spawned = new Promise<void>((resolve, reject) => {
-      child.once("spawn", () => resolve());
-      child.once("error", (err) => reject(err));
-    });
-    await spawned;
+    const stderrReader = readline.createInterface({ input: child.stderr });
+    stderrReader.on("line", onStderr);
+    const onSpawnAbort = () => {
+      killChildProcessTree(child, { signal: "SIGTERM" });
+    };
+    signal?.addEventListener("abort", onSpawnAbort, { once: true });
+    try {
+      const spawned = new Promise<void>((resolve, reject) => {
+        child.once("spawn", () => resolve());
+        child.once("error", (err) => reject(err));
+      });
+      await spawned;
+    } catch (err) {
+      stderrReader.close();
+      killChildProcessTree(child, { signal: "SIGTERM" });
+      throw err;
+    } finally {
+      signal?.removeEventListener("abort", onSpawnAbort);
+    }
+    if (signal?.aborted) {
+      stderrReader.close();
+      killChildProcessTree(child, { signal: "SIGTERM" });
+      throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+    }
     const client = connectStdio({ input: child.stdout, output: child.stdin });
     const exitCallbacks = new Set<(reason: string) => void>();
     let exited = false;
-    child.once("exit", (code, signal) => {
+    child.once("exit", (code, exitSignal) => {
       exited = true;
-      for (const cb of exitCallbacks) cb(`the agent process exited (${signal ?? `code ${code ?? "?"}`})`);
+      stderrReader.close();
+      for (const cb of exitCallbacks) cb(`the agent process exited (${exitSignal ?? `code ${code ?? "?"}`})`);
     });
     return {
       handler: aapClientToHandler(client),
       protocolVersion: null,
       close: async () => {
+        stderrReader.close();
         await client.close().catch(() => undefined);
         if (!exited) {
           killChildProcessTree(child, { signal: "SIGTERM" });
@@ -253,6 +302,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
               killChildProcessTree(child, { signal: "SIGKILL" });
               resolve();
             }, 3000);
+            t.unref?.();
             child.once("exit", () => {
               clearTimeout(t);
               resolve();
@@ -400,12 +450,18 @@ export class AgentProcess {
           };
           startAbort.signal.addEventListener("abort", onAbort, { once: true });
         });
+        let won = false;
         try {
           handle = await Promise.race([started, timeout]);
+          won = true;
         } finally {
           clearTimeout(timer);
           if (onAbort) startAbort.signal.removeEventListener("abort", onAbort);
-          if (timedOut) void started.then((late) => late.close()).catch(() => undefined);
+          if (!won) {
+            void started
+              .then((late) => late.close().catch(() => undefined))
+              .catch(() => undefined);
+          }
         }
       } catch (err) {
         if (generation === this.generation || timedOut) {
@@ -460,10 +516,22 @@ export class AgentProcess {
     this.startedAt = null;
     this.setStatus("disabled");
     if (handle) {
+      let closeTimer: NodeJS.Timeout | undefined;
       try {
-        await handle.close();
+        await Promise.race([
+          handle.close(),
+          new Promise<void>((resolve) => {
+            closeTimer = setTimeout(() => {
+              this.log("warn", "agent close timed out; continuing shutdown");
+              resolve();
+            }, 5_000);
+            closeTimer.unref?.();
+          }),
+        ]);
       } catch (err) {
         this.log("warn", "agent did not close cleanly", { error: errorText(err) });
+      } finally {
+        if (closeTimer) clearTimeout(closeTimer);
       }
       this.log("info", "agent stopped");
     }

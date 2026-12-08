@@ -8,7 +8,10 @@ import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { ControlApiError } from "@/lib/api/control-http"
+import { SessionExpiredError } from "@/lib/auth/session"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { PairingError } from "@/lib/mesh/pairing"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
@@ -86,19 +89,38 @@ export function TerminalsPanel({
   }, [load, online])
 
   // Controllers, viewers and exits change while the list is open: refresh it every 10 s while the page is visible
-  // (quietly; a failed poll keeps the last list).
+  // (quietly; a failed poll keeps the last list, but auth/pairing errors halt polling immediately).
   useEffect(() => {
     if (!online || !tunnelManager || !device) return
+    let alive = true
+    let inFlight = false
     const poll = () => {
-      if (document.visibilityState !== "visible") return
+      if (!alive || inFlight || document.visibilityState !== "visible") return
+      inFlight = true
       void tunnelManager
         .listTerminals(device)
-        .then((res) => setTerminals(res.terminals))
-        .catch(() => undefined)
+        .then((res) => {
+          if (alive) setTerminals(res.terminals)
+        })
+        .catch((err) => {
+          if (!alive) return
+          if (
+            err instanceof PairingError ||
+            err instanceof SessionExpiredError ||
+            (err instanceof ControlApiError && (err.status === 401 || err.status === 403))
+          ) {
+            alive = false
+            window.clearInterval(timer)
+          }
+        })
+        .finally(() => {
+          inFlight = false
+        })
     }
     const timer = window.setInterval(poll, 10_000)
     document.addEventListener("visibilitychange", poll)
     return () => {
+      alive = false
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", poll)
     }
@@ -142,11 +164,16 @@ export function TerminalsPanel({
   const openedNew = useRef(false)
   useEffect(() => {
     if (!openNew || !online || openedNew.current) return
-    openedNew.current = true
+    let alive = true
     queueMicrotask(() => {
+      if (!alive || openedNew.current) return
+      openedNew.current = true
       onNewOpened?.()
       void handleCreate()
     })
+    return () => {
+      alive = false
+    }
   })
   useEffect(() => {
     if (!openNew) openedNew.current = false

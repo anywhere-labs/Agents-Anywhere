@@ -43,15 +43,18 @@ export default function AdminSettingsPage() {
     setPreviewPublicEnabled(s.preview_public_enabled)
   }
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setError(null)
     try {
       const token = await getFreshAccessToken()
       const [sRes, svcRes] = await Promise.all([
-        fetchAdminSystemSettings(activeAccount.serverUrl, token),
-        fetchAdminServiceInfo(activeAccount.serverUrl, token),
+        fetchAdminSystemSettings(activeServerUrl, token),
+        fetchAdminServiceInfo(activeServerUrl, token),
       ])
       hydrate(sRes)
       setServiceInfo(svcRes)
@@ -60,7 +63,7 @@ export default function AdminSettingsPage() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccountId, activeServerUrl, getFreshAccessToken])
 
   useEffect(() => {
     let alive = true

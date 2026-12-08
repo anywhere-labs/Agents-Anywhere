@@ -221,3 +221,47 @@ test("proxyRequest aborts upstream SSE fetch when request signal aborts or respo
   assert.equal((upstreamSignal2 as AbortSignal | null)?.aborted, true);
   assert.equal(upstreamCancelled, true);
 });
+
+test("proxyRequest returns 504 on stalled headers without cutting off streaming bodies after headers", async () => {
+  // 1. Stalled before headers -> aborts upstream and returns 504 control_timeout.
+  let aborted = false;
+  const resTimeout = await proxyRequest(
+    new Request("app://aa/api/control/health"),
+    "https://slow.test/health",
+    (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      }),
+    { headersTimeoutMs: 40 },
+  );
+  assert.equal(aborted, true);
+  assert.equal(resTimeout.status, 504);
+  const errBody = (await resTimeout.json()) as { code: string };
+  assert.equal(errBody.code, "control_timeout");
+
+  // 2. Headers arrive quickly -> stream can stay open longer than headersTimeoutMs.
+  const resStream = await proxyRequest(
+    new Request("app://aa/api/control/assistant/events"),
+    "https://sse.test/assistant/events",
+    async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          setTimeout(() => {
+            controller.enqueue(new TextEncoder().encode("data: late-event\n\n"));
+            controller.close();
+          }, 80);
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+    { headersTimeoutMs: 30 },
+  );
+  assert.equal(resStream.status, 200);
+  assert.equal(await resStream.text(), "data: late-event\n\n");
+});

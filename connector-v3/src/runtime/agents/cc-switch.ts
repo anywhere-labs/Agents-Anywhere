@@ -304,6 +304,20 @@ export class CcSwitchStore {
     return this.#read((db) => this.#currentIdIn(db, app));
   }
 
+  /** Batch-read active provider ids for multiple apps with a single SQLite open and settings read. */
+  currentIds(apps: readonly CcSwitchApp[]): Partial<Record<CcSwitchApp, string>> {
+    const out: Partial<Record<CcSwitchApp, string>> = {};
+    if (!this.available || apps.length === 0) return out;
+    const settings = this.#readCcSettings();
+    return this.#read((db) => {
+      for (const app of apps) {
+        const id = this.#currentIdIn(db, app, settings);
+        if (id !== undefined) out[app] = id;
+      }
+      return out;
+    });
+  }
+
   /** The app's providers; a device without CC Switch has none (`available: false`, never an error). */
   list(app: CcSwitchApp): CcSwitchList {
     if (!this.available) return { available: false, providers: [] };
@@ -834,8 +848,11 @@ export class CcSwitchStore {
 
   // ── SQLite helpers ─────────────────────────────────────────────────────────────────────────────────────────────
 
-  #currentIdIn(db: DatabaseSync, app: CcSwitchApp): string | undefined {
-    const settings = this.#readCcSettings();
+  #currentIdIn(
+    db: DatabaseSync,
+    app: CcSwitchApp,
+    settings = this.#readCcSettings(),
+  ): string | undefined {
     const localId = settings[SETTINGS_POINTER_KEY[app]];
     if (typeof localId === "string" && localId.trim() !== "") {
       if (this.#rowIn(db, app, localId) !== undefined) return localId;
@@ -868,7 +885,7 @@ export class CcSwitchStore {
     }
     try {
       const db = new DatabaseSync(this.dbPath, { readOnly });
-      db.exec("PRAGMA busy_timeout = 5000");
+      db.exec(`PRAGMA busy_timeout = ${readOnly ? 500 : 5000}`);
       return db;
     } catch (error) {
       throw new CcSwitchError("cc_switch_unreadable", `CC Switch's database cannot be opened: ${error instanceof Error ? error.message : String(error)}`);

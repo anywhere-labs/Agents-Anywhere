@@ -99,6 +99,19 @@ export function useSignInController({
     desktopLoginPromptRef.current = desktopLoginPrompt
   }, [desktopLoginPrompt])
 
+  // Ensure unmounting while a Desktop SSO login poll is active always cancels it (e.g. navigation or window destroy).
+  const bridgeRef = useRef(bridge)
+  useEffect(() => {
+    bridgeRef.current = bridge
+  }, [bridge])
+  useEffect(() => {
+    return () => {
+      if (desktopLoginPromptRef.current && bridgeRef.current?.auth.loginCancel) {
+        void bridgeRef.current.auth.loginCancel().catch(() => undefined)
+      }
+    }
+  }, [])
+
   // Consume `SESSION_EXPIRED_FLAG` only when actively visible.
   useEffect(() => {
     if (!active) return

@@ -45,13 +45,16 @@ export function ServiceAnnouncementCard() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setError(null)
     try {
       const token = await getFreshAccessToken()
-      const settings = await fetchAdminSystemSettings(activeAccount.serverUrl, token)
+      const settings = await fetchAdminSystemSettings(activeServerUrl, token)
       setSaved(settings.announcement)
       setEnabled(settings.announcement.enabled)
       setMarkdown(settings.announcement.markdown)
@@ -60,7 +63,7 @@ export function ServiceAnnouncementCard() {
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, t])
+  }, [activeAccountId, activeServerUrl, getFreshAccessToken, t])
 
   useEffect(() => {
     let alive = true

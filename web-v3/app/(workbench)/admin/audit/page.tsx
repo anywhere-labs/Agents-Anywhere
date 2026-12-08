@@ -55,13 +55,16 @@ export default function AdminAuditPage() {
     }
   }, [])
 
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
+
   const load = useCallback(async () => {
-    if (!activeAccount) return
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setError(null)
     try {
       const token = await getFreshAccessToken()
-      const res = await listAdminAuditLogs(activeAccount.serverUrl, token, {
+      const res = await listAdminAuditLogs(activeServerUrl, token, {
         ...(actionFilter ? { action: actionFilter } : {}),
         ...(userFilter ? { user_id: userFilter } : {}),
         ...(textQuery ? { q: textQuery } : {}),
@@ -75,7 +78,7 @@ export default function AdminAuditPage() {
     } finally {
       setLoading(false)
     }
-  }, [actionFilter, activeAccount, getFreshAccessToken, page, textQuery, userFilter])
+  }, [actionFilter, activeAccountId, activeServerUrl, getFreshAccessToken, page, textQuery, userFilter])
 
   useEffect(() => {
     let alive = true

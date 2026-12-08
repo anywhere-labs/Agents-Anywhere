@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import os from "node:os";
 import { performance } from "node:perf_hooks";
@@ -80,7 +80,15 @@ function killProcessTree(pid: number | undefined, force: boolean): void {
   if (IS_WINDOWS) {
     try {
       const args = ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])];
-      spawnSync("taskkill", args, { windowsHide: true, stdio: "ignore", timeout: 1500 });
+      const killer = execFile("taskkill", args, { windowsHide: true, timeout: 1500 }, (err) => {
+        if (!err) return;
+        try {
+          process.kill(pid, force ? "SIGKILL" : "SIGTERM");
+        } catch {
+          // already exited
+        }
+      });
+      killer.unref?.();
     } catch {
       try {
         process.kill(pid, force ? "SIGKILL" : "SIGTERM");
@@ -213,10 +221,13 @@ export async function execCommand(options: ExecCommandOptions): Promise<ExecComm
       options.signal?.removeEventListener("abort", onAbort);
     };
 
+    let terminating = false;
     const terminate = (reason: "timeout" | "abort") => {
       if (settled) return;
       if (reason === "timeout") timedOut = true;
       if (reason === "abort") aborted = true;
+      if (terminating) return;
+      terminating = true;
       killProcessTree(child.pid, false);
       cancelKillEscalation?.();
       cancelKillEscalation = armMonotonicTimer(KILL_GRACE_MS, () => {

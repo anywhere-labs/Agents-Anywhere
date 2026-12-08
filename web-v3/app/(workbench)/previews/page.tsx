@@ -43,16 +43,22 @@ function PreviewsPageInner() {
     return orderedDevices[0] ?? null
   }, [orderedDevices, requestedId])
 
+  // Keep tunnelDevice referentially stable across 20 s presence heartbeats so watchPreviews doesn't tear down.
+  const selectedId = selectedDevice?.id ?? null
+  const selectedModeHint = selectedDevice?.mode_hint ?? null
+  const selectedPresence = selectedDevice?.presence ?? null
+  const selectedE2eKey = selectedDevice?.e2e_public_key_hint ?? null
   const tunnelDevice = useMemo(
     () =>
-      selectedDevice
+      selectedId && selectedModeHint && selectedPresence
         ? {
-            id: selectedDevice.id,
-            mode_hint: selectedDevice.mode_hint,
-            presence: selectedDevice.presence,
+            id: selectedId,
+            mode_hint: selectedModeHint,
+            presence: selectedPresence,
+            e2e_public_key_hint: selectedE2eKey,
           }
         : null,
-    [selectedDevice]
+    [selectedId, selectedModeHint, selectedPresence, selectedE2eKey]
   )
 
   return (

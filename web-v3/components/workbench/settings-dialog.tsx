@@ -2,7 +2,7 @@
 
 // 设置, from the account menu at the bottom left (or ⌘,): a large dialog with its own section list, like Effi's and
 // Claude's settings (`split-dialog.tsx`). Administration is not here: it has its own console at /admin (anywhere-ui console template).
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import {
   CloudIcon,
@@ -256,10 +256,12 @@ function SettingsBody({
   const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
   const [fingerprints, setFingerprints] = useState<Record<string, string>>({})
+  const fingerprintsRequestedRef = useRef(new Set<string>())
+  const activeAccountId = activeAccount?.accountId ?? null
+  const activeServerUrl = activeAccount?.serverUrl ?? null
 
   const load = useCallback(async () => {
-    if (!activeAccount) return
-    const accountId = activeAccount.accountId
+    if (!activeAccountId || !activeServerUrl) return
     setLoading(true)
     setDriveError(null)
     setMcpGrantsError(null)
@@ -267,15 +269,15 @@ function SettingsBody({
       const tok = await getFreshAccessToken()
       const [, cfgRes, quotaRes, grantsRes] = await Promise.allSettled([
         refreshAccountProfile(true),
-        fetchAuthConfig(activeAccount.serverUrl),
-        fetchDriveQuota(activeAccount.serverUrl, tok),
-        listMcpGrants(activeAccount.serverUrl, tok),
+        fetchAuthConfig(activeServerUrl),
+        fetchDriveQuota(activeServerUrl, tok),
+        listMcpGrants(activeServerUrl, tok),
       ])
       if (cfgRes.status === "fulfilled") {
         setOidcIssuer(cfgRes.value?.oidc?.issuer ?? null)
       }
       if (quotaRes.status === "fulfilled") {
-        setFreshDriveQuotaState({ accountId, quota: quotaRes.value })
+        setFreshDriveQuotaState({ accountId: activeAccountId, quota: quotaRes.value })
       } else {
         setDriveError(quotaRes.reason instanceof Error ? quotaRes.reason.message : String(quotaRes.reason))
       }
@@ -291,7 +293,7 @@ function SettingsBody({
     } finally {
       setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken, refreshAccountProfile])
+  }, [activeAccountId, activeServerUrl, getFreshAccessToken, refreshAccountProfile])
 
   useEffect(() => {
     if (!active) return
@@ -310,15 +312,24 @@ function SettingsBody({
     let alive = true
     const keys = [clientIdentity?.publicKey, ...trusts.map((x) => x.device_pub)].filter((k): k is string => Boolean(k))
     for (const key of keys) {
-      if (fingerprints[key]) continue
-      void formatKeyFingerprint(key).then((fp) => {
-        if (alive) setFingerprints((prev) => ({ ...prev, [key]: fp }))
-      })
+      if (fingerprintsRequestedRef.current.has(key)) continue
+      fingerprintsRequestedRef.current.add(key)
+      void formatKeyFingerprint(key)
+        .then((fp) => {
+          if (alive) {
+            setFingerprints((prev) => (prev[key] === fp ? prev : { ...prev, [key]: fp }))
+          } else {
+            fingerprintsRequestedRef.current.delete(key)
+          }
+        })
+        .catch(() => {
+          fingerprintsRequestedRef.current.delete(key)
+        })
     }
     return () => {
       alive = false
     }
-  }, [clientIdentity?.publicKey, trusts, fingerprints])
+  }, [clientIdentity?.publicKey, trusts])
 
   const limits = useMemo<DetailItem[]>(() => {
     if (!activeAccount) return []

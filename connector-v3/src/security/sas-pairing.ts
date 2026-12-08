@@ -426,6 +426,16 @@ export class SasPairingManager {
           this.expireRecord(record, currentMs);
         }
       }
+      // Keep terminal pairing history bounded so long-lived connectors do not accumulate records forever.
+      if (bucket.pairings.size > 128) {
+        for (const [id, record] of bucket.pairings) {
+          if (bucket.pairings.size <= 64) break;
+          if (!isActiveStatus(record.status) && currentMs >= record.expiresAtMs) {
+            this.clearTimer(record);
+            bucket.pairings.delete(id);
+          }
+        }
+      }
     }
   }
 

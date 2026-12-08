@@ -68,9 +68,9 @@ export class CacheDb {
     const db = new DatabaseSync(this.dbPath);
     setSecureFileModeSync(this.dbPath, 0o600);
     db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS agents_scan (
         agent_id TEXT PRIMARY KEY,
@@ -116,6 +116,7 @@ export class CacheDb {
     try {
       db = new DatabaseSync(this.dbPath);
       setSecureFileModeSync(this.dbPath, 0o600);
+      db.exec("PRAGMA busy_timeout = 5000;");
       const checkRow = db.prepare("PRAGMA quick_check").get() as SqlRow | undefined;
       const checkVal = checkRow ? String(Object.values(checkRow)[0] ?? "") : "";
       if (checkVal.toLowerCase() !== "ok") {
@@ -133,14 +134,17 @@ export class CacheDb {
       db.exec(`
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
-        PRAGMA busy_timeout = 5000;
       `);
       return db;
-    } catch {
+    } catch (err) {
       try {
         db?.close();
       } catch {
         // ignore close failure
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/database is locked|SQLITE_BUSY/i.test(msg)) {
+        throw err;
       }
       this.removeDbFiles();
       return this.openFresh();
