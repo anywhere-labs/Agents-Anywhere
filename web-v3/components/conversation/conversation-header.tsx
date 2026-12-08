@@ -120,7 +120,7 @@ export function ConversationHeader({
   const { t } = useI18n()
   const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
-  const { orchesEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
+  const { orchesAssistantEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
   const { deviceProjectsMap } = useWorkbench()
   const headerDeviceIds = useMemo(() => [deviceId], [deviceId])
   const tempContext = useTemporarySessionContext(headerDeviceIds)
@@ -336,7 +336,7 @@ export function ConversationHeader({
         </div>
 
         <GlassPillGroup aria-label={t("conv.more")}>
-          {orchesEnabled && (
+          {orchesAssistantEnabled && (
             <Button
               variant="ghost"
               size="icon-sm"

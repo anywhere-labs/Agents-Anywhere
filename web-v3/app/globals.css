@@ -541,9 +541,11 @@ html[data-language-pending] body {
   display: none;
 }
 
-html[data-desktop-platform] .desktop-top-drag-strip {
-  display: block;
-  -webkit-app-region: drag;
+@media (min-width: 768px) {
+  html[data-desktop-platform] .desktop-top-drag-strip {
+    display: block;
+    -webkit-app-region: drag;
+  }
 }
 
 html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {

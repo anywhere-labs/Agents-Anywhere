@@ -50,6 +50,8 @@ import {
   type LocalAdminProbeResult,
 } from "../storage/lock.js";
 import type { LogLevel } from "../storage/log-store.js";
+import { clearOrchesMcpCache } from "./orches-client.js";
+import { runOrchesCli } from "./orches-cli.js";
 import {
   offlineAgentSettings,
   offlineClearCache,
@@ -343,6 +345,7 @@ function usageText(): string {
     "  previews [list | open <port> [--host H] [--visibility private|public] [--ttl-minutes M] [--title T] | update <id> ... | close <id>]",
     "  cache clear",
     "  local-token [--scopes s1,s2] [--ttl N] [--principal P] [--tunnel]",
+    "  orches <subcommand> [args...]  (alias: 'orches' — thin MCP orchestration CLI)",
     "",
   ].join("\n");
 }
@@ -580,7 +583,49 @@ async function runServe(
 
 // ── main dispatcher ──────────────────────────────────────────────────────────────────────────────────────────────
 
+function splitOrchesSubcommand(argv: readonly string[]): string[] | null {
+  const leadingGlobalFlags: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (token === "--") return null;
+    if (token === "--json" || token === "--non-interactive") {
+      leadingGlobalFlags.push(token);
+      continue;
+    }
+    if (token === "--data-dir") {
+      const next = argv[i + 1];
+      if (next === undefined) return null;
+      leadingGlobalFlags.push(token, next);
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("--data-dir=")) {
+      leadingGlobalFlags.push(token);
+      continue;
+    }
+    if (token.startsWith("-")) return null;
+    if (token === "orches") {
+      return [...leadingGlobalFlags, ...argv.slice(i + 1)];
+    }
+    return null;
+  }
+  return null;
+}
+
 export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promise<number> {
+  const orchesArgv = splitOrchesSubcommand(argv);
+  if (orchesArgv !== null) {
+    return runOrchesCli(orchesArgv, {
+      ...(rawIo.stdout ? { stdout: rawIo.stdout } : {}),
+      ...(rawIo.stderr ? { stderr: rawIo.stderr } : {}),
+      ...(rawIo.stdin ? { stdin: rawIo.stdin } : {}),
+      ...(rawIo.isTTY !== undefined ? { isTTY: rawIo.isTTY } : {}),
+      ...(rawIo.env ? { env: rawIo.env } : {}),
+      ...(rawIo.fetchImpl ? { fetchImpl: rawIo.fetchImpl } : {}),
+      delegateConnectorCli: (connectorArgv) => runCli(connectorArgv, rawIo),
+    });
+  }
+
   const stdout = rawIo.stdout ?? process.stdout;
   const stderr = rawIo.stderr ?? process.stderr;
   const stdin = rawIo.stdin ?? process.stdin;
@@ -761,6 +806,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
 
       case "logout": {
         const unbind = parsed.booleans.has("unbind");
+        clearOrchesMcpCache(dataDir);
         const res = live ? await live.localAdmin.logout(unbind) : await offlineLogout(offlineCtx, { unbind });
         emitResult(res);
         return EXIT_OK;

@@ -23,11 +23,11 @@ export function Card({ children }: { children: React.ReactNode }) {
   return <div className="divide-y divide-border rounded-2xl bg-card px-4">{children}</div>
 }
 
-export function Row({ label, hint, children }: { label: string; hint?: string; children?: React.ReactNode }) {
+export function Row({ label, hint, children }: { label: React.ReactNode; hint?: string; children?: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
       <div className="min-w-0 flex-1">
-        <p className="text-sm text-foreground">{label}</p>
+        <div className="text-sm text-foreground">{label}</div>
         {hint && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
       </div>
       {children !== undefined && <div className="flex shrink-0 items-center gap-2">{children}</div>}

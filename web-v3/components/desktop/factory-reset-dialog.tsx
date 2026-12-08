@@ -72,6 +72,7 @@ export function buildFactoryResetBackupPayload(args: {
   const { preferences, deviceProjectsMap, conversations } = args
   const safePreferences: Record<string, unknown> = {
     orchesEnabled: preferences.orchesEnabled,
+    orchesAssistantEnabled: preferences.orchesAssistantEnabled,
     assistantPrimary: preferences.assistantPrimary,
     defaultServerUrl: preferences.defaultServerUrl,
     assistantApprovalMode: preferences.assistantApprovalMode,

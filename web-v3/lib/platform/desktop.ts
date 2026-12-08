@@ -306,6 +306,53 @@ export interface NativeContextMenuPosition {
   usePosition?: boolean
 }
 
+export interface DesktopCliCommandStatus {
+  command: "orches" | "aa-connector"
+  path: string
+  installed: boolean
+  managed: boolean
+  upToDate: boolean
+  conflict: boolean
+}
+
+export interface DesktopCliSkillTargetStatus {
+  id: string
+  label: string
+  dir: string
+  detected: boolean
+  installed: boolean
+  up_to_date: boolean
+}
+
+export interface DesktopCliStatus {
+  platform: string
+  binDir: string
+  inPath: boolean
+  installed: boolean
+  upToDate: boolean
+  needsShellRestart: boolean
+  pathExportLine: string
+  commands: {
+    orches: DesktopCliCommandStatus
+    aaConnector: DesktopCliCommandStatus
+  }
+  skillTargets: DesktopCliSkillTargetStatus[]
+}
+
+export interface DesktopCliInstallResult {
+  ok: boolean
+  error?: string
+  updatedShellProfile?: string | null
+  status: DesktopCliStatus
+}
+
+export interface DesktopCliSkillInstallResult {
+  ok: boolean
+  error?: string
+  entries: Array<{ id: string; label: string; dir: string; status: string }>
+  status: DesktopCliStatus
+}
+
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
@@ -393,6 +440,12 @@ export interface DesktopBridge {
     exportBackup(payload: FactoryResetBackupPayload): Promise<FactoryResetExportResult>
     execute(): Promise<FactoryResetResult>
     onProgress(listener: (event: FactoryResetProgressEvent) => void): () => void
+  }
+  readonly cli?: {
+    getStatus(): Promise<DesktopCliStatus>
+    install(): Promise<DesktopCliInstallResult>
+    uninstall(): Promise<DesktopCliInstallResult>
+    installSkill(targets?: string[]): Promise<DesktopCliSkillInstallResult>
   }
   openExternal(url: string): Promise<void>
   showContextMenu?: (

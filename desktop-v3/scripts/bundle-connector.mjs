@@ -244,6 +244,18 @@ process.exit(code);
 `,
 );
 
+writeFileSync(
+  path.join(target, "cli-entry.mjs"),
+  `// Standalone CLI entry for PATH-installed 'aa-connector' & 'orches', executed via Electron (ELECTRON_RUN_AS_NODE=1).
+// Strip ELECTRON_RUN_AS_NODE immediately so spawned ACP/AAP agent CLIs never inherit it.
+delete process.env.ELECTRON_RUN_AS_NODE;
+${meshcallVersionLine}
+const { runCli } = await import("./dist/src/cli-bundle.mjs");
+const code = await runCli(process.argv.slice(2));
+process.exit(code);
+`,
+);
+
 function countFiles(dir) {
   let count = 0;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

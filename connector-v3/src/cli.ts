@@ -5,10 +5,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { installSqliteWarningFilter } from "./common/warnings.js";
 import { runCli } from "./cli/cli-runner.js";
+import { runOrchesCli } from "./cli/orches-cli.js";
 
 installSqliteWarningFilter();
 
-export { runCli };
+export { runCli, runOrchesCli };
 
 function isMainModule(metaUrl: string, argv1: string | undefined): boolean {
   if (!argv1) return false;

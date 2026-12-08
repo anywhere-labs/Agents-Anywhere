@@ -123,7 +123,8 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
   const lastNonOrchesPathRef = useRef<string>("/")
   const orchesEnabled = preferences.orchesEnabled !== false
-  const assistantPrimary = orchesEnabled && preferences.assistantPrimary
+  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
+  const assistantPrimary = orchesAssistantEnabled && preferences.assistantPrimary
   const onOrchesRoute =
     pathname === "/orches" ||
     pathname.startsWith("/orches/") ||
@@ -133,14 +134,14 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     pathname === "/new" || (pathname === "/" && !assistantPrimary)
   const hideMobileBar =
     pathname.startsWith("/sessions/") ||
-    onOrchesRoute
+    (onOrchesRoute && orchesAssistantEnabled)
   useEffect(() => {
     if (!onOrchesRoute) {
       lastNonOrchesPathRef.current = pathname || "/"
     }
   }, [onOrchesRoute, pathname])
 
-  // Close the floating Orches sheet when entering a dedicated Orches or new-conversation route, or when disabled.
+  // Close the floating Orches sheet when entering a dedicated Orches or new-conversation route, or when assistant is disabled.
   const [lastOrchesResetPath, setLastOrchesResetPath] = useState(pathname)
   if (pathname !== lastOrchesResetPath) {
     setLastOrchesResetPath(pathname)
@@ -148,10 +149,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setOrchesSheetOpen(false)
     }
   }
-  const [prevOrchesEnabled, setPrevOrchesEnabled] = useState(orchesEnabled)
-  if (orchesEnabled !== prevOrchesEnabled) {
-    setPrevOrchesEnabled(orchesEnabled)
-    if (!orchesEnabled && orchesSheetOpen) {
+  const [prevOrchesAssistantEnabled, setPrevOrchesAssistantEnabled] = useState(orchesAssistantEnabled)
+  if (orchesAssistantEnabled !== prevOrchesAssistantEnabled) {
+    setPrevOrchesAssistantEnabled(orchesAssistantEnabled)
+    if (!orchesAssistantEnabled && orchesSheetOpen) {
       setOrchesSheetOpen(false)
     }
   }
@@ -164,7 +165,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   }, [orchesEnabled, pathname, router])
 
   const toggleOrches = useCallback(() => {
-    if (!orchesEnabled) return
+    if (!orchesAssistantEnabled) return
     if (onOrchesRoute) {
       setOrchesSheetOpen(false)
       router.push(lastNonOrchesPathRef.current || "/")
@@ -174,7 +175,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     } else {
       setOrchesSheetOpen((open) => !open)
     }
-  }, [isNewConversationRoute, onOrchesRoute, orchesEnabled, router])
+  }, [isNewConversationRoute, onOrchesRoute, orchesAssistantEnabled, router])
 
   const onSettingsRoute = pathname === "/settings"
   const [wasOnSettingsRoute, setWasOnSettingsRoute] = useState(false)
@@ -274,7 +275,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       if (key === "k" && !e.shiftKey) {
         e.preventDefault()
         setPaletteOpen((v) => !v)
-      } else if (key === "j" && !e.shiftKey && orchesEnabled) {
+      } else if (key === "j" && !e.shiftKey && orchesAssistantEnabled) {
         e.preventDefault()
         toggleOrches()
       } else if (key === "o" && e.shiftKey) {
@@ -291,7 +292,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [orchesEnabled, router, toggleOrches])
+  }, [orchesAssistantEnabled, router, toggleOrches])
 
   const ui = useMemo<WorkbenchUi>(
     () => ({
@@ -314,11 +315,12 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       },
       requestNormalFallbackConfirm,
       orchesEnabled,
-      orchesSheetOpen: orchesEnabled && orchesSheetOpen,
+      orchesAssistantEnabled,
+      orchesSheetOpen: orchesAssistantEnabled && orchesSheetOpen,
       toggleOrches,
       closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
+    [orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
   )
 
   if (!canRenderWorkbench) {
@@ -351,6 +353,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {!hideMobileBar && (
               <>
+                <div
+                  aria-hidden="true"
+                  className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
+                />
                 <CollapsedNavBar
                   overlay
                   openLabel={t("shell.openNavigation")}
@@ -364,7 +370,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                       >
                         <SearchIcon className="size-4" />
                       </Button>
-                      {orchesEnabled && (
+                      {orchesAssistantEnabled && (
                         <Button
                           variant="ghost"
                           size="icon-sm"
@@ -378,13 +384,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     </GlassPillGroup>
                   }
                 />
-                <div
-                  aria-hidden="true"
-                  className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
-                />
                 <SidebarReopen floating />
                 <GlassPillGroup
-                  aria-label={orchesEnabled ? t("shell.quickAssistant") : t("wb.search")}
+                  aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
                   className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                 >
                   <Button
@@ -395,7 +397,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                   >
                     <SearchIcon className="size-4" />
                   </Button>
-                  {orchesEnabled && (
+                  {orchesAssistantEnabled && (
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -413,7 +415,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           </div>
         </SidebarInset>
 
-        {orchesEnabled && <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />}
+        {orchesAssistantEnabled && <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />}
 
         <CommandPalette
           open={paletteOpen}
@@ -467,7 +469,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         {desktopMode && <SasApprovalDialog />}
 
         {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
-        <Dialog open={orchesEnabled && Boolean(conflict)} onOpenChange={() => undefined}>
+        <Dialog open={orchesAssistantEnabled && Boolean(conflict)} onOpenChange={() => undefined}>
           <DialogContent showCloseButton={false} className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>{t("assistant.conflictTitle")}</DialogTitle>

@@ -170,6 +170,7 @@ export interface WorkbenchContextValue {
   /** Clear local E2EE pin after user confirmation and reconnect the device in normal mode. */
   confirmNormalModeFallback: (deviceId: string) => Promise<void>
   setOrchesEnabled: (enabled: boolean) => Promise<void>
+  setOrchesAssistantEnabled: (enabled: boolean) => Promise<void>
   setAssistantPrimary: (enabled: boolean) => Promise<void>
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
   resetBrowserVault: () => Promise<void>
@@ -1914,9 +1915,24 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     [updatePreferences]
   )
 
+  const setOrchesAssistantEnabled = useCallback(
+    async (enabled: boolean) => {
+      await updatePreferences(
+        enabled
+          ? { orchesEnabled: true, orchesAssistantEnabled: true }
+          : { orchesAssistantEnabled: false, assistantPrimary: false }
+      )
+    },
+    [updatePreferences]
+  )
+
   const setAssistantPrimary = useCallback(
     async (enabled: boolean) => {
-      await updatePreferences(enabled ? { orchesEnabled: true, assistantPrimary: true } : { assistantPrimary: false })
+      await updatePreferences(
+        enabled
+          ? { orchesEnabled: true, orchesAssistantEnabled: true, assistantPrimary: true }
+          : { assistantPrimary: false }
+      )
     },
     [updatePreferences]
   )
@@ -2004,6 +2020,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       normalModeDowngradeDevices,
       confirmNormalModeFallback,
       setOrchesEnabled,
+      setOrchesAssistantEnabled,
       setAssistantPrimary,
       updatePreferences,
       resetBrowserVault,
@@ -2058,6 +2075,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       normalModeDowngradeDevices,
       confirmNormalModeFallback,
       setOrchesEnabled,
+      setOrchesAssistantEnabled,
       setAssistantPrimary,
       updatePreferences,
       resetBrowserVault,

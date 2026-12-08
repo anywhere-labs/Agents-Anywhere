@@ -14,6 +14,7 @@ export interface WorkbenchUi {
   openOnboarding: () => void
   requestNormalFallbackConfirm: (deviceId: string) => void
   orchesEnabled: boolean
+  orchesAssistantEnabled: boolean
   orchesSheetOpen: boolean
   toggleOrches: () => void
   closeOrchesSheet: () => void
@@ -29,6 +30,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openOnboarding: noop,
   requestNormalFallbackConfirm: noop,
   orchesEnabled: true,
+  orchesAssistantEnabled: false,
   orchesSheetOpen: false,
   toggleOrches: noop,
   closeOrchesSheet: noop,

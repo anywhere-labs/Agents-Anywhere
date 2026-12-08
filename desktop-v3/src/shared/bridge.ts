@@ -121,6 +121,12 @@ export const IPC = {
   factoryResetExportBackup: "aa:factory-reset:export-backup",
   factoryResetExecute: "aa:factory-reset:execute",
   factoryResetProgressEvent: "aa:factory-reset:progress-event",
+
+  // One-click CLI PATH installer (`orches` & `aa-connector`) & bundled Agent Skill installer
+  cliGetStatus: "aa:cli:get-status",
+  cliInstall: "aa:cli:install",
+  cliUninstall: "aa:cli:uninstall",
+  cliInstallSkill: "aa:cli:install-skill",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -341,6 +347,53 @@ export interface FactoryResetResult {
   clearedPaths: string[];
 }
 
+export interface DesktopCliCommandStatus {
+  command: "orches" | "aa-connector";
+  path: string;
+  installed: boolean;
+  managed: boolean;
+  upToDate: boolean;
+  conflict: boolean;
+}
+
+export interface DesktopCliSkillTargetStatus {
+  id: string;
+  label: string;
+  dir: string;
+  detected: boolean;
+  installed: boolean;
+  up_to_date: boolean;
+}
+
+export interface DesktopCliStatus {
+  platform: NodeJS.Platform;
+  binDir: string;
+  inPath: boolean;
+  installed: boolean;
+  upToDate: boolean;
+  needsShellRestart: boolean;
+  pathExportLine: string;
+  commands: {
+    orches: DesktopCliCommandStatus;
+    aaConnector: DesktopCliCommandStatus;
+  };
+  skillTargets: DesktopCliSkillTargetStatus[];
+}
+
+export interface DesktopCliInstallResult {
+  ok: boolean;
+  error?: string;
+  updatedShellProfile?: string | null;
+  status: DesktopCliStatus;
+}
+
+export interface DesktopCliSkillInstallResult {
+  ok: boolean;
+  error?: string;
+  entries: Array<{ id: string; label: string; dir: string; status: string }>;
+  status: DesktopCliStatus;
+}
+
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
@@ -428,6 +481,12 @@ export interface DesktopBridge {
     exportBackup(payload: FactoryResetBackupPayload): Promise<FactoryResetExportResult>;
     execute(): Promise<FactoryResetResult>;
     onProgress(listener: (event: FactoryResetProgressEvent) => void): () => void;
+  };
+  readonly cli: {
+    getStatus(): Promise<DesktopCliStatus>;
+    install(): Promise<DesktopCliInstallResult>;
+    uninstall(): Promise<DesktopCliInstallResult>;
+    installSkill(targets?: string[]): Promise<DesktopCliSkillInstallResult>;
   };
   openExternal(url: string): Promise<void>;
   showContextMenu(

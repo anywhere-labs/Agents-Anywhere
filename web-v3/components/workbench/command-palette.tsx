@@ -75,6 +75,7 @@ export function CommandPalette({
   const router = useRouter()
   const { activeAccount, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
   const orchesEnabled = preferences.orchesEnabled !== false
+  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
   const driveQuota = useDriveQuota()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
   const tempContext = useTemporarySessionContext()
@@ -118,6 +119,18 @@ export function CommandPalette({
         run: () => router.push("/new"),
       },
       ...(orchesEnabled
+        ? [
+            {
+              key: "act:orches-cli",
+              group: gActions,
+              icon: <OrchesIcon />,
+              label: t("orches.cliTitle"),
+              haystack: `${t("orches.cliTitle")} orches cli skill mcp`,
+              run: () => router.push("/orches"),
+            },
+          ]
+        : []),
+      ...(orchesAssistantEnabled
         ? [
             {
               key: "act:assistant",
@@ -224,7 +237,7 @@ export function CommandPalette({
       })
     }
 
-    if (orchesEnabled) {
+    if (orchesAssistantEnabled) {
       for (const c of conversations) {
         out.push({
           key: `asst:${c.id}`,
@@ -320,6 +333,7 @@ export function CommandPalette({
     openSettings,
     openSignIn,
     orchesEnabled,
+    orchesAssistantEnabled,
     toggleOrches,
     onRegisterDevice,
     onShortcuts,

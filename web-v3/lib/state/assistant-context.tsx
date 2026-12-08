@@ -882,7 +882,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }, [activeAccount, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
 
   // Hydrate account (or Local-First Desktop offline) assistant data + optional SSE cross-device stream
-  const orchesEnabled = preferences.orchesEnabled !== false
+  // Only hydrate & provision assistant MCP when the user has explicitly opted into Orches Assistant.
+  const orchesEnabled = preferences.orchesEnabled !== false && Boolean(preferences.orchesAssistantEnabled)
   const activeAccountId = activeAccount?.accountId ?? null
   const activeServerUrl = activeAccount?.serverUrl ?? null
   useEffect(() => {
