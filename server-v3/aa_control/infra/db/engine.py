@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -31,15 +33,19 @@ def create_engine(
                 "max_overflow": max(0, max_overflow),
                 "pool_timeout": max(1.0, pool_timeout),
                 "pool_recycle": max(60, pool_recycle),
+                "connect_args": {"timeout": 5.0, "command_timeout": 30.0},
             }
         )
     return create_async_engine(normalized, **kwargs)
 
 
-async def check_database_health(engine: AsyncEngine) -> bool:
-    try:
+async def check_database_health(engine: AsyncEngine, *, timeout: float = 2.0) -> bool:
+    async def _probe() -> None:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
+
+    try:
+        await asyncio.wait_for(_probe(), timeout=timeout)
         return True
     except Exception:  # noqa: BLE001
         return False

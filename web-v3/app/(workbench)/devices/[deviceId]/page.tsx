@@ -15,14 +15,17 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   ChevronRightIcon,
+  CircleAlertIcon,
   EllipsisIcon,
   FolderIcon,
   FolderPlusIcon,
   LaptopIcon,
+  LoaderCircleIcon,
   LockIcon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  RefreshCwIcon,
   SearchIcon,
   Settings2Icon,
   SquarePenIcon,
@@ -293,6 +296,9 @@ function DeviceWorkbenchPageInner() {
     sessions,
     deviceProjectsMap,
     preferences,
+    devicesLoaded,
+    meshError,
+    retryMesh,
     controlClient,
     desktopState,
     isLocalDevice,
@@ -608,6 +614,27 @@ function DeviceWorkbenchPageInner() {
   }, [device, encrypted, locale, settings, status, t])
 
   if (!device) {
+    if (!devicesLoaded) {
+      if (meshError) {
+        return (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
+            <CircleAlertIcon className="size-8 stroke-[1.5] text-destructive" />
+            <p className="mt-4 text-sm font-medium text-foreground">{t("devices.listLoadFailed")}</p>
+            <p className="mt-1.5 max-w-md text-xs text-muted-foreground">{meshError}</p>
+            <div className="mt-5 flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={retryMesh}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("wb.retry")}
+              </Button>
+              <Button variant="ghost" size="sm" render={<Link href="/" />} nativeButton={false}>
+                {t("common.back")}
+              </Button>
+            </div>
+          </div>
+        )
+      }
+      return <FullPageSpinner label={t("common.loading")} />
+    }
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-20 text-center">
         <LaptopIcon className="size-8 stroke-[1.5] text-muted-foreground" />
@@ -622,6 +649,11 @@ function DeviceWorkbenchPageInner() {
   const online = device.presence === "online"
   const degraded = liveDeviceState.state === "problem"
   const deviceColor = liveDeviceState.color
+  const activeTunnelError =
+    tunnelError && tunnelError.code !== "e2e_not_paired" && tunnelError.code !== "tunnel_revoked"
+      ? tunnelError
+      : null
+  const agentsError = activeTunnelError?.message ?? deviceAgents.error
   const newHref = (query: Record<string, string>) =>
     `/new?${new URLSearchParams({ device: device.id, ...query }).toString()}`
 
@@ -808,18 +840,31 @@ function DeviceWorkbenchPageInner() {
           </div>
           <div ref={headerActionsRef} className="ml-auto flex shrink-0 items-center gap-1.5">
             {!unpaired && (
-              <Button
-                ref={headerMainActionRef as React.RefObject<HTMLButtonElement | null>}
-                size={headerCompact ? "icon-sm" : "sm"}
-                disabled={!online}
-                aria-label={t("wb.newConversation")}
-                title={headerCompact ? t("wb.newConversation") : undefined}
-                render={<Link href={newHref({})} />}
-                nativeButton={false}
-              >
-                <PlusIcon className={headerCompact ? "size-4" : "size-3.5"} />
-                {!headerCompact && t("wb.newConversation")}
-              </Button>
+              online && !activeTunnelError ? (
+                <Button
+                  ref={headerMainActionRef as React.RefObject<HTMLButtonElement | null>}
+                  size={headerCompact ? "icon-sm" : "sm"}
+                  aria-label={t("wb.newConversation")}
+                  title={headerCompact ? t("wb.newConversation") : undefined}
+                  render={<Link href={newHref({})} />}
+                  nativeButton={false}
+                >
+                  <PlusIcon className={headerCompact ? "size-4" : "size-3.5"} />
+                  {!headerCompact && t("wb.newConversation")}
+                </Button>
+              ) : (
+                <Button
+                  ref={headerMainActionRef as React.RefObject<HTMLButtonElement | null>}
+                  type="button"
+                  size={headerCompact ? "icon-sm" : "sm"}
+                  disabled
+                  aria-label={t("wb.newConversation")}
+                  title={headerCompact ? t("wb.newConversation") : undefined}
+                >
+                  <PlusIcon className={headerCompact ? "size-4" : "size-3.5"} />
+                  {!headerCompact && t("wb.newConversation")}
+                </Button>
+              )
             )}
             <Button
               variant="ghost"
@@ -848,23 +893,42 @@ function DeviceWorkbenchPageInner() {
           </div>
         ) : (
           <>
-            {tunnelError && tunnelError.code !== "e2e_not_paired" && tunnelError.code !== "tunnel_revoked" && (
-              <div className="flex flex-wrap items-center gap-3 text-sm text-destructive">
-                <span>
-                  {tunnelError.code === "e2e_required_locally"
-                    ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
-                    : tunnelError.message}
-                </span>
-                {tunnelError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => requestNormalFallbackConfirm(device.id)}
-                  >
-                    {t("devices.normalFallbackAction")}
-                  </Button>
-                )}
+            {activeTunnelError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/25 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <CircleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <span className="min-w-0 break-words">
+                    {activeTunnelError.code === "e2e_required_locally"
+                      ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
+                      : t("devices.connectFailedDetail", { error: activeTunnelError.message })}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {activeTunnelError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => requestNormalFallbackConfirm(device.id)}
+                    >
+                      {t("devices.normalFallbackAction")}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={info.loading}
+                      onClick={refresh}
+                    >
+                      <RefreshCwIcon className={cn("size-3.5", info.loading && "animate-spin")} />
+                      {t("wb.retry")}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -886,7 +950,9 @@ function DeviceWorkbenchPageInner() {
                   online={online}
                   state={deviceAgents}
                   agents={agents}
-                  loading={!status && !deviceAgents.entries && !tunnelError}
+                  loading={!status && !deviceAgents.entries && !agentsError}
+                  error={agentsError}
+                  showErrorRetry={!activeTunnelError}
                   refreshing={info.loading}
                   onRefresh={refresh}
                   onOpenTerminal={() => {
@@ -902,7 +968,7 @@ function DeviceWorkbenchPageInner() {
                       <Button
                         variant="ghost"
                         size="xs"
-                        disabled={!online}
+                        disabled={!online || Boolean(activeTunnelError)}
                         onClick={() => setProjectDialog({ mode: "create", deviceId: device.id })}
                       >
                         <FolderPlusIcon className="size-3.5" />
@@ -913,7 +979,18 @@ function DeviceWorkbenchPageInner() {
                     {t("device.projects")}
                   </SectionLabel>
                   {projectGroups.length === 0 ? (
-                    <p className="px-2 py-2 text-sm text-muted-foreground">{t("projects.empty")}</p>
+                    activeTunnelError ? (
+                      <p className="rounded-xl bg-card px-3.5 py-2.5 text-sm text-muted-foreground">
+                        {t("devices.projectsUnavailable")}
+                      </p>
+                    ) : info.loading && !status ? (
+                      <div className="flex items-center gap-2 px-2 py-2 text-sm text-muted-foreground">
+                        <LoaderCircleIcon className="size-3.5 animate-spin" />
+                        <span>{t("common.loading")}</span>
+                      </div>
+                    ) : (
+                      <p className="px-2 py-2 text-sm text-muted-foreground">{t("projects.empty")}</p>
+                    )
                   ) : (
                     <>
                       <div className="grid gap-2 sm:grid-cols-2">
@@ -1289,7 +1366,18 @@ function DeviceWorkbenchPageInner() {
                     {t("device.recent")}
                   </SectionLabel>
                   {deviceSessions.length === 0 ? (
-                    <p className="px-2 py-2 text-sm text-muted-foreground">{t("wb.deviceNoConversations")}</p>
+                    activeTunnelError ? (
+                      <p className="rounded-xl bg-card px-3.5 py-2.5 text-sm text-muted-foreground">
+                        {t("devices.conversationsUnavailable")}
+                      </p>
+                    ) : info.loading && !status ? (
+                      <div className="flex items-center gap-2 px-2 py-2 text-sm text-muted-foreground">
+                        <LoaderCircleIcon className="size-3.5 animate-spin" />
+                        <span>{t("common.loading")}</span>
+                      </div>
+                    ) : (
+                      <p className="px-2 py-2 text-sm text-muted-foreground">{t("wb.deviceNoConversations")}</p>
+                    )
                   ) : (
                     <div className="flex flex-col">
                       {deviceSessions.slice(0, RECENT_SHOWN).map((s) => (
@@ -1341,7 +1429,7 @@ function DeviceWorkbenchPageInner() {
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!online}
+                    disabled={!online || Boolean(activeTunnelError)}
                     onClick={() => setProjectDialog({ mode: "create", deviceId: device.id })}
                   >
                     <FolderPlusIcon className="size-3.5" />
@@ -1350,9 +1438,24 @@ function DeviceWorkbenchPageInner() {
                 </div>
 
                 {filteredGroups.length === 0 && filteredTemporarySessions.length === 0 ? (
-                  <p className="px-2 py-6 text-center text-sm text-muted-foreground">
-                    {deviceSessions.length ? t("device.noMatches") : t("wb.deviceNoConversations")}
-                  </p>
+                  activeTunnelError && deviceSessions.length === 0 ? (
+                    <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
+                      <p>{t("devices.conversationsUnavailable")}</p>
+                      <Button type="button" variant="outline" size="sm" disabled={info.loading} onClick={refresh}>
+                        <RefreshCwIcon className={cn("size-3.5", info.loading && "animate-spin")} />
+                        {t("wb.retry")}
+                      </Button>
+                    </div>
+                  ) : info.loading && !status && deviceSessions.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+                      <LoaderCircleIcon className="size-4 animate-spin" />
+                      <span>{t("common.loading")}</span>
+                    </div>
+                  ) : (
+                    <p className="px-2 py-6 text-center text-sm text-muted-foreground">
+                      {deviceSessions.length ? t("device.noMatches") : t("wb.deviceNoConversations")}
+                    </p>
+                  )
                 ) : (
                   <>
                     {filteredGroups.map((p, projIdx) => {

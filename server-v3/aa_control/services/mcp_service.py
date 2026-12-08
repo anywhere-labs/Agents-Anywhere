@@ -1123,7 +1123,7 @@ class McpService:
                 timeout=5.0,
             )
             raw_projects, raw_info = await asyncio.gather(projects_coro, info_coro, return_exceptions=True)
-            if isinstance(raw_projects, Exception):
+            if isinstance(raw_projects, BaseException):
                 raise raw_projects
             default_cwd: str | None = None
             if isinstance(raw_info, dict):
@@ -1395,9 +1395,9 @@ class McpService:
                     file_id=file_id,
                     req=CompleteDriveUploadRequest(etag=etag, on_conflict=on_conflict),  # type: ignore[arg-type]
                 )
-            except Exception:
+            except BaseException:
                 try:
-                    await self._drive.delete_file(caller=drive_caller, file_id=file_id)
+                    await asyncio.shield(self._drive.delete_file(caller=drive_caller, file_id=file_id))
                 except Exception:  # noqa: BLE001
                     pass
                 raise
@@ -1726,6 +1726,7 @@ class McpService:
 
         while True:
             polls += 1
+            remaining_before_call = max(1.0, deadline - time.monotonic())
             raw = await self._routers.call_device_rpc(
                 device_id=device_id,
                 service=AAP_SESSIONS_SERVICE_NAME,
@@ -1734,7 +1735,7 @@ class McpService:
                 on_behalf_of=f"user:{grant.user_id}",
                 via="mcp",
                 mcp_client=grant.client_name,
-                timeout=10.0,
+                timeout=min(10.0, remaining_before_call),
             )
             last_raw = raw if isinstance(raw, dict) else {}
             settled, status = _evaluate_wait_snapshot(last_raw, after_turn_seq=after_turn_seq)

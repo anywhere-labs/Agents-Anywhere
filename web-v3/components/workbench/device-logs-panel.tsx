@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  CircleAlertIcon,
   LoaderCircleIcon,
   PauseIcon,
   PlayIcon,
@@ -352,7 +353,15 @@ export function DeviceLogsPanel({
         </div>
       </div>
 
-      {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+      {error && entries.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button type="button" variant="outline" size="xs" onClick={() => setNonce((n) => n + 1)}>
+            <RefreshCwIcon className="size-3" />
+            {t("wb.retry")}
+          </Button>
+        </div>
+      )}
 
       <div className="@container/logs overflow-hidden rounded-card bg-card py-2.5 @md/logs:py-3">
         <div
@@ -381,6 +390,16 @@ export function DeviceLogsPanel({
             <div className="flex items-center gap-2 p-4 text-muted-foreground">
               <LoaderCircleIcon className="size-3.5 animate-spin" />
               {t("common.loading")}
+            </div>
+          ) : error && entries.length === 0 ? (
+            <div role="alert" className="flex flex-col items-center gap-2 py-10 text-center font-sans">
+              <CircleAlertIcon className="size-6 stroke-[1.5] text-destructive" />
+              <span className="text-sm font-medium text-foreground">{t("devices.logsLoadFailed")}</span>
+              <span className="max-w-md text-xs text-muted-foreground">{error}</span>
+              <Button type="button" variant="outline" size="xs" className="mt-1" onClick={() => setNonce((n) => n + 1)}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("wb.retry")}
+              </Button>
             </div>
           ) : entries.length === 0 ? (
             <div className="flex flex-col items-center gap-2 py-10 text-center font-sans text-muted-foreground">

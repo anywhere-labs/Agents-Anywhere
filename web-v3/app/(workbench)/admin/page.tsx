@@ -820,7 +820,7 @@ export default function AdminOverviewPage() {
           <RetentionCohortCard
             title={t("admin.analytics.retentionTitle")}
             description={t("admin.analytics.retentionDesc")}
-            emptyLabel={t("admin.analytics.noData")}
+            emptyLabel={error && !live ? t("admin.analytics.loadFailedData") : loading && !live ? t("common.loading") : t("admin.analytics.noData")}
             headers={{
               cohort: t("admin.analytics.retentionCohort"),
               size: t("admin.analytics.retentionSize"),
@@ -843,7 +843,7 @@ export default function AdminOverviewPage() {
             clientPlatformsHeading={t("admin.analytics.clientPlatforms")}
             versionHeading={t("admin.analytics.connectorVersions")}
             totalLabel={t("admin.analytics.fleetTotal")}
-            emptyLabel={t("admin.analytics.noData")}
+            emptyLabel={error && !live ? t("admin.analytics.loadFailedData") : loading && !live ? t("common.loading") : t("admin.analytics.noData")}
             modes={modeSlices}
             platforms={platformSlices}
             clientPlatforms={clientPlatformSlices}
@@ -862,7 +862,7 @@ export default function AdminOverviewPage() {
           <TopActionsCard
             title={t("admin.analytics.topActions")}
             totalSummary={t("admin.analytics.topActionsTotal", { n: topActionsTotal })}
-            emptyLabel={t("admin.analytics.noData")}
+            emptyLabel={error && !live ? t("admin.analytics.loadFailedData") : loading && !live ? t("common.loading") : t("admin.analytics.noData")}
             items={topActionItems}
           />
         </div>
@@ -881,20 +881,30 @@ export default function AdminOverviewPage() {
               ["Redis", live?.redis_ok],
               ["MeshCall", live?.meshcall_routers_ok],
             ] as const
-          ).map(([name, ok]) => (
-            <Badge
-              key={name}
-              variant={ok ? "secondary" : "destructive"}
-              className="gap-1 font-normal"
-            >
-              {ok ? (
-                <CheckCircle2Icon className="size-3 text-success" />
-              ) : (
-                <ShieldAlertIcon className="size-3" />
-              )}
-              {name}: {ok ? t("admin.analytics.healthy") : t("admin.analytics.degraded")}
-            </Badge>
-          ))}
+          ).map(([name, ok]) => {
+            const state = !live ? (loading ? "loading" : "unknown") : ok ? "ok" : "degraded"
+            return (
+              <Badge
+                key={name}
+                variant={state === "degraded" ? "destructive" : state === "ok" ? "secondary" : "outline"}
+                className="gap-1 font-normal"
+              >
+                {state === "ok" ? (
+                  <CheckCircle2Icon className="size-3 text-success" />
+                ) : state === "degraded" ? (
+                  <ShieldAlertIcon className="size-3" />
+                ) : null}
+                {name}:{" "}
+                {state === "ok"
+                  ? t("admin.analytics.healthy")
+                  : state === "degraded"
+                    ? t("admin.analytics.degraded")
+                    : state === "loading"
+                      ? t("common.loading")
+                      : t("admin.analytics.unknown")}
+              </Badge>
+            )
+          })}
           <Badge
             variant={pushDead > 0 ? "destructive" : "secondary"}
             className="gap-1 font-normal tabular-nums"

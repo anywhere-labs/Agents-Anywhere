@@ -53,6 +53,8 @@ export interface DeviceAgentsState {
   entries: AgentEntry[] | null
   /** The Connector manages agents (an older one only reports them). */
   managed: boolean
+  /** Error message when listing agents failed (e.g. tunnel open deadline exceeded). */
+  error: string | null
   entryOf: (id: string) => AgentEntry | null
   load: () => Promise<void>
   /** Have the device look for installed agents again, wherever they were put. */
@@ -78,7 +80,9 @@ export function useDeviceAgents({
   onNews: (news: InstallNews) => void
 }): DeviceAgentsState {
   const [list, setList] = useState<{ deviceId: string; managed: boolean; entries: AgentEntry[] } | null>(null)
+  const [errorState, setErrorState] = useState<{ deviceId: string; message: string } | null>(null)
   const current = list?.deviceId === deviceId ? list : null
+  const currentError = errorState?.deviceId === deviceId ? errorState.message : null
   const online = device?.presence === "online"
 
   const tell = useRef(onNews)
@@ -98,9 +102,16 @@ export function useDeviceAgents({
     if (!tunnelManager || !device || device.presence !== "online") return
     try {
       const res = await tunnelManager.listAgents(device)
+      setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
       setList({ deviceId: device.id, managed: true, entries: res.agents })
     } catch (err) {
-      if (inspectRpcError(err).code === "method_not_found") setList({ deviceId: device.id, managed: false, entries: [] })
+      const info = inspectRpcError(err)
+      if (info.code === "method_not_found") {
+        setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
+        setList({ deviceId: device.id, managed: false, entries: [] })
+      } else {
+        setErrorState({ deviceId: device.id, message: info.message })
+      }
     }
   }, [device, tunnelManager])
 
@@ -108,6 +119,7 @@ export function useDeviceAgents({
     if (!tunnelManager || !device || device.presence !== "online") return
     try {
       const res = await tunnelManager.refreshAgents(device)
+      setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
       setList({ deviceId: device.id, managed: true, entries: res.agents })
     } catch {
       // An older Connector just lists its agents.
@@ -184,12 +196,13 @@ export function useDeviceAgents({
     () => ({
       entries: current?.entries ?? null,
       managed: current?.managed ?? true,
+      error: currentError,
       entryOf: (id: string) => current?.entries.find((e) => e.id === id) ?? null,
       load,
       search,
       put,
       drop,
     }),
-    [current, drop, load, put, search]
+    [current, currentError, drop, load, put, search]
   )
 }

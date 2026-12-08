@@ -37,6 +37,8 @@ export function DeviceAgents({
   state,
   agents,
   loading,
+  error,
+  showErrorRetry = true,
   refreshing,
   onRefresh,
   onOpenTerminal,
@@ -48,6 +50,10 @@ export function DeviceAgents({
   /** The device's agents with what the page knows of them, in any order. */
   agents: ListedAgent[]
   loading: boolean
+  /** Non-null when loading agents or connecting to the device failed. */
+  error?: string | null
+  /** Hide the inline retry button when a page-level banner already exposes one. */
+  showErrorRetry?: boolean
   refreshing: boolean
   onRefresh: () => void
   onOpenTerminal: () => void
@@ -118,7 +124,7 @@ export function DeviceAgents({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                disabled={!online}
+                disabled={!online || Boolean(error)}
                 onClick={() => setAdding(true)}
                 aria-label={t("addAgent.title")}
                 title={t("addAgent.title")}
@@ -137,6 +143,16 @@ export function DeviceAgents({
         <p className="px-2 py-2 text-sm text-muted-foreground">{t("newConv.offline")}</p>
       ) : loading ? (
         <AgentListSkeleton />
+      ) : error && usable.length === 0 && more.length === 0 ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-card px-3.5 py-2.5 text-sm">
+          <span className="min-w-0 flex-1 text-muted-foreground">{t("devices.agentsLoadFailed")}</span>
+          {showErrorRetry && (
+            <Button type="button" variant="outline" size="xs" disabled={refreshing} onClick={onRefresh}>
+              <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
+              {t("wb.retry")}
+            </Button>
+          )}
+        </div>
       ) : usable.length === 0 ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{more.length > 0 ? t("device.noInstalledAgents") : t("newConv.noAgents")}</p>
       ) : (

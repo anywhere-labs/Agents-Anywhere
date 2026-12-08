@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
@@ -42,9 +44,15 @@ async def healthz(request: Request) -> dict:
 
 @router.get("/readyz")
 async def readyz(request: Request) -> JSONResponse:
-    db_ok = await check_database_health(request.app.state.engine)
-    redis_ok = await request.app.state.redis_store.ping()
-    routers_ok = await request.app.state.router_pool.health()
+    db_ok = await check_database_health(request.app.state.engine, timeout=2.0)
+    try:
+        redis_ok = bool(await asyncio.wait_for(request.app.state.redis_store.ping(), timeout=2.0))
+    except Exception:  # noqa: BLE001
+        redis_ok = False
+    try:
+        routers_ok = bool(await asyncio.wait_for(request.app.state.router_pool.health(), timeout=3.0))
+    except Exception:  # noqa: BLE001
+        routers_ok = False
     ready = db_ok and redis_ok and routers_ok
     payload = {
         "ok": ready,

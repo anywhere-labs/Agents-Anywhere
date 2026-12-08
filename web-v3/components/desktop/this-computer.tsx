@@ -75,13 +75,19 @@ export function DesktopThisComputer() {
       .catch(() => undefined)
   }, [bridge])
 
+  const [clientsLoading, setClientsLoading] = useState(false)
+  const [clientsError, setClientsError] = useState<string | null>(null)
   const loadClients = useCallback(async () => {
     if (!bridge) return
+    setClientsLoading(true)
+    setClientsError(null)
     try {
       const res = await bridge.pairings.listClients()
       setPairedClients(res.clients)
-    } catch {
-      setPairedClients([])
+    } catch (err) {
+      setClientsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setClientsLoading(false)
     }
   }, [bridge])
 
@@ -491,7 +497,18 @@ export function DesktopThisComputer() {
 
               {enrolled && showClients && mode === "encrypted" && (
                 <div className="space-y-2 py-3">
-                  {pairedClients.length === 0 ? (
+                  {clientsLoading && pairedClients.length === 0 ? (
+                    <Note>{t("common.loading")}</Note>
+                  ) : clientsError && pairedClients.length === 0 ? (
+                    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="min-w-0 flex-1 text-destructive">
+                        {t("devices.pairedClientsLoadFailed")} ({clientsError})
+                      </span>
+                      <Button type="button" variant="outline" size="xs" onClick={() => void loadClients()}>
+                        {t("wb.retry")}
+                      </Button>
+                    </div>
+                  ) : pairedClients.length === 0 ? (
                     <Note>{t("devices.noPairedClients")}</Note>
                   ) : (
                     pairedClients.map((client) => (

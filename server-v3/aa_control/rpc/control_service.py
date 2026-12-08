@@ -153,8 +153,9 @@ class ControlRpcService:
         target = self._app_loop
         caller_loop = asyncio.get_running_loop()
         if target is None or target is caller_loop:
-            async for item in gen_factory():
-                yield item
+            async with contextlib.aclosing(gen_factory()) as stream:
+                async for item in stream:
+                    yield item
             return
 
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=128)
@@ -174,8 +175,9 @@ class ControlRpcService:
 
         async def _pump() -> None:
             try:
-                async for item in gen_factory():
-                    _enqueue(("item", item))
+                async with contextlib.aclosing(gen_factory()) as stream:
+                    async for item in stream:
+                        _enqueue(("item", item))
             except BaseException as exc:  # noqa: BLE001
                 _enqueue(("error", exc))
             else:
@@ -256,8 +258,11 @@ class ControlRpcService:
     async def watch_devices(self, ctx: RpcContext) -> AsyncIterator[WatchDevicesEvent]:
         """Stream an initial device snapshot followed by live device upsert and remove events."""
         client = _require_client(ctx)
-        async for event in self._stream_on_app_loop(lambda: self._devices.watch_devices(client.user_id)):
-            yield event
+        async with contextlib.aclosing(
+            self._stream_on_app_loop(lambda: self._devices.watch_devices(client.user_id))
+        ) as events:
+            async for event in events:
+                yield event
 
     @mutates(idempotent=False)
     async def open_tunnel(
@@ -387,14 +392,17 @@ class ControlRpcService:
         """Stream aggregated session lists across normal devices and placeholders for encrypted or offline ones."""
         client = _require_client(ctx)
         req = ListSessionsRequest(device_ids=device_ids, limit_per_device=limit_per_device)
-        async for result in self._stream_on_app_loop(
-            lambda: self._fanout.list_sessions_stream(
-                user_id=client.user_id,
-                req=req,
-                via="client",
+        async with contextlib.aclosing(
+            self._stream_on_app_loop(
+                lambda: self._fanout.list_sessions_stream(
+                    user_id=client.user_id,
+                    req=req,
+                    via="client",
+                )
             )
-        ):
-            yield result
+        ) as results:
+            async for result in results:
+                yield result
 
     @query
     async def list_sessions_once(

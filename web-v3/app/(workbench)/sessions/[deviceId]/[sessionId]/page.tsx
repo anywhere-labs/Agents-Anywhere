@@ -119,7 +119,17 @@ export default function SessionWorkspacePage() {
   const { t, locale } = useI18n()
   const { state: sidebarState } = useSidebar()
   const { requestNormalFallbackConfirm } = useWorkbenchUi()
-  const { ready: workbenchReady, activeAccount, clientIdentity, sessions, isLocalDevice, refreshSessions } = useWorkbench()
+  const {
+    ready: workbenchReady,
+    devicesLoaded,
+    meshError,
+    retryMesh,
+    activeAccount,
+    clientIdentity,
+    sessions,
+    isLocalDevice,
+    refreshSessions,
+  } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const sessionId = decodeURIComponent(params.sessionId ?? "")
@@ -194,7 +204,11 @@ export default function SessionWorkspacePage() {
       await Promise.resolve()
       if (abort.signal.aborted) return
       setConnectError(null)
-      if (!tunnelManager || !tunnelDevice || tunnelDevice.presence === "offline") {
+      if (!tunnelManager) {
+        setConnecting(true)
+        return
+      }
+      if (!tunnelDevice || tunnelDevice.presence === "offline") {
         setConnecting(false)
         return
       }
@@ -1211,16 +1225,57 @@ export default function SessionWorkspacePage() {
   const loadError = control?.load?.error
   // Nothing said yet: the greeting and the composer sit in the middle; the first message moves the composer down.
   const centered =
-    !connecting && noMessages && loadState === "ready" && !offline && !connectError && !lockedByOtherWriter && !timeline.has_more
+    !connecting &&
+    Boolean(tunnelManager) &&
+    noMessages &&
+    loadState === "ready" &&
+    !offline &&
+    !connectError &&
+    !lockedByOtherWriter &&
+    !timeline.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
   if (!device && workbenchReady) {
+    if (!devicesLoaded) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <header
+            className={cn(
+              "desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4",
+              (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
+            )}
+          >
+            <SidebarReopen />
+          </header>
+          {meshError ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 pb-14 text-center">
+              <p className="text-base font-semibold text-foreground">{t("devices.listLoadFailed")}</p>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{meshError}</p>
+              <div className="mt-5 flex items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={retryMesh}>
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("wb.retry")}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => router.push("/")}>
+                  {t("conv.backToWorkbench")}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+              <LoaderCircleIcon className="size-4 animate-spin" />
+              <span>{t("common.loading")}</span>
+            </div>
+          )}
+        </div>
+      )
+    }
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <header
           className={cn(
             "desktop-drag desktop-win-header-end flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4",
-            !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+            (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
           )}
         >
           <SidebarReopen />
@@ -1282,7 +1337,7 @@ export default function SessionWorkspacePage() {
           {((offline && !noMessages) ||
             (!offline && missingCwdNotice?.sessionId === sessionId) ||
             (control?.load?.state === "failed" && !noMessages)) && (
-            <div className="pointer-events-none absolute inset-x-0 top-14 z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
+            <div className="pointer-events-none absolute inset-x-0 top-[74px] z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
               {offline && !noMessages && (
                 <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
                   {t("conv.offlineReadOnly")}
@@ -1300,9 +1355,23 @@ export default function SessionWorkspacePage() {
               )}
 
               {control?.load?.state === "failed" && !noMessages && (
-                <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
-                  {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
-                </p>
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md"
+                >
+                  <span className="min-w-0 flex-1">
+                    {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setRetryNonce((n) => n + 1)}
+                  >
+                    <RefreshCwIcon className="size-3" />
+                    {t("wb.retry")}
+                  </Button>
+                </div>
               )}
             </div>
           )}

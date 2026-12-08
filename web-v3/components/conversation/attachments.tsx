@@ -215,8 +215,22 @@ export function useDraftAttachments(opts: {
 
   const clear = useCallback((ids?: string[]) => {
     const drop = ids ? new Set(ids) : null
+    for (const d of itemsRef.current) {
+      if ((!drop || drop.has(d.id)) && d.preview && !d.ref) {
+        URL.revokeObjectURL(d.preview)
+      }
+    }
     setItems((all) => (drop ? all.filter((x) => !drop.has(x.id)) : []))
     itemsRef.current = drop ? itemsRef.current.filter((x) => !drop.has(x.id)) : []
+  }, [])
+
+  // Revoke any unattached draft previews when the composer unmounts.
+  useEffect(() => {
+    return () => {
+      for (const d of itemsRef.current) {
+        if (d.preview && !d.ref) URL.revokeObjectURL(d.preview)
+      }
+    }
   }, [])
 
   const restore = useCallback((refs: AttachmentRef[]) => {

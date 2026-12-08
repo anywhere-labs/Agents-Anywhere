@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { PlusIcon, RefreshCwIcon, TerminalIcon, Trash2Icon } from "lucide-react"
+import { CircleAlertIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, TerminalIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -36,6 +36,8 @@ export function TerminalsPanel({
   const { t } = useI18n()
   const [terminals, setTerminals] = useState<TerminalInfo[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   // The terminal this page just created attaches with mode=control; any other attach starts as a viewer.
   const [createdId, setCreatedId] = useState<string | null>(null)
   const [label] = useState(() => (typeof navigator === "undefined" ? "Web" : clientLabel(navigator.userAgent)))
@@ -43,7 +45,13 @@ export function TerminalsPanel({
   const online = device?.presence === "online"
 
   const load = useCallback(async () => {
-    if (!tunnelManager || !device || device.presence === "offline") return
+    if (!tunnelManager || !device || device.presence === "offline") {
+      setLoading(false)
+      setError(null)
+      return
+    }
+    setLoading(true)
+    setError(null)
     try {
       const res = await tunnelManager.listTerminals(device)
       setTerminals(res.terminals)
@@ -53,14 +61,24 @@ export function TerminalsPanel({
         return firstRunning?.id ?? res.terminals[0]?.id ?? null
       })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setError(msg)
+      toast.error(msg)
+    } finally {
+      setLoading(false)
     }
   }, [device, tunnelManager])
 
   useEffect(() => {
     let active = true
     queueMicrotask(() => {
-      if (active && online) void load()
+      if (!active) return
+      if (online) {
+        void load()
+      } else {
+        setLoading(false)
+        setError(null)
+      }
     })
     return () => {
       active = false
@@ -157,17 +175,37 @@ export function TerminalsPanel({
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">{t("devices.tabTerminals")}</p>
         <div className="flex items-center gap-1.5">
-          <Button size="icon-sm" variant="ghost" aria-label={t("terminal.refresh")} onClick={() => void load()}>
-            <RefreshCwIcon className="size-3.5" />
+          <Button size="icon-sm" variant="ghost" aria-label={t("terminal.refresh")} disabled={!online || loading} onClick={() => void load()}>
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
-          <Button size="sm" disabled={!online} onClick={() => void handleCreate()}>
+          <Button size="sm" disabled={!online || Boolean(error)} onClick={() => void handleCreate()}>
             <PlusIcon className="size-3.5" />
             {t("devices.createTerminal")}
           </Button>
         </div>
       </div>
 
-      {terminals.length === 0 ? (
+      {!online ? (
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <TerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+          <p className="mt-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
+        </div>
+      ) : loading && terminals.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
+          <LoaderCircleIcon className="size-4 animate-spin" />
+          <span>{t("common.loading")}</span>
+        </div>
+      ) : error && terminals.length === 0 ? (
+        <div role="alert" className="flex flex-col items-center justify-center py-16 text-center">
+          <CircleAlertIcon className="size-7 stroke-[1.5] text-destructive" />
+          <p className="mt-3 text-sm font-medium text-foreground">{t("devices.terminalsLoadFailed")}</p>
+          <p className="mt-1 max-w-md text-xs text-muted-foreground">{error}</p>
+          <Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => void load()}>
+            <RefreshCwIcon className="size-3.5" />
+            {t("wb.retry")}
+          </Button>
+        </div>
+      ) : terminals.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <TerminalIcon className="size-7 stroke-[1.5] text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{t("devices.noTerminals")}</p>

@@ -301,24 +301,48 @@ export function useDriveQuota(): DriveQuotaView | null {
     if (!activeAccount) return
     if (quotaState?.key === key && Date.now() - quotaState.at < 60_000) return
     if (quotaInflight?.key === key) return
+    const abort = new AbortController()
     const seq = ++quotaSeq
     quotaInflight = { key, seq }
+    const waitAbortable = (ms: number) =>
+      new Promise<boolean>((resolve) => {
+        if (abort.signal.aborted) {
+          resolve(false)
+          return
+        }
+        const timer = setTimeout(() => {
+          abort.signal.removeEventListener("abort", onAbort)
+          resolve(true)
+        }, ms)
+        const onAbort = () => {
+          clearTimeout(timer)
+          resolve(false)
+        }
+        abort.signal.addEventListener("abort", onAbort, { once: true })
+      })
     void (async () => {
       // Run after this commit: the provider learns the active account in its own effect, which runs after ours.
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (!(await waitAbortable(0))) return
       let quota: DriveQuotaView | null = null
       for (let attempt = 0; attempt < 3 && !quota; attempt++) {
+        if (abort.signal.aborted || seq !== quotaSeq) return
         try {
           const token = await getFreshAccessToken()
+          if (abort.signal.aborted || seq !== quotaSeq) return
           quota = await fetchDriveQuota(activeAccount.serverUrl, token)
         } catch {
-          await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)))
+          if (attempt < 2 && !(await waitAbortable(2000 * (attempt + 1)))) return
         }
       }
+      if (abort.signal.aborted || seq !== quotaSeq) return
       quotaState = { key, quota, at: quota ? Date.now() : Date.now() - 45_000 }
       if (quotaInflight?.seq === seq) quotaInflight = null
       for (const l of quotaListeners) l()
     })()
+    return () => {
+      abort.abort()
+      if (quotaInflight?.seq === seq) quotaInflight = null
+    }
   }, [activeAccount, getFreshAccessToken, key, version])
   return snap
 }

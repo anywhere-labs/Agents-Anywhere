@@ -196,9 +196,17 @@ export function DriveBrowser({
   const listed = file ? rows.find((row) => row.kind === "file" && row.id === file) : undefined
   const openRow = listed ?? (file && fetched?.id === file ? fetched.row : undefined)
   const openFile = openRow?.kind === "file" ? openRow : null
-  const fileMissing = Boolean(file && !listed && fetched?.id === file && fetched.error)
+  const fetchedError = file && !listed && fetched?.id === file ? fetched.error : undefined
+  const fileMissing = Boolean(
+    fetchedError &&
+      ((fetchedError instanceof ControlApiError &&
+        (MISSING_FOLDER.has(fetchedError.code) || fetchedError.code === "not_found" || fetchedError.status === 404)) ||
+        false)
+  )
+  const fileLoadError = fetchedError && !fileMissing ? fetchedError : undefined
   const filePage = file !== null
   const fileListed = Boolean(listed)
+  const [fileRetryNonce, setFileRetryNonce] = useState(0)
 
   useEffect(() => {
     if (!file || !listing || fileListed || !serverUrl) return
@@ -214,7 +222,7 @@ export function DriveBrowser({
     return () => {
       alive = false
     }
-  }, [file, fileListed, getFreshAccessToken, listing, serverUrl])
+  }, [file, fileListed, fileRetryNonce, getFreshAccessToken, listing, serverUrl])
 
   // Refresh the folder listing whenever any background Drive upload completes.
   const prevCompletedRef = useRef(transfers.completedRevision)
@@ -409,6 +417,31 @@ export function DriveBrowser({
           <Button variant="outline" size="sm" onClick={() => onNavigate(path)}>
             {t("drive.backToFolder")}
           </Button>
+        }
+      />
+    )
+  } else if (filePage && fileLoadError) {
+    body = (
+      <EmptyState
+        icon={CircleAlertIcon}
+        title={t("drive.fileLoadFailedTitle")}
+        description={driveErrorMessage(fileLoadError, t)}
+        action={
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setFetched(null)
+                setFileRetryNonce((n) => n + 1)
+              }}
+            >
+              {t("wb.retry")}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => onNavigate(path)}>
+              {t("drive.backToFolder")}
+            </Button>
+          </div>
         }
       />
     )

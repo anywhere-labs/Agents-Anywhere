@@ -4,13 +4,20 @@ import os
 
 import uvicorn
 
-from aa_control.app import create_app
-
 
 def main() -> None:
     host = os.environ.get("AA_CONTROL_HOST", "0.0.0.0")
     port = int(os.environ.get("AA_CONTROL_PORT", "8080"))
-    uvicorn.run(create_app(), host=host, port=port)
+    workers = max(1, int(os.environ.get("AA_CONTROL_WORKERS", "1")))
+    uvicorn.run(
+        "aa_control.app:create_app",
+        factory=True,
+        host=host,
+        port=port,
+        workers=workers,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
 
 
 if __name__ == "__main__":

@@ -73,12 +73,14 @@ function NewConversationInner() {
   const {
     activeAccount,
     devices,
+    devicesLoaded,
     deviceProjectsMap,
     sessions,
     refreshSessions,
     prependLocalSession,
     meshConnected,
     meshError,
+    retryMesh,
   } = useWorkbench()
   const { openRegisterDevice } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
@@ -328,13 +330,18 @@ function NewConversationInner() {
     return list
   }, [prep, start])
 
-  const noDevices = devices.length === 0
+  const noDevices = devicesLoaded && devices.length === 0 && !meshError
+  const devicesLoading = !devicesLoaded && devices.length === 0 && !meshError
 
   let notice: string | null = null
   let onRetry: (() => void) | null = null
   let signInMethods: SignInMethod[] = []
-  if (meshError && !meshConnected) notice = `MeshCall Router: ${meshError}`
-  else if (!noDevices && device && !online) notice = t("newConv.offline")
+  if (meshError && !meshConnected) {
+    notice = `${t("devices.listLoadFailed")}：${meshError}`
+    onRetry = retryMesh
+  } else if (devicesLoading) {
+    notice = t("common.loading")
+  } else if (!noDevices && device && !online) notice = t("newConv.offline")
   else if (!noDevices && info.error) {
     notice = info.error.code === "e2e_not_paired" ? t("devices.unpairedHint") : info.error.message
     onRetry = () => void reload()
@@ -355,7 +362,7 @@ function NewConversationInner() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" {...drop.handlers}>
       <DropOverlay show={drop.over} />
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-20 pb-10 sm:px-6 md:pt-10">
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-20 pb-10 sm:px-6">
         <div className="space-y-1.5 text-center">
           <h1 className="font-heading text-2xl font-semibold tracking-tight">{t("newConv.title")}</h1>
           <p className="text-sm text-muted-foreground">{t("newConv.subtitle")}</p>
@@ -369,7 +376,7 @@ function NewConversationInner() {
                 <Button
                   variant="outline"
                   className={CHIP}
-                  disabled={noDevices}
+                  disabled={devices.length === 0}
                   aria-label={t("newConv.device")}
                 />
               }
@@ -403,7 +410,7 @@ function NewConversationInner() {
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
-                <Button variant="outline" className={CHIP} disabled={noDevices || !runtimes.length} aria-label={t("newConv.agent")} />
+                <Button variant="outline" className={CHIP} disabled={devices.length === 0 || !runtimes.length} aria-label={t("newConv.agent")} />
               }
             >
               {loadingAgents ? (

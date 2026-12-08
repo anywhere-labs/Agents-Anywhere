@@ -126,32 +126,46 @@ export function DeviceSettingsDialog({
   )
 
   const canReadPaired = Boolean(trust || isLocal)
+  const [pairedLoading, setPairedLoading] = useState(false)
+  const [pairedError, setPairedError] = useState<string | null>(null)
   const loadPaired = useCallback(async () => {
     if (!encrypted || !canReadPaired) return
-    if (localBridge) {
-      try {
-        const res = await localBridge.pairings.listClients()
-        setPairedClients(
-          res.clients.map((c) => {
-            const p = c.platform
-            const platform: PairedClientEntry["platform"] =
-              p === "ios" || p === "android" || p === "desktop" || p === "web" || p === "cli" ? p : "web"
-            return {
-              client_pub: c.client_pub_key,
-              label: c.client_label,
-              platform,
-              paired_at: c.paired_at,
-            }
-          })
-        )
-        return
-      } catch {
-        // fall through to tunnelManager if available
+    setPairedLoading(true)
+    setPairedError(null)
+    try {
+      if (localBridge) {
+        try {
+          const res = await localBridge.pairings.listClients()
+          setPairedClients(
+            res.clients.map((c) => {
+              const p = c.platform
+              const platform: PairedClientEntry["platform"] =
+                p === "ios" || p === "android" || p === "desktop" || p === "web" || p === "cli" ? p : "web"
+              return {
+                client_pub: c.client_pub_key,
+                label: c.client_label,
+                platform,
+                paired_at: c.paired_at,
+              }
+            })
+          )
+          return
+        } catch (err) {
+          if (!tunnelManager || !device || !online) {
+            setPairedError(err instanceof Error ? err.message : String(err))
+            return
+          }
+          // fall through to tunnelManager if available
+        }
       }
+      if (!tunnelManager || !device || !online) return
+      const paired = await tunnelManager.listPairedClients(device)
+      setPairedClients(paired.clients)
+    } catch (err) {
+      setPairedError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPairedLoading(false)
     }
-    if (!tunnelManager || !device || !online) return
-    const paired = await tunnelManager.listPairedClients(device).catch(() => ({ clients: [] }))
-    setPairedClients(paired.clients)
   }, [canReadPaired, device, encrypted, localBridge, online, tunnelManager])
 
   const switchLocalMode = async (nextMode: "encrypted" | "normal") => {
@@ -494,7 +508,18 @@ export function DeviceSettingsDialog({
               {canReadPaired && (
                 <Group title={t("devices.pairedClients")}>
                   <Card>
-                    {pairedClients.length === 0 ? (
+                    {pairedLoading && pairedClients.length === 0 ? (
+                      <Note>{t("common.loading")}</Note>
+                    ) : pairedError && pairedClients.length === 0 ? (
+                      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                        <span className="min-w-0 flex-1 text-destructive">
+                          {t("devices.pairedClientsLoadFailed")} ({pairedError})
+                        </span>
+                        <Button type="button" variant="outline" size="xs" onClick={() => void loadPaired()}>
+                          {t("wb.retry")}
+                        </Button>
+                      </div>
+                    ) : pairedClients.length === 0 ? (
                       <Note>{t("devices.noPairedClients")}</Note>
                     ) : (
                       pairedClients.map((client) => (

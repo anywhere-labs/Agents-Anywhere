@@ -46,7 +46,7 @@ export function PageContainer({
   return (
     <div
       className={cn(
-        "mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-8 px-4 pt-8 pb-10 sm:px-6 sm:pt-10 md:px-10",
+        "mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-8 px-4 pt-10 pb-10 sm:px-6 md:px-10",
         className
       )}
       {...props}

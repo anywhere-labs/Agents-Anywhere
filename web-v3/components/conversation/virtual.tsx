@@ -17,12 +17,27 @@ export type PressureLevel = 'normal' | 'warning' | 'critical'
 /** How far from the viewport a turn keeps its DOM, in viewport heights, by memory level. */
 const NEAR = { normal: 1.5, warning: 0.5, critical: 0.1 } as const
 
+/** Maximum number of remembered step-group open flags before evicting oldest entries. */
+const MAX_OPENED_ENTRIES = 1000
+
 /** What is remembered about turns no longer drawn: their heights, and step groups opened by hand. */
 export const threadMemory = {
   level: 'normal' as PressureLevel,
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
   listeners: new Set<() => void>(),
+  setOpened(key: string, value: boolean) {
+    if (this.opened.has(key)) this.opened.delete(key)
+    this.opened.set(key, value)
+    if (this.opened.size > MAX_OPENED_ENTRIES) {
+      const oldest = this.opened.keys().next().value
+      if (oldest !== undefined) this.opened.delete(oldest)
+    }
+  },
+  reset() {
+    this.heights.clear()
+    this.opened.clear()
+  },
   setLevel(level: PressureLevel) {
     this.level = level
     for (const fn of this.listeners) fn()
@@ -35,9 +50,14 @@ export const ScrollRootContext = createContext<() => Element | null>(() => null)
 type Watch = (near: boolean, height: number) => void
 
 /** One IntersectionObserver per scroll root and level, shared by every turn. */
-const observers = new Map<string, { io: IntersectionObserver; watchers: Map<Element, Watch> }>()
+const observers = new Map<string, { key: string; io: IntersectionObserver; watchers: Map<Element, Watch> }>()
 const roots = new WeakMap<Element, number>()
 let rootIds = 0
+
+/** Exposed for tests to verify observer cleanup on unmount. */
+export function activeObserverCount(): number {
+  return observers.size
+}
 
 function observerFor(root: Element | null, level: PressureLevel) {
   const rootKey = root ? (roots.get(root) ?? (roots.set(root, ++rootIds), rootIds)) : 0
@@ -52,10 +72,17 @@ function observerFor(root: Element | null, level: PressureLevel) {
       },
       { root, rootMargin: `${m} 0px ${m} 0px` },
     )
-    o = { io, watchers }
+    o = { key, io, watchers }
     observers.set(key, o)
   }
   return o
+}
+
+function releaseObserver(o: { key: string; io: IntersectionObserver; watchers: Map<Element, Watch> }) {
+  if (o.watchers.size === 0 && observers.get(o.key) === o) {
+    o.io.disconnect()
+    observers.delete(o.key)
+  }
 }
 
 function useLevel() {
@@ -90,6 +117,7 @@ export function LazyTurn({ id, firstSeq, pinned, initiallyNear, estimate, childr
     return () => {
       o.io.unobserve(el)
       o.watchers.delete(el)
+      releaseObserver(o)
     }
   }, [id, getRoot, level])
   // Let go of the turn (the window moved past it): forget its height too.

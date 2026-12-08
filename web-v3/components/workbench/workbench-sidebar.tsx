@@ -225,6 +225,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     desktopState,
     refreshDesktopState,
     devices,
+    devicesLoaded,
+    meshError,
+    retryMesh,
     deviceTrusts,
     encryptedMeshStates,
     activateEncryptedDevice,
@@ -1492,29 +1495,48 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <SidebarMenu>
               {devices.length === 0 ? (
                 <SidebarMenuItem>
-                  <div className="space-y-1 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
-                    <p>{t("newConv.noDevices")}</p>
-                    <p>
-                      {t("newConv.connectPrefix")}
-                      <a
-                        href={DESKTOP_DOWNLOAD_URL}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
-                      >
-                        {t("newConv.downloadDesktop")}
-                      </a>
-                      {t("newConv.connectOr")}
+                  {!devicesLoaded && meshError ? (
+                    <div role="alert" className="space-y-1.5 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                      <p className="font-medium text-destructive">{t("devices.listLoadFailed")}</p>
+                      <p className="break-words">{meshError}</p>
                       <button
                         type="button"
-                        onClick={() => openRegisterDevice("cli")}
-                        className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
+                        onClick={retryMesh}
+                        className="font-medium text-sidebar-foreground underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-sidebar-foreground"
                       >
-                        {t("newConv.cliLogin")}
+                        {t("wb.retry")}
                       </button>
-                      {t("newConv.connectSuffix")}
-                    </p>
-                  </div>
+                    </div>
+                  ) : !devicesLoaded ? (
+                    <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                      <span>{t("common.loading")}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                      <p>{t("newConv.noDevices")}</p>
+                      <p>
+                        {t("newConv.connectPrefix")}
+                        <a
+                          href={DESKTOP_DOWNLOAD_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
+                        >
+                          {t("newConv.downloadDesktop")}
+                        </a>
+                        {t("newConv.connectOr")}
+                        <button
+                          type="button"
+                          onClick={() => openRegisterDevice("cli")}
+                          className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
+                        >
+                          {t("newConv.cliLogin")}
+                        </button>
+                        {t("newConv.connectSuffix")}
+                      </p>
+                    </div>
+                  )}
                 </SidebarMenuItem>
               ) : assistantMode ? (
                 flatDeviceRows((dev) => openDeviceDrill(dev.id), true)

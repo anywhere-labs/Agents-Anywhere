@@ -248,7 +248,9 @@ function SettingsBody({
       ? freshDriveQuotaState.quota
       : null
   const driveQuota = freshDriveQuota ?? (driveEnabled ? cachedDriveQuota : null)
+  const [driveError, setDriveError] = useState<string | null>(null)
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
+  const [mcpGrantsError, setMcpGrantsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
   const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
@@ -259,17 +261,33 @@ function SettingsBody({
     if (!activeAccount) return
     const accountId = activeAccount.accountId
     setLoading(true)
+    setDriveError(null)
+    setMcpGrantsError(null)
     try {
       const tok = await getFreshAccessToken()
-      const [, cfg, quota, grants] = await Promise.all([
-        refreshAccountProfile(true).catch(() => null),
-        fetchAuthConfig(activeAccount.serverUrl).catch(() => null),
-        fetchDriveQuota(activeAccount.serverUrl, tok).catch(() => null),
-        listMcpGrants(activeAccount.serverUrl, tok).catch(() => []),
+      const [, cfgRes, quotaRes, grantsRes] = await Promise.allSettled([
+        refreshAccountProfile(true),
+        fetchAuthConfig(activeAccount.serverUrl),
+        fetchDriveQuota(activeAccount.serverUrl, tok),
+        listMcpGrants(activeAccount.serverUrl, tok),
       ])
-      setOidcIssuer(cfg?.oidc?.issuer ?? null)
-      setFreshDriveQuotaState({ accountId, quota })
-      setMcpGrants(grants)
+      if (cfgRes.status === "fulfilled") {
+        setOidcIssuer(cfgRes.value?.oidc?.issuer ?? null)
+      }
+      if (quotaRes.status === "fulfilled") {
+        setFreshDriveQuotaState({ accountId, quota: quotaRes.value })
+      } else {
+        setDriveError(quotaRes.reason instanceof Error ? quotaRes.reason.message : String(quotaRes.reason))
+      }
+      if (grantsRes.status === "fulfilled") {
+        setMcpGrants(grantsRes.value)
+      } else {
+        setMcpGrantsError(grantsRes.reason instanceof Error ? grantsRes.reason.message : String(grantsRes.reason))
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setDriveError(msg)
+      setMcpGrantsError(msg)
     } finally {
       setLoading(false)
     }
@@ -491,7 +509,16 @@ function SettingsBody({
       {section === "drive" && (
         <Group description={t("settings.driveDesc")}>
           <Card>
-            {!driveQuota?.enabled ? (
+            {driveError && !driveQuota ? (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                <span className="min-w-0 flex-1 text-destructive">
+                  {t("settings.driveLoadFailed")} ({driveError})
+                </span>
+                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void load()}>
+                  {t("wb.retry")}
+                </Button>
+              </div>
+            ) : !driveQuota?.enabled ? (
               <Note>{loading ? t("common.loading") : t("settings.driveDisabled")}</Note>
             ) : (
               <div className="space-y-3 py-3.5">
@@ -511,7 +538,16 @@ function SettingsBody({
       {section === "apps" && (
         <Group description={t("settings.mcpGrantsDesc")}>
           <Card>
-            {mcpGrants.length === 0 ? (
+            {mcpGrantsError && mcpGrants.length === 0 ? (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                <span className="min-w-0 flex-1 text-destructive">
+                  {t("settings.mcpGrantsLoadFailed")} ({mcpGrantsError})
+                </span>
+                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void load()}>
+                  {t("wb.retry")}
+                </Button>
+              </div>
+            ) : mcpGrants.length === 0 ? (
               <Note>{loading ? t("common.loading") : t("settings.mcpGrantsEmpty")}</Note>
             ) : (
               mcpGrants.map((grant) => (

@@ -367,6 +367,7 @@ export class DeviceTunnelManager {
     { deviceId: string; nonceC: Uint8Array; clientPub: string }
   >()
   private readonly clientRevokedListeners = new Set<(deviceId: string) => void>()
+  private closed = false
 
   constructor(
     accountId: string,
@@ -437,10 +438,15 @@ export class DeviceTunnelManager {
   }
 
   async closeAll(): Promise<void> {
+    this.closed = true
     for (const deviceId of this.pool.keys()) this.bumpDeviceGen(deviceId)
     for (const deviceId of this.connecting.keys()) this.bumpDeviceGen(deviceId)
     const entries = [...this.pool.values()]
     this.pool.clear()
+    this.pendingPairings.clear()
+    this.sessionBridges.clear()
+    this.clientRevokedListeners.clear()
+    this.connectGen.clear()
     await Promise.all(entries.map((entry) => entry.mesh.close().catch(() => undefined)))
   }
 
@@ -655,6 +661,10 @@ export class DeviceTunnelManager {
         )
       }
       await this.closeDevice(deviceId)
+      if (this.closed) {
+        throw new PairingError("device_offline", "Tunnel manager closed")
+      }
+      const gen = this.bumpDeviceGen(deviceId)
       let pooledRef: PooledTunnel | null = null
       let initialCredPending = true
       const tunnelSource = async (): Promise<string> => {
@@ -691,6 +701,10 @@ export class DeviceTunnelManager {
       })
       await mesh.connect()
       const info = await new DeviceClient(mesh, deviceId).info()
+      if (this.closed || this.connectGen.get(deviceId) !== gen) {
+        await mesh.close().catch(() => undefined)
+        throw new PairingError("device_offline", "Pairing cancelled while connecting")
+      }
       pooledRef = {
         deviceId,
         mode: "encrypted",
@@ -721,6 +735,9 @@ export class DeviceTunnelManager {
     forceRefresh = false,
     failedPooled?: PooledTunnel
   ): Promise<PooledTunnel> {
+    if (this.closed) {
+      throw new UnavailableError("Tunnel manager closed", { retryable: false })
+    }
     const existing = this.pool.get(device.id)
     if (!forceRefresh) {
       if (existing) return existing
@@ -1007,17 +1024,22 @@ export class DeviceTunnelManager {
 
   private async *streamWithRefresh<T>(
     device: TunnelDeviceTarget,
-    open: (mesh: Mesh) => AsyncIterable<T>
+    open: (mesh: Mesh) => AsyncIterable<T>,
+    signal?: AbortSignal
   ): AsyncGenerator<T, void, void> {
+    if (signal?.aborted) return
     let pooled = await this.openTunnelForDevice(device, false)
+    if (signal?.aborted) return
     let yielded = false
     try {
       for await (const item of open(pooled.mesh)) {
+        if (signal?.aborted) return
         yielded = true
         yield item
       }
       return
     } catch (err) {
+      if (signal?.aborted) return
       if (!this.isTunnelRefreshableError(err, pooled)) {
         await this.handlePossibleRevocation(device, pooled, err)
       }
@@ -1026,10 +1048,13 @@ export class DeviceTunnelManager {
         throw err
       }
     }
+    if (signal?.aborted) return
     pooled = await this.openTunnelForDevice(device, true, pooled)
+    if (signal?.aborted) return
     try {
       yield* open(pooled.mesh)
     } catch (retryErr) {
+      if (signal?.aborted) return
       await this.handlePossibleRevocation(device, pooled, retryErr)
     }
   }
@@ -1063,8 +1088,10 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     signal?: AbortSignal
   ): AsyncGenerator<SessionsWatchEvent, void, void> {
-    const stream = this.streamWithRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).watchSessions({}, { signal })
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) => connectAapWeb(mesh, { instance: device.id }).watchSessions({}, { signal }),
+      signal
     )
     for await (const ev of stream) {
       if (signal?.aborted) break
@@ -1178,11 +1205,14 @@ export class DeviceTunnelManager {
     this.sessionBridges.set(key, bridge)
 
     const deviceInfo = { id: device.id, name: device.name ?? device.id }
-    const stream = this.streamWithRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).watchSession(
-        { session_id: sessionId, max_turns: INITIAL_WATCH_MAX_TURNS },
-        { signal }
-      )
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) =>
+        connectAapWeb(mesh, { instance: device.id }).watchSession(
+          { session_id: sessionId, max_turns: INITIAL_WATCH_MAX_TURNS },
+          { signal }
+        ),
+      signal
     )
 
     try {
@@ -1466,11 +1496,14 @@ export class DeviceTunnelManager {
     slotId: string,
     signal?: AbortSignal
   ): AsyncGenerator<SlotWatchEvent, void, void> {
-    const stream = this.streamWithRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).watchSlot(
-        { session_id: sessionId, slot_id: slotId, max_turns: SLOT_WATCH_MAX_TURNS },
-        { signal }
-      )
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) =>
+        connectAapWeb(mesh, { instance: device.id }).watchSlot(
+          { session_id: sessionId, slot_id: slotId, max_turns: SLOT_WATCH_MAX_TURNS },
+          { signal }
+        ),
+      signal
     )
     for await (const ev of stream) {
       if (signal?.aborted) break
@@ -1658,8 +1691,10 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     signal?: AbortSignal
   ): AsyncGenerator<AgentsEvent, void, void> {
-    const stream = this.streamWithRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).watch(signal ? { signal } : undefined)
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) => new AgentsClient(mesh, device.id).watch(signal ? { signal } : undefined),
+      signal
     )
     for await (const ev of stream) {
       if (signal?.aborted) break
@@ -2323,14 +2358,17 @@ export class DeviceTunnelManager {
     params?: { tail?: number; after_seq?: number; min_level?: "debug" | "info" | "warn" | "error"; source?: string },
     signal?: AbortSignal
   ): AsyncGenerator<LogEntry, void, void> {
-    const stream = this.streamWithRefresh(device, (mesh) =>
-      new LogsClient(mesh, device.id).watch(
-        params?.tail,
-        params?.after_seq,
-        params?.min_level,
-        params?.source,
-        signal ? { signal } : undefined
-      )
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) =>
+        new LogsClient(mesh, device.id).watch(
+          params?.tail,
+          params?.after_seq,
+          params?.min_level,
+          params?.source,
+          signal ? { signal } : undefined
+        ),
+      signal
     )
     for await (const entry of stream) {
       if (signal?.aborted) break
@@ -2398,8 +2436,10 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     signal?: AbortSignal
   ): AsyncGenerator<PreviewEvent, void, void> {
-    const stream = this.streamWithRefresh(device, (mesh) =>
-      new PreviewsClient(mesh, device.id).watch(signal ? { signal } : undefined)
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) => new PreviewsClient(mesh, device.id).watch(signal ? { signal } : undefined),
+      signal
     )
     for await (const ev of stream) {
       if (signal?.aborted) break

@@ -241,7 +241,8 @@ export function SideBrowserView({
   const [portsUnsupported, setPortsUnsupported] = useState(false)
 
   const [activePreviews, setActivePreviews] = useState<PreviewInfo[]>([])
-  const [previewsLoading, setPreviewsLoading] = useState(false)
+  const [previewsLoading, setPreviewsLoading] = useState(frpAvailable)
+  const [previewsError, setPreviewsError] = useState<string | null>(null)
   const [connectingPort, setConnectingPort] = useState<number | null>(null)
   const [openingPreviewId, setOpeningPreviewId] = useState<string | null>(null)
   const [forwardingPort, setForwardingPort] = useState<number | null>(null)
@@ -336,14 +337,17 @@ export function SideBrowserView({
   const reloadPreviews = useCallback(async () => {
     if (!tunnelManager || !device || !frpAvailable) {
       setActivePreviews([])
+      setPreviewsLoading(false)
+      setPreviewsError(null)
       return
     }
     setPreviewsLoading(true)
+    setPreviewsError(null)
     try {
       const res = await tunnelManager.listPreviews(device)
       setActivePreviews(res.previews)
-    } catch {
-      // keep last known previews on transient error
+    } catch (err) {
+      setPreviewsError(err instanceof Error ? err.message : String(err))
     } finally {
       setPreviewsLoading(false)
     }
@@ -351,16 +355,24 @@ export function SideBrowserView({
 
   useEffect(() => {
     if (!tunnelManager || !device || !frpAvailable || !active) {
-      if (!frpAvailable) setActivePreviews([])
+      if (!frpAvailable) {
+        setActivePreviews([])
+        setPreviewsLoading(false)
+        setPreviewsError(null)
+      }
       return
     }
     const abort = new AbortController()
+    setPreviewsLoading(true)
+    setPreviewsError(null)
     ;(async () => {
       try {
         for await (const ev of tunnelManager.watchPreviews(device, abort.signal)) {
           if (abort.signal.aborted) break
           if (ev.type === "snapshot" && ev.previews) {
             setActivePreviews(ev.previews)
+            setPreviewsLoading(false)
+            setPreviewsError(null)
           } else if ((ev.type === "opened" || ev.type === "updated") && ev.preview) {
             setActivePreviews((prev) => {
               const idx = prev.findIndex((p) => p.preview_id === ev.preview!.preview_id)
@@ -1418,6 +1430,15 @@ export function SideBrowserView({
                 <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
                   <LoaderCircleIcon className="size-3.5 animate-spin" />
                   <span>{t("common.loading")}</span>
+                </div>
+              ) : previewsError && activePreviews.length === 0 ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs">
+                  <span className="min-w-0 flex-1 break-words text-destructive">
+                    {t("devices.previewsLoadFailed")} ({previewsError})
+                  </span>
+                  <Button type="button" variant="outline" size="xs" onClick={() => void reloadPreviews()}>
+                    {t("wb.retry")}
+                  </Button>
                 </div>
               ) : activePreviews.length === 0 ? (
                 <p className="px-1 py-1.5 text-xs text-muted-foreground/80">

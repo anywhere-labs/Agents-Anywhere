@@ -167,7 +167,7 @@ export default function AdminPreviewsPage() {
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const [previews, setPreviews] = useState<AdminPreviewRecord[]>([])
   const [policies, setPolicies] = useState<AdminPreviewPolicyRecord[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<AdminPreviewRecord | null>(null)
   const [revoking, setRevoking] = useState(false)
@@ -304,6 +304,14 @@ export default function AdminPreviewsPage() {
             <LoaderCircleIcon className="size-4 animate-spin" />
             {t("common.loading")}
           </div>
+        ) : error && previews.length === 0 ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 py-4 text-sm text-muted-foreground">
+            <span>{t("devices.previewsLoadFailed")}</span>
+            <Button type="button" variant="outline" size="xs" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" />
+              {t("wb.retry")}
+            </Button>
+          </div>
         ) : previews.length === 0 ? (
           <p className="py-6 text-sm text-muted-foreground">{t("admin.previews.emptyAll")}</p>
         ) : (
@@ -408,7 +416,20 @@ export default function AdminPreviewsPage() {
           </form>
         </div>
 
-        {policies.length === 0 ? (
+        {loading && policies.length === 0 ? (
+          <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+            <LoaderCircleIcon className="size-4 animate-spin" />
+            {t("common.loading")}
+          </div>
+        ) : error && policies.length === 0 ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 py-4 text-sm text-muted-foreground">
+            <span>{t("devices.previewsLoadFailed")}</span>
+            <Button type="button" variant="outline" size="xs" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" />
+              {t("wb.retry")}
+            </Button>
+          </div>
+        ) : policies.length === 0 ? (
           <p className="py-6 text-sm text-muted-foreground">{t("admin.noPreviewPolicies")}</p>
         ) : (
           <div className="space-y-2.5">
