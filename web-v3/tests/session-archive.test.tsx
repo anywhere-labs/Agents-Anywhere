@@ -2,12 +2,27 @@ import { readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { describe, expect, it } from "vitest"
+import { renderToStaticMarkup } from "react-dom/server"
+import { describe, expect, it, vi } from "vitest"
 
+import { ArchivedSessionsSection } from "@/components/workbench/archived-sessions-section"
 import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import { messages, translate } from "@/lib/i18n"
 import { partitionArchivedSessions } from "@/lib/mesh/session-merge"
 import type { SessionSummary } from "@/lib/types/v3"
+
+const state = vi.hoisted(() => ({
+  workbench: {} as {
+    archivedSessions: unknown[]
+    devices: unknown[]
+    setSessionArchived: () => Promise<void>
+  },
+}))
+
+vi.mock("@/lib/state/workbench-context", () => ({ useWorkbench: () => state.workbench }))
+vi.mock("@/components/i18n-provider", () => ({
+  useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => translate("zh-CN", key as never, vars) }),
+}))
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -136,5 +151,29 @@ describe("Session archiving", () => {
     expect(translate("zh-CN", "conv.archiveTitle", { title: "发布前检查" })).toBe("归档「发布前检查」？")
     expect(translate("en", "conv.archiveTitle", { title: "Release check" })).toBe("Archive “Release check”?")
     expect(translate("zh-CN", "conv.archiveTitle", { title: "发布前检查" })).not.toContain("{title}")
+  })
+
+  it("lists archived conversations with a restore action the device can take", () => {
+    state.workbench = { archivedSessions: [], devices: [], setSessionArchived: async () => undefined }
+    expect(renderToStaticMarkup(<ArchivedSessionsSection />)).toContain("没有已归档的会话。")
+
+    state.workbench = {
+      archivedSessions: [{ ...summary("old", { archived: true, title: "旧的重连排查" }) }],
+      devices: [{ id: "dev-1", name: "MacBook", presence: "online" }],
+      setSessionArchived: async () => undefined,
+    }
+    const online = renderToStaticMarkup(<ArchivedSessionsSection />)
+    expect(online).toContain("旧的重连排查")
+    expect(online).toContain("Codex · MacBook")
+    expect(online).toContain("恢复")
+    expect(online).not.toContain('disabled=""')
+
+    state.workbench = {
+      ...state.workbench,
+      devices: [{ id: "dev-1", name: "MacBook", presence: "offline" }],
+    }
+    const offline = renderToStaticMarkup(<ArchivedSessionsSection />)
+    expect(offline).toContain("设备离线，连接后才能恢复这个会话。")
+    expect(offline).toContain('disabled=""')
   })
 })
