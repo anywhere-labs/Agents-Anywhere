@@ -1,32 +1,33 @@
 "use client"
 
-// Orches CLI Console — laid out in the Anywhere UI / Tokens Anywhere Console grammar:
-//   - Inherits WorkbenchShell's standard floating SidebarReopen + CollapsedNavBar + ProgressiveBlur
-//   - PageHeader (title + 1-line subtitle + right primary CTA & Settings button)
-//   - Titled borderless sections separated by `gap-10` with nested `rounded-xl bg-background` tiles
-//     inside `rounded-card bg-card` containers (zero boxed borders or heavy shadows)
-//   - Direct replacement model: enabling Orches Assistant in Settings replaces this entire page
+// Orches CLI Product Landing Page — crafted directly after AA-landingpage and Tokens Anywhere's
+// public landing page (centered display hero with hanging CJK stops and metallic second-line sheen,
+// interactive terminal showcase stage with hairline tabs, iconic horizontal coding-agent band,
+// hairline 3-column value pillars, numbered 01/02/03 steps, native <details> FAQ, and quiet
+// centered closing statement for the experimental built-in Orches Assistant).
+//
+// Zero dashboard KPI tiles or boxed console cards; inherits WorkbenchShell's native floating
+// SidebarReopen + CollapsedNavBar + ProgressiveBlur. Enabling Orches Assistant in Settings
+// directly replaces this entire page with <OrchesWorkspace />.
 
-import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
+  ArrowRightIcon,
   BookOpenIcon,
-  ChevronDownIcon,
+  CheckIcon,
+  CopyIcon,
   DownloadIcon,
-  FolderCodeIcon,
   LoaderCircleIcon,
-  SlidersHorizontalIcon,
+  PlusIcon,
   TerminalIcon,
-  Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { isDeviceEncrypted } from "@/components/workbench/device-status"
@@ -37,92 +38,62 @@ import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import { cn } from "@/lib/utils"
 
-type CommandCategoryId = "discover" | "sessions" | "files" | "terminal"
-type ExampleKind = "workflow" | "completion"
+type StageTabId = "discover" | "sessions" | "files" | "terminal"
 
-const WEB_AGENT_TARGETS = [
-  { id: "claude", label: "Claude Code", path: "~/.claude/skills/agents-anywhere" },
-  { id: "codex", label: "Codex CLI", path: "~/.codex/skills/agents-anywhere" },
-  { id: "cursor", label: "Cursor", path: "~/.cursor/skills/agents-anywhere" },
-  { id: "opencode", label: "OpenCode", path: "~/.config/opencode/skills/agents-anywhere" },
+/** Strict 5-tier landing page type scale (48px -> 30px -> 16px -> 14px -> 12px). */
+const TYPE = {
+  heroTitle:
+    "font-heading text-4xl leading-[1.15] font-semibold tracking-tight text-foreground sm:text-5xl",
+  sectionTitle:
+    "font-heading text-2xl leading-[1.2] font-semibold tracking-tight text-foreground sm:text-3xl",
+  subtitle: "text-base leading-relaxed text-muted-foreground",
+  itemTitle: "text-base font-semibold tracking-tight text-foreground",
+  body: "text-sm leading-relaxed text-muted-foreground",
+  meta: "text-xs text-muted-foreground",
+} as const
+
+const FEATURED_AGENTS = [
+  { id: "claude", label: "Claude Code", defaultPath: "~/.claude/skills/agents-anywhere" },
+  { id: "codex", label: "Codex CLI", defaultPath: "~/.codex/skills/agents-anywhere" },
+  { id: "cursor", label: "Cursor", defaultPath: "~/.cursor/skills/agents-anywhere" },
+  { id: "opencode", label: "OpenCode", defaultPath: "~/.config/opencode/skills/agents-anywhere" },
 ] as const
 
-const KNOWN_AGENT_ICONS = new Set(["claude", "codex", "cursor", "opencode"])
-
-/** Shorten `/Users/<name>/...` or `/home/<name>/...` paths to `~/...` for calm scanning. */
 function shortenHomeDir(dir: string): string {
   return dir.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~")
 }
 
-/** Titled section matching Tokens Anywhere Console: open header above borderless surfaces. */
-function Section({
-  title,
-  description,
-  actions,
-  children,
+/**
+ * AA-landingpage / Tokens Anywhere display headline line: hangs trailing CJK punctuation
+ * outside the visual center so centered two-line titles stay optically centered.
+ */
+function DisplayLine({
+  text,
+  sheen = false,
 }: {
-  title: React.ReactNode
-  description?: React.ReactNode
-  actions?: React.ReactNode
-  children: React.ReactNode
+  text: string
+  sheen?: boolean
 }) {
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-[min(100%,14rem)] flex-1">
-          <h2 className="text-base font-semibold text-foreground">{title}</h2>
-          {description && (
-            <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
-          )}
-        </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-      </div>
-      {children}
-    </section>
+    <span className="block">
+      <span className={sheen ? "orches-hero-sheen" : undefined}>{text}</span>
+    </span>
   )
 }
 
-/** Single Tokens-style copyable command row inside a borderless `rounded-card bg-card p-2`. */
-function CommandRow({
-  label,
-  command,
-  copyLabel,
-  copyFailedLabel,
-  labelClassName,
-}: {
-  label: string
-  command: string
-  copyLabel: string
-  copyFailedLabel: string
-  labelClassName?: string
-}) {
-  return (
-    <li className="flex min-w-0 flex-col gap-x-4 rounded-xl bg-background py-1.5 pr-1.5 pl-4 sm:flex-row sm:items-center">
-      <span
-        className={cn(
-          "shrink-0 pt-1 text-xs text-muted-foreground sm:w-32 sm:pt-0 sm:text-sm",
-          labelClassName
-        )}
-      >
-        {label}
-      </span>
-      <div className="flex min-w-0 flex-1 items-center gap-1">
-        <code
-          title={command}
-          className="min-w-0 flex-1 truncate font-mono text-sm text-foreground"
-        >
-          {command}
-        </code>
-        <CopyButton
-          value={command}
-          copyLabel={copyLabel}
-          copyFailedLabel={copyFailedLabel}
-        />
-      </div>
-    </li>
-  )
+interface TerminalLine {
+  kind: "cmd" | "out" | "gap"
+  text?: string
+}
+
+interface StageSpec {
+  id: StageTabId
+  tabLabel: string
+  title: string
+  caption: string
+  copyText: string
+  lines: TerminalLine[]
 }
 
 export function OrchesCliLanding({
@@ -139,7 +110,9 @@ export function OrchesCliLanding({
   const hasDesktopCli = Boolean(desktopBridge?.cli)
   const desktopStatus = desktopState?.status ?? null
   const isSignedIn = Boolean(activeAccount || desktopStatus?.logged_in)
-  const localMcpReady = Boolean(!isSignedIn && desktopBridge && isLocalMcpAvailable(desktopStatus))
+  const localMcpReady = Boolean(
+    !isSignedIn && desktopBridge && isLocalMcpAvailable(desktopStatus)
+  )
 
   const onlineNormalDevices = useMemo(
     () =>
@@ -149,6 +122,9 @@ export function OrchesCliLanding({
     [devices, deviceTrusts]
   )
   const primaryDevice = onlineNormalDevices[0] ?? null
+  const sampleDevice = primaryDevice?.name?.trim()
+    ? primaryDevice.name.trim().split(/\s+/)[0]
+    : "mac"
 
   const [cliStatus, setCliStatus] = useState<DesktopCliStatus | null>(null)
   const [cliLoading, setCliLoading] = useState(hasDesktopCli)
@@ -156,10 +132,8 @@ export function OrchesCliLanding({
   const [installingCli, setInstallingCli] = useState(false)
   const [uninstallingCli, setUninstallingCli] = useState(false)
   const [installingSkills, setInstallingSkills] = useState(false)
-  const [activeTab, setActiveTab] = useState<CommandCategoryId>("discover")
-  const [showExamples, setShowExamples] = useState(true)
-  const [exampleKind, setExampleKind] = useState<ExampleKind>("workflow")
-  const examplesId = useId()
+  const [copiedSkillInline, setCopiedSkillInline] = useState(false)
+  const [stageTab, setStageTab] = useState<StageTabId>("discover")
 
   const refreshCliStatus = useCallback(async () => {
     const cliApi = getDesktopBridge()?.cli
@@ -170,8 +144,7 @@ export function OrchesCliLanding({
     setCliLoading(true)
     setCliError(null)
     try {
-      const next = await cliApi.getStatus()
-      setCliStatus(next)
+      setCliStatus(await cliApi.getStatus())
     } catch (err) {
       setCliError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -182,6 +155,12 @@ export function OrchesCliLanding({
   useEffect(() => {
     void refreshCliStatus()
   }, [refreshCliStatus])
+
+  useEffect(() => {
+    if (!copiedSkillInline) return
+    const timer = window.setTimeout(() => setCopiedSkillInline(false), 1800)
+    return () => window.clearTimeout(timer)
+  }, [copiedSkillInline])
 
   const handleInstallCli = async () => {
     const cliApi = getDesktopBridge()?.cli
@@ -255,6 +234,15 @@ export function OrchesCliLanding({
     }
   }
 
+  const handleCopySkillInline = async () => {
+    try {
+      await navigator.clipboard.writeText(ORCHES_SKILL_MD)
+      setCopiedSkillInline(true)
+    } catch {
+      toast.error(t("orches.copyFailed"))
+    }
+  }
+
   const serverOrigin = useMemo(() => {
     if (activeAccount?.serverUrl) {
       return activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
@@ -266,74 +254,91 @@ export function OrchesCliLanding({
   }, [activeAccount?.serverUrl])
 
   const headlessLoginCommand = `orches login --server ${serverOrigin}`
-  const sampleDevice = primaryDevice?.name?.trim() ? primaryDevice.name.trim().split(/\s+/)[0] : "mac"
 
-  const commandGroups = useMemo<
-    Record<CommandCategoryId, { label: string; commands: { label: string; command: string }[] }>
-  >(
+  const stages = useMemo<Record<StageTabId, StageSpec>>(
     () => ({
       discover: {
-        label: t("orches.tabDiscover"),
-        commands: [
-          { label: t("orches.cmdLabelStatus"), command: "orches status" },
-          { label: t("orches.cmdLabelDevices"), command: "orches devices" },
-          { label: t("orches.cmdLabelUse"), command: `orches use ${sampleDevice}` },
-          { label: t("orches.cmdLabelAgents"), command: `orches agents ${sampleDevice}` },
+        id: "discover",
+        tabLabel: t("orches.tabDiscover"),
+        title: "orches devices",
+        caption: t("orches.stageCaptionDiscover"),
+        copyText: `orches devices\norches use ${sampleDevice}\norches agents ${sampleDevice}`,
+        lines: [
+          { kind: "cmd", text: "orches devices" },
+          { kind: "out", text: "NAME          STATUS   AGENTS             PROJECTS" },
+          {
+            kind: "out",
+            text: `${sampleDevice.padEnd(13)} online   codex, claude      /repo`,
+          },
+          { kind: "gap" },
+          { kind: "cmd", text: `orches use ${sampleDevice}` },
+          { kind: "out", text: `Default device saved: ${sampleDevice}` },
+          { kind: "gap" },
+          { kind: "cmd", text: `orches agents ${sampleDevice}` },
+          { kind: "out", text: "codex · ready   claude · ready   opencode · ready" },
         ],
       },
       sessions: {
-        label: t("orches.tabSessions"),
-        commands: [
+        id: "sessions",
+        tabLabel: t("orches.tabSessions"),
+        title: "orches sessions create --wait",
+        caption: t("orches.stageCaptionSessions"),
+        copyText: `orches sessions create ${sampleDevice} codex /repo -m "Run tests and summarize" --wait`,
+        lines: [
           {
-            label: t("orches.cmdLabelCreateWait"),
-            command: `orches sessions create ${sampleDevice} codex /repo -m "Run tests" --wait`,
+            kind: "cmd",
+            text: `orches sessions create ${sampleDevice} codex /repo -m "Run tests and summarize" --wait`,
           },
-          {
-            label: t("orches.cmdLabelSessionRead"),
-            command: "orches sessions read <session_id> --last 3",
-          },
-          {
-            label: t("orches.cmdLabelSessionSend"),
-            command: `orches sessions send <session_id> -m "Fix lint" --wait`,
-          },
-          {
-            label: t("orches.cmdLabelSessionApprove"),
-            command: "orches sessions approve <session_id> <interaction_id> allow",
-          },
+          { kind: "out", text: "session ses_01j9k...  status=idle  turns=1  (18.4s)" },
+          { kind: "out", text: "All 436 tests passed across 41 suites. Zero type errors." },
+          { kind: "gap" },
+          { kind: "cmd", text: "orches sessions read ses_01j9k --last 3" },
+          { kind: "cmd", text: `orches sessions send ses_01j9k -m "Fix lint" --wait` },
         ],
       },
       files: {
-        label: t("orches.tabFiles"),
-        commands: [
+        id: "files",
+        tabLabel: t("orches.tabFiles"),
+        title: "orches files / drive",
+        caption: t("orches.stageCaptionFiles"),
+        copyText: `orches files read ${sampleDevice} /repo/README.md --all -o README.md`,
+        lines: [
           {
-            label: t("orches.cmdLabelFilesRead"),
-            command: `orches files read ${sampleDevice} /repo/README.md --all -o README.md`,
+            kind: "cmd",
+            text: `orches files read ${sampleDevice} /repo/README.md --all -o README.md`,
+          },
+          { kind: "out", text: "Saved 14.2 KB -> ./README.md (3 chunks)" },
+          { kind: "gap" },
+          {
+            kind: "cmd",
+            text: `orches files write ${sampleDevice} /repo/notes.md --from ./notes.md`,
           },
           {
-            label: t("orches.cmdLabelFilesWrite"),
-            command: `orches files write ${sampleDevice} /repo/notes.md --from ./notes.md`,
+            kind: "cmd",
+            text: `orches drive save ${sampleDevice} /repo/dist.tar.gz --name dist.tar.gz`,
           },
-          {
-            label: t("orches.cmdLabelDriveSave"),
-            command: `orches drive save ${sampleDevice} /repo/dist.tar.gz --name dist.tar.gz`,
-          },
+          { kind: "out", text: "Uploaded -> drive:/Orches/dist.tar.gz" },
         ],
       },
       terminal: {
-        label: t("orches.tabTerminal"),
-        commands: [
+        id: "terminal",
+        tabLabel: t("orches.tabTerminal"),
+        title: "orches exec / call",
+        caption: t("orches.stageCaptionTerminal"),
+        copyText: `orches exec ${sampleDevice} "git status -sb" --cwd /repo`,
+        lines: [
           {
-            label: t("orches.cmdLabelExec"),
-            command: `orches exec ${sampleDevice} "git status -sb" --cwd /repo`,
+            kind: "cmd",
+            text: `orches exec ${sampleDevice} "git status -sb" --cwd /repo`,
           },
+          { kind: "out", text: "## main...origin/main" },
+          { kind: "out", text: "exit 0 (142ms)" },
+          { kind: "gap" },
+          { kind: "cmd", text: "orches tools" },
+          { kind: "out", text: "22 MCP tools ready (devices, sessions, files, drive, terminals)" },
           {
-            label: t("orches.cmdLabelTerm"),
-            command: `orches term open ${sampleDevice} --cwd /repo`,
-          },
-          { label: t("orches.cmdLabelTools"), command: "orches tools" },
-          {
-            label: t("orches.cmdLabelCall"),
-            command: `orches call session_list device_id=${sampleDevice} limit:=10`,
+            kind: "cmd",
+            text: `orches call session_list device_id=${sampleDevice} limit:=10`,
           },
         ],
       },
@@ -341,33 +346,7 @@ export function OrchesCliLanding({
     [sampleDevice, t]
   )
 
-  const exampleSnippets = useMemo<Record<ExampleKind, string>>(
-    () => ({
-      workflow: [
-        `# 1. Discover devices and save a default target`,
-        `orches devices`,
-        `orches use ${sampleDevice}`,
-        ``,
-        `# 2. Dispatch a coding task and wait until settled or approval needed`,
-        `orches sessions create ${sampleDevice} codex /repo -m "Run tests and summarize" --wait`,
-        ``,
-        `# 3. Inspect recent turns or run a quick verification command`,
-        `orches exec ${sampleDevice} "git status -sb" --cwd /repo`,
-      ].join("\n"),
-      completion: [
-        `# Zsh (~/.zshrc)`,
-        `eval "$(orches completion zsh)"`,
-        ``,
-        `# Bash (~/.bashrc)`,
-        `eval "$(orches completion bash)"`,
-        ``,
-        `# Fish (~/.config/fish/config.fish)`,
-        `orches completion fish | source`,
-      ].join("\n"),
-    }),
-    [sampleDevice]
-  )
-
+  const activeStage = stages[stageTab]
   const installedSkillsCount = cliStatus?.skillTargets.filter((s) => s.installed).length ?? 0
   const hasOutdatedSkills = Boolean(
     cliStatus?.skillTargets.some((s) => s.detected && (!s.installed || !s.up_to_date))
@@ -375,568 +354,44 @@ export function OrchesCliLanding({
   const cliInstalled = Boolean(cliStatus?.installed)
   const cliUpToDate = Boolean(cliStatus?.installed && cliStatus?.upToDate)
 
-  const headerPrimaryAction = hasDesktopCli ? (
-    !cliUpToDate ? (
-      <Button
-        type="button"
-        disabled={installingCli || cliLoading}
-        onClick={() => void handleInstallCli()}
-      >
-        {installingCli ? (
-          <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />
-        ) : (
-          <TerminalIcon data-icon="inline-start" />
-        )}
-        {cliInstalled ? t("orches.updatePathBtn") : t("orches.installPathBtn")}
-      </Button>
-    ) : installedSkillsCount === 0 || hasOutdatedSkills ? (
-      <Button
-        type="button"
-        disabled={installingSkills || cliLoading}
-        onClick={() => void handleInstallSkills()}
-      >
-        {installingSkills ? (
-          <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />
-        ) : (
-          <BookOpenIcon data-icon="inline-start" />
-        )}
-        {installedSkillsCount > 0 ? t("orches.updateSkillBtn") : t("orches.installSkillBtn")}
-      </Button>
-    ) : (
-      <CopyButton
-        value={ORCHES_SKILL_MD}
-        label={t("orches.copySkillBtn")}
-        copyLabel={t("orches.copySkillBtn")}
-        copyFailedLabel={t("orches.copyFailed")}
-        variant="outline"
-        size="default"
-      />
-    )
-  ) : (
-    <Button
-      render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
-      nativeButton={false}
-    >
-      <DownloadIcon data-icon="inline-start" />
-      {t("orches.downloadDesktop")}
-    </Button>
-  )
+  const skillTargetById = useMemo(() => {
+    const map = new Map<string, DesktopCliStatus["skillTargets"][number]>()
+    for (const item of cliStatus?.skillTargets ?? []) {
+      map.set(item.id, item)
+    }
+    return map
+  }, [cliStatus?.skillTargets])
+
+  const pillars = [
+    { title: t("orches.pillar1Title"), body: t("orches.pillar1Body") },
+    { title: t("orches.pillar2Title"), body: t("orches.pillar2Body") },
+    { title: t("orches.pillar3Title"), body: t("orches.pillar3Body") },
+  ]
+
+  const steps = [
+    { title: t("orches.step1Title"), body: t("orches.step1Body") },
+    { title: t("orches.step2Title"), body: t("orches.step2Body") },
+    { title: t("orches.step3Title"), body: t("orches.step3Body") },
+  ]
+
+  const faqs = [
+    { q: t("orches.faqOfflineQ"), a: t("orches.faqOfflineA") },
+    { q: t("orches.faqEncryptedQ"), a: t("orches.faqEncryptedA") },
+  ]
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
       <div className="min-h-0 flex-1 overflow-y-auto scroll-pt-18">
-        <PageContainer className="max-w-4xl pt-20 pb-14">
-          <PageHeader
-            title={t("orches.cliTitle")}
-            description={t("orches.cliHeroDesc")}
-            actions={
-              <>
-                {headerPrimaryAction}
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => openSettings("orches")}
-                >
-                  <SlidersHorizontalIcon data-icon="inline-start" />
-                  {t("shell.navSettings")}
-                </Button>
-              </>
-            }
-          />
-
-          <div className="flex flex-col gap-10">
-            {assistantDisabledNotice && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card p-5"
-              >
-                <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-                  {t("orches.assistantDisabledBanner")}
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openSettings("orches")}
-                >
-                  {t("orches.openAssistantSettings")}
-                </Button>
-              </div>
-            )}
-
-            {/* Section 1: Overview metric strip (Tokens Anywhere Balance & Usage grid grammar) */}
-            <Section title={t("orches.overviewTitle")}>
-              <div className="grid auto-rows-fr grid-cols-1 gap-2 sm:grid-cols-3">
-                {/* Connection mode */}
-                <div className="flex min-h-32 min-w-0 flex-col rounded-card bg-card p-5">
-                  <div className="flex h-7 items-center justify-between gap-3">
-                    <p className="truncate text-sm text-muted-foreground">
-                      {t("orches.metricConnection")}
-                    </p>
-                    {!isSignedIn && !localMcpReady ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => openSignIn()}
-                      >
-                        {t("orches.statusSignIn")}
-                      </Button>
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="size-2 shrink-0 rounded-full bg-success"
-                      />
-                    )}
-                  </div>
-                  <p className="mt-1 truncate text-2xl font-medium tracking-tight text-foreground">
-                    {isSignedIn
-                      ? t("orches.statusCloudReady")
-                      : localMcpReady
-                        ? t("orches.statusLocalReady")
-                        : t("orches.statusNeedsLogin")}
-                  </p>
-                  <p className="mt-auto truncate pt-3 text-xs text-muted-foreground">
-                    {isSignedIn
-                      ? activeAccount?.user.email ?? desktopStatus?.user?.email ?? serverOrigin
-                      : localMcpReady
-                        ? "127.0.0.1 · Local MCP"
-                        : t("orches.statusNeedsLoginHint")}
-                  </p>
-                </div>
-
-                {/* Authorized normal devices */}
-                <div className="flex min-h-32 min-w-0 flex-col rounded-card bg-card p-5">
-                  <div className="flex h-7 items-center justify-between gap-3">
-                    <p className="truncate text-sm text-muted-foreground">
-                      {t("orches.metricDevices")}
-                    </p>
-                  </div>
-                  <p className="mt-1 truncate text-2xl font-medium tabular-nums text-foreground">
-                    {onlineNormalDevices.length}
-                  </p>
-                  <p className="mt-auto truncate pt-3 text-xs text-muted-foreground">
-                    {primaryDevice
-                      ? `${primaryDevice.name} · ${t("orches.encryptedExcluded")}`
-                      : t("orches.encryptedExcluded")}
-                  </p>
-                </div>
-
-                {/* Local CLI status (Desktop) or MCP Proxy summary (Web) */}
-                <div className="flex min-h-32 min-w-0 flex-col rounded-card bg-card p-5">
-                  <div className="flex h-7 items-center justify-between gap-3">
-                    <p className="truncate text-sm text-muted-foreground">
-                      {hasDesktopCli ? t("orches.metricCli") : t("orches.metricProxy")}
-                    </p>
-                    {hasDesktopCli && cliUpToDate && (
-                      <span
-                        aria-hidden="true"
-                        className="size-2 shrink-0 rounded-full bg-success"
-                      />
-                    )}
-                  </div>
-                  <div className="mt-1 truncate text-2xl font-medium tracking-tight text-foreground">
-                    {hasDesktopCli ? (
-                      cliLoading && !cliStatus ? (
-                        <Skeleton className="h-8 w-24" />
-                      ) : cliUpToDate ? (
-                        t("orches.cliStateReady")
-                      ) : cliInstalled ? (
-                        t("orches.cliStateUpdate")
-                      ) : (
-                        t("orches.cliStateNotInstalled")
-                      )
-                    ) : (
-                      "MCP Proxy"
-                    )}
-                  </div>
-                  <p
-                    className={cn(
-                      "mt-auto truncate pt-3 text-xs text-muted-foreground",
-                      hasDesktopCli && cliInstalled && "font-mono"
-                    )}
-                  >
-                    {hasDesktopCli
-                      ? cliInstalled && cliStatus?.binDir
-                        ? shortenHomeDir(cliStatus.binDir)
-                        : "orches · aa-connector"
-                      : t("orches.proxyReuseHint")}
-                  </p>
-                </div>
-              </div>
-            </Section>
-
-            {/* Section 2: Get started (Setup rows + AgentTiles inside one borderless card) */}
-            <Section title={t("orches.setupTitle")} description={t("orches.setupDesc")}>
-              <div className="flex flex-col gap-1 rounded-card bg-card p-2">
-                {/* Row 1: CLI installation */}
-                <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl bg-background px-4 py-3">
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <TerminalIcon className="size-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-foreground">
-                        {t("orches.installCardTitle")}
-                      </p>
-                      <p
-                        className={cn(
-                          "mt-0.5 truncate text-xs text-muted-foreground",
-                          hasDesktopCli && cliInstalled && "font-mono"
-                        )}
-                      >
-                        {hasDesktopCli
-                          ? cliLoading && !cliStatus
-                            ? t("common.loading")
-                            : cliUpToDate && cliStatus?.binDir
-                              ? `${t("orches.installDesktopReady")} · ${shortenHomeDir(cliStatus.binDir)}`
-                              : cliInstalled
-                                ? t("orches.installDesktopUpdateNeeded")
-                                : t("orches.installCardDesc")
-                          : t("orches.webInstallHint")}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {hasDesktopCli ? (
-                      <>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={cliUpToDate ? "outline" : "default"}
-                          disabled={installingCli || cliLoading}
-                          onClick={() => void handleInstallCli()}
-                        >
-                          {installingCli && (
-                            <LoaderCircleIcon
-                              data-icon="inline-start"
-                              className="animate-spin"
-                            />
-                          )}
-                          {cliUpToDate
-                            ? t("orches.reinstallPathBtn")
-                            : cliInstalled
-                              ? t("orches.updatePathBtn")
-                              : t("orches.installPathBtn")}
-                        </Button>
-                        {cliInstalled && (
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            disabled={uninstallingCli || cliLoading}
-                            aria-label={t("orches.uninstallPathBtn")}
-                            onClick={() => void handleUninstallCli()}
-                          >
-                            {uninstallingCli ? (
-                              <LoaderCircleIcon className="animate-spin" />
-                            ) : (
-                              <Trash2Icon />
-                            )}
-                          </Button>
-                        )}
-                      </>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        render={
-                          <a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />
-                        }
-                        nativeButton={false}
-                      >
-                        <DownloadIcon data-icon="inline-start" />
-                        {t("orches.downloadDesktop")}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Desktop PATH export hint when shell restart or manual export is needed */}
-                {hasDesktopCli &&
-                  cliStatus?.installed &&
-                  (cliStatus.needsShellRestart || !cliStatus.inPath) &&
-                  cliStatus.pathExportLine && (
-                    <ul className="flex flex-col gap-1">
-                      <CommandRow
-                        label={t("orches.pathConfigLabel")}
-                        labelClassName="text-warning"
-                        command={cliStatus.pathExportLine}
-                        copyLabel={t("orches.copyCommandAria", {
-                          cmd: cliStatus.pathExportLine,
-                        })}
-                        copyFailedLabel={t("orches.copyFailed")}
-                      />
-                    </ul>
-                  )}
-
-                {/* Web headless login command row */}
-                {!hasDesktopCli && (
-                  <ul className="flex flex-col gap-1">
-                    <CommandRow
-                      label={t("orches.headlessLoginLabel")}
-                      command={headlessLoginCommand}
-                      copyLabel={t("orches.copyCommandAria", { cmd: headlessLoginCommand })}
-                      copyFailedLabel={t("orches.copyFailed")}
-                    />
-                  </ul>
-                )}
-
-                {/* Row 2: Official Agent Skill */}
-                <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl bg-background px-4 py-3">
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <BookOpenIcon className="size-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-foreground">
-                        {t("orches.skillCardTitle")}
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {hasDesktopCli && installedSkillsCount > 0
-                          ? t("orches.skillInstalledCount", { count: installedSkillsCount })
-                          : t("orches.skillCardDesc")}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {hasDesktopCli && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={
-                          installedSkillsCount > 0 && !hasOutdatedSkills
-                            ? "outline"
-                            : "default"
-                        }
-                        disabled={installingSkills || cliLoading}
-                        onClick={() => void handleInstallSkills()}
-                      >
-                        {installingSkills && (
-                          <LoaderCircleIcon
-                            data-icon="inline-start"
-                            className="animate-spin"
-                          />
-                        )}
-                        {installedSkillsCount === 0
-                          ? t("orches.installSkillBtn")
-                          : hasOutdatedSkills
-                            ? t("orches.updateSkillBtn")
-                            : t("orches.resyncSkillBtn")}
-                      </Button>
-                    )}
-                    <CopyButton
-                      value={ORCHES_SKILL_MD}
-                      label={t("orches.copySkillBtn")}
-                      copyLabel={t("orches.copySkillBtn")}
-                      copyFailedLabel={t("orches.copyFailed")}
-                      variant={hasDesktopCli ? "ghost" : "outline"}
-                      size="sm"
-                    />
-                  </div>
-                </div>
-
-                {/* Web CLI skill install row */}
-                {!hasDesktopCli && (
-                  <ul className="flex flex-col gap-1">
-                    <CommandRow
-                      label={t("orches.skillCliLabel")}
-                      command="orches skill install"
-                      copyLabel={t("orches.copyCommandAria", {
-                        cmd: "orches skill install",
-                      })}
-                      copyFailedLabel={t("orches.copyFailed")}
-                    />
-                  </ul>
-                )}
-
-                {cliError && (
-                  <div
-                    role="alert"
-                    className="rounded-xl bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
-                  >
-                    {cliError}
-                  </div>
-                )}
-
-                {/* Agent skill targets (Tokens Anywhere AgentTiles 2-column grid grammar) */}
-                {hasDesktopCli && cliStatus?.skillTargets && cliStatus.skillTargets.length > 0 ? (
-                  <ul className="grid gap-1 sm:grid-cols-2">
-                    {[...cliStatus.skillTargets]
-                      .sort((a, b) => (a.id === "agents" ? 1 : b.id === "agents" ? -1 : 0))
-                      .map((target, index, arr) => {
-                        const statusText = target.installed
-                          ? target.up_to_date
-                            ? t("orches.skillUpToDate")
-                            : t("orches.skillOutdated")
-                          : t("orches.skillNotInstalled")
-                        const spanFull = arr.length % 2 === 1 && index === arr.length - 1
-                        return (
-                          <li
-                            key={target.id}
-                            className={cn(
-                              "flex min-h-12 items-center gap-3 rounded-xl bg-background px-4 py-2.5",
-                              spanFull && "sm:col-span-2"
-                            )}
-                          >
-                            {KNOWN_AGENT_ICONS.has(target.id) ? (
-                              <AgentIcon
-                                agent={target.id}
-                                name={target.label}
-                                className="size-4 shrink-0 text-foreground"
-                              />
-                            ) : (
-                              <FolderCodeIcon className="size-4 shrink-0 text-muted-foreground" />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-medium text-foreground">
-                                {target.label}
-                              </p>
-                              <p
-                                title={target.dir}
-                                className="truncate font-mono text-xs text-muted-foreground"
-                              >
-                                {shortenHomeDir(target.dir)}
-                              </p>
-                            </div>
-                            <span
-                              className={cn(
-                                "shrink-0 text-xs",
-                                target.installed && target.up_to_date
-                                  ? "text-success"
-                                  : target.installed
-                                    ? "text-warning"
-                                    : "text-muted-foreground"
-                              )}
-                            >
-                              {statusText}
-                            </span>
-                          </li>
-                        )
-                      })}
-                  </ul>
-                ) : !hasDesktopCli ? (
-                  <ul className="grid gap-1 sm:grid-cols-2">
-                    {WEB_AGENT_TARGETS.map((agent) => (
-                      <li
-                        key={agent.id}
-                        className="flex min-h-12 items-center gap-3 rounded-xl bg-background px-4 py-2.5"
-                      >
-                        <AgentIcon
-                          agent={agent.id}
-                          name={agent.label}
-                          className="size-4 shrink-0 text-foreground"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-foreground">
-                            {agent.label}
-                          </p>
-                          <p className="truncate font-mono text-xs text-muted-foreground">
-                            {agent.path}
-                          </p>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            </Section>
-
-            {/* Section 3: Use the CLI (Tokens Anywhere ApiSection grammar) */}
-            <Section
-              title={t("orches.commandsTitle")}
-              description={
-                <>
-                  {t("orches.commandsDesc")}{" "}
-                  <button
-                    type="button"
-                    aria-expanded={showExamples}
-                    aria-controls={examplesId}
-                    onClick={() => setShowExamples((open) => !open)}
-                    className="inline-flex items-center gap-0.5 font-medium text-foreground underline-offset-4 hover:underline"
-                  >
-                    {showExamples ? t("orches.hideExamples") : t("orches.showExamples")}
-                    <ChevronDownIcon
-                      className={cn(
-                        "size-3.5 transition-transform",
-                        showExamples && "rotate-180"
-                      )}
-                    />
-                  </button>
-                </>
-              }
+        <div className="mx-auto w-full max-w-4xl px-5 pt-20 pb-16 sm:px-8 md:px-10 md:pt-24">
+          {assistantDisabledNotice && (
+            <div
+              role="status"
+              className="mb-10 flex flex-wrap items-center justify-between gap-3 rounded-card bg-card px-5 py-3.5 text-sm"
             >
-              <div className="rounded-card bg-card p-2">
-                <Tabs
-                  value={activeTab}
-                  onValueChange={(value) => setActiveTab(value as CommandCategoryId)}
-                >
-                  <TabsList variant="pill" scrollable>
-                    {(Object.keys(commandGroups) as CommandCategoryId[]).map((id) => (
-                      <TabsTrigger key={id} value={id}>
-                        {commandGroups[id].label}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </Tabs>
-
-                <ul className="mt-2 flex flex-col gap-1">
-                  {commandGroups[activeTab].commands.map((row) => (
-                    <CommandRow
-                      key={row.command}
-                      label={row.label}
-                      command={row.command}
-                      copyLabel={t("orches.copyCommandAria", { cmd: row.command })}
-                      copyFailedLabel={t("orches.copyFailed")}
-                    />
-                  ))}
-                </ul>
-
-                {showExamples && (
-                  <div
-                    id={examplesId}
-                    className="mt-2 overflow-hidden rounded-xl bg-background"
-                  >
-                    <div className="flex items-center justify-between gap-2 px-2 pt-2">
-                      <Tabs
-                        value={exampleKind}
-                        onValueChange={(value) => setExampleKind(value as ExampleKind)}
-                      >
-                        <TabsList variant="pill">
-                          <TabsTrigger value="workflow">
-                            {t("orches.exampleWorkflow")}
-                          </TabsTrigger>
-                          <TabsTrigger value="completion">
-                            {t("orches.exampleCompletion")}
-                          </TabsTrigger>
-                        </TabsList>
-                      </Tabs>
-                      <CopyButton
-                        value={exampleSnippets[exampleKind]}
-                        copyLabel={t("orches.copyExampleAria")}
-                        copyFailedLabel={t("orches.copyFailed")}
-                      />
-                    </div>
-                    <pre className="overflow-x-auto px-4 pt-3 pb-4 font-mono text-xs leading-relaxed text-foreground sm:text-sm">
-                      <code>{exampleSnippets[exampleKind]}</code>
-                    </pre>
-                  </div>
-                )}
-              </div>
-            </Section>
-
-            {/* Section 4: Quiet opt-in card for experimental built-in Orches Assistant */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-card bg-card p-5">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <OrchesIcon className="size-4 shrink-0 text-muted-foreground" />
-                  <h2 className="text-sm font-medium text-foreground">
-                    {t("orches.assistantFooterTitle")}
-                  </h2>
-                  <Badge variant="warning">
-                    {t("settings.orchesAssistantExperimental")}
-                  </Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t("orches.assistantFooterOffDesc")}
-                </p>
-              </div>
+              <p className="min-w-0 flex-1 text-muted-foreground">
+                {t("orches.assistantDisabledBanner")}
+              </p>
               <Button
                 type="button"
                 variant="outline"
@@ -946,8 +401,519 @@ export function OrchesCliLanding({
                 {t("orches.openAssistantSettings")}
               </Button>
             </div>
-          </div>
-        </PageContainer>
+          )}
+
+          {/* 1. Left-Aligned Editorial Hero */}
+          <section
+            aria-labelledby="orches-hero-title"
+            className="pt-2 pb-4 text-left sm:pt-4"
+          >
+            <p className="mb-5 inline-flex items-center gap-2 text-sm font-medium text-muted-foreground">
+              <OrchesIcon className="size-4 text-foreground" />
+              <span>{t("orches.cliTitle")}</span>
+            </p>
+
+            <h1 id="orches-hero-title" className={TYPE.heroTitle}>
+              <DisplayLine text={t("orches.heroLine1")} />
+              <DisplayLine text={t("orches.heroLine2")} sheen />
+            </h1>
+
+            <p className={`mt-5 max-w-2xl ${TYPE.subtitle}`}>
+              {t("orches.cliHeroDesc")
+                .split("\n")
+                .map((sentence) => (
+                  <span key={sentence} className="block text-pretty">
+                    {sentence}
+                  </span>
+                ))}
+            </p>
+
+            {/* Hero Primary + Secondary Actions */}
+            <div className="mt-8 flex flex-wrap items-center justify-start gap-4 sm:gap-6">
+              {hasDesktopCli ? (
+                !cliUpToDate ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="lg"
+                      className="h-11 px-6 text-sm"
+                      disabled={installingCli || cliLoading}
+                      onClick={() => void handleInstallCli()}
+                    >
+                      {installingCli ? (
+                        <LoaderCircleIcon
+                          data-icon="inline-start"
+                          className="animate-spin"
+                        />
+                      ) : (
+                        <TerminalIcon data-icon="inline-start" />
+                      )}
+                      {cliInstalled
+                        ? t("orches.updatePathBtn")
+                        : t("orches.installPathBtn")}
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={installingSkills || cliLoading}
+                      onClick={() => void handleInstallSkills()}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline disabled:opacity-50"
+                    >
+                      {installingSkills && (
+                        <LoaderCircleIcon className="size-4 animate-spin" />
+                      )}
+                      <span>
+                        {installedSkillsCount === 0
+                          ? t("orches.installSkillBtn")
+                          : hasOutdatedSkills
+                            ? t("orches.updateSkillBtn")
+                            : t("orches.resyncSkillBtn")}
+                      </span>
+                      <ArrowRightIcon className="size-4" />
+                    </button>
+                  </>
+                ) : installedSkillsCount === 0 || hasOutdatedSkills ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="lg"
+                      className="h-11 px-6 text-sm"
+                      disabled={installingSkills || cliLoading}
+                      onClick={() => void handleInstallSkills()}
+                    >
+                      {installingSkills ? (
+                        <LoaderCircleIcon
+                          data-icon="inline-start"
+                          className="animate-spin"
+                        />
+                      ) : (
+                        <BookOpenIcon data-icon="inline-start" />
+                      )}
+                      {installedSkillsCount === 0
+                        ? t("orches.installSkillBtn")
+                        : t("orches.updateSkillBtn")}
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySkillInline()}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline"
+                    >
+                      {copiedSkillInline ? (
+                        <CheckIcon className="size-4 text-success" />
+                      ) : (
+                        <CopyIcon className="size-4" />
+                      )}
+                      <span>{t("orches.copySkillBtn")}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      size="lg"
+                      className="h-11 px-6 text-sm"
+                      onClick={() => void handleCopySkillInline()}
+                    >
+                      {copiedSkillInline ? (
+                        <CheckIcon data-icon="inline-start" />
+                      ) : (
+                        <CopyIcon data-icon="inline-start" />
+                      )}
+                      {t("orches.copySkillBtn")}
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={installingSkills || cliLoading}
+                      onClick={() => void handleInstallSkills()}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline disabled:opacity-50"
+                    >
+                      {installingSkills && (
+                        <LoaderCircleIcon className="size-4 animate-spin" />
+                      )}
+                      <span>{t("orches.resyncSkillBtn")}</span>
+                      <ArrowRightIcon className="size-4" />
+                    </button>
+                  </>
+                )
+              ) : (
+                <>
+                  <Button
+                    size="lg"
+                    className="h-11 px-6 text-sm"
+                    render={
+                      <a
+                        href={DESKTOP_DOWNLOAD_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                      />
+                    }
+                    nativeButton={false}
+                  >
+                    <DownloadIcon data-icon="inline-start" />
+                    {t("orches.downloadDesktop")}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySkillInline()}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline"
+                  >
+                    {copiedSkillInline ? (
+                      <CheckIcon className="size-4 text-success" />
+                    ) : (
+                      <CopyIcon className="size-4" />
+                    )}
+                    <span>{t("orches.copySkillBtn")}</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Clean platform & install footnote */}
+            <div className={`mt-5 flex flex-wrap items-center justify-start gap-x-3 gap-y-1.5 ${TYPE.meta}`}>
+              {hasDesktopCli && !cliLoading && cliInstalled && cliStatus ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 rounded-full bg-success"
+                    />
+                    <span className="font-mono">
+                      {t("orches.installedAt", {
+                        dir: shortenHomeDir(cliStatus.binDir),
+                      })}
+                    </span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    disabled={uninstallingCli}
+                    onClick={() => void handleUninstallCli()}
+                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
+                  >
+                    {t("orches.uninstallPathBtn")}
+                  </button>
+                </>
+              ) : !isSignedIn && !localMcpReady ? (
+                <>
+                  <span>{t("orches.signInToOrchestrate")}</span>
+                  <button
+                    type="button"
+                    onClick={() => openSignIn()}
+                    className="font-medium text-foreground underline underline-offset-4"
+                  >
+                    {t("orches.statusSignIn")}
+                  </button>
+                </>
+              ) : (
+                <span>macOS · Linux · Windows</span>
+              )}
+            </div>
+
+            {/* Conditional PATH export pill when Desktop installed to a dir needing shell restart */}
+            {hasDesktopCli &&
+              cliStatus?.installed &&
+              (cliStatus.needsShellRestart || !cliStatus.inPath) &&
+              cliStatus.pathExportLine && (
+                <div className="mt-4 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full bg-card py-1 pr-1.5 pl-4 text-xs">
+                  <span className="text-warning">{t("orches.pathConfigLabel")}</span>
+                  <code className="max-w-full truncate font-mono text-foreground">
+                    {cliStatus.pathExportLine}
+                  </code>
+                  <CopyButton
+                    value={cliStatus.pathExportLine}
+                    copyLabel={t("orches.copyCommandAria", {
+                      cmd: cliStatus.pathExportLine,
+                    })}
+                    copyFailedLabel={t("orches.copyFailed")}
+                  />
+                </div>
+              )}
+
+            {cliError && (
+              <p role="alert" className="mt-3 max-w-lg text-xs text-destructive">
+                {cliError}
+              </p>
+            )}
+          </section>
+
+          {/* 2. Interactive Terminal Showcase Stage */}
+          <figure className="mt-10 flex w-full flex-col items-start sm:mt-12">
+            <Tabs
+              value={stageTab}
+              onValueChange={(value) => setStageTab(value as StageTabId)}
+              className="mb-4 w-full"
+            >
+              <TabsList
+                variant="line"
+                className="h-auto flex-wrap justify-start gap-4 p-0"
+              >
+                {(Object.keys(stages) as StageTabId[]).map((id) => (
+                  <TabsTrigger
+                    key={id}
+                    value={id}
+                    className="h-auto flex-none rounded-none px-1.5 py-2 text-sm font-normal"
+                  >
+                    {stages[id].tabLabel}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+
+            <div className="w-full rounded-card bg-card p-2 sm:p-3">
+              <div className="overflow-hidden rounded-2xl bg-background text-left">
+                <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
+                  <span className="truncate font-mono text-xs text-muted-foreground">
+                    {activeStage.title}
+                  </span>
+                  <CopyButton
+                    value={activeStage.copyText}
+                    copyLabel={t("orches.copyCommandAria", {
+                      cmd: activeStage.title,
+                    })}
+                    copyFailedLabel={t("orches.copyFailed")}
+                  />
+                </div>
+                <pre className="overflow-x-auto px-4 pt-1 pb-5 font-mono text-sm leading-relaxed sm:px-5">
+                  <code>
+                    {activeStage.lines.map((line, index) => {
+                      if (line.kind === "gap") {
+                        return (
+                          <span key={index} className="block h-3" aria-hidden="true" />
+                        )
+                      }
+                      if (line.kind === "cmd") {
+                        return (
+                          <span key={index} className="block text-foreground">
+                            <span
+                              aria-hidden="true"
+                              className="mr-2 text-muted-foreground select-none"
+                            >
+                              $
+                            </span>
+                            {line.text}
+                          </span>
+                        )
+                      }
+                      return (
+                        <span key={index} className="block text-muted-foreground">
+                          {line.text}
+                        </span>
+                      )
+                    })}
+                  </code>
+                </pre>
+              </div>
+            </div>
+
+            <figcaption className={`mt-4 max-w-2xl text-left ${TYPE.body}`}>
+              {activeStage.caption}
+            </figcaption>
+
+            {!hasDesktopCli && (
+              <div className="mt-4 inline-flex max-w-full items-center gap-2 rounded-full bg-card py-1 pr-1.5 pl-4 text-xs">
+                <span className="shrink-0 text-muted-foreground">
+                  {t("orches.headlessLoginLabel")}
+                </span>
+                <code className="min-w-0 truncate font-mono text-foreground">
+                  {headlessLoginCommand}
+                </code>
+                <CopyButton
+                  value={headlessLoginCommand}
+                  copyLabel={t("orches.copyCommandAria", {
+                    cmd: headlessLoginCommand,
+                  })}
+                  copyFailedLabel={t("orches.copyFailed")}
+                />
+              </div>
+            )}
+          </figure>
+
+          {/* 3. Compatible Coding Agents Band */}
+          <section
+            aria-labelledby="orches-compat-title"
+            className="mt-16 border-t border-border pt-14 pb-4 text-left sm:mt-20 sm:pt-16"
+          >
+            <h2 id="orches-compat-title" className={TYPE.sectionTitle}>
+              {t("orches.compatLead")}
+            </h2>
+
+            <ul className="mt-7 flex flex-wrap items-center justify-start gap-x-9 gap-y-4 sm:gap-x-11">
+              {FEATURED_AGENTS.map((agent) => {
+                const liveTarget = skillTargetById.get(agent.id)
+                const synced = Boolean(liveTarget?.installed && liveTarget?.up_to_date)
+                const targetPath = liveTarget
+                  ? shortenHomeDir(liveTarget.dir)
+                  : agent.defaultPath
+                return (
+                  <li
+                    key={agent.id}
+                    title={targetPath}
+                    className={`inline-flex items-center gap-2.5 ${TYPE.itemTitle}`}
+                  >
+                    <AgentIcon
+                      agent={agent.id}
+                      name={agent.label}
+                      className="size-5 text-foreground"
+                    />
+                    <span>{agent.label}</span>
+                    {synced && (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 rounded-full bg-success"
+                      />
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+
+            <p className={`mt-5 max-w-2xl ${TYPE.body}`}>
+              <PlusIcon
+                aria-hidden="true"
+                className="mr-1.5 inline size-3.5 align-[-2px]"
+              />
+              {t("orches.compatMore")}
+            </p>
+
+            <div className="mt-6 flex flex-wrap items-center justify-start gap-3">
+              {hasDesktopCli ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={installingSkills || cliLoading}
+                  onClick={() => void handleInstallSkills()}
+                >
+                  {installingSkills && (
+                    <LoaderCircleIcon
+                      data-icon="inline-start"
+                      className="animate-spin"
+                    />
+                  )}
+                  {installedSkillsCount === 0
+                    ? t("orches.installSkillBtn")
+                    : `${t("orches.skillInstalledCount", { count: installedSkillsCount })} · ${t("orches.resyncSkillBtn")}`}
+                </Button>
+              ) : (
+                <div className="inline-flex items-center gap-2 rounded-full bg-card py-1 pr-1.5 pl-4 text-xs">
+                  <code className="font-mono text-foreground">
+                    orches skill install
+                  </code>
+                  <CopyButton
+                    value="orches skill install"
+                    copyLabel={t("orches.copyCommandAria", {
+                      cmd: "orches skill install",
+                    })}
+                    copyFailedLabel={t("orches.copyFailed")}
+                  />
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 4. Editorial Value Statement + 3-Column Hairline Grid */}
+          <section aria-labelledby="orches-why-title" className="py-14 text-left sm:py-16">
+            <div className="max-w-2xl">
+              <h2 id="orches-why-title" className={TYPE.sectionTitle}>
+                <DisplayLine text={t("orches.whyLine1")} />
+                <DisplayLine text={t("orches.whyLine2")} sheen />
+              </h2>
+              <p className={`mt-4 text-pretty ${TYPE.subtitle}`}>
+                {t("orches.whyDesc")}
+              </p>
+            </div>
+
+            <div className="mt-10 grid gap-8 border-t border-border pt-10 md:grid-cols-3 md:gap-10">
+              {pillars.map((pillar) => (
+                <div key={pillar.title}>
+                  <h3 className={TYPE.itemTitle}>{pillar.title}</h3>
+                  <p className={`mt-2.5 ${TYPE.body}`}>{pillar.body}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 5. Three Numbered Steps (01 / 02 / 03) */}
+          <section aria-labelledby="orches-steps-title" className="py-12 text-left sm:py-16">
+            <h2 id="orches-steps-title" className={TYPE.sectionTitle}>
+              <DisplayLine text={t("orches.stepsLine1")} />
+              <DisplayLine text={t("orches.stepsLine2")} />
+            </h2>
+            <p className={`mt-4 max-w-xl ${TYPE.subtitle}`}>
+              {t("orches.stepsDesc")}
+            </p>
+
+            <ol className="mt-10 grid gap-8 md:grid-cols-3 md:gap-10">
+              {steps.map((step, index) => (
+                <li key={step.title} className="border-t border-border pt-5">
+                  <span className={`mb-3 block font-mono ${TYPE.meta}`}>
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <h3 className={TYPE.itemTitle}>{step.title}</h3>
+                  <p className={`mt-2.5 ${TYPE.body}`}>{step.body}</p>
+                </li>
+              ))}
+            </ol>
+          </section>
+
+          {/* 6. Honest Answers / FAQ */}
+          <section
+            aria-labelledby="orches-faq-title"
+            className="grid gap-10 border-t border-border py-14 text-left md:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)] md:gap-14 sm:py-16"
+          >
+            <h2 id="orches-faq-title" className={TYPE.sectionTitle}>
+              {t("orches.faqTitle")}
+            </h2>
+            <div className="md:-mt-4">
+              {faqs.map((item, index) => (
+                <details
+                  key={item.q}
+                  name="orches-faq"
+                  open={index === 0}
+                  className="group border-b border-border"
+                >
+                  <summary
+                    className={`flex cursor-pointer list-none items-center justify-between gap-6 py-5 ${TYPE.itemTitle} [&::-webkit-details-marker]:hidden`}
+                  >
+                    <span>{item.q}</span>
+                    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-card">
+                      <PlusIcon
+                        aria-hidden="true"
+                        className="size-3.5 text-foreground transition-transform group-open:rotate-45"
+                      />
+                    </span>
+                  </summary>
+                  <p className={`pr-10 pb-5 ${TYPE.body}`}>{item.a}</p>
+                </details>
+              ))}
+            </div>
+          </section>
+
+          {/* 7. Quiet Closing Statement (Experimental built-in Orches Assistant opt-in) */}
+          <section className="flex flex-wrap items-center justify-between gap-6 border-t border-border pt-12 pb-4 text-left">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <OrchesIcon className="size-4 shrink-0 text-muted-foreground" />
+                <h2 className={TYPE.itemTitle}>
+                  {t("orches.assistantFooterTitle")}
+                </h2>
+                <Badge variant="warning">
+                  {t("settings.orchesAssistantExperimental")}
+                </Badge>
+              </div>
+              <p className={`max-w-xl ${TYPE.body}`}>
+                {t("orches.assistantFooterOffDesc")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => openSettings("orches")}
+            >
+              {t("orches.openAssistantSettings")}
+            </Button>
+          </section>
+        </div>
       </div>
     </div>
   )

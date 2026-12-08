@@ -812,3 +812,39 @@ html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topba
     }
   }
 }
+
+/* Editorial silver-sheen second headline line for Orches CLI landing page (theme-aware tokens). */
+.orches-hero-sheen {
+  color: var(--muted-foreground);
+  background: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--foreground) 44%, transparent) 0%,
+    color-mix(in oklab, var(--foreground) 64%, transparent) 24%,
+    color-mix(in oklab, var(--foreground) 88%, transparent) 40%,
+    color-mix(in oklab, var(--foreground) 52%, transparent) 54%,
+    color-mix(in oklab, var(--foreground) 76%, transparent) 70%,
+    color-mix(in oklab, var(--foreground) 46%, transparent) 86%,
+    color-mix(in oklab, var(--foreground) 72%, transparent) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: orches-silver-sheen 5s ease-in-out infinite alternate;
+}
+
+@keyframes orches-silver-sheen {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orches-hero-sheen {
+    animation: none;
+    background-position: 50% 50%;
+  }
+}
