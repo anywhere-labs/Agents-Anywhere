@@ -278,7 +278,7 @@ export function WebContextMenuHost() {
       onContextMenu={(e) => e.preventDefault()}
       style={{ left: state.x, top: state.y }}
       className={cn(
-        "fixed inset-auto z-50 m-0 max-h-[min(80dvh,28rem)] min-w-48 overflow-visible rounded-3xl border-0 bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-none supports-backdrop-filter:bg-popover/82 supports-backdrop-filter:backdrop-blur-xl supports-backdrop-filter:backdrop-saturate-150 dark:ring-foreground/10 dark:supports-backdrop-filter:bg-popover/78",
+        "fixed inset-auto z-50 m-0 max-h-[min(80dvh,28rem)] min-w-48 overflow-visible rounded-3xl border-0 bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-none dark:ring-foreground/10",
         "animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none",
       )}
     >
@@ -334,7 +334,7 @@ export function WebContextMenuHost() {
             {hasSubmenu && openSubmenuId === entry.id && subEntries && (
               <div
                 role="menu"
-                className="absolute top-0 left-full z-50 ml-1 min-w-44 rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 supports-backdrop-filter:bg-popover/82 supports-backdrop-filter:backdrop-blur-xl supports-backdrop-filter:backdrop-saturate-150 dark:ring-foreground/10 dark:supports-backdrop-filter:bg-popover/78"
+                className="absolute top-0 left-full z-50 ml-1 min-w-44 rounded-3xl bg-popover p-1.5 text-popover-foreground shadow-2xl ring-1 ring-foreground/5 dark:ring-foreground/10"
               >
                 {subEntries.map((sub, subIdx) =>
                   isSeparator(sub) ? (
