@@ -1,0 +1,469 @@
+#!/usr/bin/env node
+/**
+ * Stage a clean, self-contained npm package (`@agents-anywhere/connector`) into `connector-v3/dist-npm/`.
+ *
+ * Why a staging bundle instead of publishing `connector-v3/` directly:
+ * - In the monorepo, `@anywhere-labs/aap*` are vendored tarballs (`file:../vendor/aap/*.tgz`) that are not
+ *   on the public npm registry yet.
+ * - Bundling `connector-v3` + vendored AAP pure-JS code with esbuild while keeping real public npm packages
+ *   (`meshcall`, `@anthropic-ai/claude-agent-sdk`, `zod`, `ws`, and optional `@lydell/node-pty`) external
+ *   lets `npm install -g @agents-anywhere/connector` work out of the box on macOS, Linux, and Windows while
+ *   letting npm install only the user's native platform router & PTY binaries.
+ *
+ * Usage:
+ *   node scripts/pack-npm.mjs [--out <dir>] [--skip-build] [--pack] [--smoke]
+ */
+
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { build as esbuild } from "esbuild";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CONNECTOR_ROOT = path.resolve(HERE, "..");
+const REPO_ROOT = path.resolve(CONNECTOR_ROOT, "..");
+const NPM_PACKAGE_NAME = "@agents-anywhere/connector";
+
+function parseArgs(argv) {
+  let outDir = path.join(CONNECTOR_ROOT, "dist-npm");
+  let skipBuild = false;
+  let pack = false;
+  let smoke = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--out") {
+      const next = argv[++i];
+      if (!next) throw new Error("--out requires a directory path");
+      outDir = path.resolve(next);
+    } else if (arg === "--skip-build") {
+      skipBuild = true;
+    } else if (arg === "--pack") {
+      pack = true;
+    } else if (arg === "--smoke") {
+      smoke = true;
+      pack = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return { outDir, skipBuild, pack, smoke };
+}
+
+function run(cmd, args, options = {}) {
+  const result = spawnSync(cmd, args, {
+    stdio: "inherit",
+    shell: process.platform === "win32",
+    ...options,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`${cmd} ${args.join(" ")} exited with ${result.status ?? result.signal}`);
+  }
+}
+
+function runCapture(cmd, args, options = {}) {
+  const result = spawnSync(cmd, args, {
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    ...options,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      `${cmd} ${args.join(" ")} exited with ${result.status ?? result.signal}:\n${result.stderr ?? ""}${result.stdout ?? ""}`,
+    );
+  }
+  return (result.stdout ?? "").trim();
+}
+
+function readJson(filePath) {
+  return JSON.parse(readFileSync(filePath, "utf8"));
+}
+
+function resolveDepSpec(pkgPath, depName, fallback) {
+  if (!existsSync(pkgPath)) return fallback;
+  const pkg = readJson(pkgPath);
+  return pkg.dependencies?.[depName] ?? pkg.optionalDependencies?.[depName] ?? fallback;
+}
+
+function npmReadme(version) {
+  return `# ${NPM_PACKAGE_NAME}
+
+Agents Anywhere v3 Connector (\`aa-connector\`) and Orches orchestration CLI (\`orches\`).
+
+## Requirements
+
+- Node.js \`>= 22.5.0\`
+
+## Install
+
+\`\`\`bash
+# Beta channel (v3 preview)
+npm install -g ${NPM_PACKAGE_NAME}@beta
+
+# Stable channel (once v3 is released)
+npm install -g ${NPM_PACKAGE_NAME}
+\`\`\`
+
+## Quick Start
+
+### Connect this machine as a remote device (\`aa-connector\`)
+
+\`\`\`bash
+# Sign in (defaults to https://v3.agents-anywhere.com; pass --server for self-hosted)
+aa-connector login
+
+# Start Connector daemon and bring device online
+aa-connector serve
+aa-connector online --mode encrypted   # or --mode normal
+
+# Pair with Web / Mobile interactively (for encrypted mode)
+aa-connector pair
+\`\`\`
+
+### Orchestrate coding agents across devices (\`orches\`)
+
+\`\`\`bash
+orches login
+orches status
+orches devices
+orches skill install
+\`\`\`
+
+## Documentation
+
+- Repository: <https://github.com/anywhere-labs/Agents-Anywhere>
+- Version: \`${version}\`
+- License: Apache-2.0
+`;
+}
+
+async function main() {
+  const { outDir, skipBuild, pack, smoke } = parseArgs(process.argv.slice(2));
+  const pkg = readJson(path.join(CONNECTOR_ROOT, "package.json"));
+
+  if (!skipBuild) {
+    run("corepack", ["yarn", "build"], {
+      cwd: CONNECTOR_ROOT,
+      env: { ...process.env, YARN_NODE_LINKER: "node-modules" },
+    });
+  }
+
+  const cliJs = path.join(CONNECTOR_ROOT, "dist", "src", "cli.js");
+  if (!existsSync(cliJs)) {
+    throw new Error(`Compiled CLI not found at ${cliJs}; run 'corepack yarn build' first.`);
+  }
+
+  const meshcallPkgPath = path.join(CONNECTOR_ROOT, "node_modules", "meshcall", "package.json");
+  const claudeAdapterPkgPath = path.join(
+    CONNECTOR_ROOT,
+    "node_modules",
+    "@anywhere-labs",
+    "aap-adapter-claude",
+    "package.json",
+  );
+
+  const claudeSdkRange = resolveDepSpec(
+    claudeAdapterPkgPath,
+    "@anthropic-ai/claude-agent-sdk",
+    undefined,
+  );
+  if (!claudeSdkRange) {
+    throw new Error(`Could not resolve @anthropic-ai/claude-agent-sdk range from ${claudeAdapterPkgPath}`);
+  }
+
+  const dependencies = {
+    "@anthropic-ai/claude-agent-sdk": claudeSdkRange,
+    meshcall: pkg.dependencies.meshcall,
+    ws: resolveDepSpec(meshcallPkgPath, "ws", "^8.21.3"),
+    zod: resolveDepSpec(meshcallPkgPath, "zod", "^4"),
+  };
+  const optionalDependencies = {
+    "@lydell/node-pty": pkg.optionalDependencies["@lydell/node-pty"],
+  };
+
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(path.join(outDir, "dist"), { recursive: true });
+  mkdirSync(path.join(outDir, "bin"), { recursive: true });
+
+  const bundlePath = path.join(outDir, "dist", "cli-bundle.mjs");
+  await esbuild({
+    entryPoints: [cliJs],
+    outfile: bundlePath,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    nodePaths: [path.join(CONNECTOR_ROOT, "node_modules")],
+    legalComments: "none",
+    logLevel: "warning",
+    banner: {
+      js: 'import { createRequire as __aaNpmCreateRequire } from "node:module";\nconst require = __aaNpmCreateRequire(import.meta.url);',
+    },
+    external: [
+      "meshcall",
+      "meshcall/*",
+      "meshcall-router-*",
+      "@lydell/node-pty",
+      "@lydell/node-pty-*",
+      "@anthropic-ai/claude-agent-sdk",
+      "@anthropic-ai/claude-agent-sdk-*",
+      "zod",
+      "zod/*",
+      "ws",
+    ],
+  });
+
+  const aaConnectorBin = path.join(outDir, "bin", "aa-connector.mjs");
+  writeFileSync(
+    aaConnectorBin,
+    `#!/usr/bin/env node
+import { runCli } from "../dist/cli-bundle.mjs";
+
+runCli(process.argv.slice(2)).then(
+  (code) => {
+    process.exit(code);
+  },
+  (err) => {
+    process.stderr.write(\`\${err instanceof Error ? err.message : String(err)}\\n\`);
+    process.exit(1);
+  },
+);
+`,
+    "utf8",
+  );
+
+  const orchesBin = path.join(outDir, "bin", "orches.mjs");
+  writeFileSync(
+    orchesBin,
+    `#!/usr/bin/env node
+import { runCli, runOrchesCli } from "../dist/cli-bundle.mjs";
+
+runOrchesCli(process.argv.slice(2), {
+  delegateConnectorCli: (connectorArgv) => runCli(connectorArgv, { fromOrches: true }),
+}).then(
+  (code) => {
+    process.exit(code);
+  },
+  (err) => {
+    process.stderr.write(\`\${err instanceof Error ? err.message : String(err)}\\n\`);
+    process.exit(1);
+  },
+);
+`,
+    "utf8",
+  );
+
+  if (process.platform !== "win32") {
+    chmodSync(aaConnectorBin, 0o755);
+    chmodSync(orchesBin, 0o755);
+  }
+
+  const stagedManifest = {
+    name: NPM_PACKAGE_NAME,
+    version: pkg.version,
+    description:
+      "Agents Anywhere v3 Connector (aa-connector) and Orches orchestration CLI (orches)",
+    license: "Apache-2.0",
+    homepage: "https://agents-anywhere.com",
+    repository: {
+      type: "git",
+      url: "git+https://github.com/anywhere-labs/Agents-Anywhere.git",
+      directory: "connector-v3",
+    },
+    bugs: "https://github.com/anywhere-labs/Agents-Anywhere/issues",
+    keywords: [
+      "agents-anywhere",
+      "orches",
+      "coding-agent",
+      "claude-code",
+      "codex",
+      "mcp",
+      "meshcall",
+    ],
+    type: "module",
+    bin: {
+      "aa-connector": "./bin/aa-connector.mjs",
+      orches: "./bin/orches.mjs",
+    },
+    files: ["bin", "dist", "README.md", "LICENSE"],
+    engines: pkg.engines ?? { node: ">=22.5.0" },
+    publishConfig: {
+      access: "public",
+    },
+    dependencies,
+    optionalDependencies,
+  };
+
+  writeFileSync(
+    path.join(outDir, "package.json"),
+    `${JSON.stringify(stagedManifest, null, 2)}\n`,
+    "utf8",
+  );
+  writeFileSync(path.join(outDir, "README.md"), npmReadme(pkg.version), "utf8");
+
+  const licenseSrc = path.join(REPO_ROOT, "LICENSE");
+  if (existsSync(licenseSrc)) {
+    copyFileSync(licenseSrc, path.join(outDir, "LICENSE"));
+  }
+
+  const bundleKiB = (statSync(bundlePath).size / 1024).toFixed(1);
+  console.log(
+    `[pack-npm] staged ${NPM_PACKAGE_NAME}@${pkg.version} → ${path.relative(CONNECTOR_ROOT, outDir)} (bundle ${bundleKiB} KiB)`,
+  );
+
+  if (!pack) return;
+
+  const packOut = runCapture("npm", ["pack", "--json"], { cwd: outDir });
+  const packedEntries = JSON.parse(packOut);
+  const tarballName = packedEntries[0]?.filename;
+  if (!tarballName) {
+    throw new Error(`npm pack did not report a tarball filename: ${packOut}`);
+  }
+  const tarballPath = path.join(outDir, tarballName);
+  const tarballKiB = (statSync(tarballPath).size / 1024).toFixed(1);
+  console.log(`[pack-npm] packed ${tarballName} (${tarballKiB} KiB)`);
+
+  if (!smoke) return;
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "aa-npm-smoke-"));
+  const tmpDataDir = path.join(tmpRoot, "data");
+  try {
+    console.log(`[pack-npm] smoke-testing isolated npm install in ${tmpRoot}`);
+    writeFileSync(
+      path.join(tmpRoot, "package.json"),
+      JSON.stringify({ name: "aa-npm-smoke", private: true }, null, 2),
+      "utf8",
+    );
+    run("npm", ["install", "--no-audit", "--no-fund", tarballPath], { cwd: tmpRoot });
+
+    const binExt = process.platform === "win32" ? ".cmd" : "";
+    const installedConnector = path.join(tmpRoot, "node_modules", ".bin", `aa-connector${binExt}`);
+    const installedOrches = path.join(tmpRoot, "node_modules", ".bin", `orches${binExt}`);
+
+    const cVer = runCapture(installedConnector, ["--version"], { cwd: tmpRoot });
+    const oVer = runCapture(installedOrches, ["--version"], { cwd: tmpRoot });
+    if (cVer !== pkg.version || oVer !== pkg.version) {
+      throw new Error(`Version mismatch: expected ${pkg.version}, got aa-connector=${cVer}, orches=${oVer}`);
+    }
+
+    const cHelp = runCapture(installedConnector, ["--help"], { cwd: tmpRoot });
+    if (!cHelp.includes("pair [list") || !cHelp.includes("--no-browser")) {
+      throw new Error("aa-connector --help output missing expected commands");
+    }
+
+    const statusJson = JSON.parse(
+      runCapture(installedConnector, ["--data-dir", tmpDataDir, "--json", "status"], { cwd: tmpRoot }),
+    );
+    if (statusJson?.ok !== true || statusJson?.data?.connector_version !== pkg.version) {
+      throw new Error(`Unexpected status output: ${JSON.stringify(statusJson)}`);
+    }
+
+    const skillJson = JSON.parse(
+      runCapture(installedOrches, ["--data-dir", tmpDataDir, "--json", "skill", "status"], {
+        cwd: tmpRoot,
+      }),
+    );
+    if (skillJson?.ok !== true || !Array.isArray(skillJson?.data?.targets)) {
+      throw new Error(`Unexpected orches skill status output: ${JSON.stringify(skillJson)}`);
+    }
+
+    // Boot a real embedded LocalRouter + ConnectorHost via `serve --rpc --shutdown-on-stdin-close`
+    // to verify meshcall-router binary, node:sqlite, zod, and bundled AAP adapters work end-to-end.
+    const installedEntry = path.join(
+      tmpRoot,
+      "node_modules",
+      "@agents-anywhere",
+      "connector",
+      "bin",
+      "aa-connector.mjs",
+    );
+    await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          installedEntry,
+          "--data-dir",
+          tmpDataDir,
+          "serve",
+          "--rpc",
+          "--shutdown-on-stdin-close",
+          "--port",
+          "0",
+          "--mcp-port",
+          "0",
+        ],
+        { cwd: tmpRoot, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      let out = "";
+      let err = "";
+      let readySeen = false;
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`Timed out waiting for serve --rpc ready line. stderr:\n${err}`));
+      }, 20_000);
+
+      child.stdout.on("data", (chunk) => {
+        out += chunk.toString("utf8");
+        const nl = out.indexOf("\n");
+        if (!readySeen && nl !== -1) {
+          readySeen = true;
+          try {
+            const ready = JSON.parse(out.slice(0, nl));
+            if (ready?.event !== "ready" || !ready?.router_url) {
+              throw new Error(`Invalid ready payload: ${out.slice(0, nl)}`);
+            }
+            child.stdin.end();
+          } catch (parseErr) {
+            clearTimeout(timer);
+            child.kill("SIGKILL");
+            reject(parseErr);
+          }
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        err += chunk.toString("utf8");
+      });
+      child.on("error", (spawnErr) => {
+        clearTimeout(timer);
+        reject(spawnErr);
+      });
+      child.on("close", (exitCode) => {
+        clearTimeout(timer);
+        if (!readySeen) {
+          reject(new Error(`serve --rpc exited (${exitCode}) before ready. stderr:\n${err}`));
+          return;
+        }
+        if (exitCode !== 0) {
+          reject(new Error(`serve --rpc exited with ${exitCode} after stdin close. stderr:\n${err}`));
+          return;
+        }
+        resolve(undefined);
+      });
+    });
+
+    console.log(
+      `[pack-npm] smoke test passed: aa-connector@${cVer}, orches@${oVer}, status, skill & live serve --rpc OK`,
+    );
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(`[pack-npm] ERROR: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

@@ -1,0 +1,715 @@
+name: Release v3
+
+# End-to-end build and delivery workflow for Agents Anywhere v3:
+#   1. Desktop v3 installers (macOS universal/arm64/x64, Windows x64, Linux x64 & arm64)
+#      using desktop-v3/scripts/dist-desktop.mjs and the existing env-var signing/notarization scheme.
+#      When signing secrets are omitted, builds proceed unsigned cleanly without failing.
+#   2. Multi-arch Docker images (linux/amd64 + linux/arm64 built natively without QEMU)
+#      published to GHCR: aa-control (server-v3), aa-web (web-v3), aa-router (meshcall-router).
+#   3. npm package @agents-anywhere/connector (aa-connector + orches CLIs), bundled cleanly
+#      without monorepo file:../vendor/aap dependencies, smoke-tested via isolated npm install +
+#      live `serve --rpc`, and published idempotently via `environment: npm` (NPM_TOKEN for initial
+#      publish, or npm Trusted Publishing OIDC with `--provenance`; skips gracefully if unconfigured).
+#   4. GitHub Release attaching all installers, electron-updater yml/blockmaps, SHA256SUMS.txt,
+#      and the packed npm tarball.
+
+on:
+  push:
+    tags:
+      - "v3.*"
+  workflow_dispatch:
+    inputs:
+      components:
+        description: Components to build
+        type: choice
+        options: [all, desktop, docker, npm]
+        default: all
+      mac_arch:
+        description: macOS Desktop architecture (universal builds arm64 + x64)
+        type: choice
+        options: [universal, arm64, x64]
+        default: universal
+      publish_docker:
+        description: Push Docker images to GHCR (manual run; always true on v3.* tag)
+        type: boolean
+        default: false
+      publish_npm:
+        description: Publish @agents-anywhere/connector to npm (manual run; auto on v3.* tag)
+        type: boolean
+        default: false
+      create_release:
+        description: Create or update GitHub Release (manual run; always true on v3.* tag)
+        type: boolean
+        default: false
+      release_tag:
+        description: Optional tag for manual Release / Docker tagging (defaults to v<package version>)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-v3-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 22.23.2
+  YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
+
+jobs:
+  prepare:
+    name: Validate versions & release plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      is_prerelease: ${{ steps.plan.outputs.is_prerelease }}
+      npm_dist_tag: ${{ steps.plan.outputs.npm_dist_tag }}
+      docker_channel_tag: ${{ steps.plan.outputs.docker_channel_tag }}
+      run_desktop: ${{ steps.plan.outputs.run_desktop }}
+      run_docker: ${{ steps.plan.outputs.run_docker }}
+      run_npm: ${{ steps.plan.outputs.run_npm }}
+      do_publish_docker: ${{ steps.plan.outputs.do_publish_docker }}
+      do_publish_npm: ${{ steps.plan.outputs.do_publish_npm }}
+      do_release: ${{ steps.plan.outputs.do_release }}
+      mac_arch: ${{ steps.plan.outputs.mac_arch }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Resolve and validate release metadata
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_COMPONENTS: ${{ inputs.components }}
+          INPUT_MAC_ARCH: ${{ inputs.mac_arch }}
+          INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
+          INPUT_PUBLISH_NPM: ${{ inputs.publish_npm }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const fs = require("node:fs");
+
+          const connVer = JSON.parse(fs.readFileSync("connector-v3/package.json", "utf8")).version;
+          const deskVer = JSON.parse(fs.readFileSync("desktop-v3/package.json", "utf8")).version;
+          const webVer = JSON.parse(fs.readFileSync("web-v3/package.json", "utf8")).version;
+          const srvText = fs.readFileSync("server-v3/pyproject.toml", "utf8");
+          const srvMatch = /^version\s*=\s*"([^"]+)"\s*$/m.exec(srvText);
+          const srvVer = srvMatch ? srvMatch[1] : "";
+
+          if (connVer !== deskVer || connVer !== webVer) {
+            console.error(
+              `Version mismatch across v3 JS packages: connector-v3=${connVer}, desktop-v3=${deskVer}, web-v3=${webVer}`,
+            );
+            process.exit(1);
+          }
+
+          const isTag = process.env.EVENT_NAME === "push";
+          const expectedTag = `v${connVer}`;
+          const tag = isTag
+            ? process.env.REF_NAME
+            : (process.env.INPUT_RELEASE_TAG || "").trim() || expectedTag;
+
+          if (isTag && tag !== expectedTag) {
+            console.error(`Tag ${tag} does not match v3 package.json version (${expectedTag})`);
+            process.exit(1);
+          }
+
+          // server-v3 uses PEP 440 (e.g. "3.0.0" or "3.0.0b1"); verify its X.Y.Z base matches.
+          const baseSemver = connVer.split("-")[0];
+          const baseServer = srvVer.replace(/(?:a|b|rc|\.dev|\.post)\d*$/i, "");
+          if (isTag && baseServer !== baseSemver) {
+            console.error(
+              `server-v3/pyproject.toml base version (${srvVer} -> ${baseServer}) does not match ${baseSemver}`,
+            );
+            process.exit(1);
+          }
+
+          const isPrerelease = connVer.includes("-");
+          let npmDistTag = "latest";
+          if (isPrerelease) {
+            if (connVer.includes("-alpha")) npmDistTag = "alpha";
+            else if (connVer.includes("-beta")) npmDistTag = "beta";
+            else if (connVer.includes("-rc")) npmDistTag = "rc";
+            else npmDistTag = "next";
+          }
+
+          const components = isTag ? "all" : (process.env.INPUT_COMPONENTS || "all");
+          const runDesktop = components === "all" || components === "desktop";
+          const runDocker = components === "all" || components === "docker";
+          const runNpm = components === "all" || components === "npm";
+          const doPublishDocker = isTag || process.env.INPUT_PUBLISH_DOCKER === "true";
+          const doPublishNpm = isTag || process.env.INPUT_PUBLISH_NPM === "true";
+          const doRelease = isTag || process.env.INPUT_CREATE_RELEASE === "true";
+          const macArch = isTag ? "universal" : (process.env.INPUT_MAC_ARCH || "universal");
+
+          const out = {
+            version: connVer,
+            tag,
+            is_prerelease: String(isPrerelease),
+            npm_dist_tag: npmDistTag,
+            docker_channel_tag: isPrerelease ? npmDistTag : "latest",
+            run_desktop: String(runDesktop),
+            run_docker: String(runDocker),
+            run_npm: String(runNpm),
+            do_publish_docker: String(doPublishDocker),
+            do_publish_npm: String(doPublishNpm),
+            do_release: String(doRelease),
+            mac_arch: macArch,
+          };
+          for (const [k, v] of Object.entries(out)) {
+            console.log(`${k}=${v}`);
+          }
+          NODE
+
+  # ── 1. Desktop v3 installers (macOS, Windows, Linux x64 + arm64) ───────────────────────────────────────────────
+
+  desktop:
+    name: Desktop (${{ matrix.label }})
+    needs: prepare
+    if: needs.prepare.outputs.run_desktop == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS
+            os: macos-15
+            platform: mac
+            arch_flag: --${{ needs.prepare.outputs.mac_arch }}
+            artifact: desktop-mac
+          - label: Windows x64
+            os: windows-latest
+            platform: win
+            arch_flag: --x64
+            artifact: desktop-win-x64
+          - label: Linux x64
+            os: ubuntu-24.04
+            platform: linux
+            arch_flag: --x64
+            artifact: desktop-linux-x64
+          - label: Linux arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            arch_flag: --arm64
+            artifact: desktop-linux-arm64
+    env:
+      # Electron binary download & native postinstall scripts must run when packaging Desktop.
+      YARN_ENABLE_SCRIPTS: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install connector-v3 dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: connector-v3
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install web-v3 dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: web-v3
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install desktop-v3 dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: desktop-v3
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Package macOS Desktop (signed/notarized when secrets are configured)
+        if: matrix.platform == 'mac'
+        working-directory: desktop-v3
+        shell: bash
+        env:
+          # Existing env-var signing & notarization scheme (desktop-v3/scripts/release-credentials.mjs)
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          AA_DESKTOP_UPDATE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_FEED_URL }}
+          AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL }}
+        run: |
+          set -euo pipefail
+          # Support passing raw or base64 .p8 private key contents in the APPLE_API_KEY secret.
+          if [[ -n "${APPLE_API_KEY:-}" && ! -f "${APPLE_API_KEY}" ]]; then
+            key_file="${RUNNER_TEMP}/AuthKey.p8"
+            if [[ "${APPLE_API_KEY}" == *"BEGIN PRIVATE KEY"* ]]; then
+              printf '%s\n' "${APPLE_API_KEY}" > "$key_file"
+            else
+              printf '%s' "${APPLE_API_KEY}" | base64 --decode > "$key_file"
+            fi
+            chmod 600 "$key_file"
+            export APPLE_API_KEY="$key_file"
+          fi
+          node scripts/dist-desktop.mjs mac "${{ matrix.arch_flag }}"
+
+      - name: Clean up temporary Apple API key
+        if: always() && matrix.platform == 'mac'
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/AuthKey.p8"
+
+      - name: Package Windows Desktop (Authenticode signed when secrets are configured)
+        if: matrix.platform == 'win'
+        working-directory: desktop-v3
+        shell: bash
+        env:
+          # Existing Windows env-var signing scheme (desktop-v3/scripts/release-credentials.mjs).
+          # Intentionally excludes macOS CSC_LINK/CSC_KEY_PASSWORD so an Apple .p12 never leaks into Windows signing.
+          WIN_CERT_P12_BASE64: ${{ secrets.WIN_CERT_P12_BASE64 }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AA_DESKTOP_UPDATE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_FEED_URL }}
+          AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL }}
+        run: node scripts/dist-desktop.mjs win "${{ matrix.arch_flag }}"
+
+      - name: Package Linux Desktop
+        if: matrix.platform == 'linux'
+        working-directory: desktop-v3
+        shell: bash
+        env:
+          AA_DESKTOP_UPDATE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_FEED_URL }}
+          AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL }}
+        run: node scripts/dist-desktop.mjs linux "${{ matrix.arch_flag }}"
+
+      - name: Upload Desktop release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            desktop-v3/release/*.dmg
+            desktop-v3/release/*.zip
+            desktop-v3/release/*.exe
+            desktop-v3/release/*.AppImage
+            desktop-v3/release/*.deb
+            desktop-v3/release/*.yml
+            desktop-v3/release/*.blockmap
+          if-no-files-found: error
+          retention-days: 14
+
+  # ── 2. v3 Docker images (native linux/amd64 + linux/arm64, merged multi-arch manifest on GHCR) ─────────────────
+
+  docker-native:
+    name: Docker ${{ matrix.image }} (${{ matrix.platform }})
+    needs: prepare
+    if: needs.prepare.outputs.run_docker == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: aa-control
+            context: server-v3
+            file: server-v3/Dockerfile
+            platform: linux/amd64
+            arch: amd64
+            os: ubuntu-24.04
+          - image: aa-control
+            context: server-v3
+            file: server-v3/Dockerfile
+            platform: linux/arm64
+            arch: arm64
+            os: ubuntu-24.04-arm
+          - image: aa-web
+            context: .
+            file: docker/v3/web.Dockerfile
+            platform: linux/amd64
+            arch: amd64
+            os: ubuntu-24.04
+          - image: aa-web
+            context: .
+            file: docker/v3/web.Dockerfile
+            platform: linux/arm64
+            arch: arm64
+            os: ubuntu-24.04-arm
+          - image: aa-router
+            context: docker/v3
+            file: docker/v3/router.Dockerfile
+            platform: linux/amd64
+            arch: amd64
+            os: ubuntu-24.04
+          - image: aa-router
+            context: docker/v3
+            file: docker/v3/router.Dockerfile
+            platform: linux/arm64
+            arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Compute lowercase GHCR image name
+        id: meta
+        shell: bash
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "repo=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: needs.prepare.outputs.do_publish_docker == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image (push by digest when publishing)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+          outputs: ${{ needs.prepare.outputs.do_publish_docker == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.meta.outputs.repo) || 'type=cacheonly' }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: Export pushed digest
+        if: needs.prepare.outputs.do_publish_docker == 'true'
+        shell: bash
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload pushed digest artifact
+        if: needs.prepare.outputs.do_publish_docker == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-merge:
+    name: Docker manifest (${{ matrix.image }})
+    needs: [prepare, docker-native]
+    if: needs.prepare.outputs.run_docker == 'true' && needs.prepare.outputs.do_publish_docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [aa-control, aa-web, aa-router]
+    steps:
+      - name: Download per-arch digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: docker-digest-${{ matrix.image }}-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest list
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL_TAG: ${{ needs.prepare.outputs.docker_channel_tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          repo="ghcr.io/${owner}/${IMAGE_NAME}"
+          sha_tag="sha-${SHORT_SHA:0:8}"
+
+          sources=()
+          for f in /tmp/digests/*; do
+            sources+=("${repo}@sha256:$(basename "$f")")
+          done
+          if [[ ${#sources[@]} -eq 0 ]]; then
+            echo "No image digests found for ${IMAGE_NAME}" >&2
+            exit 1
+          fi
+
+          tags=(
+            -t "${repo}:${VERSION}"
+            -t "${repo}:${TAG}"
+            -t "${repo}:${CHANNEL_TAG}"
+            -t "${repo}:${sha_tag}"
+          )
+          if [[ "${IS_PRERELEASE}" == "false" ]]; then
+            major_minor="$(echo "${VERSION}" | awk -F. '{print $1 "." $2}')"
+            major="$(echo "${VERSION}" | awk -F. '{print $1}')"
+            tags+=(-t "${repo}:${major_minor}" -t "${repo}:${major}")
+          fi
+
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "${repo}:${VERSION}"
+
+  # ── 3. npm package @agents-anywhere/connector (pack + isolated install smoke test + idempotent publish) ────────
+
+  npm-pack:
+    name: npm pack & smoke (@agents-anywhere/connector)
+    needs: prepare
+    if: needs.prepare.outputs.run_npm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # esbuild binary postinstall is required for bundling connector-v3 into dist-npm/.
+      YARN_ENABLE_SCRIPTS: "true"
+    defaults:
+      run:
+        working-directory: connector-v3
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install connector-v3 dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: connector-v3
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run connector-v3 full check suite
+        run: corepack yarn check
+
+      - name: Stage, pack, and smoke-test @agents-anywhere/connector
+        run: corepack yarn pack:npm --skip-build --smoke
+
+      - name: Upload packed npm tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-connector
+          path: |
+            connector-v3/dist-npm/*.tgz
+            connector-v3/dist-npm/package.json
+          if-no-files-found: error
+          retention-days: 14
+
+  npm-publish:
+    name: npm publish (@agents-anywhere/connector)
+    needs: [prepare, npm-pack]
+    if: needs.prepare.outputs.run_npm == 'true' && needs.prepare.outputs.do_publish_npm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Upgrade npm CLI for OIDC Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - name: Download verified npm tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-connector
+          path: ${{ runner.temp }}/npm-connector
+
+      # Modeled on meshcall/.github/workflows/release.yml:
+      # - First release of a brand-new npm package uses NPM_TOKEN (a granular token allowed to publish new packages).
+      # - Once the package exists on npmjs.com and a Trusted Publisher is bound to this repo + workflow + `npm`
+      #   environment, delete NPM_TOKEN and OIDC (`id-token: write`) authenticates automatically.
+      # - Idempotent: skips cleanly if `name@version` already exists on npm.
+      # - Unconfigured credentials warn and skip without blocking Desktop / Docker releases.
+      - name: Publish @agents-anywhere/connector to npm
+        shell: bash
+        env:
+          NPM_TOKEN_VALUE: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
+          PKG_DIR: ${{ runner.temp }}/npm-connector
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('${PKG_DIR}/package.json').name")"
+          version="$(node -p "require('${PKG_DIR}/package.json').version")"
+          tarball="$(ls "${PKG_DIR}"/*.tgz | head -n 1)"
+
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "${name}@${version} is already published on npm; skipping."
+            exit 0
+          fi
+
+          if [[ -n "${NPM_TOKEN_VALUE:-}" ]]; then
+            npmrc_file="${RUNNER_TEMP}/publish.npmrc"
+            printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "${NPM_TOKEN_VALUE}" > "$npmrc_file"
+            chmod 600 "$npmrc_file"
+            trap 'rm -f "$npmrc_file"' EXIT
+            echo "Publishing ${name}@${version} (--tag ${NPM_DIST_TAG}) via NPM_TOKEN with provenance..."
+            NPM_CONFIG_USERCONFIG="$npmrc_file" npm publish "${tarball}" --provenance --access public --tag "${NPM_DIST_TAG}"
+            exit 0
+          fi
+
+          # No NPM_TOKEN set: attempt npm Trusted Publishing (OIDC) only if package already exists on npmjs.com.
+          if ! npm view "${name}" name >/dev/null 2>&1; then
+            echo "::warning::Skipping npm publish for ${name}@${version}: package does not exist on npm yet and NPM_TOKEN secret is not configured. Configure NPM_TOKEN (in the 'npm' GitHub Environment) for the initial publish, then bind a Trusted Publisher on npmjs.com and remove NPM_TOKEN."
+            exit 0
+          fi
+
+          set +e
+          output="$(npm publish "${tarball}" --provenance --access public --tag "${NPM_DIST_TAG}" 2>&1)"
+          status=$?
+          set -e
+          echo "$output"
+          if [[ $status -eq 0 ]]; then
+            exit 0
+          fi
+          if echo "$output" | grep -qiE "ENEEDAUTH|E401|E403|E404|Access token expired|Unable to authenticate|requires you to be logged in"; then
+            echo "::warning::Skipping npm publish for ${name}@${version}: neither NPM_TOKEN nor npm Trusted Publishing OIDC is configured for this workflow yet."
+            exit 0
+          fi
+          exit "$status"
+
+  # ── 4. GitHub Release (aggregates Desktop installers, update feeds, SHA256SUMS, npm tarball) ───────────────────
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, desktop, docker-native, docker-merge, npm-pack, npm-publish]
+    if: >-
+      always()
+      && needs.prepare.outputs.do_release == 'true'
+      && needs.prepare.result == 'success'
+      && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped')
+      && (needs.docker-native.result == 'success' || needs.docker-native.result == 'skipped')
+      && (needs.docker-merge.result == 'success' || needs.docker-merge.result == 'skipped')
+      && (needs.npm-pack.result == 'success' || needs.npm-pack.result == 'skipped')
+      && (needs.npm-publish.result == 'success' || needs.npm-publish.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download Desktop artifacts
+        if: needs.desktop.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download npm tarball
+        if: needs.npm-pack.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-connector
+          path: /tmp/npm-asset
+
+      - name: Assemble release assets & SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          if compgen -G "/tmp/npm-asset/*.tgz" >/dev/null 2>&1; then
+            cp /tmp/npm-asset/*.tgz release-assets/
+          fi
+          (
+            cd release-assets
+            shopt -s nullglob
+            files=(*.dmg *.zip *.exe *.AppImage *.deb *.tgz)
+            if [[ ${#files[@]} -gt 0 ]]; then
+              sha256sum "${files[@]}" > SHA256SUMS.txt
+            fi
+          )
+          ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+          NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
+        run: |
+          set -euo pipefail
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          node - "$notes_file" "$owner" <<'NODE'
+          const fs = require("node:fs");
+          const [outFile, owner] = process.argv.slice(2);
+          const { TAG, VERSION, NPM_DIST_TAG } = process.env;
+          const body = [
+            `## Agents Anywhere ${TAG}`,
+            "",
+            "### Desktop Installers",
+            "Download the installer for your platform from the assets below (includes `latest*.yml` and `.blockmap` feeds for automatic updates, plus `SHA256SUMS.txt`).",
+            "",
+            "### Connector & Orches CLI (`aa-connector` / `orches`)",
+            "```bash",
+            `npm install -g @agents-anywhere/connector@${NPM_DIST_TAG}`,
+            "```",
+            "*(Offline `.tgz` package is also attached in release assets.)*",
+            "",
+            "### Server v3 Docker Images (GHCR, `linux/amd64` + `linux/arm64`)",
+            "```bash",
+            `docker pull ghcr.io/${owner}/aa-control:${VERSION}`,
+            `docker pull ghcr.io/${owner}/aa-web:${VERSION}`,
+            `docker pull ghcr.io/${owner}/aa-router:${VERSION}`,
+            "```",
+            "",
+          ].join("\n");
+          fs.writeFileSync(outFile, body, "utf8");
+          NODE
+
+          shopt -s nullglob
+          assets=(release-assets/*)
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading/updating assets..."
+            if [[ ${#assets[@]} -gt 0 ]]; then
+              gh release upload "${TAG}" "${assets[@]}" --clobber
+            fi
+          else
+            flags=(
+              --title "Agents Anywhere ${TAG}"
+              --notes-file "$notes_file"
+              --generate-notes
+            )
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              flags+=(--prerelease)
+            fi
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              flags+=(--target "${GITHUB_SHA}")
+            fi
+            gh release create "${TAG}" "${assets[@]}" "${flags[@]}"
+          fi

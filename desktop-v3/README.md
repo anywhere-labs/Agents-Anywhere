@@ -66,4 +66,5 @@ corepack yarn dist:linux    # 生成 AppImage / deb + latest-linux.yml
 ## 相关文档
 
 - [AA v3 新版全栈架构整理方案（§2 Desktop）](../docs/v3/next-architecture-proposal.md)
+- [v3 CI/CD 编译与发布指南](../docs/v3/release-cicd.md)
 - [connector-v3 说明](../connector-v3/README.md)
