@@ -59,6 +59,9 @@ import { cn } from "@/lib/utils"
 import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { devicePathBaseName, isWorktreePath, projectCwdOf, projectName, resolveDevicePath, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
+import { languageForPath } from "@/lib/workbench/file-lang"
+import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+import { HIGHLIGHT_MAX_LINES, useHighlightedDiff } from "@/hooks/use-highlighted-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -499,7 +502,8 @@ export function SidePanel({
 
 // ── Changes ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function DiffLines({ lines }: { lines: DiffLine[] }) {
+function DiffLines({ path, lines }: { path: string; lines: DiffLine[] }) {
+  const highlighted = useHighlightedDiff(lines, languageForPath(path, ""))
   return (
     <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
       <CodeBlockContent className="max-h-96 text-xs">
@@ -510,7 +514,7 @@ function DiffLines({ lines }: { lines: DiffLine[] }) {
             </CodeBlockLine>
           ) : (
             <CodeBlockLine key={i} variant={l.kind === "add" ? "added" : l.kind === "del" ? "removed" : "default"}>
-              {l.text}
+              {highlighted[i]}
             </CodeBlockLine>
           )
         )}
@@ -655,7 +659,7 @@ function FileRow({
       </div>
       {open && file.lines.length > 0 && (
         <div className="px-2 pb-2">
-          <DiffLines lines={file.lines} />
+          <DiffLines path={file.path} lines={file.lines} />
         </div>
       )}
     </li>
@@ -711,6 +715,24 @@ export function conversationEdits(messages: Message[]): DiffFile[] {
   return [...byPath.values()]
 }
 
+/** A new file's content, all of it added, highlighted by its extension (a binary file's placeholder stays plain). */
+function UntrackedContent({ path, content, binary }: { path: string; content: string; binary: boolean }) {
+  const lines = useMemo(() => content.split("\n"), [content])
+  const language = binary || lines.length > HIGHLIGHT_MAX_LINES ? "" : languageForPath(path, "")
+  const highlighted = useHighlightedCode(language ? content : "", language)
+  return (
+    <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
+      <CodeBlockContent className="max-h-72 text-xs">
+        {lines.map((line, idx) => (
+          <CodeBlockLine key={idx} variant="added">
+            {language ? (highlighted[idx] ?? line) : line}
+          </CodeBlockLine>
+        ))}
+      </CodeBlockContent>
+    </CodeBlock>
+  )
+}
+
 function UntrackedRow({
   tunnelManager,
   device,
@@ -729,6 +751,7 @@ function UntrackedRow({
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [open, setOpen] = useState(false)
   const [content, setContent] = useState<string | null>(null)
+  const [binary, setBinary] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fullPath = cwd.endsWith("/") || cwd.endsWith("\\") ? `${cwd}${relPath}` : `${cwd}/${relPath}`
@@ -747,6 +770,7 @@ function UntrackedRow({
     setError(null)
     try {
       const res = await tunnelManager.readFile(device, fullPath, { maxBytes: 256 * 1024 })
+      setBinary(res.encoding === "base64")
       setContent(res.encoding === "base64" ? t("panel.binary") : res.content)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -867,15 +891,7 @@ function UntrackedRow({
           ) : error ? (
             <p className="px-2 py-1 text-xs text-destructive">{error}</p>
           ) : (
-            <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
-              <CodeBlockContent className="max-h-72 text-xs">
-                {(content ?? "").split("\n").map((line, idx) => (
-                  <CodeBlockLine key={idx} variant="added">
-                    {line}
-                  </CodeBlockLine>
-                ))}
-              </CodeBlockContent>
-            </CodeBlock>
+            <UntrackedContent path={relPath} content={content ?? ""} binary={binary} />
           )}
         </div>
       )}

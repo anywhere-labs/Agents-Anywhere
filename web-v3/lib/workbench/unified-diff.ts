@@ -79,3 +79,36 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
   }
   return files
 }
+
+/**
+ * The two versions a diff's lines come from, as text for the highlighter: the old one (unchanged and removed lines)
+ * and the new one (unchanged and added lines), so a string or comment that spans lines is coloured as in the file.
+ * Hunk headers belong to neither.
+ */
+export function diffSides(lines: DiffLine[]): { old: string; new: string } {
+  const before: string[] = []
+  const after: string[] = []
+  for (const l of lines) {
+    if (l.kind === "same") {
+      before.push(l.text)
+      after.push(l.text)
+    } else if (l.kind === "del") before.push(l.text)
+    else if (l.kind === "add") after.push(l.text)
+  }
+  return { old: before.join("\n"), new: after.join("\n") }
+}
+
+/**
+ * Each diff line's highlighted content, picked from the old version's lines (removed) or the new version's (unchanged,
+ * added); a line the highlighter has nothing for, and every hunk header, stays its plain text.
+ */
+export function mergeDiffSides<T>(lines: DiffLine[], before: readonly T[], after: readonly T[]): (T | string)[] {
+  let o = 0
+  let n = 0
+  return lines.map((l) => {
+    if (l.kind === "hunk") return l.text
+    if (l.kind === "del") return before[o++] ?? l.text
+    if (l.kind === "same") o++
+    return after[n++] ?? l.text
+  })
+}
