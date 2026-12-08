@@ -23,6 +23,7 @@ import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DesktopUpdateSettingsGroup } from "@/components/desktop/desktop-update-provider"
+import { FactoryResetDialog } from "@/components/desktop/factory-reset-dialog"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { useI18n } from "@/components/i18n-provider"
@@ -49,6 +50,7 @@ export function DesktopThisComputer() {
   const [confirmSwitchNormal, setConfirmSwitchNormal] = useState(false)
   const [confirmSwitchEncrypted, setConfirmSwitchEncrypted] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientsListResponse["clients"][number] | null>(null)
+  const [factoryResetOpen, setFactoryResetOpen] = useState(false)
 
   const bridge = getDesktopBridge()
   const status = desktopState?.status ?? null
@@ -552,6 +554,29 @@ export function DesktopThisComputer() {
         )}
 
         <DesktopUpdateSettingsGroup />
+
+        {bridge.factoryReset && (
+          <Group title={t("desktop.dangerZone")}>
+            <Card>
+              <Row
+                label={t("desktop.factoryResetTitle")}
+                hint={t("desktop.factoryResetHint")}
+              >
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => setFactoryResetOpen(true)}
+                >
+                  <Trash2Icon className="size-3.5" />
+                  {t("desktop.factoryResetAction")}
+                </Button>
+              </Row>
+            </Card>
+          </Group>
+        )}
+
+        <FactoryResetDialog open={factoryResetOpen} onOpenChange={setFactoryResetOpen} />
 
         {confirmDialogs}
       </>

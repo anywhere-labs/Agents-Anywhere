@@ -14,6 +14,10 @@ import type {
   DesktopUpdatePreferences,
   DesktopUpdateState,
   DeviceMode,
+  FactoryResetBackupPayload,
+  FactoryResetExportResult,
+  FactoryResetProgressEvent,
+  FactoryResetResult,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
@@ -106,6 +110,10 @@ const IPC = {
   browserClose: "aa:browser:close",
   browserHideAll: "aa:browser:hide-all",
   browserEvent: "aa:browser:event",
+
+  factoryResetExportBackup: "aa:factory-reset:export-backup",
+  factoryResetExecute: "aa:factory-reset:execute",
+  factoryResetProgressEvent: "aa:factory-reset:progress-event",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -210,6 +218,13 @@ const bridge: DesktopBridge = {
     hideAll: () => invoke<void>(IPC.browserHideAll),
     onEvent: (listener: (event: SideBrowserEvent) => void) =>
       subscribe<SideBrowserEvent>(IPC.browserEvent, listener),
+  }),
+  factoryReset: Object.freeze({
+    exportBackup: (payload: FactoryResetBackupPayload) =>
+      invoke<FactoryResetExportResult>(IPC.factoryResetExportBackup, payload),
+    execute: () => invoke<FactoryResetResult>(IPC.factoryResetExecute),
+    onProgress: (listener: (event: FactoryResetProgressEvent) => void) =>
+      subscribe<FactoryResetProgressEvent>(IPC.factoryResetProgressEvent, listener),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   showContextMenu: (

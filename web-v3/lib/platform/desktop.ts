@@ -183,6 +183,49 @@ export type SideBrowserEvent =
   | { type: "state"; state: SideBrowserTabState }
   | { type: "open-tab"; sourceTabId: string; url: string }
 
+export type FactoryResetStepId =
+  | "stopping_services"
+  | "clearing_secrets"
+  | "clearing_browser_data"
+  | "clearing_connector_data"
+  | "restarting"
+
+export interface FactoryResetProgressEvent {
+  step: FactoryResetStepId
+  percent: number
+  status: "running" | "done" | "error"
+  error?: string
+}
+
+export interface FactoryResetBackupPayload {
+  exportedAt: string
+  preferences?: Record<string, unknown> | null
+  projects?: Array<{
+    deviceId: string
+    cwd: string
+    name: string
+    pinned?: boolean
+  }>
+  assistantConversations?: Array<{
+    id: string
+    title: string
+    updatedAt: number
+    messages: Record<string, unknown>[]
+  }>
+}
+
+export interface FactoryResetExportResult {
+  canceled: boolean
+  filePath?: string
+  bytes?: number
+}
+
+export interface FactoryResetResult {
+  ok: boolean
+  error?: string
+  clearedPaths: string[]
+}
+
 export type NativeContextMenuIcon =
   | "pin"
   | "pin-off"
@@ -345,6 +388,11 @@ export interface DesktopBridge {
     close(tabId: string): Promise<void>
     hideAll(): Promise<void>
     onEvent(listener: (event: SideBrowserEvent) => void): () => void
+  }
+  readonly factoryReset?: {
+    exportBackup(payload: FactoryResetBackupPayload): Promise<FactoryResetExportResult>
+    execute(): Promise<FactoryResetResult>
+    onProgress(listener: (event: FactoryResetProgressEvent) => void): () => void
   }
   openExternal(url: string): Promise<void>
   showContextMenu?: (

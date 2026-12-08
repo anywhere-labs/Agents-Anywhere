@@ -2,7 +2,7 @@
  * Small persisted desktop settings (default control server URL), stored atomically in Electron userData.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
 import type { DesktopLocale, DesktopSettings, DesktopThemeMode, DesktopWindowBounds } from "../shared/bridge.js";
@@ -128,5 +128,23 @@ export class SettingsStore {
     renameSync(tmp, this.file);
     this.#cache = next;
     return next;
+  }
+
+  /** Clears persisted settings file (and any stale temp files) and returns factory defaults. */
+  reset(): DesktopSettings {
+    this.#cache = undefined;
+    rmSync(this.file, { force: true });
+    const dir = path.dirname(this.file);
+    const prefix = `${path.basename(this.file)}.`;
+    try {
+      for (const entry of readdirSync(dir)) {
+        if (entry.startsWith(prefix) && entry.endsWith(".tmp")) {
+          rmSync(path.join(dir, entry), { force: true });
+        }
+      }
+    } catch {
+      // Directory may not exist yet.
+    }
+    return this.get();
   }
 }

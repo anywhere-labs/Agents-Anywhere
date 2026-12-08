@@ -3,6 +3,10 @@ import "fake-indexeddb/auto"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { normalizeCustomServerUrl } from "@/lib/api/control-http"
+import {
+  buildFactoryResetBackupPayload,
+  matchesFactoryResetPhrase,
+} from "@/components/desktop/factory-reset-dialog"
 import { exportPlaceholderParams } from "@/lib/platform/export-params"
 import {
   clientPlatform,
@@ -167,5 +171,90 @@ describe("custom self-hosted server URL normalization", () => {
     ]) {
       expect(() => normalizeCustomServerUrl(bad), bad).toThrow()
     }
+  })
+})
+
+describe("Desktop factory reset confirmation & backup sanitization", () => {
+  it("matches exact localized phrase or ASCII RESET only", () => {
+    expect(matchesFactoryResetPhrase("恢复出厂设置", "恢复出厂设置")).toBe(true)
+    expect(matchesFactoryResetPhrase("  RESET  ", "恢复出厂设置")).toBe(true)
+    expect(matchesFactoryResetPhrase("reset", "RESET")).toBe(true)
+    expect(matchesFactoryResetPhrase("", "RESET")).toBe(false)
+    expect(matchesFactoryResetPhrase("恢复", "恢复出厂设置")).toBe(false)
+    expect(matchesFactoryResetPhrase("yes", "RESET")).toBe(false)
+  })
+
+  it("strips API keys and MCP tokens from renderer backup payload", () => {
+    const payload = buildFactoryResetBackupPayload({
+      preferences: {
+        orchesEnabled: true,
+        assistantPrimary: false,
+        defaultServerUrl: "https://aa.example.com",
+        assistantApprovalMode: "ask",
+        assistantModel: {
+          source: "byok",
+          format: "openai-responses",
+          model: "gpt-5",
+          apiKey: "sk-secret-main",
+          baseUrl: "https://api.example.com",
+          thinking: "medium",
+          webSearch: false,
+        },
+        assistantByokModels: [
+          {
+            id: "byok-1",
+            name: "My Model",
+            format: "openai-responses",
+            model: "gpt-5",
+            apiKey: "sk-secret-byok",
+            baseUrl: "https://byok.example.com",
+          },
+        ],
+        assistantMcpServers: [
+          {
+            id: "mcp-1",
+            name: "Local MCP",
+            url: "http://127.0.0.1:4321",
+            token: "bearer-secret-mcp",
+            enabled: true,
+          },
+        ],
+        assistantExperimental: { jsExecution: false, controlledMode: false },
+      },
+      deviceProjectsMap: {
+        "local:dev-1": [
+          {
+            id: "p1",
+            cwd: "/Users/alice/code/app",
+            name: "app",
+            pinned: true,
+            sort_key: "V",
+            archived: false,
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+      },
+      conversations: [
+        {
+          key: "local::offline::c1",
+          accountId: "local::offline",
+          id: "c1",
+          title: "Plan",
+          updatedAt: 1700000000000,
+          hash: "h1",
+          syncedHash: null,
+          encrypted: false,
+          messages: [{ role: "user", content: "hello" }],
+          settings: null,
+        },
+      ],
+    })
+    const json = JSON.stringify(payload)
+    expect(json).not.toContain("sk-secret-main")
+    expect(json).not.toContain("sk-secret-byok")
+    expect(json).not.toContain("bearer-secret-mcp")
+    expect(json).toContain("/Users/alice/code/app")
+    expect(json).toContain("Plan")
   })
 })
