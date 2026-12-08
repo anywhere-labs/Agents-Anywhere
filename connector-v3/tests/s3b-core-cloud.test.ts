@@ -369,7 +369,7 @@ const TOKEN_ENTRY = (router_url: string): RouterTokenEntry => ({
   router_url,
   token: "",
   token_id: "t1",
-  expires_at: "2026-12-02T00:00:00Z",
+  expires_at: new Date(Date.now() + 7 * 24 * 3600_000).toISOString(),
 });
 
 test("PresenceLoop streams reports, strips content in encrypted mode and reports now on demand", { timeout: 30_000 }, async (t) => {

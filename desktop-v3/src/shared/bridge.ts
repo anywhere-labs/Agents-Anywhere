@@ -88,6 +88,7 @@ export const IPC = {
   deepLinkEvent: "aa:deep-link-event",
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
+  systemResumeEvent: "aa:system:resume",
   showContextMenu: "aa:ui:context-menu",
 
   // Desktop application updates (seamless Generic HTTPS Feed + v2 /healthz fallback)
@@ -436,4 +437,5 @@ export interface DesktopBridge {
   onDeepLink(listener: (route: string) => void): () => void;
   consumePendingDeepLinks(): Promise<string[]>;
   onOpenSettings(listener: () => void): () => void;
+  onSystemResume(listener: () => void): () => void;
 }

@@ -621,13 +621,17 @@ export interface PresenceLoopOptions {
   /** Sent as a hint in encrypted mode only. */
   e2ePublicKey?: string;
   tokens: RouterTokenEntry[];
-  /** New tokens after a 401 / 4401 (`CloudClient.fetchRouterTokens`). */
+  /** New tokens after a 401 / 4401, imminent expiry, or repeated transport drops (`CloudClient.fetchRouterTokens`). */
   refreshTokens?: () => Promise<RouterTokenEntry[]>;
+  /** Invoked when `refreshTokens` rejects with HTTP 401 (device deleted or secret revoked on server). */
+  onRevoked?: () => void;
   /** Build the Mesh for an edge Router entry (tests inject a local router here). */
   meshFactory?: (entry: RouterTokenEntry) => Mesh;
   intervalMs?: number;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
+  /** Proactively refresh tokens whose `expires_at` is within this margin before dialing. Default 5 min. */
+  proactiveRefreshMarginMs?: number;
   /** Backoff used while the control plane does not implement `presence` yet (`method_not_found`). */
   methodMissingBackoffMs?: number;
   log?: (level: "info" | "warn", message: string) => void;
@@ -635,6 +639,18 @@ export interface PresenceLoopOptions {
 
 const DEFAULT_PRESENCE_INTERVAL_MS = 20_000;
 const DEFAULT_METHOD_MISSING_BACKOFF_MS = 5 * 60_000;
+const DEFAULT_PROACTIVE_REFRESH_MARGIN_MS = 5 * 60_000;
+
+/** True when a router token's `expires_at` is within `marginMs` of now (or already expired). */
+export function isRouterTokenExpiringSoon(
+  entry: Pick<RouterTokenEntry, "expires_at">,
+  nowMs: number = Date.now(),
+  marginMs: number = DEFAULT_PROACTIVE_REFRESH_MARGIN_MS,
+): boolean {
+  const exp = Date.parse(entry.expires_at);
+  if (!Number.isFinite(exp)) return false;
+  return exp - nowMs <= marginMs;
+}
 
 /** The Router or the control plane refused the credential (`401` / `4401`). */
 export function isUnauthenticated(error: unknown): boolean {
@@ -673,6 +689,7 @@ export class PresenceLoop {
   #stopController = new AbortController();
   #reportsSent = 0;
   #lastError: string | undefined;
+  #lastRefreshAtMs = 0;
 
   constructor(options: PresenceLoopOptions) {
     this.#options = options;
@@ -763,13 +780,25 @@ export class PresenceLoop {
     const initial = this.#options.initialBackoffMs ?? 1000;
     const max = this.#options.maxBackoffMs ?? 30_000;
     const missingBackoff = this.#options.methodMissingBackoffMs ?? DEFAULT_METHOD_MISSING_BACKOFF_MS;
+    const refreshMarginMs = this.#options.proactiveRefreshMarginMs ?? DEFAULT_PROACTIVE_REFRESH_MARGIN_MS;
     let attempt = 0;
+    let consecutiveFailures = 0;
     let index = 0;
     let loggedMissing = false;
     while (!this.#stopped) {
-      const entry = this.#tokens[index % Math.max(1, this.#tokens.length)];
+      let entry = this.#tokens[index % Math.max(1, this.#tokens.length)];
+      if (
+        entry !== undefined &&
+        isRouterTokenExpiringSoon(entry, Date.now(), refreshMarginMs) &&
+        Date.now() - this.#lastRefreshAtMs > 30_000
+      ) {
+        await this.#refresh();
+        if (this.#stopped) break;
+        entry = this.#tokens[index % Math.max(1, this.#tokens.length)];
+      }
       if (entry === undefined) {
         await this.#sleep(backoffDelay(++attempt, initial, max));
+        if (this.#stopped) break;
         await this.#refresh();
         continue;
       }
@@ -777,8 +806,12 @@ export class PresenceLoop {
       this.#mesh = mesh;
       let healthy = false;
       try {
-        await mesh.clientStream(CONTROL_SERVICE, "presence", {}, this.#reports(() => (healthy = true)));
+        await mesh.clientStream(CONTROL_SERVICE, "presence", {}, this.#reports(() => {
+          healthy = true;
+          consecutiveFailures = 0;
+        }));
         attempt = 0;
+        consecutiveFailures = 0;
         this.#lastError = undefined;
       } catch (error) {
         if (this.#stopped) break;
@@ -791,9 +824,13 @@ export class PresenceLoop {
           }
           await this.#sleep(missingBackoff);
         } else {
+          consecutiveFailures += 1;
           this.#log("warn", `presence stream on ${entry.router_id} ended: ${String(error)}`);
-          if (isUnauthenticated(error)) await this.#refresh();
-          else index++;
+          if (isUnauthenticated(error) || consecutiveFailures >= 2) {
+            await this.#refresh();
+            if (this.#stopped) break;
+          }
+          if (!isUnauthenticated(error)) index++;
           await this.#sleep(backoffDelay(++attempt, initial, max));
         }
       } finally {
@@ -828,8 +865,19 @@ export class PresenceLoop {
   async #refresh(): Promise<void> {
     if (this.#options.refreshTokens === undefined) return;
     try {
-      this.#tokens = [...(await this.#options.refreshTokens())];
+      const refreshed = await this.#options.refreshTokens();
+      this.#lastRefreshAtMs = Date.now();
+      if (refreshed.length > 0) {
+        this.#tokens = [...refreshed];
+      }
     } catch (error) {
+      if (error instanceof CloudHttpError && error.status === 401) {
+        this.#log("warn", "device credentials rejected while refreshing router tokens; stopping presence loop");
+        this.#stopped = true;
+        this.#stopController.abort();
+        this.#options.onRevoked?.();
+        return;
+      }
       this.#log("warn", `could not refresh router tokens: ${String(error)}`);
     }
   }

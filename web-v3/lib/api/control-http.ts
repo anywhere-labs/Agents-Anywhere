@@ -1255,7 +1255,9 @@ export async function streamAssistantEvents(
   onEvent: (msg: AssistantSseMessage) => void,
   signal: AbortSignal
 ): Promise<void> {
-  const res = await fetch(controlFetchUrl(`${normalizeServerUrl(serverUrl)}/assistant/events`), {
+  const targetUrl = `${normalizeServerUrl(serverUrl)}/assistant/events`
+  await ensureDesktopAllowedOrigin(targetUrl)
+  const res = await fetch(controlFetchUrl(targetUrl), {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,

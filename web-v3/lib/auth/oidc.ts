@@ -8,6 +8,7 @@ import type { OidcPublicConfig } from "@/lib/types/v3"
 import { SessionExpiredError } from "@/lib/auth/session"
 
 const PENDING_OIDC_KEY = "aa.v3.oidc.pending"
+const PENDING_OIDC_TTL_MS = 15 * 60_000
 const AUTO_OIDC_ATTEMPT_KEY = "aa.v3.oidc.auto_attempted"
 const AUTO_OIDC_COOLDOWN_MS = 30_000
 
@@ -20,6 +21,42 @@ interface PendingOidcFlow {
   verifier: string
   state: string
   returnTo: string
+  createdAt?: number
+}
+
+function writePendingOidc(pending: PendingOidcFlow): void {
+  const serialized = JSON.stringify(pending)
+  try {
+    localStorage.setItem(PENDING_OIDC_KEY, serialized)
+    // Also remove any stale legacy sessionStorage copy.
+    try {
+      sessionStorage.removeItem(PENDING_OIDC_KEY)
+    } catch {
+      // Ignore secondary storage errors.
+    }
+    return
+  } catch {
+    // Fall back to sessionStorage when localStorage is unavailable (e.g. restricted sandbox).
+  }
+  sessionStorage.setItem(PENDING_OIDC_KEY, serialized)
+}
+
+function consumePendingOidc(): string | null {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(PENDING_OIDC_KEY)
+    localStorage.removeItem(PENDING_OIDC_KEY)
+  } catch {
+    // Ignore storage errors and fall back to sessionStorage.
+  }
+  try {
+    const sessionRaw = sessionStorage.getItem(PENDING_OIDC_KEY)
+    sessionStorage.removeItem(PENDING_OIDC_KEY)
+    if (!raw) raw = sessionRaw
+  } catch {
+    // Ignore storage errors.
+  }
+  return raw
 }
 
 function randomBase64Url(length = 32): string {
@@ -71,8 +108,9 @@ export async function startOidcLogin(options: {
     verifier,
     state,
     returnTo: options.returnTo ?? "/",
+    createdAt: Date.now(),
   }
-  sessionStorage.setItem(PENDING_OIDC_KEY, JSON.stringify(pending))
+  writePendingOidc(pending)
 
   const params = new URLSearchParams({
     response_type: "code",
@@ -91,8 +129,7 @@ export async function completeOidcCallback(params: {
   code: string
   state: string
 }): Promise<{ session: StoredAccountSession; returnTo: string }> {
-  const raw = sessionStorage.getItem(PENDING_OIDC_KEY)
-  sessionStorage.removeItem(PENDING_OIDC_KEY)
+  const raw = consumePendingOidc()
   try {
     sessionStorage.removeItem(AUTO_OIDC_ATTEMPT_KEY)
   } catch {
@@ -101,6 +138,12 @@ export async function completeOidcCallback(params: {
   if (!raw) throw new Error("Missing OIDC login state; please start sign-in again")
 
   const pending = JSON.parse(raw) as PendingOidcFlow
+  if (
+    typeof pending.createdAt === "number" &&
+    Date.now() - pending.createdAt > PENDING_OIDC_TTL_MS
+  ) {
+    throw new Error("OIDC login attempt expired; please start sign-in again")
+  }
   if (pending.state !== params.state) {
     throw new Error("OIDC state mismatch; possible CSRF or expired login attempt")
   }

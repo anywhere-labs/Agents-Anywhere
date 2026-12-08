@@ -85,6 +85,7 @@ const IPC = {
   deepLinkEvent: "aa:deep-link-event",
   deepLinkConsumePending: "aa:deep-link-consume-pending",
   openSettingsEvent: "aa:ui:open-settings",
+  systemResumeEvent: "aa:system:resume",
   showContextMenu: "aa:ui:context-menu",
 
   updatesGetState: "aa:updates:get-state",
@@ -234,6 +235,7 @@ const bridge: DesktopBridge = {
   onDeepLink: (listener: (route: string) => void) => subscribe<string>(IPC.deepLinkEvent, listener),
   consumePendingDeepLinks: () => invoke<string[]>(IPC.deepLinkConsumePending),
   onOpenSettings: (listener: () => void) => subscribe<void>(IPC.openSettingsEvent, () => listener()),
+  onSystemResume: (listener: () => void) => subscribe<void>(IPC.systemResumeEvent, () => listener()),
 };
 
 contextBridge.exposeInMainWorld("aaDesktop", Object.freeze(bridge));

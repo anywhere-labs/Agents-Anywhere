@@ -13,7 +13,7 @@
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
 
-import { Mesh, Router, type RpcDuplex } from "meshcall/web"
+import { Mesh, Router, UnavailableError, type RpcDuplex } from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
 import {
@@ -194,6 +194,8 @@ interface PooledTunnel {
   pinnedPub?: string
 }
 
+const TUNNEL_FRESH_MARGIN_MS = 60_000
+
 const DEFAULT_MAX_RPC_FILE_BYTES = 8 * 1024 * 1024
 
 function toWebSocketUrl(url: string): string {
@@ -355,7 +357,8 @@ export class DeviceTunnelManager {
   private readonly control: ControlPlaneClient | null
   private readonly localProvider?: LocalTunnelProvider
   private readonly pool = new Map<string, PooledTunnel>()
-  private readonly connecting = new Map<string, Promise<PooledTunnel>>()
+  private readonly connecting = new Map<string, { promise: Promise<PooledTunnel>; forced: boolean }>()
+  private readonly connectGen = new Map<string, number>()
   /** Per `(deviceId:sessionId)` AAP state for queue/turn ID resolution & pagination. */
   private readonly sessionBridges = new Map<string, AapSessionBridgeState>()
   /** Single-use client nonces held between `pairing_start` and host Allow -> `pairing_reveal`. */
@@ -397,7 +400,35 @@ export class DeviceTunnelManager {
     return Boolean(conn && conn.deviceId === deviceId)
   }
 
+  private bumpDeviceGen(deviceId: string): number {
+    const next = (this.connectGen.get(deviceId) ?? 0) + 1
+    this.connectGen.set(deviceId, next)
+    return next
+  }
+
+  private isTunnelExpiringSoon(pooled: PooledTunnel): boolean {
+    return pooled.expiresAtMs - Date.now() <= TUNNEL_FRESH_MARGIN_MS
+  }
+
+  /**
+   * True when the error indicates the pooled tunnel credential is no longer accepted:
+   *   - Router explicitly refused (`UnauthenticatedError` with `source: "router"`, HTTP 401 / close 4401)
+   *   - Browser WS upgrade through a reverse proxy masked HTTP 401 as close 1006 (`UnavailableError`)
+   *     while the tunnel credential is expired or within the refresh margin.
+   */
+  private isTunnelRefreshableError(err: unknown, pooled: PooledTunnel): boolean {
+    if (isRouterRefusal(err)) return true
+    if (
+      (err instanceof UnavailableError || inspectRpcError(err).code === "unavailable") &&
+      this.isTunnelExpiringSoon(pooled)
+    ) {
+      return true
+    }
+    return false
+  }
+
   async closeDevice(deviceId: string): Promise<void> {
+    this.bumpDeviceGen(deviceId)
     const existing = this.pool.get(deviceId)
     this.pool.delete(deviceId)
     if (existing) {
@@ -406,6 +437,8 @@ export class DeviceTunnelManager {
   }
 
   async closeAll(): Promise<void> {
+    for (const deviceId of this.pool.keys()) this.bumpDeviceGen(deviceId)
+    for (const deviceId of this.connecting.keys()) this.bumpDeviceGen(deviceId)
     const entries = [...this.pool.values()]
     this.pool.clear()
     await Promise.all(entries.map((entry) => entry.mesh.close().catch(() => undefined)))
@@ -622,8 +655,34 @@ export class DeviceTunnelManager {
         )
       }
       await this.closeDevice(deviceId)
+      let pooledRef: PooledTunnel | null = null
+      let initialCredPending = true
+      const tunnelSource = async (): Promise<string> => {
+        if (initialCredPending) {
+          initialCredPending = false
+          return opened.credential
+        }
+        if (!this.control) {
+          throw new PairingError(
+            "device_offline",
+            "Remote devices require signing in to a control server."
+          )
+        }
+        const refreshed = await this.control.openTunnel({ deviceId, e2eKey: devicePub })
+        if (!refreshed.credential.startsWith("mtun_e2e.")) {
+          throw new PairingError(
+            "e2e_required_locally",
+            "Refused plaintext tunnel for an encrypted device."
+          )
+        }
+        if (pooledRef) {
+          pooledRef.tunnelId = refreshed.tunnel_id
+          pooledRef.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
+        }
+        return refreshed.credential
+      }
       mesh = new Mesh(new Router(toWebSocketUrl(opened.router_url)), {
-        tunnel: opened.credential,
+        tunnel: tunnelSource,
         e2eKey: devicePub,
         e2eIdentity: {
           privateKey: identity.privateKey,
@@ -632,13 +691,15 @@ export class DeviceTunnelManager {
       })
       await mesh.connect()
       const info = await new DeviceClient(mesh, deviceId).info()
-      this.pool.set(deviceId, {
+      pooledRef = {
         deviceId,
         mode: "encrypted",
         tunnelId: opened.tunnel_id,
         expiresAtMs: Date.parse(opened.expires_at) || Date.now() + 3600_000,
         mesh,
-      })
+        pinnedPub: devicePub,
+      }
+      this.pool.set(deviceId, pooledRef)
       return { deviceId, info, trustPub: devicePub }
     } catch (err) {
       await mesh?.close().catch(() => undefined)
@@ -657,14 +718,31 @@ export class DeviceTunnelManager {
 
   private async openTunnelForDevice(
     device: TunnelDeviceTarget,
-    forceRefresh = false
+    forceRefresh = false,
+    failedPooled?: PooledTunnel
   ): Promise<PooledTunnel> {
     const existing = this.pool.get(device.id)
-    if (!forceRefresh && existing) return existing
-    const inflight = this.connecting.get(device.id)
-    if (inflight) return inflight
+    if (!forceRefresh) {
+      if (existing) return existing
+      const inflight = this.connecting.get(device.id)
+      if (inflight) return inflight.promise
+    } else {
+      if (failedPooled && existing && existing !== failedPooled) {
+        return existing
+      }
+      const inflight = this.connecting.get(device.id)
+      if (inflight?.forced) return inflight.promise
+      if (inflight) {
+        // Wait for the in-flight non-forced dial; if it replaced the failed tunnel cleanly, reuse it.
+        const settled = await inflight.promise.catch(() => null)
+        if (settled && (!failedPooled || settled !== failedPooled) && this.pool.get(device.id) === settled) {
+          return settled
+        }
+      }
+    }
 
-    const stale = existing
+    const gen = this.bumpDeviceGen(device.id)
+    const stale = this.pool.get(device.id)
     const task = (async (): Promise<PooledTunnel> => {
       if (stale) {
         if (this.pool.get(device.id) === stale) this.pool.delete(device.id)
@@ -678,10 +756,33 @@ export class DeviceTunnelManager {
           localConn = await this.localProvider.refreshConnection()
         }
         if (localConn && localConn.deviceId === device.id) {
+          let pooledRef: PooledTunnel | null = null
+          let initialCredPending = true
+          const initialCred = localConn.credential
+          const tunnelSource = async (): Promise<string> => {
+            if (initialCredPending) {
+              initialCredPending = false
+              return initialCred
+            }
+            const refreshed = await this.localProvider?.refreshConnection()
+            if (!refreshed || refreshed.deviceId !== device.id) {
+              throw new UnavailableError("Local connector connection changed", { retryable: true })
+            }
+            if (pooledRef) {
+              pooledRef.expiresAtMs = Date.parse(refreshed.expiresAt) || Date.now() + 3600_000
+            }
+            return refreshed.credential
+          }
           const mesh = new Mesh(new Router(toWebSocketUrl(localConn.routerUrl)), {
-            tunnel: localConn.credential,
+            tunnel: tunnelSource,
           })
           await mesh.connect()
+          if (this.connectGen.get(device.id) !== gen) {
+            await mesh.close().catch(() => undefined)
+            const replacement = this.pool.get(device.id)
+            if (replacement) return replacement
+            throw new UnavailableError("Local tunnel was closed while connecting", { retryable: true })
+          }
           const pooled: PooledTunnel = {
             deviceId: device.id,
             mode: "local",
@@ -689,6 +790,7 @@ export class DeviceTunnelManager {
             expiresAtMs: Date.parse(localConn.expiresAt) || Date.now() + 3600_000,
             mesh,
           }
+          pooledRef = pooled
           this.pool.set(device.id, pooled)
           return pooled
         }
@@ -733,8 +835,37 @@ export class DeviceTunnelManager {
           )
         }
         const identity = await vault.getOrCreateClientIdentity()
+        let pooledRef: PooledTunnel | null = null
+        let initialCredPending = true
+        const tunnelSource = async (): Promise<string> => {
+          if (initialCredPending) {
+            initialCredPending = false
+            return opened.credential
+          }
+          if (!this.control) {
+            throw new PairingError(
+              "device_offline",
+              "Remote devices require signing in to a control server."
+            )
+          }
+          const refreshed = await this.control.openTunnel({
+            deviceId: device.id,
+            e2eKey: trust!.device_pub,
+          })
+          if (!refreshed.credential.startsWith("mtun_e2e.")) {
+            throw new PairingError(
+              "e2e_required_locally",
+              "Refused plaintext tunnel for an encrypted device."
+            )
+          }
+          if (pooledRef) {
+            pooledRef.tunnelId = refreshed.tunnel_id
+            pooledRef.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
+          }
+          return refreshed.credential
+        }
         const mesh = new Mesh(new Router(remoteRouterUrl), {
-          tunnel: opened.credential,
+          tunnel: tunnelSource,
           e2eKey: trust!.device_pub,
           e2eIdentity: {
             privateKey: identity.privateKey,
@@ -762,6 +893,12 @@ export class DeviceTunnelManager {
             err instanceof Error ? err.message : "E2E Noise_IK handshake failed"
           )
         }
+        if (this.connectGen.get(device.id) !== gen) {
+          await mesh.close().catch(() => undefined)
+          const replacement = this.pool.get(device.id)
+          if (replacement) return replacement
+          throw new UnavailableError("Encrypted tunnel was closed while connecting", { retryable: true })
+        }
         const pooled: PooledTunnel = {
           deviceId: device.id,
           mode: "encrypted",
@@ -770,14 +907,41 @@ export class DeviceTunnelManager {
           mesh,
           pinnedPub: trust!.device_pub,
         }
+        pooledRef = pooled
         this.pool.set(device.id, pooled)
         return pooled
       }
 
+      let pooledRef: PooledTunnel | null = null
+      let initialCredPending = true
+      const tunnelSource = async (): Promise<string> => {
+        if (initialCredPending) {
+          initialCredPending = false
+          return opened.credential
+        }
+        if (!this.control) {
+          throw new PairingError(
+            "device_offline",
+            "Remote devices require signing in to a control server."
+          )
+        }
+        const refreshed = await this.control.openTunnel({ deviceId: device.id })
+        if (pooledRef) {
+          pooledRef.tunnelId = refreshed.tunnel_id
+          pooledRef.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
+        }
+        return refreshed.credential
+      }
       const mesh = new Mesh(new Router(remoteRouterUrl), {
-        tunnel: opened.credential,
+        tunnel: tunnelSource,
       })
       await mesh.connect()
+      if (this.connectGen.get(device.id) !== gen) {
+        await mesh.close().catch(() => undefined)
+        const replacement = this.pool.get(device.id)
+        if (replacement) return replacement
+        throw new UnavailableError("Tunnel was closed while connecting", { retryable: true })
+      }
       const pooled: PooledTunnel = {
         deviceId: device.id,
         mode: "normal",
@@ -785,15 +949,17 @@ export class DeviceTunnelManager {
         expiresAtMs: Date.parse(opened.expires_at) || Date.now() + 3600_000,
         mesh,
       }
+      pooledRef = pooled
       this.pool.set(device.id, pooled)
       return pooled
     })()
 
-    this.connecting.set(device.id, task)
+    const slot = { promise: task, forced: forceRefresh }
+    this.connecting.set(device.id, slot)
     try {
       return await task
     } finally {
-      if (this.connecting.get(device.id) === task) this.connecting.delete(device.id)
+      if (this.connecting.get(device.id) === slot) this.connecting.delete(device.id)
     }
   }
 
@@ -827,8 +993,8 @@ export class DeviceTunnelManager {
     try {
       return await fn(pooled.mesh)
     } catch (err) {
-      if (isRouterRefusal(err)) {
-        pooled = await this.openTunnelForDevice(device, true)
+      if (this.isTunnelRefreshableError(err, pooled)) {
+        pooled = await this.openTunnelForDevice(device, true, pooled)
         try {
           return await fn(pooled.mesh)
         } catch (retryErr) {
@@ -852,7 +1018,7 @@ export class DeviceTunnelManager {
       }
       return
     } catch (err) {
-      if (!isRouterRefusal(err)) {
+      if (!this.isTunnelRefreshableError(err, pooled)) {
         await this.handlePossibleRevocation(device, pooled, err)
       }
       if (yielded) {
@@ -860,7 +1026,7 @@ export class DeviceTunnelManager {
         throw err
       }
     }
-    pooled = await this.openTunnelForDevice(device, true)
+    pooled = await this.openTunnelForDevice(device, true, pooled)
     try {
       yield* open(pooled.mesh)
     } catch (retryErr) {
@@ -2077,7 +2243,7 @@ export class DeviceTunnelManager {
   }
 
   async attachTerminal(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    device: TunnelDeviceTarget,
     request: TerminalAttachRequest,
     signal?: AbortSignal
   ): Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>> {
@@ -2092,19 +2258,28 @@ export class DeviceTunnelManager {
       request.label,
       signal ? { signal } : undefined
     )
-    const evict = (err: unknown) => {
-      if (isRouterRefusal(err)) void this.evict(device.id, pooled)
+    const handleStreamError = async (err: unknown): Promise<never> => {
+      if (this.isTunnelRefreshableError(err, pooled)) {
+        await this.evict(device.id, pooled)
+        throw err
+      }
+      return this.handlePossibleRevocation(device, pooled, err)
     }
     const wrapped: RpcDuplex<TerminalInputFrame, TerminalOutputFrame> = {
       get trailers() {
         return duplex.trailers
       },
-      send: (item) =>
-        duplex.send(
-          item.type === "input"
-            ? { ...item, data: terminalUtf8Decoder.decode(base64ToBytes(item.data)) }
-            : item
-        ),
+      send: async (item) => {
+        try {
+          return await duplex.send(
+            item.type === "input"
+              ? { ...item, data: terminalUtf8Decoder.decode(base64ToBytes(item.data)) }
+              : item
+          )
+        } catch (err) {
+          return handleStreamError(err)
+        }
+      },
       closeSend: () => duplex.closeSend(),
       cancel: (reason) => duplex.cancel(reason),
       next: async () => {
@@ -2113,8 +2288,7 @@ export class DeviceTunnelManager {
           if (res.done) return { done: true, value: undefined }
           return { done: false, value: mapGeneratedTerminalFrame(res.value) }
         } catch (err) {
-          evict(err)
-          throw err
+          return handleStreamError(err)
         }
       },
       return: async (value?: unknown): Promise<IteratorResult<TerminalOutputFrame, unknown>> => {

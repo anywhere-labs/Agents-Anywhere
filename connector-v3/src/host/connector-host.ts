@@ -98,6 +98,7 @@ const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const ACCESS_TOKEN_REFRESH_MARGIN_MS = 60_000;
 const REMOTE_RETRY_INITIAL_MS = 2_000;
 const REMOTE_RETRY_MAX_MS = 60_000;
+const DEFAULT_REMOTE_LINK_MONITOR_INTERVAL_MS = 2_000;
 
 export interface ConnectorHostOptions {
   dataDir: string;
@@ -127,8 +128,10 @@ export interface ConnectorHostOptions {
   skipLock?: boolean;
   /** `LocalAdmin/shutdown` hook. Default: `stop()`. */
   onShutdownRequested?: (reason?: string) => void | Promise<void>;
-  /** Stop agents / processes cleanly on `stop()` (default true). */
+  /** Override presence heartbeat cadence (tests). */
   presenceIntervalMs?: number;
+  /** Override remote router link health check cadence (tests). */
+  remoteLinkMonitorIntervalMs?: number;
 }
 
 export interface ConnectorReadyPayload {
@@ -263,6 +266,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #remoteMode: DeviceMode | null = null;
   #remoteRetryTimer: NodeJS.Timeout | null = null;
   #remoteRetryDelay = REMOTE_RETRY_INITIAL_MS;
+  #remoteLinkMonitor: NodeJS.Timeout | null = null;
   #remoteGeneration = 0;
   #presence: PresenceLoop | null = null;
   #routerToken: { token: string; expiresAtMs: number } | null = null;
@@ -314,7 +318,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     return this.#lock?.instanceNonce ?? this.#instanceNonce;
   }
   get remoteConnected(): boolean {
-    return this.#remoteServing !== null;
+    if (this.#remoteServing === null) return false;
+    const server = (this.#remoteServing as { server?: { routerConnected?: boolean } }).server;
+    if (typeof server?.routerConnected === "boolean") {
+      return server.routerConnected;
+    }
+    return true;
   }
 
   #log(level: "info" | "warn", message: string, fields?: Record<string, unknown>): void {
@@ -472,6 +481,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     };
     if (this.#remoteRetryTimer) clearTimeout(this.#remoteRetryTimer);
     this.#remoteRetryTimer = null;
+    if (this.#remoteLinkMonitor) clearInterval(this.#remoteLinkMonitor);
+    this.#remoteLinkMonitor = null;
     this.#remoteGeneration += 1;
     this.#localGeneration += 1;
     await quiet(() => this.#disconnectRemoteInternal());
@@ -1318,17 +1329,60 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     }).catch(() => undefined);
   }
 
-  async #latestRouterToken(): Promise<RouterTokenEntry> {
+  async #latestRouterTokens(): Promise<RouterTokenEntry[]> {
     const profile = this.#activeProfile();
     const binding = profile?.binding;
     if (!profile || !binding?.deviceSecret) {
       throw new MeshCallError("failed_precondition", "Device is not enrolled online", { retryable: false, details: { reason: "not_enrolled" } });
     }
     const tokens = await this.#cloud.fetchRouterTokens(profile.serverUrl, binding.deviceId, binding.deviceSecret);
-    const entry = tokens.tokens[0];
+    const entries = tokens.tokens;
+    const entry = entries[0];
     if (!entry) throw new MeshCallError("unavailable", "Control plane returned no router tokens", { retryable: true });
     this.#routerToken = { token: entry.token, expiresAtMs: Date.parse(entry.expires_at) };
-    return entry;
+    return entries;
+  }
+
+  #scheduleHandleRemoteRevoked(profileId: string, generation: number): void {
+    void this.#exclusive(async () => {
+      if (this.#stopping || generation !== this.#remoteGeneration) return;
+      const profile = this.#activeProfile();
+      if (!profile || profile.profileId !== profileId) return;
+      this.#log("warn", "remote device credentials revoked or removed on server; clearing local binding for re-enrollment");
+      await this.#disconnectRemoteInternal();
+      this.#stateDb.clearProfileBinding(profile.profileId);
+      await this.#syncLocalInstance().catch(() => undefined);
+      await this.#syncLocalMcpServer().catch(() => undefined);
+      this.#setConnection("offline");
+    }).catch(() => undefined);
+  }
+
+  #startRemoteLinkMonitor(generation: number): void {
+    if (this.#remoteLinkMonitor) {
+      clearInterval(this.#remoteLinkMonitor);
+      this.#remoteLinkMonitor = null;
+    }
+    const intervalMs = this.options.remoteLinkMonitorIntervalMs ?? DEFAULT_REMOTE_LINK_MONITOR_INTERVAL_MS;
+    if (intervalMs <= 0) return;
+    this.#remoteLinkMonitor = setInterval(() => {
+      if (this.#stopping || generation !== this.#remoteGeneration || this.#remoteServing === null) {
+        if (this.#remoteLinkMonitor) {
+          clearInterval(this.#remoteLinkMonitor);
+          this.#remoteLinkMonitor = null;
+        }
+        return;
+      }
+      const connected = this.remoteConnected;
+      if (!connected && this.#connection === "online") {
+        this.#log("warn", "remote router link lost; waiting for MeshCall reconnect");
+        this.#setConnection("connecting", "Remote router connection interrupted; reconnecting");
+      } else if (connected && this.#connection !== "online") {
+        this.#log("info", "remote router link restored");
+        this.#setConnection("online", null);
+        this.#presence?.reportNow();
+      }
+    }, intervalMs);
+    this.#remoteLinkMonitor.unref();
   }
 
   async #connectRemoteInternal(throwOnError: boolean): Promise<void> {
@@ -1339,12 +1393,29 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     const generation = ++this.#remoteGeneration;
     this.#setConnection("connecting");
     try {
-      const entry = await this.#latestRouterToken();
+      const entries = await this.#latestRouterTokens();
+      const entry = entries[0]!;
+      // Consume the prefetched token once for the initial dial. Every subsequent
+      // invocation happens on reconnect (router restart, close 4401, network drop),
+      // so always request a brand-new token instead of replaying a dead cached token.
+      let initialTokenPending = true;
       const credentials = {
         token: async () => {
-          const cached = this.#routerToken;
-          if (cached && cached.expiresAtMs - Date.now() > 30_000) return cached.token;
-          return (await this.#latestRouterToken()).token;
+          if (initialTokenPending) {
+            initialTokenPending = false;
+            const cached = this.#routerToken;
+            if (cached && cached.expiresAtMs - Date.now() > 30_000) return cached.token;
+          }
+          try {
+            const fresh = await this.#latestRouterTokens();
+            this.#presence?.updateTokens(fresh);
+            return fresh[0]!.token;
+          } catch (err) {
+            if (isRevokedDeviceCredentialsError(err)) {
+              this.#scheduleHandleRemoteRevoked(profile.profileId, generation);
+            }
+            throw err;
+          }
         },
       };
       const mesh = this.options.buildRemoteMesh
@@ -1380,7 +1451,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#remoteProfileId = profile.profileId;
       this.#remoteMode = binding.mode;
       this.#remoteRetryDelay = REMOTE_RETRY_INITIAL_MS;
-      this.#startPresence(profile, entry);
+      this.#startPresence(profile, entries, generation);
+      this.#startRemoteLinkMonitor(generation);
       this.#setConnection("online");
       this.#log("info", "remote mesh online", { mode: binding.mode });
     } catch (error) {
@@ -1412,7 +1484,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteRetryTimer.unref();
   }
 
-  #startPresence(profile: ProfileRecord, entry: RouterTokenEntry): void {
+  #startPresence(profile: ProfileRecord, entries: RouterTokenEntry[], generation: number): void {
     if (this.options.enablePresence === false || !profile.binding) return;
     const binding = profile.binding;
     this.#presence = new PresenceLoop({
@@ -1431,8 +1503,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           sessions: sessions.map((s) => ({ id: s.id, agent_id: s.agent_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at })),
         } as PresenceSnapshot;
       },
-      tokens: [entry],
-      refreshTokens: async () => [await this.#latestRouterToken()],
+      tokens: entries,
+      refreshTokens: async () => this.#latestRouterTokens(),
+      onRevoked: () => this.#scheduleHandleRemoteRevoked(profile.profileId, generation),
       ...(this.options.presenceIntervalMs !== undefined ? { intervalMs: this.options.presenceIntervalMs } : {}),
       log: (level, message) => this.#log(level, message),
     });
@@ -1441,6 +1514,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async #disconnectRemoteInternal(): Promise<void> {
     this.#remoteGeneration += 1;
+    if (this.#remoteLinkMonitor) {
+      clearInterval(this.#remoteLinkMonitor);
+      this.#remoteLinkMonitor = null;
+    }
     const presence = this.#presence;
     const serving = this.#remoteServing;
     const mesh = this.#remoteMesh;
@@ -1449,6 +1526,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteMesh = null;
     this.#remoteProfileId = null;
     this.#remoteMode = null;
+    this.#routerToken = null;
     await presence?.stop().catch(() => undefined);
     await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);

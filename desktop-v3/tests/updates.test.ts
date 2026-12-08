@@ -276,3 +276,136 @@ test("v2-compatible /healthz fallback detects newer server version and honors ig
   await svc.setPreferences({ autoDownload: false, allowPrerelease: true });
   assert.deepEqual(persisted.at(-1), { autoDownload: false, allowPrerelease: true });
 });
+
+test("check() probes /healthz before checkFeed so server-advertised feedUrl takes effect on the first check", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-order-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const requestedUrls: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url === "https://v3.example.test/healthz") {
+      return fakeResponse(
+        JSON.stringify({
+          ok: true,
+          status: "ok",
+          version: "3.0.0",
+          desktop_update_feed_url: "https://cdn.example.test/desktop-v3",
+        }),
+      );
+    }
+    if (url === "https://cdn.example.test/desktop-v3/latest-mac.yml") {
+      return fakeResponse("version: 3.0.5\npath: AgentsAnywhere-3.0.5.dmg\n");
+    }
+    return fakeResponse("not found", { status: 404 });
+  };
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: false,
+    config: {},
+    fetcher,
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  const state = await svc.syncSession("https://v3.example.test");
+  assert.equal(state.status, "available");
+  assert.equal(state.source, "feed");
+  assert.equal(state.latestVersion, "3.0.5");
+  assert.deepEqual(requestedUrls, [
+    "https://v3.example.test/healthz",
+    "https://cdn.example.test/desktop-v3/latest-mac.yml",
+  ]);
+});
+
+test("install() invokes onQuitAndInstallFailed rollback when autoUpdater.quitAndInstall throws", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-rollback-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({ available: { version: "3.0.2" } });
+  const failingAdapter: AutoUpdaterAdapter = {
+    ...mock.adapter,
+    quitAndInstall() {
+      throw new Error("Squirrel helper failed");
+    },
+  };
+
+  const lifecycle: string[] = [];
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    beforeQuitAndInstall: async () => {
+      lifecycle.push("before");
+    },
+    onQuitAndInstallFailed: async () => {
+      lifecycle.push("rollback");
+    },
+    autoUpdater: failingAdapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svc.getState().status, "ready");
+
+  const after = await svc.install();
+  assert.equal(after.status, "error");
+  assert.equal(after.error, "installFailed");
+  assert.deepEqual(lifecycle, ["before", "rollback"]);
+});
+
+test("checkNowIfOverdue() immediately checks after OS sleep advances wall clock past periodic due time", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-sleep-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let fakeNow = 10_000_000;
+  let feedCalls = 0;
+  const fetcher: typeof fetch = async () => {
+    feedCalls += 1;
+    return fakeResponse("version: 3.0.0\n");
+  };
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: false,
+    config: {
+      feedUrl: "https://updates.example.com/v3",
+      startupCheckDelayMs: 0,
+      periodicCheckIntervalMs: 4 * 60 * 60 * 1000,
+    },
+    fetcher,
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+    now: () => fakeNow,
+  });
+  t.after(() => svc.dispose());
+
+  svc.startBackgroundSchedule();
+  // 1 hour later: not overdue yet.
+  fakeNow += 60 * 60 * 1000;
+  assert.equal(await svc.checkNowIfOverdue(), null);
+  assert.equal(feedCalls, 0);
+
+  // 4 more hours later (5 hours total wall clock, simulating laptop sleep): overdue!
+  fakeNow += 4 * 60 * 60 * 1000;
+  const res = await svc.checkNowIfOverdue();
+  assert.ok(res);
+  assert.equal(res.status, "upToDate");
+  assert.equal(feedCalls, 1);
+});

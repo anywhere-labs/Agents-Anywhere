@@ -2,7 +2,7 @@
 // Automatically obtains and renews Router `mt_` tokens from `server-v3` (`POST /auth/router-token`)
 // whenever a Router restarts (401 / UnauthenticatedError) or tokens near expiry.
 
-import { Mesh, Router, UnauthenticatedError } from "meshcall/web"
+import { Mesh, Router, UnauthenticatedError, UnavailableError } from "meshcall/web"
 
 import { issueClientRouterToken } from "@/lib/api/control-http"
 import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
@@ -15,11 +15,25 @@ import type {
 } from "@/lib/types/v3"
 
 const CONTROL_SERVICE = "aa.v3.Control"
+const TOKEN_FRESH_MARGIN_MS = 60_000
 
 export interface ControlPlaneCredentials {
   serverUrl: string
   getAccessToken: () => Promise<string>
   clientId: string
+}
+
+export interface ControlPlaneClientOptions {
+  /** Override token issuance (tests). */
+  issueToken?: (
+    serverUrl: string,
+    bearer: string,
+    clientId: string
+  ) => Promise<{ tokens: RouterTokenEntry[] }>
+  /** Override Mesh construction (tests). */
+  createMesh?: (routerUrl: string, tokenSource: () => Promise<string>) => Mesh
+  /** Override wall clock (tests). */
+  now?: () => number
 }
 
 function toWebRouterUrl(rawUrl: string): string {
@@ -29,63 +43,135 @@ function toWebRouterUrl(rawUrl: string): string {
 
 export class ControlPlaneClient {
   private readonly creds: ControlPlaneCredentials
+  private readonly options: ControlPlaneClientOptions
   private mesh: Mesh | null = null
   private activeToken: RouterTokenEntry | null = null
-  private connectInFlight: Promise<Mesh> | null = null
+  private connectInFlight: { promise: Promise<Mesh>; forced: boolean } | null = null
+  private tokenRefreshInFlight: Promise<RouterTokenEntry> | null = null
+  private generation = 0
 
-  constructor(creds: ControlPlaneCredentials) {
+  constructor(creds: ControlPlaneCredentials, options: ControlPlaneClientOptions = {}) {
     this.creds = creds
+    this.options = options
+  }
+
+  private now(): number {
+    return this.options.now ? this.options.now() : Date.now()
   }
 
   private isTokenFresh(entry: RouterTokenEntry): boolean {
     const exp = Date.parse(entry.expires_at)
     if (!Number.isFinite(exp)) return true
-    return exp - Date.now() > 60_000
+    return exp - this.now() > TOKEN_FRESH_MARGIN_MS
   }
 
-  private async ensureMesh(forceRefresh = false): Promise<Mesh> {
-    if (!forceRefresh && this.mesh && this.activeToken && this.isTokenFresh(this.activeToken)) {
-      return this.mesh
+  private shouldRefreshOnError(err: unknown): boolean {
+    if (err instanceof UnauthenticatedError) return true
+    // Reverse proxies turn HTTP 401 on WS upgrade into close 1006 -> UnavailableError.
+    if (err instanceof UnavailableError && this.activeToken && !this.isTokenFresh(this.activeToken)) {
+      return true
     }
-    if (this.connectInFlight && !forceRefresh) return this.connectInFlight
+    return false
+  }
 
-    this.connectInFlight = (async () => {
-      await this.close()
+  private async fetchFreshToken(): Promise<RouterTokenEntry> {
+    if (this.tokenRefreshInFlight) return this.tokenRefreshInFlight
+    const task = (async () => {
       const bearer = await this.creds.getAccessToken()
-      const issued = await issueClientRouterToken(
-        this.creds.serverUrl,
-        bearer,
-        this.creds.clientId
-      )
+      const issue = this.options.issueToken ?? issueClientRouterToken
+      const issued = await issue(this.creds.serverUrl, bearer, this.creds.clientId)
       const entry = issued.tokens[0]
       if (!entry) {
         throw new Error("Control plane returned no configured MeshCall routers")
       }
+      this.activeToken = entry
+      return entry
+    })()
+    this.tokenRefreshInFlight = task
+    try {
+      return await task
+    } finally {
+      if (this.tokenRefreshInFlight === task) this.tokenRefreshInFlight = null
+    }
+  }
+
+  private async ensureMesh(forceRefresh = false, failedMesh?: Mesh): Promise<Mesh> {
+    // Live MeshCall WebSockets remain valid past token expiry (expiry bounds new connections
+    // only), and the dynamic `token` source fetches a fresh token automatically on reconnect.
+    // Never tear down an open Mesh merely because the cached token nears expiry.
+    if (!forceRefresh) {
+      if (this.mesh) return this.mesh
+      if (this.connectInFlight) return this.connectInFlight.promise
+    } else {
+      if (failedMesh && this.mesh && this.mesh !== failedMesh) {
+        return this.mesh
+      }
+      if (this.connectInFlight?.forced) {
+        return this.connectInFlight.promise
+      }
+    }
+
+    const gen = ++this.generation
+    const prevMesh = this.mesh
+    this.mesh = null
+    this.activeToken = null
+
+    const promise = (async () => {
+      if (prevMesh) {
+        await prevMesh.close().catch(() => undefined)
+      }
+      const entry = await this.fetchFreshToken()
       const routerUrl = toWebRouterUrl(entry.router_url)
       await ensureDesktopAllowedWs(routerUrl)
       const router = new Router(routerUrl)
-      const mesh = new Mesh(router, { token: entry.token })
+      let initialTokenPending = true
+      const tokenSource = async (): Promise<string> => {
+        if (router.isHttp) {
+          if (this.activeToken && this.isTokenFresh(this.activeToken)) {
+            return this.activeToken.token
+          }
+          return (await this.fetchFreshToken()).token
+        }
+        if (initialTokenPending) {
+          initialTokenPending = false
+          if (this.activeToken && this.isTokenFresh(this.activeToken)) {
+            return this.activeToken.token
+          }
+        }
+        return (await this.fetchFreshToken()).token
+      }
+      const mesh = this.options.createMesh
+        ? this.options.createMesh(routerUrl, tokenSource)
+        : new Mesh(router, { token: tokenSource })
       await mesh.connect()
+      if (gen !== this.generation) {
+        await mesh.close().catch(() => undefined)
+        if (this.mesh) return this.mesh
+        throw new UnavailableError("Control plane connection was superseded", { retryable: true })
+      }
       this.mesh = mesh
-      this.activeToken = entry
       return mesh
     })()
 
+    const slot = { promise, forced: forceRefresh }
+    this.connectInFlight = slot
     try {
-      return await this.connectInFlight
+      return await promise
     } finally {
-      this.connectInFlight = null
+      if (this.connectInFlight === slot) {
+        this.connectInFlight = null
+      }
     }
   }
 
   private async callUnary<Req, Res>(method: string, req: Req): Promise<Res> {
+    const mesh = await this.ensureMesh(false)
     try {
-      const mesh = await this.ensureMesh(false)
       return await mesh.unary<Req, Res>(CONTROL_SERVICE, method, req)
     } catch (err) {
-      if (err instanceof UnauthenticatedError) {
-        const mesh = await this.ensureMesh(true)
-        return await mesh.unary<Req, Res>(CONTROL_SERVICE, method, req)
+      if (this.shouldRefreshOnError(err)) {
+        const fresh = await this.ensureMesh(true, mesh)
+        return await fresh.unary<Req, Res>(CONTROL_SERVICE, method, req)
       }
       throw err
     }
@@ -96,23 +182,26 @@ export class ControlPlaneClient {
    * token it issued is gone), fetch a fresh token once and start over.
    */
   private async *streamWithRefresh<T>(open: (mesh: Mesh) => AsyncIterable<T>): AsyncGenerator<T, void, void> {
+    const mesh = await this.ensureMesh(false)
     let yielded = false
     try {
-      for await (const item of open(await this.ensureMesh(false))) {
+      for await (const item of open(mesh)) {
         yielded = true
         yield item
       }
       return
     } catch (err) {
-      if (yielded || !(err instanceof UnauthenticatedError)) throw err
+      if (yielded || !this.shouldRefreshOnError(err)) throw err
     }
-    yield* open(await this.ensureMesh(true))
+    yield* open(await this.ensureMesh(true, mesh))
   }
 
   async close(): Promise<void> {
+    this.generation += 1
     const m = this.mesh
     this.mesh = null
     this.activeToken = null
+    this.connectInFlight = null
     if (m) {
       await m.close().catch(() => undefined)
     }

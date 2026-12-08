@@ -10,7 +10,7 @@ import serializeModule from "@xterm/addon-serialize";
 import headlessModule from "@xterm/headless";
 
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutable } from "../../common/executable.js";
+import { findExecutable, resolveSpawnCommand } from "../../common/executable.js";
 import { resolveUserPath } from "../device/device-ops.js";
 
 const HeadlessTerminalCtor =
@@ -759,7 +759,7 @@ export class TerminalManager {
         delete env.LINES;
         try {
           proc = wrapPty(
-            pty.spawn(shell, shellArgs, {
+            pty.spawn(executable, shellArgs, {
               name: env.TERM ?? "xterm-256color",
               cols,
               rows,
@@ -786,12 +786,15 @@ export class TerminalManager {
         LINES: String(rows),
         ...(opts.env ?? {}),
       };
-      const child = spawn(shell, shellArgs, {
+      const resolvedShell = resolveExecutable(shell, env.PATH) ?? shell;
+      const spawnCmd = resolveSpawnCommand(resolvedShell, shellArgs, env);
+      const child = spawn(spawnCmd.file, spawnCmd.args, {
         cwd,
         env,
         stdio: ["pipe", "pipe", "pipe"],
         detached: !IS_WINDOWS,
         windowsHide: true,
+        ...(spawnCmd.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       await new Promise<void>((resolve, reject) => {
         const onSpawn = () => {
