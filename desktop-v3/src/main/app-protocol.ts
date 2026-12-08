@@ -304,7 +304,6 @@ export async function proxyRequest(
       timedOut = true;
       upstreamAbort.abort();
     }, headersTimeoutMs);
-    headersTimer.unref?.();
   }
   let upstream: Response;
   try {
