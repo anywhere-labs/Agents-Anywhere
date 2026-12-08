@@ -1,5 +1,7 @@
 # Copy to frps.toml when enabling `--profile previews`.
 # frps reads AA_PREVIEW_DOMAIN and AA_PREVIEW_FRP_PLUGIN_SECRET from container environment.
+# IMPORTANT: AA_PREVIEW_FRP_PLUGIN_SECRET MUST be set to a strong non-empty random value;
+# server-v3 fails closed (HTTP 403) when the plugin secret is unset.
 # frps verifies every Login (preview_ticket) and NewProxy (strict subdomain match) via server-v3.
 bindAddr = "0.0.0.0"
 bindPort = 7000

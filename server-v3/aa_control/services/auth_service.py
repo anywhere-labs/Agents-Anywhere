@@ -188,8 +188,31 @@ class AuthService:
             server_time=utc_now_iso(),
         )
 
-    async def register(self, req: RegisterRequest) -> AuthTokenResponse:
+    async def enforce_rate_limit(
+        self,
+        *,
+        bucket: str,
+        limit: int,
+        window_seconds: int = 60,
+        message: str = "rate limit exceeded",
+    ) -> None:
+        allowed = await self._redis.check_rate_limit(
+            bucket=bucket,
+            limit=limit,
+            window_seconds=window_seconds,
+        )
+        if not allowed:
+            raise RateLimitError(message)
+
+    async def register(self, req: RegisterRequest, *, rate_key: str | None = None) -> AuthTokenResponse:
         self._require_local_mode()
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"auth-register:{rate_key}",
+                limit=30,
+                window_seconds=60,
+                message="registration rate limit exceeded",
+            )
         email = req.email.strip().lower()
         if "@" not in email:
             raise ValidationError("valid email is required")
@@ -227,9 +250,23 @@ class AuthService:
             plan_override=user.plan,
         )
 
-    async def login(self, req: LoginRequest) -> AuthTokenResponse:
+    async def login(self, req: LoginRequest, *, rate_key: str | None = None) -> AuthTokenResponse:
         self._require_local_mode()
         email = req.email.strip().lower()
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"auth-login-ip:{rate_key}",
+                limit=30,
+                window_seconds=60,
+                message="login rate limit exceeded",
+            )
+        if email:
+            await self.enforce_rate_limit(
+                bucket=f"auth-login-email:{email}",
+                limit=15,
+                window_seconds=60,
+                message="too many login attempts for this account",
+            )
         user = await self._repo.get_user_by_email(email)
         if user is None or not user.password_hash:
             raise UnauthenticatedError("invalid email or password")
@@ -246,8 +283,15 @@ class AuthService:
             plan_override=user.plan,
         )
 
-    async def refresh(self, refresh_token: str) -> AuthTokenResponse:
+    async def refresh(self, refresh_token: str, *, rate_key: str | None = None) -> AuthTokenResponse:
         """Rotate a server-issued refresh token (supported in BOTH local and oidc modes for Device Flow tokens)."""
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"auth-refresh:{rate_key}",
+                limit=60,
+                window_seconds=60,
+                message="token refresh rate limit exceeded",
+            )
         token_hash = hash_secret_digest(refresh_token)
         stored = await self._repo.get_refresh_token_by_hash(token_hash)
         if stored is None or stored.revoked_at is not None or stored.expires_at < int(time.time()):
@@ -261,8 +305,10 @@ class AuthService:
         if user is None or user.disabled:
             raise UnauthenticatedError("account is unavailable")
 
-        # Rotate refresh token (revoke old before issuing new) preserving exact access_level tier.
-        await self._repo.revoke_refresh_token(token_hash)
+        # Atomically rotate refresh token (single-use CAS across multi-worker / multi-node fleets).
+        revoked = await self._repo.revoke_refresh_token(token_hash)
+        if not revoked:
+            raise UnauthenticatedError("refresh token is invalid or already used")
         lvl: AccessLevel = "device" if stored.access_level == "device" else "full"
         entitlements = self._effective_entitlements_for_user(user)
         return await self._issue_account_session(
@@ -342,7 +388,19 @@ class AuthService:
             interval=interval,
         )
 
-    async def preview_device_flow(self, *, raw_user_code: str) -> DeviceAuthPreviewResponse:
+    async def preview_device_flow(
+        self,
+        *,
+        raw_user_code: str,
+        rate_key: str | None = None,
+    ) -> DeviceAuthPreviewResponse:
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"device-flow-preview:{rate_key}",
+                limit=60,
+                window_seconds=60,
+                message="device code preview rate limit exceeded",
+            )
         normalized = normalize_device_user_code(raw_user_code)
         if normalized is None:
             raise ValidationError("invalid user_code format (expected XXXX-XXXX)", code="invalid_user_code")
@@ -371,6 +429,12 @@ class AuthService:
         raw_user_code: str,
         raw_oidc_token: str | None = None,
     ) -> DeviceAuthClaimResponse:
+        await self.enforce_rate_limit(
+            bucket=f"device-flow-claim:{user.id}",
+            limit=30,
+            window_seconds=60,
+            message="device authorization claim rate limit exceeded",
+        )
         normalized = normalize_device_user_code(raw_user_code)
         if normalized is None:
             raise ValidationError("invalid user_code format (expected XXXX-XXXX)", code="invalid_user_code")
@@ -417,7 +481,13 @@ class AuthService:
             display_name=fresh_row.display_name,
             role=fresh_row.role,
         )
-        await self._redis.save_device_flow(claimed)
+        cas_status = await self._redis.claim_device_flow_cas(claimed)
+        if cas_status == "already_claimed":
+            raise ConflictError("authorization code has already been claimed", code="already_claimed")
+        if cas_status in ("expired", "invalid_status"):
+            raise ControlError("authorization code has expired", code="expired_token", http_status=410)
+        if cas_status != "ok":
+            raise NotFoundError("authorization code not found or expired", code="invalid_user_code")
         await self._repo.record_audit(
             user_id=fresh_row.id,
             actor=f"user:{fresh_row.id}",
@@ -430,32 +500,33 @@ class AuthService:
         )
         return DeviceAuthClaimResponse(ok=True, access_level=record.access_level)
 
-    async def poll_device_flow(self, *, device_code: str) -> DeviceFlowPollResult:
-        record, consumed = await self._redis.poll_device_flow(device_code)
-        if record is None:
+    async def poll_device_flow(
+        self,
+        *,
+        device_code: str,
+        rate_key: str | None = None,
+    ) -> DeviceFlowPollResult:
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"device-flow-poll:{rate_key}",
+                limit=180,
+                window_seconds=60,
+                message="device authorization poll rate limit exceeded",
+            )
+        status, record, interval = await self._redis.poll_device_flow_atomic(
+            device_code,
+            now_unix=time.time(),
+            min_gap=max(0.0, self._settings.device_flow_min_poll_interval_seconds),
+        )
+        if status == "expired":
             return DeviceFlowPollResult(status="expired")
-
-        now_unix = time.time()
-        if record.expires_at_unix <= int(now_unix):
-            return DeviceFlowPollResult(status="expired")
-
-        if record.status == "denied":
+        if status == "denied":
             return DeviceFlowPollResult(status="denied")
-
-        if record.status == "pending":
-            min_gap = max(0, self._settings.device_flow_min_poll_interval_seconds)
-            if record.last_poll_at_unix > 0 and (now_unix - record.last_poll_at_unix) < min_gap:
-                bumped = min(30, record.interval + 2)
-                updated = DeviceFlowRecord(
-                    **{**record.__dict__, "interval": bumped, "last_poll_at_unix": now_unix}
-                )
-                await self._redis.save_device_flow(updated)
-                return DeviceFlowPollResult(status="slow_down", interval=bumped)
-            updated = DeviceFlowRecord(**{**record.__dict__, "last_poll_at_unix": now_unix})
-            await self._redis.save_device_flow(updated)
-            return DeviceFlowPollResult(status="pending", interval=record.interval)
-
-        if record.status == "claimed" and consumed and record.user_id:
+        if status == "slow_down":
+            return DeviceFlowPollResult(status="slow_down", interval=interval or 3)
+        if status == "pending":
+            return DeviceFlowPollResult(status="pending", interval=interval or 1)
+        if status == "claimed" and record is not None and record.user_id:
             user = await self._repo.get_user_by_id(record.user_id)
             if user is None or user.disabled:
                 return DeviceFlowPollResult(status="denied")
@@ -516,8 +587,9 @@ class AuthService:
         assert self._oidc is not None
         assert self._settings.oidc_auth is not None
         identity = await self._oidc.verify_token(token)
-        # Once authoritative /oauth/userinfo or status-sync has updated the profile, don't let stale JWT claims revert it.
-        prefer_synced_profile = identity.subject in self._profile_synced_at
+        # Once authoritative /oauth/userinfo or status-sync has updated the profile (on ANY worker),
+        # don't let stale JWT claims revert it.
+        prefer_synced_profile = await self._has_synced_oidc_profile(identity.subject)
         user = await self._repo.upsert_oidc_user(
             issuer=identity.issuer,
             subject=identity.subject,
@@ -535,8 +607,9 @@ class AuthService:
         active_context = identity.active_context
         # Pull authoritative profile & entitlements from OAuth on first seen account or whenever a newer JWT is issued.
         token_newer = self._is_token_newer_than_sync(identity.raw_claims, user.entitlements_synced_at)
+        user_synced = prefer_synced_profile or await self._has_synced_oidc_profile(user.id)
         needs_oauth_sync = (
-            user.entitlements_synced_at is None and user.id not in self._profile_synced_at
+            user.entitlements_synced_at is None and not user_synced
         ) or (user.entitlements_synced_at is not None and token_newer)
         if needs_oauth_sync:
             try:
@@ -607,10 +680,8 @@ class AuthService:
 
         user_id = session.user.id
         if not force:
-            now = self._clock()
             interval = self._settings.oidc_auth.profile_sync_interval_seconds
-            last_synced = self._profile_synced_at.get(user_id)
-            if last_synced is not None and interval > 0 and (now - last_synced) < interval:
+            if await self._is_oidc_profile_fresh(user_id, interval):
                 return session.user
 
         try:
@@ -644,6 +715,32 @@ class AuthService:
             }
         )
 
+    async def _record_oidc_profile_synced(self, user_id: str) -> None:
+        self._profile_synced_at[user_id] = self._clock()
+        with contextlib.suppress(Exception):
+            await self._redis.mark_oidc_profile_synced(user_id, synced_at_unix=time.time())
+
+    async def _has_synced_oidc_profile(self, user_id: str) -> bool:
+        if user_id in self._profile_synced_at:
+            return True
+        with contextlib.suppress(Exception):
+            return (await self._redis.get_oidc_profile_synced_at(user_id)) is not None
+        return False
+
+    async def _is_oidc_profile_fresh(self, user_id: str, interval: int) -> bool:
+        if interval <= 0:
+            return False
+        now = self._clock()
+        last_synced = self._profile_synced_at.get(user_id)
+        if last_synced is not None and (now - last_synced) < interval:
+            return True
+        if self._clock is time.monotonic:
+            with contextlib.suppress(Exception):
+                remote_ts = await self._redis.get_oidc_profile_synced_at(user_id)
+                if remote_ts is not None and (time.time() - remote_ts) < interval:
+                    return True
+        return False
+
     async def _run_oidc_profile_refresh(
         self,
         *,
@@ -655,10 +752,8 @@ class AuthService:
         assert self._oidc is not None
         assert self._settings.oidc_auth is not None
         if not force:
-            now = self._clock()
             interval = self._settings.oidc_auth.profile_sync_interval_seconds
-            last_synced = self._profile_synced_at.get(user_id)
-            if last_synced is not None and interval > 0 and (now - last_synced) < interval:
+            if await self._is_oidc_profile_fresh(user_id, interval):
                 return None
 
         key = (user_id, bool(oidc_token))
@@ -747,7 +842,7 @@ class AuthService:
                 entitlements=ent_val,
                 sync_entitlements=sync_ent,
             )
-            self._profile_synced_at[user_id] = self._clock()
+            await self._record_oidc_profile_synced(user_id)
             if updated is None:
                 return None
             return _OidcRefreshResult(
@@ -760,7 +855,7 @@ class AuthService:
             status = await self._oidc.fetch_user_status(user_id)
             if status is None:
                 return None
-            self._profile_synced_at[user_id] = self._clock()
+            await self._record_oidc_profile_synced(user_id)
             if status.disabled:
                 await self._repo.set_user_disabled(user_id, True)
                 await self._repo.revoke_all_refresh_tokens_for_user(user_id)
@@ -824,7 +919,7 @@ class AuthService:
                 entitlements=status.entitlements if sync_ent else None,
                 sync_entitlements=sync_ent,
             )
-        self._profile_synced_at[user_id] = self._clock()
+        await self._record_oidc_profile_synced(user_id)
 
     async def run_oidc_status_sync_loop(self) -> None:
         """Periodic background loop syncing upstream OIDC ban state & entitlements snapshots (spec §3)."""
@@ -845,7 +940,10 @@ class AuthService:
                 if lock_token is None:
                     continue
                 subjects = await self._repo.list_oidc_subjects(issuer=issuer)
-                for user_id, _subject in subjects:
+                for idx, (user_id, _subject) in enumerate(subjects):
+                    if idx > 0 and idx % 10 == 0:
+                        with contextlib.suppress(Exception):
+                            await self._redis.extend_lock("oidc_status_sync", lock_token, ttl_seconds=lock_ttl)
                     await self.sync_oidc_user_status(user_id)
             except asyncio.CancelledError:
                 raise
@@ -979,19 +1077,54 @@ class AuthService:
         sep = "&" if "?" in provider.authorize_url else "?"
         return f"{provider.authorize_url}{sep}{params}"
 
+    async def start_oauth_login(
+        self,
+        *,
+        redirect_uri: str,
+        rate_key: str | None = None,
+    ) -> tuple[str, str]:
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"auth-oauth-start:{rate_key}",
+                limit=30,
+                window_seconds=60,
+                message="OAuth start rate limit exceeded",
+            )
+        state = secrets.token_urlsafe(24)
+        url = self.oauth_authorize_url(state=state, redirect_uri=redirect_uri)
+        await self._redis.save_oauth_state(state, redirect_uri=redirect_uri, ttl_seconds=600)
+        return url, state
+
     async def oauth_complete_login(
         self,
         *,
         code: str,
         redirect_uri: str,
+        state: str | None = None,
+        require_state: bool = False,
+        rate_key: str | None = None,
         client_id: str | None = None,
         client_platform: ClientPlatform = "web",
         http_client: httpx.AsyncClient | None = None,
     ) -> AuthTokenResponse:
         self._require_local_mode()
+        if rate_key:
+            await self.enforce_rate_limit(
+                bucket=f"auth-oauth-callback:{rate_key}",
+                limit=30,
+                window_seconds=60,
+                message="OAuth callback rate limit exceeded",
+            )
         provider = self._settings.oauth_provider
         if provider is None:
             raise NotFoundError("OAuth login provider is not configured")
+        if require_state or state is not None:
+            cleaned_state = (state or "").strip()
+            if not cleaned_state:
+                raise UnauthenticatedError("invalid or missing OAuth state")
+            expected_redirect = await self._redis.consume_oauth_state(cleaned_state)
+            if expected_redirect is None or not hmac.compare_digest(expected_redirect, redirect_uri):
+                raise UnauthenticatedError("invalid or expired OAuth state")
         own_client = http_client is None
         client = http_client or httpx.AsyncClient(timeout=10.0)
         try:

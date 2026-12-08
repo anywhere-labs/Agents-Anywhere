@@ -138,6 +138,11 @@ class ControlRpcService:
         self._fanout = fanout_service
         self._push = push_service
         self._app_loop: asyncio.AbstractEventLoop | None = None
+        self._shutting_down = False
+
+    def mark_shutting_down(self) -> None:
+        """Signal graceful worker shutdown so in-flight presence streams don't flap devices offline."""
+        self._shutting_down = True
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Bind the main FastAPI event loop owning DB, Redis, and MeshCall clients."""
@@ -507,9 +512,10 @@ class ControlRpcService:
         except ControlError as exc:
             raise _translate_error(exc) from exc
         finally:
-            await self._on_app_loop(
-                self._devices.mark_device_offline(device.device_id, stream_id=stream_id)
-            )
+            if not self._shutting_down:
+                await self._on_app_loop(
+                    self._devices.mark_device_offline(device.device_id, stream_id=stream_id)
+                )
         return PresenceAck(accepted=accepted)
 
     @mutates(idempotent=False)

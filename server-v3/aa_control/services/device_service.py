@@ -188,6 +188,7 @@ class DeviceService:
                 router_ids=presence.router_ids,
                 summary=presence.summary if next_mode == "normal" else None,
                 e2e_public_key_hint=next_e2e_key if next_mode == "encrypted" else None,
+                stream_id=presence.stream_id,
             )
             await self._redis.set_presence(refreshed)
             presence = refreshed

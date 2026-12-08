@@ -301,6 +301,22 @@ class MeshCallRouterPool:
         )
         return any(checks)
 
+    def _endpoint_cluster_groups(self) -> list[list[RouterEndpoint]]:
+        """Group endpoints that share the same MeshCall cluster (same ``cluster_id`` or ``public_url``).
+
+        Issuing one token per cluster group avoids writing N duplicate tokens into the same etcd
+        cluster while failing over across sibling endpoints within the group if one node is restarting.
+        """
+        groups: dict[str, list[RouterEndpoint]] = {}
+        order: list[str] = []
+        for ep in self._endpoints:
+            key = ep.cluster_id or ep.public_url
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(ep)
+        return [groups[k] for k in order]
+
     async def issue_client_tokens(
         self,
         *,
@@ -311,36 +327,51 @@ class MeshCallRouterPool:
             raise UpstreamUnavailableError("no MeshCall router configured")
         scopes = [RouterScope(service=CONTROL_SERVICE_NAME, methods=["*"])]
 
-        async def _issue_one(ep: RouterEndpoint) -> RouterTokenEntry:
-            mesh = self._meshes[ep.id]
-            issued = await asyncio.wait_for(
-                mesh.auth.issue_token(
-                    scopes=scopes,
-                    ttl_seconds=ttl_seconds,
-                    principal=principal,
-                ),
-                timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
-            )
-            return RouterTokenEntry(
-                router_id=ep.id,
-                router_url=ep.public_url,
-                token=issued.token,
-                token_id=issued.token_id,
-                expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
-            )
+        async def _issue_group(group: list[RouterEndpoint]) -> RouterTokenEntry:
+            start = self._rr_index % len(group)
+            self._rr_index += 1
+            ordered = group[start:] + group[:start]
+            last_exc: Exception | None = None
+            for ep in ordered:
+                mesh = self._meshes.get(ep.id)
+                if mesh is None:
+                    continue
+                try:
+                    issued = await asyncio.wait_for(
+                        mesh.auth.issue_token(
+                            scopes=scopes,
+                            ttl_seconds=ttl_seconds,
+                            principal=principal,
+                        ),
+                        timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
+                    )
+                    return RouterTokenEntry(
+                        router_id=ep.id,
+                        router_url=ep.public_url,
+                        token=issued.token,
+                        token_id=issued.token_id,
+                        expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("failed to issue client router token on {}: {}", ep.id, exc)
+                    last_exc = exc
+            assert last_exc is not None
+            raise last_exc
 
+        groups = self._endpoint_cluster_groups()
         results = await asyncio.gather(
-            *(_issue_one(ep) for ep in self._endpoints),
+            *(_issue_group(group) for group in groups),
             return_exceptions=True,
         )
         entries: list[RouterTokenEntry] = []
         errors: list[str] = []
-        for ep, res in zip(self._endpoints, results, strict=True):
+        for group, res in zip(groups, results, strict=True):
             if isinstance(res, BaseException):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
-                logger.warning("failed to issue client router token on {}: {}", ep.id, res)
-                errors.append(f"{ep.id}: {res}")
+                errors.append(f"{group[0].id}: {res}")
             else:
                 entries.append(res)
         if not entries:
@@ -367,36 +398,51 @@ class MeshCallRouterPool:
             RouterScope(service=CONTROL_SERVICE_NAME, methods=["presence", "notify_push"]),
         ]
 
-        async def _issue_one(ep: RouterEndpoint) -> RouterTokenEntry:
-            mesh = self._meshes[ep.id]
-            issued = await asyncio.wait_for(
-                mesh.auth.issue_token(
-                    scopes=scopes,
-                    ttl_seconds=ttl_seconds,
-                    principal=principal,
-                ),
-                timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
-            )
-            return RouterTokenEntry(
-                router_id=ep.id,
-                router_url=ep.public_url,
-                token=issued.token,
-                token_id=issued.token_id,
-                expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
-            )
+        async def _issue_group(group: list[RouterEndpoint]) -> RouterTokenEntry:
+            start = self._rr_index % len(group)
+            self._rr_index += 1
+            ordered = group[start:] + group[:start]
+            last_exc: Exception | None = None
+            for ep in ordered:
+                mesh = self._meshes.get(ep.id)
+                if mesh is None:
+                    continue
+                try:
+                    issued = await asyncio.wait_for(
+                        mesh.auth.issue_token(
+                            scopes=scopes,
+                            ttl_seconds=ttl_seconds,
+                            principal=principal,
+                        ),
+                        timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
+                    )
+                    return RouterTokenEntry(
+                        router_id=ep.id,
+                        router_url=ep.public_url,
+                        token=issued.token,
+                        token_id=issued.token_id,
+                        expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("failed to issue device router token on {}: {}", ep.id, exc)
+                    last_exc = exc
+            assert last_exc is not None
+            raise last_exc
 
+        groups = self._endpoint_cluster_groups()
         results = await asyncio.gather(
-            *(_issue_one(ep) for ep in self._endpoints),
+            *(_issue_group(group) for group in groups),
             return_exceptions=True,
         )
         entries: list[RouterTokenEntry] = []
         errors: list[str] = []
-        for ep, res in zip(self._endpoints, results, strict=True):
+        for group, res in zip(groups, results, strict=True):
             if isinstance(res, BaseException):
                 if isinstance(res, asyncio.CancelledError):
                     raise res
-                logger.warning("failed to issue device router token on {}: {}", ep.id, res)
-                errors.append(f"{ep.id}: {res}")
+                errors.append(f"{group[0].id}: {res}")
             else:
                 entries.append(res)
         if not entries:
@@ -434,6 +480,8 @@ class MeshCallRouterPool:
         candidates = self._ordered_endpoints(preferred_router_ids)
         last_router_error: Exception | None = None
         last_router_id: str | None = None
+        last_offline_error: Exception | None = None
+        last_offline_msg: str | None = None
         checked_any_registry = False
         for ep in candidates:
             mesh = self._meshes.get(ep.id)
@@ -472,11 +520,15 @@ class MeshCallRouterPool:
                 )
             except Exception as exc:  # noqa: BLE001
                 if _is_device_offline_rpc_error(exc):
-                    raise DeviceOfflineError(f"device {device_id} is not connected to router {ep.id}") from exc
+                    logger.warning("device {} offline on router {}, trying remaining candidates", device_id, ep.id)
+                    last_offline_error = exc
+                    last_offline_msg = f"device {device_id} is not connected to router {ep.id}"
+                    continue
                 if _is_device_timeout_rpc_error(exc):
-                    raise DeviceOfflineError(
-                        f"device {device_id} did not respond in time when opening tunnel on router {ep.id}"
-                    ) from exc
+                    logger.warning("open_tunnel timed out on router {} for device={}, trying remaining candidates", ep.id, device_id)
+                    last_offline_error = exc
+                    last_offline_msg = f"device {device_id} did not respond in time when opening tunnel on router {ep.id}"
+                    continue
                 logger.warning("failed to open tunnel on router {} for device={}: {}", ep.id, device_id, exc)
                 last_router_error = exc
                 last_router_id = ep.id
@@ -492,6 +544,8 @@ class MeshCallRouterPool:
             raise UpstreamUnavailableError(
                 f"failed to open tunnel on router {last_router_id}: {last_router_error}"
             ) from last_router_error
+        if last_offline_error is not None and last_offline_msg is not None:
+            raise DeviceOfflineError(last_offline_msg) from last_offline_error
         if last_router_error is not None:
             raise UpstreamUnavailableError(
                 f"failed to open tunnel on router {last_router_id}: {last_router_error}"
@@ -554,6 +608,8 @@ class MeshCallRouterPool:
         candidates = self._ordered_endpoints()
         last_router_error: Exception | None = None
         last_router_id: str | None = None
+        last_offline_error: Exception | None = None
+        last_offline_msg: str | None = None
         for ep in candidates:
             mesh = self._meshes.get(ep.id)
             if mesh is None:
@@ -573,9 +629,13 @@ class MeshCallRouterPool:
                 return resp.model_dump()
             except Exception as exc:  # noqa: BLE001
                 if _is_device_offline_rpc_error(exc):
-                    raise DeviceOfflineError(f"device {device_id} is not connected to router {ep.id}") from exc
+                    last_offline_error = exc
+                    last_offline_msg = f"device {device_id} is not connected to router {ep.id}"
+                    continue
                 if _is_device_timeout_rpc_error(exc):
-                    raise DeviceOfflineError(f"device {device_id} did not respond in time ({method})") from exc
+                    last_offline_error = exc
+                    last_offline_msg = f"device {device_id} did not respond in time ({method})"
+                    continue
                 if isinstance(exc, MeshCallError):
                     # Preserve application-level DeviceAdmin errors (e.g. pairing_in_progress, pairing_rate_limited).
                     details = exc.details if isinstance(exc.details, dict) else {}
@@ -586,6 +646,8 @@ class MeshCallRouterPool:
                     last_router_id = ep.id
                     continue
                 raise
+        if last_offline_error is not None and last_offline_msg is not None:
+            raise DeviceOfflineError(last_offline_msg) from last_offline_error
         raise UpstreamUnavailableError(
             f"device admin call {method} failed on {last_router_id}: {last_router_error}"
         ) from last_router_error
@@ -614,6 +676,7 @@ class MeshCallRouterPool:
         req = _DynamicPayload.model_validate(payload)
         candidates = self._ordered_endpoints()
         last_err: Exception | None = None
+        last_offline_err: Exception | None = None
         for ep in candidates:
             mesh = self._meshes.get(ep.id)
             if mesh is None:
@@ -633,18 +696,23 @@ class MeshCallRouterPool:
                 )
                 return resp.model_dump()
             except Exception as exc:  # noqa: BLE001
-                # Fail over to another router only on client/transport unavailability, never on
-                # device-offline, deadline, or application-level server errors.
+                # Fail over to remaining candidate routers on transport unavailability or per-router
+                # device-offline errors (e.g. multi-router or transient watch lag), never on
+                # application-level server errors.
+                if _is_device_offline_rpc_error(exc):
+                    last_offline_err = exc
+                    continue
                 if (
                     isinstance(exc, MeshCallError)
                     and exc.code == "unavailable"
-                    and not _is_device_offline_rpc_error(exc)
                     and (not isinstance(exc.details, dict) or exc.details.get("source") != "server")
                 ):
                     logger.warning("device rpc {}.{} failed on router {}: {}", service, method, ep.id, exc)
                     last_err = exc
                     continue
                 raise
+        if last_offline_err is not None:
+            raise last_offline_err
         if last_err is not None:
             raise last_err
         raise UpstreamUnavailableError("no MeshCall router available")

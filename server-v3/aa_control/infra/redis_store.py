@@ -31,6 +31,8 @@ RATE_LIMIT_PREFIX = "aa:v3:rl:"
 LOCK_PREFIX = "aa:v3:lock:"
 DEVICE_FLOW_DEV_PREFIX = "aa:v3:df:dev:"
 DEVICE_FLOW_USR_PREFIX = "aa:v3:df:usr:"
+OAUTH_STATE_PREFIX = "aa:v3:oauth:state:"
+OIDC_PROFILE_SYNC_PREFIX = "aa:v3:oidc:synced:"
 PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
 PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
@@ -45,6 +47,98 @@ if redis.call("get", KEYS[1]) == ARGV[1] then
 else
     return 0
 end
+"""
+
+_EXTEND_LOCK_LUA = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("expire", KEYS[1], math.floor(tonumber(ARGV[2])))
+else
+    return 0
+end
+"""
+
+# Atomically transition a pending device-flow record to claimed without clobbering concurrent updates.
+_CLAIM_DEVICE_FLOW_CAS_LUA = """
+local raw = redis.call("get", KEYS[1])
+if not raw then
+    return "not_found"
+end
+local data = cjson.decode(raw)
+if tonumber(data["expires_at_unix"] or 0) <= tonumber(ARGV[1]) then
+    return "expired"
+end
+if data["status"] == "claimed" then
+    return "already_claimed"
+end
+if data["status"] ~= "pending" then
+    return "invalid_status"
+end
+local ttl = math.floor(math.max(1, tonumber(ARGV[3])))
+redis.call("set", KEYS[1], ARGV[2], "EX", ttl)
+if KEYS[2] and KEYS[2] ~= "" then
+    redis.call("set", KEYS[2], data["device_code"], "EX", ttl)
+end
+return "ok"
+"""
+
+# Atomically poll a device-flow record: updates pending poll timestamp in-place (never clobbering a concurrent
+# claim), or atomically consumes and deletes both keys once when status == "claimed".
+_POLL_DEVICE_FLOW_ATOMIC_LUA = """
+local raw = redis.call("get", KEYS[1])
+if not raw then
+    return {"expired", ""}
+end
+local data = cjson.decode(raw)
+local now_unix = tonumber(ARGV[1])
+local min_gap = tonumber(ARGV[2])
+local expires_at = tonumber(data["expires_at_unix"] or 0)
+if expires_at <= math.floor(now_unix) then
+    redis.call("del", KEYS[1])
+    if KEYS[2] and KEYS[2] ~= "" then
+        redis.call("del", KEYS[2])
+    end
+    return {"expired", ""}
+end
+local status = data["status"]
+if status == "denied" then
+    return {"denied", ""}
+end
+if status == "claimed" then
+    redis.call("del", KEYS[1])
+    if KEYS[2] and KEYS[2] ~= "" then
+        redis.call("del", KEYS[2])
+    end
+    return {"claimed", raw}
+end
+if status == "pending" then
+    local rem = math.floor(math.max(1, expires_at - math.floor(now_unix)))
+    local last_poll = tonumber(data["last_poll_at_unix"] or 0)
+    local interval = math.floor(tonumber(data["interval"] or 1))
+    if last_poll > 0 and (now_unix - last_poll) < min_gap then
+        local bumped = math.floor(math.min(30, interval + 2))
+        data["interval"] = bumped
+        data["last_poll_at_unix"] = now_unix
+        redis.call("set", KEYS[1], cjson.encode(data), "EX", rem)
+        return {"slow_down", tostring(bumped)}
+    end
+    data["last_poll_at_unix"] = now_unix
+    redis.call("set", KEYS[1], cjson.encode(data), "EX", rem)
+    return {"pending", tostring(interval)}
+end
+return {"expired", ""}
+"""
+
+# Atomically move due delayed push retries from the ZSET into the ready list in one round-trip.
+_PROMOTE_DUE_PUSH_LUA = """
+local due = redis.call("zrangebyscore", KEYS[1], "-inf", ARGV[1], "LIMIT", 0, tonumber(ARGV[2]))
+if #due == 0 then
+    return 0
+end
+for _, item in ipairs(due) do
+    redis.call("zrem", KEYS[1], item)
+    redis.call("rpush", KEYS[2], item)
+end
+return #due
 """
 
 # Atomically consume a claimed device-flow record once on poll, deleting both device_code and user_code keys.
@@ -726,6 +820,71 @@ class RedisControlStore:
             ex=remaining,
         )
 
+    async def claim_device_flow_cas(
+        self,
+        record: DeviceFlowRecord,
+        *,
+        now_unix: int | None = None,
+    ) -> str:
+        """Atomically transition a pending device flow to ``claimed``.
+
+        Returns one of ``"ok"``, ``"not_found"``, ``"expired"``, ``"already_claimed"``, or ``"invalid_status"``.
+        """
+        now_int = int(now_unix if now_unix is not None else time.time())
+        remaining = max(1, record.expires_at_unix - now_int)
+        res = await self._redis.eval(
+            _CLAIM_DEVICE_FLOW_CAS_LUA,
+            2,
+            self._df_dev_key(record.device_code),
+            self._df_usr_key(record.user_code),
+            str(now_int),
+            json.dumps(_encode_device_flow(record), ensure_ascii=False),
+            str(remaining),
+        )
+        return res.decode("utf-8") if isinstance(res, bytes) else str(res)
+
+    async def poll_device_flow_atomic(
+        self,
+        device_code: str,
+        *,
+        now_unix: float | None = None,
+        min_gap: float = 0.0,
+    ) -> tuple[str, DeviceFlowRecord | None, int | None]:
+        """Atomically poll a device-flow record without clobbering concurrent claims.
+
+        Returns ``(status, record_or_none, interval_or_none)`` where ``status`` is one of
+        ``"claimed"``, ``"pending"``, ``"slow_down"``, ``"denied"``, or ``"expired"``.
+        """
+        dev_key = self._df_dev_key(device_code)
+        existing = await self.get_device_flow_by_device_code(device_code)
+        if existing is None:
+            return "expired", None, None
+        usr_key = self._df_usr_key(existing.user_code)
+        now = now_unix if now_unix is not None else time.time()
+        res = await self._redis.eval(
+            _POLL_DEVICE_FLOW_ATOMIC_LUA,
+            2,
+            dev_key,
+            usr_key,
+            str(now),
+            str(max(0.0, min_gap)),
+        )
+        if not isinstance(res, (list, tuple)) or len(res) < 2:
+            return "expired", None, None
+        raw_status, raw_val = res[0], res[1]
+        status = raw_status.decode("utf-8") if isinstance(raw_status, bytes) else str(raw_status)
+        if status == "claimed":
+            record = _decode_device_flow(raw_val)
+            return ("claimed", record, None) if record is not None else ("expired", None, None)
+        if status in ("pending", "slow_down"):
+            val_str = raw_val.decode("utf-8") if isinstance(raw_val, bytes) else str(raw_val)
+            try:
+                interval = int(float(val_str))
+            except ValueError:
+                interval = 1
+            return status, None, interval
+        return status, None, None
+
     async def poll_device_flow(self, device_code: str) -> tuple[DeviceFlowRecord | None, bool]:
         """Return ``(record, consumed)``. If ``status == 'claimed'``, atomically deletes both keys once."""
         dev_key = self._df_dev_key(device_code)
@@ -740,6 +899,53 @@ class RedisControlStore:
         if record is None:
             return None, False
         return record, record.status == "claimed"
+
+    # ------------------------------------------------------------------
+    # OAuth CSRF state tokens & cross-worker OIDC profile-sync markers
+    # ------------------------------------------------------------------
+
+    async def save_oauth_state(
+        self,
+        state: str,
+        *,
+        redirect_uri: str,
+        ttl_seconds: int = 600,
+    ) -> None:
+        await self._redis.set(
+            f"{OAUTH_STATE_PREFIX}{state}",
+            redirect_uri,
+            ex=max(60, ttl_seconds),
+        )
+
+    async def consume_oauth_state(self, state: str) -> str | None:
+        raw = await self._redis.eval(_POP_KEY_LUA, 1, f"{OAUTH_STATE_PREFIX}{state}")
+        if raw is None:
+            return None
+        return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+
+    async def mark_oidc_profile_synced(
+        self,
+        user_id: str,
+        *,
+        synced_at_unix: float | None = None,
+        ttl_seconds: int = 86400,
+    ) -> None:
+        ts = synced_at_unix if synced_at_unix is not None else time.time()
+        await self._redis.set(
+            f"{OIDC_PROFILE_SYNC_PREFIX}{user_id}",
+            f"{ts:.6f}",
+            ex=max(60, ttl_seconds),
+        )
+
+    async def get_oidc_profile_synced_at(self, user_id: str) -> float | None:
+        raw = await self._redis.get(f"{OIDC_PROFILE_SYNC_PREFIX}{user_id}")
+        if raw is None:
+            return None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            return float(text)
+        except ValueError:
+            return None
 
     # ------------------------------------------------------------------
     # Preview single-use 60s auth codes
@@ -863,26 +1069,22 @@ class RedisControlStore:
 
     async def promote_due_push_retries(self, *, now_unix: float | None = None, batch_size: int = 200) -> int:
         now = now_unix if now_unix is not None else time.time()
+        limit = max(1, batch_size)
         promoted = 0
         while True:
-            due = await self._redis.zrangebyscore(
-                PUSH_DELAYED_KEY,
-                min="-inf",
-                max=now,
-                start=0,
-                num=max(1, batch_size),
+            moved = int(
+                await self._redis.eval(
+                    _PROMOTE_DUE_PUSH_LUA,
+                    2,
+                    PUSH_DELAYED_KEY,
+                    PUSH_READY_KEY,
+                    str(now),
+                    str(limit),
+                )
+                or 0
             )
-            if not due:
-                break
-            moved_in_batch = 0
-            for item in due:
-                removed = await self._redis.zrem(PUSH_DELAYED_KEY, item)
-                if removed:
-                    raw = item.decode("utf-8") if isinstance(item, bytes) else str(item)
-                    await self._redis.rpush(PUSH_READY_KEY, raw)
-                    promoted += 1
-                    moved_in_batch += 1
-            if len(due) < batch_size or moved_in_batch == 0:
+            promoted += moved
+            if moved < limit:
                 break
         return promoted
 
@@ -946,6 +1148,16 @@ class RedisControlStore:
 
     async def release_lock(self, name: str, token: str) -> None:
         await self._redis.eval(_RELEASE_LOCK_LUA, 1, f"{LOCK_PREFIX}{name}", token)
+
+    async def extend_lock(self, name: str, token: str, *, ttl_seconds: int = 30) -> bool:
+        extended = await self._redis.eval(
+            _EXTEND_LOCK_LUA,
+            1,
+            f"{LOCK_PREFIX}{name}",
+            token,
+            str(max(1, ttl_seconds)),
+        )
+        return bool(int(extended or 0))
 
     # ------------------------------------------------------------------
     # Admin analytics snapshot cache, prewarm heartbeat & recent timezones

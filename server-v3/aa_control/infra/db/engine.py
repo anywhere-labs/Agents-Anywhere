@@ -17,8 +17,8 @@ def normalize_async_database_url(url: str) -> str:
 def create_engine(
     database_url: str,
     *,
-    pool_size: int = 20,
-    max_overflow: int = 30,
+    pool_size: int = 10,
+    max_overflow: int = 15,
     pool_timeout: float = 15.0,
     pool_recycle: int = 1800,
 ) -> AsyncEngine:

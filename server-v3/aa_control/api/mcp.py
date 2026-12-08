@@ -55,9 +55,18 @@ async def oauth_authorization_server(
 
 @router.post("/oauth/register", status_code=201)
 async def oauth_register_client(
+    request: Request,
     payload: McpDynamicClientRegisterRequest,
+    auth: Annotated[AuthService, Depends(get_auth_service)],
     mcp: Annotated[McpService, Depends(get_mcp_service)],
 ) -> dict[str, Any]:
+    client_host = request.client.host if request.client else "unknown"
+    await auth.enforce_rate_limit(
+        bucket=f"mcp-oauth-register:{client_host}",
+        limit=20,
+        window_seconds=60,
+        message="OAuth client registration rate limit exceeded",
+    )
     return await mcp.register_client(
         client_name=payload.client_name,
         redirect_uris=payload.redirect_uris,
@@ -125,6 +134,8 @@ async def oauth_authorize_approve(
 
 @router.post("/oauth/token")
 async def oauth_token(
+    request: Request,
+    auth: Annotated[AuthService, Depends(get_auth_service)],
     mcp: Annotated[McpService, Depends(get_mcp_service)],
     grant_type: str = Form(...),
     client_id: str = Form(...),
@@ -132,6 +143,13 @@ async def oauth_token(
     redirect_uri: str = Form(...),
     code_verifier: str = Form(...),
 ) -> JSONResponse:
+    client_host = request.client.host if request.client else "unknown"
+    await auth.enforce_rate_limit(
+        bucket=f"mcp-oauth-token:{client_host}",
+        limit=60,
+        window_seconds=60,
+        message="OAuth token exchange rate limit exceeded",
+    )
     if grant_type != "authorization_code":
         return JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})
     result = await mcp.exchange_code(

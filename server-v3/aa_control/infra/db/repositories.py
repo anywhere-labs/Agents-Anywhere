@@ -2750,6 +2750,18 @@ class ControlRepository:
             )
             return int(res.rowcount or 0)
 
+    async def close_expired_previews(self, *, now_unix: int | None = None) -> int:
+        now_ts = int(now_unix if now_unix is not None else time.time())
+        now_iso = utc_now_iso()
+        tbl = schema.previews
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(tbl.c.status == "active", tbl.c.expires_at <= now_ts)
+                .values(status="closed", closed_at=now_iso)
+            )
+            return int(res.rowcount or 0)
+
     # ------------------------------------------------------------------
     # Runtime instance settings (key-value overrides in PG)
     # ------------------------------------------------------------------

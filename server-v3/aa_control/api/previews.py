@@ -12,7 +12,7 @@ from aa_control.api.deps import (
     require_admin_user,
     require_full_user,
 )
-from aa_control.core.errors import ForbiddenError
+from aa_control.core.errors import ForbiddenError, RateLimitError
 from aa_control.core.models import (
     AdminPreviewListResponse,
     AdminPreviewPolicyListResponse,
@@ -38,7 +38,12 @@ router = APIRouter(tags=["previews"])
 
 def _verify_internal_secret(request: Request, provided: str | None) -> None:
     expected = request.app.state.settings.previews.frp_plugin_secret
-    if expected and (not provided or not hmac.compare_digest(provided, expected)):
+    if not expected:
+        raise ForbiddenError(
+            "internal preview gateway secret is not configured",
+            code="plugin_secret_unconfigured",
+        )
+    if not provided or not hmac.compare_digest(provided, expected):
         raise ForbiddenError("invalid internal preview gateway secret", code="invalid_plugin_secret")
 
 
@@ -158,10 +163,26 @@ async def gateway_exchange_preview_auth_code(
 
 @router.get("/internal/previews/tls-ask")
 async def internal_preview_tls_ask(
+    request: Request,
     previews: Annotated[PreviewService, Depends(get_preview_service)],
     domain: Annotated[str, Query(min_length=1, max_length=255)] = "",
+    secret: Annotated[str | None, Query(max_length=256)] = None,
+    x_aa_preview_secret: Annotated[str | None, Header(alias="X-AA-Frps-Secret")] = None,
 ) -> Response:
     """Caddy on-demand TLS check: allow cert issuance strictly for active preview subdomains."""
+    expected_tls_secret = request.app.state.settings.previews.tls_ask_secret
+    if expected_tls_secret:
+        provided = x_aa_preview_secret or secret
+        if not provided or not hmac.compare_digest(provided, expected_tls_secret):
+            raise ForbiddenError("invalid internal tls-ask secret", code="invalid_plugin_secret")
+    client_host = request.client.host if request.client else "unknown"
+    allowed = await request.app.state.redis_store.check_rate_limit(
+        bucket=f"preview-tls-ask:{client_host}",
+        limit=120,
+        window_seconds=60,
+    )
+    if not allowed:
+        raise RateLimitError("preview tls-ask rate limit exceeded")
     if domain and await previews.is_active_preview_host(host=domain):
         return Response(status_code=200)
     return Response(status_code=404)

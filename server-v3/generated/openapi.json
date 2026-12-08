@@ -4059,11 +4059,16 @@
           "redirect_uri": {
             "title": "Redirect Uri",
             "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
           }
         },
         "required": [
           "code",
-          "redirect_uri"
+          "redirect_uri",
+          "state"
         ],
         "title": "OAuthCallbackRequest",
         "type": "object"
@@ -10220,6 +10225,39 @@
               "minLength": 1,
               "title": "Domain",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "secret",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Secret"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-AA-Frps-Secret",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Aa-Frps-Secret"
             }
           }
         ],

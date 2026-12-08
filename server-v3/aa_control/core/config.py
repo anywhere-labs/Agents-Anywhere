@@ -33,6 +33,7 @@ class RouterEndpoint:
     username: str
     password: str = field(repr=False)
     failover_urls: tuple[str, ...] = ()
+    cluster_id: str | None = None
 
     @property
     def bootstrap_urls(self) -> tuple[str, ...]:
@@ -158,12 +159,14 @@ class PreviewConfig:
     frp_server_addr: str = ""
     frp_tls: FrpTlsSettings = field(default_factory=FrpTlsSettings)
     frp_plugin_secret: str | None = field(default=None, repr=False)
+    tls_ask_secret: str | None = field(default=None, repr=False)
     default_allow_private: bool = True
     default_allow_public: bool = False
     default_max_active: int = 5
     default_ttl_minutes: int = 60
     default_max_ttl_minutes: int = 240
     auth_code_ttl_seconds: int = 60
+    cleanup_interval_seconds: float = 60.0
 
     def policy_defaults(self) -> PreviewPolicyDefaults:
         return PreviewPolicyDefaults(
@@ -444,8 +447,8 @@ class ControlSettings:
     normal_digest_cache_ttl_seconds: int = 3600
     redis_max_connections: int = 512
     max_watch_streams_per_user: int = 16
-    db_pool_size: int = 20
-    db_max_overflow: int = 30
+    db_pool_size: int = 10
+    db_max_overflow: int = 15
     db_pool_timeout_seconds: float = 15.0
     db_pool_recycle_seconds: int = 1800
     fanout_timeout_seconds: float = 3.0
@@ -544,8 +547,8 @@ class ControlSettings:
             normal_digest_cache_ttl_seconds=int(os.environ.get("AA_CONTROL_DIGEST_CACHE_TTL", "3600")),
             redis_max_connections=max(32, int(os.environ.get("AA_CONTROL_REDIS_MAX_CONNECTIONS", "512"))),
             max_watch_streams_per_user=max(1, int(os.environ.get("AA_CONTROL_MAX_WATCH_STREAMS_PER_USER", "16"))),
-            db_pool_size=max(2, int(os.environ.get("AA_CONTROL_DB_POOL_SIZE", "20"))),
-            db_max_overflow=max(0, int(os.environ.get("AA_CONTROL_DB_MAX_OVERFLOW", "30"))),
+            db_pool_size=max(2, int(os.environ.get("AA_CONTROL_DB_POOL_SIZE", "10"))),
+            db_max_overflow=max(0, int(os.environ.get("AA_CONTROL_DB_MAX_OVERFLOW", "15"))),
             db_pool_timeout_seconds=max(1.0, float(os.environ.get("AA_CONTROL_DB_POOL_TIMEOUT", "15"))),
             db_pool_recycle_seconds=max(60, int(os.environ.get("AA_CONTROL_DB_POOL_RECYCLE", "1800"))),
             fanout_timeout_seconds=float(os.environ.get("AA_CONTROL_FANOUT_TIMEOUT", "3.0")),
@@ -622,12 +625,14 @@ def _parse_preview_env() -> PreviewConfig:
         frp_server_addr=frp_addr,
         frp_tls=frp_tls,
         frp_plugin_secret=os.environ.get("AA_CONTROL_PREVIEW_FRP_PLUGIN_SECRET", "").strip() or None,
+        tls_ask_secret=os.environ.get("AA_CONTROL_PREVIEW_TLS_ASK_SECRET", "").strip() or None,
         default_allow_private=_env_bool("AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PRIVATE", default=True),
         default_allow_public=_env_bool("AA_CONTROL_PREVIEW_DEFAULT_ALLOW_PUBLIC", default=False),
         default_max_active=max(0, int(os.environ.get("AA_CONTROL_PREVIEW_MAX_ACTIVE", "5"))),
         default_ttl_minutes=max(1, int(os.environ.get("AA_CONTROL_PREVIEW_DEFAULT_TTL_MINUTES", "60"))),
         default_max_ttl_minutes=max(1, int(os.environ.get("AA_CONTROL_PREVIEW_MAX_TTL_MINUTES", "240"))),
         auth_code_ttl_seconds=max(10, int(os.environ.get("AA_CONTROL_PREVIEW_AUTH_CODE_TTL", "60"))),
+        cleanup_interval_seconds=max(5.0, float(os.environ.get("AA_CONTROL_PREVIEW_CLEANUP_INTERVAL", "60"))),
     )
 
 
@@ -917,6 +922,7 @@ def _parse_routers_env() -> tuple[RouterEndpoint, ...]:
                 username=str(item["username"]),
                 password=str(item["password"]),
                 failover_urls=tuple(str(u) for u in (item.get("failover_urls") or [])),
+                cluster_id=(str(item["cluster_id"]).strip() or None) if item.get("cluster_id") else None,
             )
             for item in items
         )
