@@ -41,7 +41,7 @@ import {
   resolveProjectCwd,
   tildePath,
 } from "@/lib/workbench/tree"
-import { parseUnifiedDiff } from "@/lib/workbench/unified-diff"
+import { diffSides, mergeDiffSides, parseUnifiedDiff } from "@/lib/workbench/unified-diff"
 
 const MiB = 1024 * 1024
 
@@ -1034,5 +1034,34 @@ describe("local-first sidebar pruning, manual sort, and offline prefs", () => {
     } finally {
       ;(globalThis as { window?: unknown }).window = origWindow
     }
+  })
+})
+
+describe("a diff, for the highlighter", () => {
+  const [file] = parseUnifiedDiff(
+    [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,3 +1,3 @@",
+      " const a = `one",
+      "-two`",
+      "+2`",
+      " export { a }",
+      "@@ -9 +9,2 @@",
+      " x",
+      "+y",
+    ].join("\n")
+  )
+  it("is the old version (unchanged and removed lines) and the new one (unchanged and added lines)", () => {
+    expect(diffSides(file.lines)).toEqual({ old: "const a = `one\ntwo`\nexport { a }\nx", new: "const a = `one\n2`\nexport { a }\nx\ny" })
+  })
+  it("gives each line the highlighted line of its version, and hunk headers their text", () => {
+    const old = ["O0", "O1", "O2", "O3"]
+    const now = ["N0", "N1", "N2", "N3", "N4"]
+    expect(mergeDiffSides(file.lines, old, now)).toEqual(["@@ -1,3 +1,3 @@", "N0", "O1", "N1", "N2", "@@ -9 +9,2 @@", "N3", "N4"])
+  })
+  it("falls back to a line's text where the highlighter has nothing for it", () => {
+    expect(mergeDiffSides(file.lines, [], ["N0"])).toEqual(["@@ -1,3 +1,3 @@", "N0", "two`", "2`", "export { a }", "@@ -9 +9,2 @@", "x", "y"])
   })
 })

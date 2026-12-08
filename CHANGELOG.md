@@ -88,6 +88,7 @@
 - 回复和文件预览里的文件链接（`file://`、相对路径或绝对路径）不再显示成「[blocked]」，点击会在侧边面板打开该文件（带行号时定位到该行）。（[ba9ce6c6](https://github.com/anywhere-labs/Agents-Anywhere/commit/ba9ce6c6541c5c00833383161a39cda3bc6ca012)）
 - 设置里新增「展开程度」，选择一轮对话的步骤一开始展开多少；粘贴的长消息和压缩后的摘要默认折叠，可以按需展开。（[13ec9345](https://github.com/anywhere-labs/Agents-Anywhere/commit/13ec93450a8d8d03a9a3243d94e7afe04807c3e0)）
 - 侧边面板的新标签页（含命令日志、产物、子代理与后台任务）统一改用细分割线列表，行距和字号更紧凑；关闭最后一个标签页后进入「无标签页」空态，点击面板任意位置即可新建标签页，标签页支持中键关闭。（[9aa438f7](https://github.com/anywhere-labs/Agents-Anywhere/commit/9aa438f79604abe8c6728e23e686d38fa854c544)、[ff26acd1](https://github.com/anywhere-labs/Agents-Anywhere/commit/ff26acd18dfedf14cfdaa52685f49325b14fee74)、[a1c0cd44](https://github.com/anywhere-labs/Agents-Anywhere/commit/a1c0cd44d341815ed941622ad25a4afebe131641)）
+- 侧边面板「改动」里的代码改动和新文件预览会按文件类型语法高亮，删除行和新增行分别按改动前后的文件着色。
 - 点击对话时间线或侧边面板新标签页中的子代理项会在右侧边栏打开独立标签页，集中查看该子代理的提示、工具调用步骤与回复，并在重新打开会话后保留标签状态。（[a1c0cd44](https://github.com/anywhere-labs/Agents-Anywhere/commit/a1c0cd44d341815ed941622ad25a4afebe131641)）
 - 菜单里的选项不再被圆角胶囊包裹，选中状态只由勾选标记表示。（[cb6ce99e](https://github.com/anywhere-labs/Agents-Anywhere/commit/cb6ce99e502ed360beae00aacfcf9abb83fe722e)）
 - 思考强度改成像开关一样可点击的滑条，悬浮可预览档位名称。（[e5cc0fba](https://github.com/anywhere-labs/Agents-Anywhere/commit/e5cc0fba6dd6afd54a75eef1f91671783e72b389)）
