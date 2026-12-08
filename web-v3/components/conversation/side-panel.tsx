@@ -941,13 +941,9 @@ function ChangesTab({
     setMissingPath(null)
     try {
       const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-        tunnelManager.gitStatus(device, activeCwd).catch(() => null),
+        tunnelManager.gitStatus(device, activeCwd),
         tunnelManager.gitDiff(device, activeCwd, { staged: false }),
-        tunnelManager.gitDiff(device, activeCwd, { staged: true }).catch(() => ({
-          is_repo: false,
-          diff: "",
-          truncated: false,
-        })),
+        tunnelManager.gitDiff(device, activeCwd, { staged: true }),
       ])
       if (seq !== loadSeqRef.current) return
       const isRepo = Boolean(statusRes?.is_repo ?? unstagedRes.is_repo)
@@ -1021,9 +1017,13 @@ function ChangesTab({
           </p>
         )}
         {error && (
-          <p role="alert" className="px-1 text-xs text-destructive">
-            {error}
-          </p>
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void load()}>
+              <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+              {t("wb.retry")}
+            </Button>
+          </div>
         )}
         {missingPath && (
           <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">

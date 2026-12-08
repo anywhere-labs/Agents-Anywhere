@@ -141,6 +141,7 @@ export interface AssistantChatEntry {
 }
 
 export interface AssistantContextValue {
+  hydrated: boolean
   drawerOpen: boolean
   setDrawerOpen: (open: boolean) => void
   conversations: LocalAssistantConversation[]
@@ -341,6 +342,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const [deviceTabIdValue] = useState(() => `tab_${Math.random().toString(36).slice(2, 10)}`)
   const deviceTabId = useRef(deviceTabIdValue)
+  const [hydrated, setHydrated] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [conversations, setConversations] = useState<LocalAssistantConversation[]>([])
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
@@ -404,22 +406,35 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     activeConvIdRef.current = activeConversationId
   }, [activeConversationId])
 
+  const abortAllRunsAndPendingConfirms = useCallback(() => {
+    for (const run of Object.values(runsRef.current)) {
+      if (run.pendingConfirm) {
+        try {
+          run.pendingConfirm.resolve(false)
+        } catch {
+          // Ignore already settled confirm promises.
+        }
+      }
+    }
+    for (const ctrl of runAbortsRef.current.values()) ctrl.abort()
+    runAbortsRef.current.clear()
+    for (const ctrl of titleAbortsRef.current.values()) ctrl.abort()
+    titleAbortsRef.current.clear()
+    deviceAbortRef.current?.abort()
+    deviceAbortRef.current = null
+    resetMcpSessions()
+    setRunsById({})
+    setTokensDeviceFlow(null)
+  }, [])
+
   // Abort any in-flight runs when the page unloads or provider unmounts.
   useEffect(() => {
-    const abortAll = () => {
-      for (const ctrl of runAbortsRef.current.values()) ctrl.abort()
-      runAbortsRef.current.clear()
-      for (const ctrl of titleAbortsRef.current.values()) ctrl.abort()
-      titleAbortsRef.current.clear()
-      deviceAbortRef.current?.abort()
-      deviceAbortRef.current = null
-    }
-    window.addEventListener("beforeunload", abortAll)
+    window.addEventListener("beforeunload", abortAllRunsAndPendingConfirms)
     return () => {
-      window.removeEventListener("beforeunload", abortAll)
-      abortAll()
+      window.removeEventListener("beforeunload", abortAllRunsAndPendingConfirms)
+      abortAllRunsAndPendingConfirms()
     }
-  }, [])
+  }, [abortAllRunsAndPendingConfirms])
 
   const desktopMode = isDesktopApp()
   const effectiveAccountId = activeAccount?.accountId ?? (desktopMode ? OFFLINE_ACCOUNT_ID : null)
@@ -872,9 +887,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const abort = new AbortController()
     const acct = activeAccountRef.current
+    abortAllRunsAndPendingConfirms()
     if (!effectiveAccountId) {
       queueMicrotask(() => {
         if (abort.signal.aborted) return
+        setHydrated(true)
         setConversations([])
         setActiveConversationId(null)
         setRunsById({})
@@ -894,10 +911,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
     }
     if (!orchesEnabled) {
+      queueMicrotask(() => {
+        if (!abort.signal.aborted) setHydrated(true)
+      })
       return () => {
         abort.abort()
       }
     }
+
+    queueMicrotask(() => {
+      if (!abort.signal.aborted) setHydrated(false)
+    })
 
     ;(async () => {
       const [localConvs, cachedDek] = await Promise.all([
@@ -915,6 +939,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
       const validConvs = localConvs.filter((c) => c.messages.length > 0 || Boolean(c.syncedHash))
       setConversations(validConvs)
+      setHydrated(true)
 
       const vfs = makeVfsRef.current()
       if (vfs) setVfsFiles(await vfs.listFiles())
@@ -1017,7 +1042,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     return () => {
       abort.abort()
     }
-  }, [effectiveAccountId, activeAccountId, activeServerUrl, orchesEnabled])
+  }, [effectiveAccountId, activeAccountId, activeServerUrl, orchesEnabled, abortAllRunsAndPendingConfirms])
 
   const builtInMcpProvisionRef = useRef<{ key: string; promise: Promise<AssistantMcpServerConfig[]> } | null>(null)
   const builtInMcpAutoCheckedKeyRef = useRef<string | null>(null)
@@ -1480,15 +1505,31 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           },
           confirm: (call) =>
             new Promise<boolean>((resolve) => {
+              if (abort.signal.aborted) {
+                resolve(false)
+                return
+              }
+              let settled = false
+              const settle = (allowed: boolean) => {
+                if (settled) return
+                settled = true
+                abort.signal.removeEventListener("abort", onAbort)
+                resolve(allowed)
+              }
+              const onAbort = () => settle(false)
+              abort.signal.addEventListener("abort", onAbort, { once: true })
               const keyAtConfirm = currentKey
               setRunsById((prev) => {
                 const cur = prev[keyAtConfirm]
-                if (!cur) return prev
+                if (!cur) {
+                  settle(false)
+                  return prev
+                }
                 return {
                   ...prev,
                   [keyAtConfirm]: {
                     ...cur,
-                    pendingConfirm: { ...call, conversationId: keyAtConfirm, resolve },
+                    pendingConfirm: { ...call, conversationId: keyAtConfirm, resolve: settle },
                   },
                 }
               })
@@ -1531,8 +1572,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           syncLiveSnapshot()
         })
 
-        abort.signal.addEventListener("abort", () => agent.abort(), { once: true })
-        await agent.prompt(trimmed)
+        if (abort.signal.aborted) {
+          agent.abort()
+        } else {
+          abort.signal.addEventListener("abort", () => agent.abort(), { once: true })
+          await agent.prompt(trimmed)
+        }
 
         rawMessages = (agent.state.messages as unknown as Record<string, unknown>[]) ?? initialLiveMessages
         agentErrorMessage = agent.state.errorMessage ?? null
@@ -2177,6 +2222,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AssistantContextValue>(
     () => ({
+      hydrated,
       drawerOpen,
       setDrawerOpen,
       conversations,
@@ -2244,6 +2290,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       answerToolConfirm,
     }),
     [
+      hydrated,
       drawerOpen,
       conversations,
       activeConversationId,

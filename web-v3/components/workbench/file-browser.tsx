@@ -175,13 +175,18 @@ export function FilePreview({
   const result = state?.path === path ? state.result : undefined
   const error = state?.path === path ? state.error : undefined
 
-  const blobUrl = useMemo(() => {
-    if (!result || result.encoding !== "base64" || !binaryKind || !result.eof) return null
-    return URL.createObjectURL(new Blob([base64ToBytes(result.content) as BlobPart], { type: mimeOf(path) }))
+  const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!result || result.encoding !== "base64" || !binaryKind || !result.eof) {
+      setBlobUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(new Blob([base64ToBytes(result.content) as BlobPart], { type: mimeOf(path) }))
+    setBlobUrl(url)
+    return () => {
+      URL.revokeObjectURL(url)
+    }
   }, [binaryKind, path, result])
-  useEffect(() => () => {
-    if (blobUrl) URL.revokeObjectURL(blobUrl)
-  }, [blobUrl])
 
   // The preview holds only the first slice of a large file: a download reads the rest before saving.
   const [downloading, setDownloading] = useState(false)
@@ -883,9 +888,19 @@ export function FileBrowser({
         </Button>
       </div>
       {error && (
-        <p role="alert" className="px-1 text-xs text-destructive">
-          {error}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={loading}
+            onClick={() => void load(listing?.path ?? missingPath ?? initialPath)}
+          >
+            <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+            {t("wb.retry")}
+          </Button>
+        </div>
       )}
       {missingPath && !listing && (
         <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">
@@ -914,7 +929,13 @@ export function FileBrowser({
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {listing?.entries.length === 0 && (
+        {!listing && loading && !error && !missingPath && (
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <LoaderCircleIcon className="size-3.5 animate-spin" />
+            <span>{t("common.loading")}</span>
+          </div>
+        )}
+        {!error && listing?.entries.length === 0 && (
           <p className="px-2 py-6 text-center text-xs text-muted-foreground">{t("panel.emptyDir")}</p>
         )}
         <ul className="flex flex-col gap-0.5">{listing && renderEntries(listing.entries, 0)}</ul>

@@ -140,6 +140,31 @@ async function openSession(
   return session
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError")
+    )
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"))
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
 function getSession(
   server: Pick<AssistantMcpServerConfig, "url" | "token">,
   signal?: AbortSignal
@@ -147,13 +172,15 @@ function getSession(
   const key = sessionKey(server)
   let pending = sessions.get(key)
   if (!pending) {
-    pending = openSession(server, signal)
+    // Isolate shared session initialization from any individual caller's AbortSignal.
+    const initTimeout = typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(15_000) : undefined
+    pending = openSession(server, initTimeout)
     sessions.set(key, pending)
     pending.catch(() => {
       if (sessions.get(key) === pending) sessions.delete(key)
     })
   }
-  return pending
+  return raceWithAbort(pending, signal)
 }
 
 async function mcpRpc<T>(

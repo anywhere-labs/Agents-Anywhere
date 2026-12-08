@@ -121,68 +121,84 @@ export default function AdminSettingsPage() {
       {/* Feature switches */}
       <section className="min-w-0 space-y-4 rounded-card bg-card p-4 sm:p-6">
         <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.runtimeTitle")}</h2>
-        <div className="divide-y divide-border">
-          <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">{t("admin.settings.registrationOpen")}</p>
-              <p className="text-xs text-muted-foreground">{t("admin.settings.registrationOpenDesc")}</p>
+        {!settings ? (
+          loading ? (
+            <p className="py-4 text-sm text-muted-foreground">{t("common.loading")}</p>
+          ) : (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
+              <span className="text-muted-foreground">{t("admin.settings.loadFailedHint")}</span>
+              <Button type="button" variant="outline" size="xs" onClick={() => void load()}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("wb.retry")}
+              </Button>
             </div>
-            <Switch
-              checked={registrationOpen}
-              disabled={settings?.auth_mode === "oidc"}
-              onCheckedChange={setRegistrationOpen}
-              aria-label={t("admin.settings.registrationOpen")}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3">
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">{t("admin.settings.previewEnabled")}</p>
-              <p className="text-xs text-muted-foreground">{t("admin.settings.previewEnabledDesc")}</p>
+          )
+        ) : (
+          <div className="divide-y divide-border">
+            <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
+              <div className="space-y-0.5">
+                <p className="text-sm font-medium text-foreground">{t("admin.settings.registrationOpen")}</p>
+                <p className="text-xs text-muted-foreground">{t("admin.settings.registrationOpenDesc")}</p>
+              </div>
+              <Switch
+                checked={registrationOpen}
+                disabled={settings.auth_mode === "oidc"}
+                onCheckedChange={setRegistrationOpen}
+                aria-label={t("admin.settings.registrationOpen")}
+              />
             </div>
-            <Switch
-              checked={previewEnabled}
-              onCheckedChange={setPreviewEnabled}
-              aria-label={t("admin.settings.previewEnabled")}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">{t("admin.settings.previewPublicEnabled")}</p>
-              <p className="text-xs text-muted-foreground">{t("admin.settings.previewPublicEnabledDesc")}</p>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div className="space-y-0.5">
+                <p className="text-sm font-medium text-foreground">{t("admin.settings.previewEnabled")}</p>
+                <p className="text-xs text-muted-foreground">{t("admin.settings.previewEnabledDesc")}</p>
+              </div>
+              <Switch
+                checked={previewEnabled}
+                onCheckedChange={setPreviewEnabled}
+                aria-label={t("admin.settings.previewEnabled")}
+              />
             </div>
-            <Switch
-              checked={previewPublicEnabled}
-              disabled={!previewEnabled}
-              onCheckedChange={setPreviewPublicEnabled}
-              aria-label={t("admin.settings.previewPublicEnabled")}
-            />
+            <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+              <div className="space-y-0.5">
+                <p className="text-sm font-medium text-foreground">{t("admin.settings.previewPublicEnabled")}</p>
+                <p className="text-xs text-muted-foreground">{t("admin.settings.previewPublicEnabledDesc")}</p>
+              </div>
+              <Switch
+                checked={previewPublicEnabled}
+                disabled={!previewEnabled}
+                onCheckedChange={setPreviewPublicEnabled}
+                aria-label={t("admin.settings.previewPublicEnabled")}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {/* Site-wide announcement shortcut */}
-      <section className="flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-card bg-card p-4 sm:p-6">
-        <div className="flex min-w-0 items-start gap-3">
-          <MegaphoneIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.announcementTitle")}</h2>
-            <p className="text-xs text-muted-foreground">
-              {settings?.announcement.enabled
-                ? t("announcement.admin.statusEnabled")
-                : t("announcement.admin.statusDisabled")}
-            </p>
+      {settings && (
+        <section className="flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-card bg-card p-4 sm:p-6">
+          <div className="flex min-w-0 items-start gap-3">
+            <MegaphoneIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-foreground">{t("admin.settings.announcementTitle")}</h2>
+              <p className="text-xs text-muted-foreground">
+                {settings.announcement.enabled
+                  ? t("announcement.admin.statusEnabled")
+                  : t("announcement.admin.statusDisabled")}
+              </p>
+            </div>
           </div>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          nativeButton={false}
-          render={<Link href={ADMIN_ANNOUNCEMENTS} />}
-        >
-          {t("announcement.admin.manage")}
-          <ArrowRightIcon className="size-3.5" />
-        </Button>
-      </section>
+          <Button
+            variant="outline"
+            size="sm"
+            nativeButton={false}
+            render={<Link href={ADMIN_ANNOUNCEMENTS} />}
+          >
+            {t("announcement.admin.manage")}
+            <ArrowRightIcon className="size-3.5" />
+          </Button>
+        </section>
+      )}
 
       {/* Service info */}
       {serviceInfo && (

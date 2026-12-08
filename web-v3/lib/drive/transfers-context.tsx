@@ -194,6 +194,18 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
     queueMicrotask(() => setTasks([]))
   }, [accountId])
 
+  // Abort in-flight transfers and drop retained `File` references on unmount.
+  useEffect(() => {
+    const controllers = controllersRef.current
+    const jobsById = jobsByIdRef.current
+    return () => {
+      for (const ctrl of controllers.values()) ctrl.abort()
+      controllers.clear()
+      queueRef.current = []
+      jobsById.clear()
+    }
+  }, [])
+
   const updateTask = useCallback((id: string, patch: Partial<DriveTransferTask>) => {
     setTasks((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)))
   }, [])
@@ -314,6 +326,8 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
             drivePath: done.path,
             completedAt: Date.now(),
           })
+          // Release completed `File` handles promptly (finished tasks cannot be retried).
+          jobsByIdRef.current.delete(id)
           invalidateDriveQuota()
           setCompletedRevision((n) => n + 1)
         } catch (err) {

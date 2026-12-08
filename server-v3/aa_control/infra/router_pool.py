@@ -7,11 +7,14 @@ from typing import Any, Protocol
 
 from loguru import logger
 from meshcall import (
+    DeadlineExceededError,
     Mesh,
+    MeshCallError,
     Router,
     RouterCredentials,
     RouterScope,
     TunnelScope,
+    UnavailableError,
 )
 from pydantic import BaseModel
 
@@ -127,6 +130,35 @@ class RouterPoolPort(Protocol):
     ) -> dict[str, Any]: ...
 
 
+_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS = 10.0
+_REGISTRY_LIST_TIMEOUT_SECONDS = 8.0
+_OPEN_TUNNEL_TIMEOUT_SECONDS = 12.0
+_REVOKE_TUNNEL_TIMEOUT_SECONDS = 5.0
+_SERVE_DRAIN_TIMEOUT_SECONDS = 5.0
+_OFFLINE_REASONS = frozenset({"instance_unknown", "instance_offline", "instance_draining", "instance_lost"})
+
+
+def _is_device_offline_rpc_error(exc: BaseException) -> bool:
+    if isinstance(exc, MeshCallError):
+        details = exc.details if isinstance(exc.details, dict) else {}
+        reason = details.get("reason")
+        if isinstance(reason, str) and reason in _OFFLINE_REASONS:
+            return True
+        if isinstance(exc, UnavailableError):
+            msg = str(exc).lower()
+            if "not registered" in msg or "instance_unknown" in msg or "instance disconnected" in msg:
+                return True
+    return False
+
+
+def _is_device_timeout_rpc_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, DeadlineExceededError)):
+        return True
+    if isinstance(exc, MeshCallError) and exc.code == "deadline_exceeded":
+        return True
+    return False
+
+
 class MeshCallRouterPool:
     """MeshCall v0.5.0 cluster-aware router client hosting ``aa.v3.Control``.
 
@@ -138,6 +170,7 @@ class MeshCallRouterPool:
         self._endpoints = endpoints
         self._meshes: dict[str, Mesh] = {}
         self._server_tasks: dict[str, asyncio.Task[None]] = {}
+        self._servers: dict[str, Any] = {}
         self._serving_ready: dict[str, bool] = {}
         self._rr_index = 0
 
@@ -149,7 +182,7 @@ class MeshCallRouterPool:
         for ep in self._endpoints:
             creds = RouterCredentials.basic(ep.username, ep.password)
             router = Router(list(ep.bootstrap_urls) if len(ep.bootstrap_urls) > 1 else ep.url)
-            mesh = Mesh(router, credentials=creds)
+            mesh = Mesh(router, credentials=creds, timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS)
             await mesh.__aenter__()
             self._meshes[ep.id] = mesh
             if control_service is not None:
@@ -174,28 +207,54 @@ class MeshCallRouterPool:
         backoff = 1.0
         while True:
             host_router = Router(list(ep.bootstrap_urls) if len(ep.bootstrap_urls) > 1 else ep.url)
-            host_mesh = Mesh(host_router, credentials=creds)
+            host_mesh = Mesh(host_router, credentials=creds, timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS)
             host_mesh.mount(control_service, strict=True)
             try:
-                async with host_mesh.serve(access_log=False):
+                async with host_mesh.serve(
+                    access_log=False,
+                    drain_timeout=_SERVE_DRAIN_TIMEOUT_SECONDS,
+                ) as srv:
+                    self._servers[ep.id] = srv
                     self._serving_ready[ep.id] = True
                     if ready_event is not None:
                         ready_event.set()
                     backoff = 1.0
                     logger.info("aa.v3.Control registered and serving on router={}", ep.id)
-                    await asyncio.Future()
+                    refused_task = asyncio.create_task(srv.wait_refused())
+                    closed_task = asyncio.create_task(srv.wait_closed())
+                    try:
+                        done, _pending = await asyncio.wait(
+                            {refused_task, closed_task},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        for t in (refused_task, closed_task):
+                            if not t.done():
+                                t.cancel()
+                        await asyncio.gather(refused_task, closed_task, return_exceptions=True)
+                    self._serving_ready[ep.id] = False
+                    self._servers.pop(ep.id, None)
+                    refusal = refused_task.result() if (refused_task in done and not refused_task.cancelled()) else None
+                    logger.warning(
+                        "aa.v3.Control server link ended on router={} refusal={}; restarting in {}s",
+                        ep.id,
+                        refusal,
+                        backoff,
+                    )
             except asyncio.CancelledError:
                 self._serving_ready[ep.id] = False
+                self._servers.pop(ep.id, None)
                 raise
             except Exception:  # noqa: BLE001
                 self._serving_ready[ep.id] = False
+                self._servers.pop(ep.id, None)
                 logger.exception(
                     "aa.v3.Control serving loop exited unexpectedly on router={}; restarting in {}s",
                     ep.id,
                     backoff,
                 )
-                await asyncio.sleep(backoff)
-                backoff = min(15.0, backoff * 2)
+            await asyncio.sleep(backoff)
+            backoff = min(15.0, backoff * 2)
 
     async def stop(self) -> None:
         for task in self._server_tasks.values():
@@ -204,26 +263,43 @@ class MeshCallRouterPool:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._server_tasks.clear()
+        self._servers.clear()
         self._serving_ready.clear()
         for mesh in self._meshes.values():
             with contextlib.suppress(Exception):
                 await mesh.__aexit__(None, None, None)
         self._meshes.clear()
 
+    async def _is_endpoint_healthy(self, router_id: str) -> bool:
+        mesh = self._meshes.get(router_id)
+        if mesh is None:
+            return False
+        task = self._server_tasks.get(router_id)
+        if task is not None:
+            if task.done() or not self._serving_ready.get(router_id, False):
+                return False
+            srv = self._servers.get(router_id)
+            driver = getattr(getattr(srv, "server", None), "_driver", None)
+            if driver is not None and hasattr(driver, "connected") and not driver.connected:
+                return False
+        try:
+            await asyncio.wait_for(mesh.auth.whoami(), timeout=2.0)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     async def health(self) -> bool:
         if not self._endpoints:
             return True
         if not self._meshes:
             return False
-        for router_id, task in self._server_tasks.items():
-            if task.done() or not self._serving_ready.get(router_id, False):
-                return False
-        for mesh in self._meshes.values():
-            try:
-                await asyncio.wait_for(mesh.auth.whoami(), timeout=2.0)
-            except Exception:  # noqa: BLE001
-                return False
-        return True
+        # In a multi-router cluster (e.g., 3-node HA), tolerate individual router restarts
+        # as long as at least one endpoint is serving and responsive.
+        checks = await asyncio.gather(
+            *(self._is_endpoint_healthy(ep.id) for ep in self._endpoints),
+            return_exceptions=False,
+        )
+        return any(checks)
 
     async def issue_client_tokens(
         self,
@@ -234,22 +310,42 @@ class MeshCallRouterPool:
         if not self._endpoints:
             raise UpstreamUnavailableError("no MeshCall router configured")
         scopes = [RouterScope(service=CONTROL_SERVICE_NAME, methods=["*"])]
-        entries: list[RouterTokenEntry] = []
-        for ep in self._endpoints:
+
+        async def _issue_one(ep: RouterEndpoint) -> RouterTokenEntry:
             mesh = self._meshes[ep.id]
-            issued = await mesh.auth.issue_token(
-                scopes=scopes,
-                ttl_seconds=ttl_seconds,
-                principal=principal,
+            issued = await asyncio.wait_for(
+                mesh.auth.issue_token(
+                    scopes=scopes,
+                    ttl_seconds=ttl_seconds,
+                    principal=principal,
+                ),
+                timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
             )
-            entries.append(
-                RouterTokenEntry(
-                    router_id=ep.id,
-                    router_url=ep.public_url,
-                    token=issued.token,
-                    token_id=issued.token_id,
-                    expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
-                )
+            return RouterTokenEntry(
+                router_id=ep.id,
+                router_url=ep.public_url,
+                token=issued.token,
+                token_id=issued.token_id,
+                expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
+            )
+
+        results = await asyncio.gather(
+            *(_issue_one(ep) for ep in self._endpoints),
+            return_exceptions=True,
+        )
+        entries: list[RouterTokenEntry] = []
+        errors: list[str] = []
+        for ep, res in zip(self._endpoints, results, strict=True):
+            if isinstance(res, BaseException):
+                if isinstance(res, asyncio.CancelledError):
+                    raise res
+                logger.warning("failed to issue client router token on {}: {}", ep.id, res)
+                errors.append(f"{ep.id}: {res}")
+            else:
+                entries.append(res)
+        if not entries:
+            raise UpstreamUnavailableError(
+                f"failed to issue client router token on all routers ({'; '.join(errors)})"
             )
         return entries
 
@@ -270,33 +366,61 @@ class MeshCallRouterPool:
             RouterScope(service=DEVICE_ADMIN_SERVICE_NAME, register=True, instance_ids=[device_id]),
             RouterScope(service=CONTROL_SERVICE_NAME, methods=["presence", "notify_push"]),
         ]
-        entries: list[RouterTokenEntry] = []
-        for ep in self._endpoints:
+
+        async def _issue_one(ep: RouterEndpoint) -> RouterTokenEntry:
             mesh = self._meshes[ep.id]
-            issued = await mesh.auth.issue_token(
-                scopes=scopes,
-                ttl_seconds=ttl_seconds,
-                principal=principal,
+            issued = await asyncio.wait_for(
+                mesh.auth.issue_token(
+                    scopes=scopes,
+                    ttl_seconds=ttl_seconds,
+                    principal=principal,
+                ),
+                timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
             )
-            entries.append(
-                RouterTokenEntry(
-                    router_id=ep.id,
-                    router_url=ep.public_url,
-                    token=issued.token,
-                    token_id=issued.token_id,
-                    expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
-                )
+            return RouterTokenEntry(
+                router_id=ep.id,
+                router_url=ep.public_url,
+                token=issued.token,
+                token_id=issued.token_id,
+                expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
+            )
+
+        results = await asyncio.gather(
+            *(_issue_one(ep) for ep in self._endpoints),
+            return_exceptions=True,
+        )
+        entries: list[RouterTokenEntry] = []
+        errors: list[str] = []
+        for ep, res in zip(self._endpoints, results, strict=True):
+            if isinstance(res, BaseException):
+                if isinstance(res, asyncio.CancelledError):
+                    raise res
+                logger.warning("failed to issue device router token on {}: {}", ep.id, res)
+                errors.append(f"{ep.id}: {res}")
+            else:
+                entries.append(res)
+        if not entries:
+            raise UpstreamUnavailableError(
+                f"failed to issue device router token on all routers ({'; '.join(errors)})"
             )
         return entries
 
-    def _pick_endpoint(self, preferred_router_ids: tuple[str, ...] = ()) -> RouterEndpoint:
+    def _ordered_endpoints(self, preferred_router_ids: tuple[str, ...] = ()) -> list[RouterEndpoint]:
         if not self._endpoints:
             raise UpstreamUnavailableError("no MeshCall router configured")
-        candidates = [ep for ep in self._endpoints if ep.id in preferred_router_ids] if preferred_router_ids else []
-        pool = candidates or list(self._endpoints)
-        ep = pool[self._rr_index % len(pool)]
+        if preferred_router_ids:
+            preferred = [ep for ep in self._endpoints if ep.id in preferred_router_ids]
+            others = [ep for ep in self._endpoints if ep.id not in preferred_router_ids]
+        else:
+            preferred = list(self._endpoints)
+            others = []
+        if not preferred:
+            preferred = list(self._endpoints)
+            others = []
+        start = self._rr_index % len(preferred)
         self._rr_index += 1
-        return ep
+        rotated = preferred[start:] + preferred[:start]
+        return rotated + others
 
     async def open_tunnel(
         self,
@@ -307,48 +431,91 @@ class MeshCallRouterPool:
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
     ) -> OpenedRouterTunnel:
-        ep = self._pick_endpoint(preferred_router_ids)
-        mesh = self._meshes[ep.id]
-        # Intersect requested 7 business services with those currently registered by this instance
-        # so headless/partial Connectors can still accept tunnels cleanly.
-        registered_services = await mesh.registry.list()
-        active_scopes = [
-            TunnelScope(service=svc.name, methods=["*"])
-            for svc in registered_services
-            if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
-        ]
-        if not active_scopes:
-            raise DeviceOfflineError(f"device {device_id} has no tunnelable services registered on router {ep.id}")
-        try:
-            opened = await mesh.tunnels.open(
-                instance=device_id,
-                scopes=active_scopes,
-                principal=principal,
-                ttl_seconds=ttl_seconds,
-                e2e_key=e2e_key,
+        candidates = self._ordered_endpoints(preferred_router_ids)
+        last_router_error: Exception | None = None
+        last_router_id: str | None = None
+        checked_any_registry = False
+        for ep in candidates:
+            mesh = self._meshes.get(ep.id)
+            if mesh is None:
+                continue
+            # Intersect requested 7 business services with those currently registered by this instance
+            # so headless/partial Connectors can still accept tunnels cleanly.
+            try:
+                registered_services = await asyncio.wait_for(
+                    mesh.registry.list(),
+                    timeout=_REGISTRY_LIST_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("failed to query router {} registry for device={}: {}", ep.id, device_id, exc)
+                last_router_error = exc
+                last_router_id = ep.id
+                continue
+            checked_any_registry = True
+            active_scopes = [
+                TunnelScope(service=svc.name, methods=["*"])
+                for svc in registered_services
+                if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
+            ]
+            if not active_scopes:
+                continue
+            try:
+                opened = await asyncio.wait_for(
+                    mesh.with_options(timeout=_OPEN_TUNNEL_TIMEOUT_SECONDS).tunnels.open(
+                        instance=device_id,
+                        scopes=active_scopes,
+                        principal=principal,
+                        ttl_seconds=ttl_seconds,
+                        e2e_key=e2e_key,
+                    ),
+                    timeout=_OPEN_TUNNEL_TIMEOUT_SECONDS + 1.0,
+                )
+            except Exception as exc:  # noqa: BLE001
+                if _is_device_offline_rpc_error(exc):
+                    raise DeviceOfflineError(f"device {device_id} is not connected to router {ep.id}") from exc
+                if _is_device_timeout_rpc_error(exc):
+                    raise DeviceOfflineError(
+                        f"device {device_id} did not respond in time when opening tunnel on router {ep.id}"
+                    ) from exc
+                logger.warning("failed to open tunnel on router {} for device={}: {}", ep.id, device_id, exc)
+                last_router_error = exc
+                last_router_id = ep.id
+                continue
+            return OpenedRouterTunnel(
+                router_id=ep.id,
+                router_url=ep.public_url,
+                tunnel_id=opened.tunnel_id,
+                credential=opened.credential,
+                expires_at=unix_ms_to_iso(opened.expires_at_unix_ms),
             )
-        except Exception as exc:  # noqa: BLE001
-            msg = str(exc)
-            if "instance_unknown" in msg or "unavailable" in msg.lower():
-                raise DeviceOfflineError(f"device {device_id} is not connected to router {ep.id}") from exc
-            raise UpstreamUnavailableError(f"failed to open tunnel on router {ep.id}: {msg}") from exc
-        return OpenedRouterTunnel(
-            router_id=ep.id,
-            router_url=ep.public_url,
-            tunnel_id=opened.tunnel_id,
-            credential=opened.credential,
-            expires_at=unix_ms_to_iso(opened.expires_at_unix_ms),
-        )
+        if not checked_any_registry and last_router_error is not None:
+            raise UpstreamUnavailableError(
+                f"failed to open tunnel on router {last_router_id}: {last_router_error}"
+            ) from last_router_error
+        if last_router_error is not None:
+            raise UpstreamUnavailableError(
+                f"failed to open tunnel on router {last_router_id}: {last_router_error}"
+            ) from last_router_error
+        raise DeviceOfflineError(f"device {device_id} has no tunnelable services registered on any router")
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool:
-        revoked_any = False
-        for mesh in self._meshes.values():
+        async def _revoke_one(router_id: str, mesh: Mesh) -> bool:
             try:
-                if await mesh.tunnels.revoke(tunnel_id):
-                    revoked_any = True
+                return bool(
+                    await asyncio.wait_for(
+                        mesh.tunnels.revoke(tunnel_id),
+                        timeout=_REVOKE_TUNNEL_TIMEOUT_SECONDS,
+                    )
+                )
             except Exception:  # noqa: BLE001
-                logger.warning("failed revoking tunnel={} on one router", tunnel_id)
-        return revoked_any
+                logger.warning("failed revoking tunnel={} on router={}", tunnel_id, router_id)
+                return False
+
+        results = await asyncio.gather(
+            *(_revoke_one(router_id, mesh) for router_id, mesh in self._meshes.items()),
+            return_exceptions=False,
+        )
+        return any(results)
 
     async def call_device_admin(
         self,
@@ -358,8 +525,6 @@ class MeshCallRouterPool:
         payload: dict[str, Any],
         timeout: float = 5.0,
     ) -> dict[str, Any]:
-        ep = self._pick_endpoint()
-        mesh = self._meshes[ep.id]
         req_model: BaseModel
         resp_cls: type[BaseModel]
         if method == "ping":
@@ -385,15 +550,45 @@ class MeshCallRouterPool:
             resp_cls = PairingStatusResponse
         else:
             raise ValueError(f"unsupported DeviceAdmin method: {method}")
-        resp = await mesh.call_unary(
-            DEVICE_ADMIN_SERVICE_NAME,
-            method,
-            req_model,
-            resp_cls,
-            instance=device_id,
-            timeout=timeout,
-        )
-        return resp.model_dump()
+
+        candidates = self._ordered_endpoints()
+        last_router_error: Exception | None = None
+        last_router_id: str | None = None
+        for ep in candidates:
+            mesh = self._meshes.get(ep.id)
+            if mesh is None:
+                continue
+            try:
+                resp = await asyncio.wait_for(
+                    mesh.call_unary(
+                        DEVICE_ADMIN_SERVICE_NAME,
+                        method,
+                        req_model,
+                        resp_cls,
+                        instance=device_id,
+                        timeout=timeout,
+                    ),
+                    timeout=timeout + 1.0,
+                )
+                return resp.model_dump()
+            except Exception as exc:  # noqa: BLE001
+                if _is_device_offline_rpc_error(exc):
+                    raise DeviceOfflineError(f"device {device_id} is not connected to router {ep.id}") from exc
+                if _is_device_timeout_rpc_error(exc):
+                    raise DeviceOfflineError(f"device {device_id} did not respond in time ({method})") from exc
+                if isinstance(exc, MeshCallError):
+                    # Preserve application-level DeviceAdmin errors (e.g. pairing_in_progress, pairing_rate_limited).
+                    details = exc.details if isinstance(exc.details, dict) else {}
+                    if details.get("source") == "server" and exc.code not in {"unavailable", "deadline_exceeded"}:
+                        raise
+                    logger.warning("device admin call {} failed on {}: {}", method, ep.id, exc)
+                    last_router_error = exc
+                    last_router_id = ep.id
+                    continue
+                raise
+        raise UpstreamUnavailableError(
+            f"device admin call {method} failed on {last_router_id}: {last_router_error}"
+        ) from last_router_error
 
     async def call_device_rpc(
         self,
@@ -407,8 +602,6 @@ class MeshCallRouterPool:
         mcp_client: str | None = None,
         timeout: float = 5.0,
     ) -> dict[str, Any]:
-        ep = self._pick_endpoint()
-        mesh = self._meshes[ep.id]
         meta = {
             "aa-on-behalf-of": on_behalf_of,
             "aa-via": via,
@@ -419,13 +612,39 @@ class MeshCallRouterPool:
         if mcp_client:
             meta["aa-mcp-client"] = mcp_client
         req = _DynamicPayload.model_validate(payload)
-        resp = await mesh.call_unary(
-            service,
-            method,
-            req,
-            _DynamicPayload,
-            instance=device_id,
-            timeout=timeout,
-            metadata=meta,
-        )
-        return resp.model_dump()
+        candidates = self._ordered_endpoints()
+        last_err: Exception | None = None
+        for ep in candidates:
+            mesh = self._meshes.get(ep.id)
+            if mesh is None:
+                continue
+            try:
+                resp = await asyncio.wait_for(
+                    mesh.call_unary(
+                        service,
+                        method,
+                        req,
+                        _DynamicPayload,
+                        instance=device_id,
+                        timeout=timeout,
+                        metadata=meta,
+                    ),
+                    timeout=timeout + 1.0,
+                )
+                return resp.model_dump()
+            except Exception as exc:  # noqa: BLE001
+                # Fail over to another router only on client/transport unavailability, never on
+                # device-offline, deadline, or application-level server errors.
+                if (
+                    isinstance(exc, MeshCallError)
+                    and exc.code == "unavailable"
+                    and not _is_device_offline_rpc_error(exc)
+                    and (not isinstance(exc.details, dict) or exc.details.get("source") != "server")
+                ):
+                    logger.warning("device rpc {}.{} failed on router {}: {}", service, method, ep.id, exc)
+                    last_err = exc
+                    continue
+                raise
+        if last_err is not None:
+            raise last_err
+        raise UpstreamUnavailableError("no MeshCall router available")

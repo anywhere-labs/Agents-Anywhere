@@ -45,12 +45,16 @@ export default function AdminDrivePage() {
 
   const [accounts, setAccounts] = useState<AdminDrivePolicySummary[]>([])
   const [accountsTotal, setAccountsTotal] = useState(0)
+  const [accountsLoading, setAccountsLoading] = useState(true)
+  const [accountsError, setAccountsError] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const [listFilterUserId, setListFilterUserId] = useState("")
   const [listFilterUser, setListFilterUser] = useState<AdminUserSearchHit | null>(null)
 
   const loadAccounts = useCallback(async () => {
     if (!activeAccount) return
+    setAccountsLoading(true)
+    setAccountsError(null)
     try {
       const token = await getFreshAccessToken()
       const res = await listAdminDrivePolicies(activeAccount.serverUrl, token, {
@@ -60,8 +64,10 @@ export default function AdminDrivePage() {
       })
       setAccounts(res.policies)
       setAccountsTotal(res.total)
-    } catch {
-      // Non-blocking overview table.
+    } catch (err) {
+      setAccountsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAccountsLoading(false)
     }
   }, [activeAccount, getFreshAccessToken, listFilterUserId, page])
 
@@ -273,7 +279,19 @@ export default function AdminDrivePage() {
             }}
           />
         </div>
-        {accounts.length > 0 && (
+        {accountsError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-card px-4 py-3 text-sm">
+            <span className="min-w-0 flex-1 text-destructive">
+              {t("admin.drive.accountsLoadFailed")} ({accountsError})
+            </span>
+            <Button type="button" variant="outline" size="xs" disabled={accountsLoading} onClick={() => void loadAccounts()}>
+              {t("wb.retry")}
+            </Button>
+          </div>
+        )}
+        {accountsLoading && accounts.length === 0 ? (
+          <p className="py-4 text-sm text-muted-foreground">{t("common.loading")}</p>
+        ) : accounts.length > 0 && (
           <div className="space-y-2">
             {accounts.map((acc) => (
               <div

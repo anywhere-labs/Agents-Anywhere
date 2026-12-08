@@ -179,7 +179,7 @@ export function ConversationHeader({
       <div
         className={cn(
           "desktop-drag desktop-win-header-end pointer-events-auto relative flex h-14 items-center gap-2 px-3 sm:px-4",
-          !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+          (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
         )}
       >
         <SidebarReopen />

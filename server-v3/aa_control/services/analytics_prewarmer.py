@@ -38,7 +38,11 @@ class AnalyticsPrewarmWorker:
     async def prewarm_live_once(self) -> bool:
         """Attempt one distributed-lock-guarded live snapshot prewarm; returns True if executed."""
         lease_ttl = max(15, int(self._config.live_prewarm_interval_seconds) - 2)
-        token = await self._redis.acquire_lock("analytics:prewarm:live", ttl_seconds=lease_ttl)
+        try:
+            token = await self._redis.acquire_lock("analytics:prewarm:live", ttl_seconds=lease_ttl)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("analytics live prewarm lock acquire failed: {}", exc)
+            return False
         if token is None:
             return False
         try:
@@ -56,7 +60,11 @@ class AnalyticsPrewarmWorker:
     async def prewarm_trends_once(self) -> int:
         """Attempt one distributed-lock-guarded trends + rollup prewarm; returns count of warmed slices."""
         lease_ttl = max(60, int(self._config.trends_prewarm_interval_seconds) - 5)
-        token = await self._redis.acquire_lock("analytics:prewarm:trends", ttl_seconds=lease_ttl)
+        try:
+            token = await self._redis.acquire_lock("analytics:prewarm:trends", ttl_seconds=lease_ttl)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("analytics trends prewarm lock acquire failed: {}", exc)
+            return 0
         if token is None:
             return 0
         try:
@@ -77,19 +85,26 @@ class AnalyticsPrewarmWorker:
         next_live_at = 0.0
         next_trends_at = 0.0
         while True:
-            now_mono = time.monotonic()
-            if now_mono >= next_live_at:
-                ran = await self.prewarm_live_once()
-                if ran:
-                    logger.debug("analytics live snapshot prewarmed")
-                next_live_at = time.monotonic() + self._config.live_prewarm_interval_seconds
+            try:
+                now_mono = time.monotonic()
+                if now_mono >= next_live_at:
+                    ran = await self.prewarm_live_once()
+                    if ran:
+                        logger.debug("analytics live snapshot prewarmed")
+                    next_live_at = time.monotonic() + self._config.live_prewarm_interval_seconds
 
-            now_mono = time.monotonic()
-            if now_mono >= next_trends_at:
-                warmed = await self.prewarm_trends_once()
-                if warmed > 0:
-                    logger.info("analytics trends prewarmed slices={}", warmed)
-                next_trends_at = time.monotonic() + self._config.trends_prewarm_interval_seconds
+                now_mono = time.monotonic()
+                if now_mono >= next_trends_at:
+                    warmed = await self.prewarm_trends_once()
+                    if warmed > 0:
+                        logger.info("analytics trends prewarmed slices={}", warmed)
+                    next_trends_at = time.monotonic() + self._config.trends_prewarm_interval_seconds
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("analytics prewarm loop unexpected error: {}", exc)
+                next_live_at = max(next_live_at, time.monotonic() + 10.0)
+                next_trends_at = max(next_trends_at, time.monotonic() + 10.0)
 
             wake_in = max(1.0, min(next_live_at, next_trends_at) - time.monotonic())
             await asyncio.sleep(wake_in)

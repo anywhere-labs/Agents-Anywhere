@@ -2,12 +2,13 @@
 
 import { Suspense, useMemo } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
-import { RadioIcon } from "lucide-react"
+import { CircleAlertIcon, LoaderCircleIcon, RadioIcon, RefreshCwIcon } from "lucide-react"
 
 import { EmptyState, PageContainer, PageHeader } from "@/components/console/page-header"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { DeviceStatusIcon, isDeviceEncrypted } from "@/components/workbench/device-status"
@@ -18,7 +19,7 @@ function PreviewsPageInner() {
   const { t } = useI18n()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { devices, deviceTrusts, isLocalDevice, tunnelManager } = useWorkbench()
+  const { devices, devicesLoaded, deviceTrusts, isLocalDevice, tunnelManager, meshError, retryMesh } = useWorkbench()
 
   const requestedId = searchParams.get("device")
 
@@ -58,10 +59,29 @@ function PreviewsPageInner() {
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
       <div className="min-h-0 flex-1 overflow-y-auto scroll-pt-18">
-        <PageContainer className="max-w-4xl pt-16 pb-10 md:pt-20">
+        <PageContainer className="max-w-4xl pt-20 pb-10">
           <PageHeader title={t("previews.pageTitle")} description={t("previews.pageDesc")} />
 
-          {orderedDevices.length === 0 || !selectedDevice || !tunnelDevice ? (
+          {!devicesLoaded && orderedDevices.length === 0 ? (
+            meshError ? (
+              <EmptyState
+                icon={CircleAlertIcon}
+                title={t("devices.listLoadFailed")}
+                description={meshError}
+                action={
+                  <Button type="button" variant="outline" size="sm" onClick={retryMesh}>
+                    <RefreshCwIcon className="size-3.5" />
+                    {t("wb.retry")}
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
+                <LoaderCircleIcon className="size-4 animate-spin" />
+                <span>{t("common.loading")}</span>
+              </div>
+            )
+          ) : orderedDevices.length === 0 || !selectedDevice || !tunnelDevice ? (
             <EmptyState
               icon={RadioIcon}
               title={t("previews.noDevicesTitle")}

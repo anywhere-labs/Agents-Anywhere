@@ -177,6 +177,7 @@ export function OrchesWorkspace({
     canUseDeviceFlow,
     startTokensDeviceConnect,
     refreshTokens,
+    hydrated: assistantHydrated,
     activeModel,
     setActiveModel,
     byokModels,
@@ -899,7 +900,7 @@ export function OrchesWorkspace({
               className={cn(
                 "pointer-events-auto relative flex items-center gap-2 px-3 sm:px-4",
                 isSheet ? "h-12 md:h-14" : "desktop-drag desktop-win-header-end h-14",
-                !isSheet && !isMobile && sidebarState === "collapsed" && "desktop-mac-collapsed-clearance"
+                !isSheet && (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
               )}
             >
               {!isSheet && <SidebarReopen />}
@@ -1138,9 +1139,9 @@ export function OrchesWorkspace({
             </div>
           </header>
 
-          {/* Locked E2EE banner (non-blocking frosted floating card below the overlay header) */}
+          {/* Locked E2EE banner (non-blocking frosted floating card below the overlay header blur band) */}
           {encryptionEnabled && !encryptionUnlocked && (
-            <div className="pointer-events-none absolute inset-x-0 top-14 z-10 mx-auto w-full max-w-3xl px-4 pb-2 *:pointer-events-auto sm:px-6">
+            <div className="pointer-events-none absolute inset-x-0 top-[74px] z-10 mx-auto w-full max-w-3xl px-4 pb-2 *:pointer-events-auto sm:px-6">
               <form
                 onSubmit={handleUnlock}
                 className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-card/85 px-4 py-2.5 shadow-xs backdrop-blur-md"
@@ -1166,8 +1167,13 @@ export function OrchesWorkspace({
             </div>
           )}
 
-          {/* Missing conversation route fallback */}
-          {mode === "conversation" && !conversation ? (
+          {/* Missing conversation route fallback (wait for initial IndexedDB hydration first) */}
+          {mode === "conversation" && !conversation && !assistantHydrated ? (
+            <div className="flex flex-1 items-center justify-center gap-2 pt-14 text-sm text-muted-foreground">
+              <LoaderCircleIcon className="size-4 animate-spin" />
+              <span>{t("common.loading")}</span>
+            </div>
+          ) : mode === "conversation" && !conversation ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 pt-14 pb-14 text-center">
               <OrchesIcon className="size-8 stroke-[1.5] text-muted-foreground" />
               <h2 className="mt-4 text-base font-semibold text-foreground">{t("assistant.notFoundTitle")}</h2>

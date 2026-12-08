@@ -127,7 +127,16 @@ export function runScriptInSandbox(options: RunSandboxOptions): Promise<SandboxR
       }
     }
 
-    worker.postMessage({ type: "run", code: options.code, input: options.input, limits })
+    try {
+      worker.postMessage({ type: "run", code: options.code, input: options.input, limits })
+    } catch (err) {
+      settle(
+        failed(
+          "internal",
+          `Could not send script to sandbox: ${err instanceof Error ? err.message : String(err)}`
+        )
+      )
+    }
   })
 }
 

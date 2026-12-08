@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
+  CircleAlertIcon,
   CopyIcon,
   ExternalLinkIcon,
   GlobeIcon,
@@ -82,7 +83,7 @@ export function DevicePreviewsPanel({
 
   // ── FRP Previews State ──
   const [previews, setPreviews] = useState<PreviewInfo[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(frpAvailable)
   const [submitting, setSubmitting] = useState(false)
   const [visitingId, setVisitingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -153,15 +154,20 @@ export function DevicePreviewsPanel({
   useEffect(() => {
     if (!tunnelManager || !device || !frpAvailable) {
       setPreviews([])
+      setLoading(false)
+      setError(null)
       return
     }
     const abort = new AbortController()
+    setLoading(true)
+    setError(null)
     ;(async () => {
       try {
         for await (const ev of tunnelManager.watchPreviews(device, abort.signal)) {
           if (abort.signal.aborted) break
           if (ev.type === "snapshot" && ev.previews) {
             setPreviews(ev.previews)
+            setLoading(false)
             setError(null)
           } else if ((ev.type === "opened" || ev.type === "updated") && ev.preview) {
             setPreviews((prev) => {
@@ -620,7 +626,15 @@ export function DevicePreviewsPanel({
             </form>
           </section>
 
-          {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+          {error && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
+              <span className="min-w-0 flex-1 break-words">{error}</span>
+              <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void reload()}>
+                <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+                {t("wb.retry")}
+              </Button>
+            </div>
+          )}
 
           <section className="space-y-3">
             <div className="flex items-center gap-2 px-0.5">
@@ -632,7 +646,22 @@ export function DevicePreviewsPanel({
               </span>
             </div>
 
-            {previews.length === 0 ? (
+            {loading && previews.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 rounded-card bg-card py-12 text-sm text-muted-foreground">
+                <LoaderCircleIcon className="size-4 animate-spin" />
+                <span>{t("common.loading")}</span>
+              </div>
+            ) : error && previews.length === 0 ? (
+              <div role="alert" className="flex flex-col items-center justify-center rounded-card bg-card py-12 text-center">
+                <CircleAlertIcon className="size-7 stroke-[1.5] text-destructive" />
+                <p className="mt-3 text-sm font-medium text-foreground">{t("devices.previewsLoadFailed")}</p>
+                <p className="mt-1 max-w-md text-xs text-muted-foreground">{error}</p>
+                <Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => void reload()}>
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("wb.retry")}
+                </Button>
+              </div>
+            ) : previews.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-card bg-card py-12 text-center">
                 <GlobeIcon className="size-7 stroke-[1.5] text-muted-foreground" />
                 <p className="mt-3 text-sm text-muted-foreground">{t("previews.empty")}</p>

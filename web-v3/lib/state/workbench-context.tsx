@@ -24,6 +24,8 @@ import {
 import { refreshOidcSession } from "@/lib/auth/oidc"
 import { SESSION_EXPIRED_FLAG, SessionExpiredError } from "@/lib/auth/session"
 import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
+import { clearAttachmentPreviews } from "@/lib/attachments/previews"
+import { threadMemory } from "@/components/conversation/virtual"
 import { ControlPlaneClient } from "@/lib/mesh/control-client"
 import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
@@ -97,6 +99,8 @@ export interface WorkbenchContextValue {
   isLocalDevice: (deviceId: string) => boolean
   refreshDesktopState: () => Promise<void>
   devices: DeviceRecord[]
+  /** True after the initial device snapshot (or offline local-only hydration) completes for the active account. */
+  devicesLoaded: boolean
   deviceTrusts: Record<string, ClientDeviceTrustRecord>
   encryptedMeshStates: Record<string, EncryptedMeshState>
   activateEncryptedDevice: (deviceId: string) => Promise<void>
@@ -110,6 +114,8 @@ export interface WorkbenchContextValue {
   tunnelManager: DeviceTunnelManager | null
   meshConnected: boolean
   meshError: string | null
+  /** Wake the control-plane watch loop immediately to retry after a router/network failure. */
+  retryMesh: () => void
   getFreshAccessToken: () => Promise<string>
   refreshAccountProfile: (force?: boolean) => Promise<UserView | null>
   signInLocal: (params: { serverUrl: string; email: string; password: string }) => Promise<void>
@@ -187,6 +193,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [clientIdentity, setClientIdentity] = useState<ClientIdentityRecord | null>(null)
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES)
   const [cloudDevices, setCloudDevices] = useState<DeviceRecord[]>([])
+  const [devicesLoaded, setDevicesLoaded] = useState(false)
+  const prevCloudDeviceIdsRef = useRef<Set<string>>(new Set())
   const [deviceTrusts, setDeviceTrusts] = useState<Record<string, ClientDeviceTrustRecord>>({})
   const [mergeState, setMergeState] = useState<SessionMergeState>(() => createSessionMergeState())
   const [deviceProjectsMap, setDeviceProjectsMap] = useState<Record<string, ProjectRecordView[]>>({})
@@ -218,6 +226,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       tunnels: DeviceTunnelManager
       devices: DeviceRecord[]
       trusts: Record<string, ClientDeviceTrustRecord>
+      signal?: AbortSignal
     } | null
   }>({ running: null, rerun: false, params: null })
   /** The device list a `watch_devices` snapshot last carried; identical snapshots do not refresh sessions. */
@@ -677,8 +686,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       control: ControlPlaneClient | null,
       tunnels: DeviceTunnelManager,
       deviceList: DeviceRecord[],
-      trusts: Record<string, ClientDeviceTrustRecord>
+      trusts: Record<string, ClientDeviceTrustRecord>,
+      signal?: AbortSignal
     ) => {
+      const isCurrent = () =>
+        !signal?.aborted &&
+        tunnelsRef.current === tunnels &&
+        (activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID) === accountId
+      if (!isCurrent()) return
       const localE2eeSet = new Set(Object.keys(trusts))
       const directDevices = deviceList.filter((d) => {
         if (d.is_local || tunnels.isLocalDevice(d.id)) return true
@@ -689,7 +704,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const controlTask = control
         ? (async () => {
             try {
-              for await (const res of control.listSessionsStream()) {
+              for await (const res of control.listSessionsStream(undefined, signal)) {
+                if (!isCurrent()) return
                 if (tunnels.isLocalDevice(res.device_id)) continue
                 setMergeState((prev) =>
                   applySessionMergeEvent(prev, { source: "control_plane", result: res }, localE2eeSet)
@@ -699,8 +715,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 }
               }
             } catch {
+              if (!isCurrent()) return
               try {
                 const results = await control.listSessionsOnce()
+                if (!isCurrent()) return
                 for (const res of results) {
                   if (tunnels.isLocalDevice(res.device_id)) continue
                   setMergeState((prev) =>
@@ -722,6 +740,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         : Promise.resolve()
 
       const directTasks = directDevices.map(async (dev) => {
+        if (!isCurrent()) return
         if (dev.presence === "offline") {
           setMergeState((prev) =>
             applySessionMergeEvent(
@@ -739,7 +758,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         directRefreshSeqRef.current.set(dev.id, seq)
         try {
           const payload = await tunnels.listSessions(dev)
-          if (directRefreshSeqRef.current.get(dev.id) !== seq) return
+          if (!isCurrent() || directRefreshSeqRef.current.get(dev.id) !== seq) return
           setMergeState((prev) =>
             applySessionMergeEvent(
               prev,
@@ -754,7 +773,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             void vault.saveDeviceSessionCache(accountId, dev.id, payload)
           }
         } catch (err) {
-          if (directRefreshSeqRef.current.get(dev.id) !== seq) return
+          if (!isCurrent() || directRefreshSeqRef.current.get(dev.id) !== seq) return
           const code = err instanceof PairingError ? err.code : "e2e_handshake_failed"
           const message = err instanceof Error ? err.message : String(err)
           setMergeState((prev) =>
@@ -789,10 +808,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       control: ControlPlaneClient | null,
       tunnels: DeviceTunnelManager,
       deviceList: DeviceRecord[],
-      trusts: Record<string, ClientDeviceTrustRecord>
+      trusts: Record<string, ClientDeviceTrustRecord>,
+      signal?: AbortSignal
     ) => {
       const gate = refreshSessionsRef.current
-      gate.params = { accountId, control, tunnels, devices: deviceList, trusts }
+      gate.params = { accountId, control, tunnels, devices: deviceList, trusts, signal }
       if (gate.running) {
         gate.rerun = true
         return gate.running
@@ -801,7 +821,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         do {
           gate.rerun = false
           const next = gate.params!
-          await refreshSessionsOnce(next.accountId, next.control, next.tunnels, next.devices, next.trusts)
+          await refreshSessionsOnce(
+            next.accountId,
+            next.control,
+            next.tunnels,
+            next.devices,
+            next.trusts,
+            next.signal
+          )
         } while (gate.rerun)
       })()
       gate.running = run
@@ -823,6 +850,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       queueMicrotask(() => {
         if (abort.signal.aborted) return
         setCloudDevices([])
+        prevCloudDeviceIdsRef.current = new Set()
+        setDevicesLoaded(ready && !activeAccount && !desktopMode)
         setDeviceTrusts({})
         setMergeState(createSessionMergeState())
         setDeviceProjectsMap({})
@@ -835,6 +864,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         deviceSnapshotKeyRef.current = ""
         setMeshConnected(false)
         setMeshError(null)
+        clearAttachmentPreviews()
+        threadMemory.reset()
         void controlRef.current?.close()
         void tunnelsRef.current?.closeAll()
         controlRef.current = null
@@ -876,6 +907,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     tunnelsRef.current = tunnels
     queueMicrotask(() => {
       if (abort.signal.aborted) return
+      setDevicesLoaded(!acct)
+      prevCloudDeviceIdsRef.current = new Set()
       activatedEncryptedRef.current = new Set()
       setActivatedEncryptedIds(new Set())
       encryptedMeshStatesRef.current = {}
@@ -909,6 +942,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // If offline Desktop (no cloud account), clear stale cloud state and hydrate local device sessions immediately.
       if (!acct || !control) {
         setCloudDevices([])
+        prevCloudDeviceIdsRef.current = new Set()
+        setDevicesLoaded(true)
         deviceSnapshotKeyRef.current = ""
         setMeshConnected(Boolean(localConnRef.current))
         setMeshError(null)
@@ -929,7 +964,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             null,
             tunnels,
             localOnlyDevices,
-            trustMap
+            trustMap,
+            abort.signal
           )
         }
         return
@@ -937,6 +973,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
       // Refresh user profile (including upstream OIDC avatar) & live entitlements on mount and when returning to the tab.
       await refreshAccountProfile(true)
+      if (abort.signal.aborted) return
       const onVisibilityChange = () => {
         if (typeof document !== "undefined" && document.visibilityState === "visible") {
           emitNetworkWake()
@@ -948,16 +985,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         void refreshAccountProfile(false)
       }
       if (typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", onVisibilityChange)
-        abort.signal.addEventListener("abort", () => {
-          document.removeEventListener("visibilitychange", onVisibilityChange)
-        })
+        document.addEventListener("visibilitychange", onVisibilityChange, { signal: abort.signal })
       }
       if (typeof window !== "undefined") {
-        window.addEventListener("online", onOnline)
-        abort.signal.addEventListener("abort", () => {
-          window.removeEventListener("online", onOnline)
-        })
+        window.addEventListener("online", onOnline, { signal: abort.signal })
       }
 
       const HEALTHY_WATCH_RESET_MS = 10_000
@@ -974,7 +1005,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             setMeshConnected(true)
             setMeshError(null)
             if (ev.type === "snapshot") {
+              const prevIds = prevCloudDeviceIdsRef.current
+              const nextCloudIds = new Set(ev.devices.map((d) => d.id))
+              prevCloudDeviceIdsRef.current = nextCloudIds
+              for (const oldId of prevIds) {
+                if (!nextCloudIds.has(oldId) && oldId !== localConnRef.current?.deviceId) {
+                  void tunnels.closeDevice(oldId)
+                }
+              }
               setCloudDevices(ev.devices)
+              setDevicesLoaded(true)
               const combined = localConnRef.current
                 ? [
                     ...devicesRef.current.filter((d) => d.is_local),
@@ -1003,10 +1043,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   control,
                   tunnels,
                   combined,
-                  deviceTrustsRef.current
+                  deviceTrustsRef.current,
+                  abort.signal
                 )
               }
             } else if (ev.type === "upsert") {
+              prevCloudDeviceIdsRef.current.add(ev.device.id)
               setCloudDevices((prev) => {
                 const idx = prev.findIndex((d) => d.id === ev.device.id)
                 if (idx < 0) return [...prev, ev.device]
@@ -1015,8 +1057,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 return next
               })
             } else if (ev.type === "remove") {
+              prevCloudDeviceIdsRef.current.delete(ev.device_id)
               setCloudDevices((prev) => prev.filter((d) => d.id !== ev.device_id))
               if (ev.device_id !== localConnRef.current?.deviceId) {
+                void tunnels.closeDevice(ev.device_id)
                 setMergeState((prev) => removeDeviceSessions(prev, ev.device_id))
                 setDeviceProjectsMap((prev) => {
                   if (!(ev.device_id in prev)) return prev
@@ -1049,6 +1093,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
     return () => {
       abort.abort()
+      clearAttachmentPreviews()
+      threadMemory.reset()
       void control?.close()
       void tunnels.closeAll()
     }
@@ -1228,7 +1274,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
     try {
       const list = await control.listDevices()
+      prevCloudDeviceIdsRef.current = new Set(list.map((d) => d.id))
       setCloudDevices(list)
+      setDevicesLoaded(true)
       setMeshConnected(true)
       setMeshError(null)
       const combined = localConnRef.current
@@ -1808,6 +1856,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     connectingEncryptedRef.current.clear()
   }, [])
 
+  const retryMesh = useCallback(() => {
+    setMeshError(null)
+    emitNetworkWake()
+    void refreshDevices()
+  }, [refreshDevices])
+
   const sessions = useMemo(() => getMergedSessions(mergeState), [mergeState])
   const projects = useMemo(() => getMergedProjects(mergeState), [mergeState])
 
@@ -1822,6 +1876,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       isLocalDevice,
       refreshDesktopState,
       devices,
+      devicesLoaded,
       deviceTrusts,
       encryptedMeshStates,
       activateEncryptedDevice,
@@ -1834,6 +1889,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       tunnelManager,
       meshConnected,
       meshError,
+      retryMesh,
       getFreshAccessToken,
       refreshAccountProfile,
       signInLocal,
@@ -1874,6 +1930,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       isLocalDevice,
       refreshDesktopState,
       devices,
+      devicesLoaded,
       deviceTrusts,
       encryptedMeshStates,
       activateEncryptedDevice,
@@ -1886,6 +1943,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       tunnelManager,
       meshConnected,
       meshError,
+      retryMesh,
       getFreshAccessToken,
       refreshAccountProfile,
       signInLocal,

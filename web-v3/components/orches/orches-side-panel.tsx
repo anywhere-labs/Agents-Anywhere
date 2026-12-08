@@ -842,6 +842,8 @@ function WorkspaceFileEditorTab({
   const { t } = useI18n()
   const markdown = isMarkdownPath(path)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [content, setContent] = useState("")
   const [savedContent, setSavedContent] = useState("")
   const [mode, setMode] = useState<"preview" | "edit">(markdown ? "preview" : "edit")
@@ -849,18 +851,22 @@ function WorkspaceFileEditorTab({
 
   useEffect(() => {
     let alive = true
+    queueMicrotask(() => {
+      if (!alive) return
+      setLoading(true)
+      setLoadError(null)
+    })
     void readFile(path)
       .then((text) => {
         if (!alive) return
         setContent(text)
         setSavedContent(text)
+        setLoadError(null)
         if (!text.trim()) setMode("edit")
       })
-      .catch(() => {
+      .catch((err) => {
         if (!alive) return
-        setContent("")
-        setSavedContent("")
-        setMode("edit")
+        setLoadError(err instanceof Error ? err.message : String(err))
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -868,7 +874,7 @@ function WorkspaceFileEditorTab({
     return () => {
       alive = false
     }
-  }, [path, readFile])
+  }, [path, readFile, reloadNonce])
 
   const dirty = content !== savedContent
 
@@ -893,8 +899,8 @@ function WorkspaceFileEditorTab({
           {path}
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
-          {dirty && <span className="text-xs text-warning">{t("assistant.fileUnsaved")}</span>}
-          {markdown && (
+          {!loadError && dirty && <span className="text-xs text-warning">{t("assistant.fileUnsaved")}</span>}
+          {!loadError && !loading && markdown && (
             <div className="flex items-center rounded-full bg-card p-0.5">
               <button
                 type="button"
@@ -922,13 +928,13 @@ function WorkspaceFileEditorTab({
               </button>
             </div>
           )}
-          {mode === "edit" && (
+          {!loadError && !loading && mode === "edit" && (
             <Button size="xs" disabled={!dirty || saving} onClick={() => void save()}>
               <SaveIcon className="size-3" />
               {saving ? t("common.saving") : t("common.save")}
             </Button>
           )}
-          {mode === "preview" && (
+          {!loadError && !loading && mode === "preview" && (
             <Button variant="ghost" size="icon-xs" aria-label={t("assistant.fileEdit")} onClick={() => setMode("edit")}>
               <PencilIcon className="size-3.5" />
             </Button>
@@ -940,6 +946,22 @@ function WorkspaceFileEditorTab({
         <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
           <LoaderCircleIcon className="size-4 animate-spin" />
           <span>{t("common.loading")}</span>
+        </div>
+      ) : loadError ? (
+        <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
+          <CircleAlertIcon className="size-6 stroke-[1.5] text-destructive" />
+          <p className="text-sm font-medium text-foreground">{t("assistant.fileLoadFailed")}</p>
+          <p className="max-w-sm text-xs text-muted-foreground">{loadError}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="mt-2"
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            <RefreshCwIcon className="size-3.5" />
+            {t("wb.retry")}
+          </Button>
         </div>
       ) : mode === "preview" ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 text-reading">

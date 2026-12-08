@@ -49,6 +49,7 @@ export function createMeshTerminalTransport(
           duplex = await manager.attachTerminal(device, request, abort.signal)
           if (abort.signal.aborted) {
             void duplex.closeSend().catch(() => undefined)
+            void duplex.cancel("detached").catch(() => undefined)
             return
           }
           for (const frame of outbox.splice(0)) void duplex.send(frame).catch(() => undefined)

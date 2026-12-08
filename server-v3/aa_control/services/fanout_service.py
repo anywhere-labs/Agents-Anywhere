@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
+from meshcall import DeadlineExceededError
+
 from aa_control.core.config import ControlSettings
 from aa_control.core.models import (
     DeviceError,
@@ -191,9 +193,11 @@ class FanoutService:
             for fut in asyncio.as_completed(tasks):
                 yield await fut
         finally:
-            for t in tasks:
-                if not t.done():
-                    t.cancel()
+            pending = [t for t in tasks if not t.done()]
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     async def list_sessions_once(
         self,
@@ -278,7 +282,7 @@ class FanoutService:
                 status="ok",
                 value=self._slice_payload(parsed, limit_per_device),
             )
-        except TimeoutError:
+        except (TimeoutError, DeadlineExceededError):
             if via == "client" and cached is not None:
                 return DeviceSessionResult(
                     device_id=device_id,

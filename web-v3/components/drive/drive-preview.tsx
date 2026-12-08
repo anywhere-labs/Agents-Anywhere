@@ -117,17 +117,19 @@ export function DrivePreview({
   }, [fetchable, getFreshAccessToken, key, kind, row.id, row.name, serverUrl, t])
 
   const shown = loaded?.id === key ? loaded : null
-  const blobUrl = useMemo(() => {
-    if (!shown?.blob) return null
+  const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!shown?.blob) {
+      setBlobUrl(null)
+      return
+    }
     const type = kind === "pdf" ? "application/pdf" : row.file.mime_type || shown.blob.type
-    return URL.createObjectURL(new Blob([shown.blob], { type }))
+    const url = URL.createObjectURL(new Blob([shown.blob], { type }))
+    setBlobUrl(url)
+    return () => {
+      URL.revokeObjectURL(url)
+    }
   }, [kind, row.file.mime_type, shown])
-  useEffect(
-    () => () => {
-      if (blobUrl) URL.revokeObjectURL(blobUrl)
-    },
-    [blobUrl]
-  )
 
   const label = driveRowLabel(row, t)
   const expiry = driveExpiry(row.expiresAt, locale, now)

@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -245,16 +245,35 @@ class DriveCleanupWorker:
         *,
         sweep_fn: Callable[[], Awaitable[int]],
         interval_seconds: float = 300.0,
+        redis_store: Any | None = None,
     ) -> None:
         self._sweep_fn = sweep_fn
         self._interval = max(1.0, interval_seconds)
+        self._redis = redis_store
+
+    async def run_once(self) -> int:
+        token: str | None = None
+        if self._redis is not None:
+            ttl = max(30, min(600, int(self._interval)))
+            token = await self._redis.acquire_lock("drive_cleanup", ttl_seconds=ttl)
+            if token is None:
+                return 0
+        try:
+            removed = await self._sweep_fn()
+            if removed:
+                logger.info("drive cleanup worker removed {} expired/abandoned files", removed)
+            return removed
+        finally:
+            if self._redis is not None and token is not None:
+                try:
+                    await self._redis.release_lock("drive_cleanup", token)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("drive cleanup lock release failed: {}", exc)
 
     async def run_forever(self) -> None:
         while True:
             try:
-                removed = await self._sweep_fn()
-                if removed:
-                    logger.info("drive cleanup worker removed {} expired/abandoned files", removed)
+                await self.run_once()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001

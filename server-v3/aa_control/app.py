@@ -5,6 +5,7 @@ import contextlib
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -107,6 +108,8 @@ def create_app(
             decode_responses=False,
             max_connections=cfg.redis_max_connections,
             socket_connect_timeout=5.0,
+            socket_timeout=5.0,
+            socket_keepalive=True,
             health_check_interval=30,
         )
         # Dedicated Pub/Sub connection pool isolated from command traffic so SSE / watch_devices
@@ -116,6 +119,7 @@ def create_app(
             decode_responses=False,
             max_connections=4,
             socket_connect_timeout=5.0,
+            socket_keepalive=True,
             health_check_interval=30,
         )
     redis_store = RedisControlStore(
@@ -194,6 +198,7 @@ def create_app(
     drive_cleanup_worker = DriveCleanupWorker(
         sweep_fn=drive_service.cleanup_expired,
         interval_seconds=cfg.drive.cleanup_interval_seconds,
+        redis_store=redis_store,
     )
     analytics_prewarm_worker = AnalyticsPrewarmWorker(
         admin_service=admin_service,
@@ -266,22 +271,29 @@ def create_app(
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await bg_task
+            async def _safe_close(label: str, coro: Any) -> None:
+                try:
+                    await coro
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("shutdown teardown {} failed: {}", label, exc)
+
+            await _safe_close("auth_service", auth_service.close())
             if owns_router_pool and isinstance(pool, MeshCallRouterPool):
-                await pool.stop()
+                await _safe_close("router_pool", pool.stop())
             if owns_oidc_verifier and verifier is not None:
-                await verifier.close()
+                await _safe_close("oidc_verifier", verifier.close())
             if owns_object_store and store is not None:
-                await store.close()
+                await _safe_close("object_store", store.close())
             if owns_tokens_client:
-                await tc.close()
+                await _safe_close("tokens_client", tc.close())
             if owns_push_provider and isinstance(provider, PlatformPushProvider):
-                await provider.close()
+                await _safe_close("push_provider", provider.close())
             if owns_redis:
-                await redis_store.close()
+                await _safe_close("redis_store", redis_store.close())
             else:
-                await redis_store.close_pubsub()
+                await _safe_close("redis_pubsub", redis_store.close_pubsub())
             if owns_engine:
-                await db_engine.dispose()
+                await _safe_close("db_engine", db_engine.dispose())
 
     app = FastAPI(title="Agents Anywhere v3 Control Plane", version=APP_VERSION, lifespan=lifespan)
     app.add_middleware(

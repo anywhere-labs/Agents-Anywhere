@@ -153,6 +153,7 @@ class RedisPubSubHub:
         self._lock = asyncio.Lock()
         self._has_subscribers = asyncio.Event()
         self._subscribers: dict[str, list[asyncio.Queue[str | object]]] = {}
+        self._cmd_queue: asyncio.Queue[tuple[str, str, asyncio.Future[None] | None]] = asyncio.Queue()
         self._pubsub: Any | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._closed = False
@@ -169,6 +170,7 @@ class RedisPubSubHub:
         max_per_channel: int | None = None,
     ) -> _HubSubscription:
         queue: asyncio.Queue[str | object] = asyncio.Queue(maxsize=self._queue_size)
+        ack: asyncio.Future[None] | None = None
         async with self._lock:
             if self._closed:
                 raise RuntimeError("RedisPubSubHub is closed")
@@ -183,25 +185,28 @@ class RedisPubSubHub:
                     self._signal_close(evicted)
             queues.append(queue)
             if is_first:
-                try:
-                    if self._pubsub is None:
-                        self._pubsub = self._client.pubsub()
-                        await self._pubsub.subscribe(*self._subscribers.keys())
-                    else:
-                        await self._pubsub.subscribe(channel)
-                except Exception:
-                    # Roll back registration on initial subscribe failure so state stays clean.
-                    if queue in queues:
-                        queues.remove(queue)
-                    if not queues:
-                        self._subscribers.pop(channel, None)
-                    raise
+                ack = asyncio.get_running_loop().create_future()
+                self._cmd_queue.put_nowait(("sub", channel, ack))
             self._has_subscribers.set()
             if self._reader_task is None or self._reader_task.done():
                 self._reader_task = asyncio.create_task(
                     self._reader_loop(),
                     name="aa-redis-pubsub-hub",
                 )
+        if ack is not None:
+            try:
+                await asyncio.wait_for(ack, timeout=5.0)
+            except Exception:
+                # Roll back registration if initial subscribe timed out or failed.
+                async with self._lock:
+                    queues = self._subscribers.get(channel)
+                    if queues is not None:
+                        with contextlib.suppress(ValueError):
+                            queues.remove(queue)
+                        if not queues:
+                            self._subscribers.pop(channel, None)
+                            self._cmd_queue.put_nowait(("unsub", channel, None))
+                raise
         return _HubSubscription(self, channel, queue)
 
     async def _unsubscribe(self, channel: str, queue: asyncio.Queue[str | object]) -> None:
@@ -213,15 +218,9 @@ class RedisPubSubHub:
                     queues.remove(queue)
                 if not queues:
                     self._subscribers.pop(channel, None)
-                    if self._pubsub is not None:
-                        with contextlib.suppress(Exception):
-                            await self._pubsub.unsubscribe(channel)
+                    self._cmd_queue.put_nowait(("unsub", channel, None))
             if not self._subscribers:
                 self._has_subscribers.clear()
-
-    async def _ensure_pubsub_locked(self) -> None:
-        if self._pubsub is None:
-            self._pubsub = self._client.pubsub()
 
     @staticmethod
     def _signal_close(queue: asyncio.Queue[str | object]) -> None:
@@ -246,52 +245,96 @@ class RedisPubSubHub:
         for q in list(queues):
             self._enqueue_drop_oldest(q, payload)
 
-    async def _reset_pubsub_locked(self) -> None:
+    async def _reset_pubsub(self) -> None:
         ps = self._pubsub
         self._pubsub = None
         if ps is not None:
             with contextlib.suppress(Exception):
                 await ps.aclose()
 
+    def _fail_pending_cmds(self, exc: Exception) -> None:
+        while True:
+            try:
+                _op, _ch, ack = self._cmd_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if ack is not None and not ack.done():
+                ack.set_exception(exc)
+
+    async def _drain_cmds(self, ps: Any) -> None:
+        while True:
+            try:
+                op, channel, ack = self._cmd_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            try:
+                if op == "sub":
+                    if channel in self._subscribers:
+                        await asyncio.wait_for(ps.subscribe(channel), timeout=5.0)
+                elif op == "unsub":
+                    if channel not in self._subscribers:
+                        await asyncio.wait_for(ps.unsubscribe(channel), timeout=5.0)
+                if ack is not None and not ack.done():
+                    ack.set_result(None)
+            except Exception as exc:  # noqa: BLE001
+                if ack is not None and not ack.done():
+                    ack.set_exception(exc)
+                raise
+
     async def _reader_loop(self) -> None:
         backoff = 0.5
         while not self._closed:
             if not self._subscribers:
-                self._has_subscribers.clear()
-                await self._has_subscribers.wait()
+                # Close idle PubSub completely so stale channels are never retained on reconnect.
+                await self._reset_pubsub()
+                while True:
+                    try:
+                        _op, _ch, ack = self._cmd_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    if ack is not None and not ack.done():
+                        ack.set_result(None)
+                if not self._subscribers and not self._closed:
+                    self._has_subscribers.clear()
+                    await self._has_subscribers.wait()
                 continue
             ps = self._pubsub
             if ps is None:
                 try:
-                    async with self._lock:
-                        if self._closed or not self._subscribers:
-                            continue
-                        await self._ensure_pubsub_locked()
-                        assert self._pubsub is not None
-                        await self._pubsub.subscribe(*self._subscribers.keys())
-                        ps = self._pubsub
+                    channels = list(self._subscribers.keys())
+                    if not channels:
+                        continue
+                    ps = self._client.pubsub()
+                    self._pubsub = ps
+                    await asyncio.wait_for(ps.subscribe(*channels), timeout=5.0)
+                    # Resolve any queued sub/unsub commands covered by this fresh subscription.
+                    await self._drain_cmds(ps)
                     backoff = 0.5
                 except asyncio.CancelledError:
+                    await self._reset_pubsub()
                     raise
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("RedisPubSubHub reconnect failed (retry in {}s): {}", backoff, exc)
-                    async with self._lock:
-                        await self._reset_pubsub_locked()
+                    self._fail_pending_cmds(exc)
+                    await self._reset_pubsub()
                     await asyncio.sleep(backoff)
                     backoff = min(5.0, backoff * 2)
                     continue
             try:
-                message = await ps.get_message(ignore_subscribe_messages=True, timeout=0.25)
+                await self._drain_cmds(ps)
+                if not self._subscribers:
+                    continue
+                message = await ps.get_message(ignore_subscribe_messages=True, timeout=0.1)
                 backoff = 0.5
             except asyncio.CancelledError:
+                await self._reset_pubsub()
                 raise
             except Exception as exc:  # noqa: BLE001
                 if self._closed:
                     break
                 logger.warning("RedisPubSubHub reader error (reconnecting in {}s): {}", backoff, exc)
-                async with self._lock:
-                    if self._pubsub is ps:
-                        await self._reset_pubsub_locked()
+                self._fail_pending_cmds(exc)
+                await self._reset_pubsub()
                 await asyncio.sleep(backoff)
                 backoff = min(5.0, backoff * 2)
                 continue
@@ -312,6 +355,7 @@ class RedisPubSubHub:
     async def close(self) -> None:
         self._closed = True
         self._has_subscribers.set()
+        self._fail_pending_cmds(RuntimeError("RedisPubSubHub is closed"))
         task = self._reader_task
         self._reader_task = None
         if task is not None and not task.done():
@@ -781,12 +825,18 @@ class RedisControlStore:
     # ------------------------------------------------------------------
 
     async def check_rate_limit(self, *, bucket: str, limit: int, window_seconds: int = 60) -> bool:
-        """Return True if within limit, False if exhausted."""
+        """Return True if within limit, False if exhausted (atomic INCR + EXPIRE)."""
         window = int(time.time()) // window_seconds
         key = f"{RATE_LIMIT_PREFIX}{bucket}:{window}"
-        count = int(await self._redis.incr(key))
-        if count == 1:
-            await self._redis.expire(key, window_seconds + 5)
+        ttl = window_seconds + 5
+        lua = (
+            "local c = redis.call('INCR', KEYS[1])\n"
+            "if c == 1 or redis.call('TTL', KEYS[1]) == -1 then\n"
+            "  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))\n"
+            "end\n"
+            "return c\n"
+        )
+        count = int(await self._redis.eval(lua, 1, key, str(ttl)))
         return count <= limit
 
     # ------------------------------------------------------------------
@@ -811,20 +861,34 @@ class RedisControlStore:
     async def schedule_push_retry(self, job: dict[str, Any], *, deliver_at_unix: float) -> None:
         await self._redis.zadd(PUSH_DELAYED_KEY, {json.dumps(job): deliver_at_unix})
 
-    async def promote_due_push_retries(self, *, now_unix: float | None = None) -> int:
+    async def promote_due_push_retries(self, *, now_unix: float | None = None, batch_size: int = 200) -> int:
         now = now_unix if now_unix is not None else time.time()
-        due = await self._redis.zrangebyscore(PUSH_DELAYED_KEY, min="-inf", max=now)
         promoted = 0
-        for item in due:
-            removed = await self._redis.zrem(PUSH_DELAYED_KEY, item)
-            if removed:
-                raw = item.decode("utf-8") if isinstance(item, bytes) else str(item)
-                await self._redis.rpush(PUSH_READY_KEY, raw)
-                promoted += 1
+        while True:
+            due = await self._redis.zrangebyscore(
+                PUSH_DELAYED_KEY,
+                min="-inf",
+                max=now,
+                start=0,
+                num=max(1, batch_size),
+            )
+            if not due:
+                break
+            moved_in_batch = 0
+            for item in due:
+                removed = await self._redis.zrem(PUSH_DELAYED_KEY, item)
+                if removed:
+                    raw = item.decode("utf-8") if isinstance(item, bytes) else str(item)
+                    await self._redis.rpush(PUSH_READY_KEY, raw)
+                    promoted += 1
+                    moved_in_batch += 1
+            if len(due) < batch_size or moved_in_batch == 0:
+                break
         return promoted
 
     async def record_dead_push_job(self, job: dict[str, Any]) -> None:
         await self._redis.rpush(PUSH_DEAD_KEY, json.dumps(job))
+        await self._redis.ltrim(PUSH_DEAD_KEY, -1000, -1)
 
     async def push_queue_lengths(self) -> dict[str, int]:
         return {
@@ -865,7 +929,7 @@ class RedisControlStore:
 
     async def subscribe_assistant_events(self, user_id: str) -> AsyncIterator[AssistantStreamEvent]:
         async with self.open_assistant_events(user_id) as sub:
-            while True:
+            while not sub.closed:
                 event = await sub.next_event(timeout=1.0)
                 if event is not None:
                     yield event

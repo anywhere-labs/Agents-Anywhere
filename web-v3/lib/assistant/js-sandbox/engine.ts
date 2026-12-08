@@ -163,15 +163,27 @@ export async function runScriptInQuickJs(
         } catch {
           json = "null"
         }
-        const h = ctx.newString(json)
-        deferred.resolve(h)
-        h.dispose()
+        let h
+        try {
+          h = ctx.newString(json)
+          deferred.resolve(h)
+        } catch {
+          // QuickJS context/memory limit may reject allocation; teardown will clean up.
+        } finally {
+          h?.dispose()
+        }
       },
       (err: unknown) => {
         if (disposed || !deferred.alive) return
-        const h = ctx.newError(err instanceof Error ? err.message : String(err))
-        deferred.reject(h)
-        h.dispose()
+        let h
+        try {
+          h = ctx.newError(err instanceof Error ? err.message : String(err))
+          deferred.reject(h)
+        } catch {
+          // Ignore allocation error if runtime already hit memory/interrupt limit.
+        } finally {
+          h?.dispose()
+        }
       }
     ).finally(() => {
       pending.delete(deferred)

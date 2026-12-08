@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import secrets
 import time
@@ -671,9 +672,34 @@ class AuthService:
                 )
             )
             self._profile_sync_inflight[key] = task
-            task.add_done_callback(lambda _t, k=key: self._profile_sync_inflight.pop(k, None))
+
+            def _on_done(t: asyncio.Task[Any], k: tuple[str, bool] = key) -> None:
+                self._profile_sync_inflight.pop(k, None)
+                if not t.cancelled():
+                    with contextlib.suppress(Exception):
+                        t.exception()
+
+            task.add_done_callback(_on_done)
+
+        if len(self._profile_synced_at) > 10_000:
+            cutoff = self._clock() - max(60.0, float(self._settings.oidc_auth.profile_sync_interval_seconds))
+            stale_keys = [uid for uid, ts in self._profile_synced_at.items() if ts < cutoff]
+            for uid in stale_keys:
+                self._profile_synced_at.pop(uid, None)
+            if len(self._profile_synced_at) > 10_000:
+                for uid in list(self._profile_synced_at.keys())[: len(self._profile_synced_at) - 5_000]:
+                    self._profile_synced_at.pop(uid, None)
 
         return await asyncio.shield(task)
+
+    async def close(self) -> None:
+        tasks = list(self._profile_sync_inflight.values())
+        self._profile_sync_inflight.clear()
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _refresh_oidc_profile(
         self,
@@ -812,7 +838,12 @@ class AuthService:
         issuer = self._settings.oidc_auth.issuer
         while True:
             await asyncio.sleep(interval)
+            lock_token: str | None = None
             try:
+                lock_ttl = max(30, min(600, int(interval)))
+                lock_token = await self._redis.acquire_lock("oidc_status_sync", ttl_seconds=lock_ttl)
+                if lock_token is None:
+                    continue
                 subjects = await self._repo.list_oidc_subjects(issuer=issuer)
                 for user_id, _subject in subjects:
                     await self.sync_oidc_user_status(user_id)
@@ -820,6 +851,10 @@ class AuthService:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("OIDC periodic status sync pass failed: {}", exc)
+            finally:
+                if lock_token is not None:
+                    with contextlib.suppress(Exception):
+                        await self._redis.release_lock("oidc_status_sync", lock_token)
 
     def _effective_entitlements_for_user(self, user: UserRow | None) -> dict[str, Any]:
         return merge_entitlements(
@@ -983,6 +1018,8 @@ class AuthService:
             if user_resp.status_code >= 400:
                 raise UpstreamUnavailableError("OAuth userinfo fetch failed")
             info = user_resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise UpstreamUnavailableError(f"OAuth upstream request failed: {exc}") from exc
         finally:
             if own_client:
                 await client.aclose()

@@ -693,7 +693,10 @@ export function TerminalView({
             (state?.exit?.signal
               ? t("terminal.exitedSignal", { signal: state.exit.signal })
               : t("terminal.exited", { code: state?.exit?.code ?? 0 }))}
-          {status === "closed" && t("terminal.closed")}
+          {status === "closed" &&
+            (state?.error
+              ? t("terminal.closedWithError", { error: state.error })
+              : t("terminal.closed"))}
         </span>
         {state && status === "live" && state.cols > 0 && (
           <span className="tabular-nums text-muted-foreground">
@@ -702,7 +705,7 @@ export function TerminalView({
         )}
         {copied && <span className="text-muted-foreground">{t("terminal.copied")}</span>}
         <span className="ml-auto flex items-center gap-1.5">
-          {status === "reconnecting" && (
+          {(status === "reconnecting" || status === "closed") && (
             <Button size="xs" variant="outline" onClick={() => session?.reconnectNow()}>
               <RefreshCwIcon />
               {t("terminal.reconnectNow")}

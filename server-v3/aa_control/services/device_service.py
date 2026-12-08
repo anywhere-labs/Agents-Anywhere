@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
@@ -289,8 +290,9 @@ class DeviceService:
     async def watch_devices(self, user_id: str) -> AsyncIterator[WatchDevicesEvent]:
         devices = await self.list_devices(user_id)
         yield WatchDevicesEvent(type="snapshot", devices=devices)
-        async for event in self._redis.subscribe_device_events(user_id):
-            yield event
+        async with contextlib.aclosing(self._redis.subscribe_device_events(user_id)) as stream:
+            async for event in stream:
+                yield event
 
     async def rename_device(
         self,
