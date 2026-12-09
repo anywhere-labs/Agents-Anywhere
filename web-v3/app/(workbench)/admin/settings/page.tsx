@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { ArrowRightIcon, MegaphoneIcon, RefreshCwIcon, SaveIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -11,6 +11,8 @@ import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { ADMIN_ANNOUNCEMENTS } from "@/lib/admin/paths"
 import {
   fetchAdminServiceInfo,
@@ -100,6 +102,26 @@ export default function AdminSettingsPage() {
     }
   }
 
+  const adminSettingsCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!error) return []
+    return [
+      {
+        id: "admin-settings-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.loadFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          loading,
+          onClick: () => void load(),
+        },
+      },
+    ]
+  }, [error, load, loading, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("admin-settings", adminSettingsCapsuleItems, 60)
+
   return (
     <PageContainer className="max-w-5xl gap-6">
       <PageHeader
@@ -119,7 +141,7 @@ export default function AdminSettingsPage() {
         }
       />
 
-      {error && <Notice tone="error">{error}</Notice>}
+      {!hasStatusScope && error && <Notice tone="error">{error}</Notice>}
 
       {/* Feature switches */}
       <section className="min-w-0 space-y-4 rounded-card bg-card p-4 sm:p-6">

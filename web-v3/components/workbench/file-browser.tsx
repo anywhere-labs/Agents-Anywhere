@@ -38,6 +38,8 @@ import { languageForPath } from "@/lib/workbench/file-lang"
 export { languageForPath }
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
 import {
   DropdownMenu,
@@ -610,6 +612,26 @@ export function FileBrowser({
     [onOpenFile]
   )
 
+  const fileBrowserErrorItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!device || device.presence !== "online" || !error) return []
+    return [
+      {
+        id: "file-browser-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.filesLoadFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          loading,
+          onClick: () => void load(listing?.path ?? missingPath ?? initialPath),
+        },
+      },
+    ]
+  }, [device, error, initialPath, listing?.path, load, loading, missingPath, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("file-browser", fileBrowserErrorItems, 60)
+
   if (!device || device.presence !== "online") {
     return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
   }
@@ -904,7 +926,7 @@ export function FileBrowser({
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
       </div>
-      {error && (
+      {!hasStatusScope && error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
           <span className="min-w-0 flex-1 break-words">{error}</span>
           <Button

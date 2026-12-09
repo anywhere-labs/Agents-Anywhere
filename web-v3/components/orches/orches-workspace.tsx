@@ -63,6 +63,8 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { StatusCapsule, type StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { useSidebar } from "@/components/ui/sidebar"
 import { Switch } from "@/components/ui/switch"
@@ -872,6 +874,65 @@ export function OrchesWorkspace({
   const isErrorState = !isRunning && timelineState.control?.state === "error"
   const offlineLocal = !activeAccount
 
+  const orchesCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    const list: StatusCapsuleItem[] = []
+    if (tokensError && !tokensDeviceFlow) {
+      list.push({
+        id: "orches-tokens-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.tokensError"),
+        technicalDetail: tokensError.message,
+        action:
+          tokensError.isAuthError && canConnectTokens
+            ? {
+                label: t("assistant.tokensReconnect"),
+                onClick: () => void handleConnectTokens(tokensStatus?.tokens_url || undefined),
+              }
+            : {
+                label: t("wb.retry"),
+                onClick: () => void refreshTokens(),
+              },
+      })
+    }
+    if (draftError) {
+      list.push({
+        id: "orches-draft-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.sendFailed"),
+        technicalDetail: draftError,
+        action: {
+          label: t("assistant.configureModel"),
+          onClick: () => openSettings("orches"),
+        },
+        secondaryAction: {
+          label: t("statusCapsule.dismiss"),
+          onClick: clearDraftError,
+        },
+      })
+    }
+    return list
+  }, [
+    canConnectTokens,
+    clearDraftError,
+    draftError,
+    handleConnectTokens,
+    openSettings,
+    refreshTokens,
+    t,
+    tokensDeviceFlow,
+    tokensError,
+    tokensStatus?.tokens_url,
+  ])
+
+  const hasOuterStatusScope = useStatusCapsuleNotice(
+    isSheet ? "orches-sheet-noop" : "orches-workspace",
+    isSheet ? [] : orchesCapsuleItems,
+    75
+  )
+  const showFloatingOrchesErrors = isSheet || hasOuterStatusScope
+
   const sidePanelEl = (
     <OrchesSidePanel
       conversationId={conversation?.id ?? null}
@@ -894,6 +955,9 @@ export function OrchesWorkspace({
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {isSheet && orchesCapsuleItems.length > 0 && (
+            <StatusCapsule items={orchesCapsuleItems} className="top-14" />
+          )}
           {/* Borderless overlay top header with progressive gradient blur + iOS glass pill controls */}
           <header
             data-slot="orches-header"
@@ -1323,8 +1387,8 @@ export function OrchesWorkspace({
                   )}
                 </div>
 
-                {/* Tokens auth error banner (never swallowed!) */}
-                {tokensError && !tokensDeviceFlow && (
+                {/* Tokens auth error banner (fallback only when no floating capsule host is mounted) */}
+                {!showFloatingOrchesErrors && tokensError && !tokensDeviceFlow && (
                   <div
                     role="alert"
                     className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-4 py-3 text-xs"
@@ -1434,8 +1498,8 @@ export function OrchesWorkspace({
                   </div>
                 )}
 
-                {/* Draft first-turn failure notice (rolled back cleanly, zero ghost conversation created!) */}
-                {draftError && (
+                {/* Draft first-turn failure notice (fallback only when no floating capsule host is mounted) */}
+                {!showFloatingOrchesErrors && draftError && (
                   <div
                     role="alert"
                     className="flex flex-wrap items-center gap-2 rounded-2xl bg-destructive/10 px-4 py-2.5 text-xs text-destructive"

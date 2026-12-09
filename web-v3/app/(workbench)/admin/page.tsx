@@ -43,6 +43,8 @@ import { formatBytes } from "@/components/conversation/text"
 import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ADMIN_AUDIT, ADMIN_DEVICES, ADMIN_DRIVE, ADMIN_PREVIEWS, ADMIN_USERS } from "@/lib/admin/paths"
@@ -457,6 +459,26 @@ export default function AdminOverviewPage() {
   const pushDelayed = live?.push_queues?.delayed ?? 0
   const pushDead = live?.push_queues?.dead ?? 0
 
+  const adminOverviewCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!error) return []
+    return [
+      {
+        id: "admin-overview-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.loadFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          loading,
+          onClick: () => void load(),
+        },
+      },
+    ]
+  }, [error, load, loading, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("admin-overview", adminOverviewCapsuleItems, 60)
+
   return (
     <PageContainer className="max-w-6xl gap-6">
       <PageHeader
@@ -532,7 +554,7 @@ export default function AdminOverviewPage() {
         </div>
       )}
 
-      {error && <Notice tone="error">{error}</Notice>}
+      {!hasStatusScope && error && <Notice tone="error">{error}</Notice>}
 
       {/* Row 1: Primary KPI Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

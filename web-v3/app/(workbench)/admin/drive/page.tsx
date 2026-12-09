@@ -1,7 +1,7 @@
 "use client"
 
 // Cloud Drive limits for one account plus paginated/searchable overview of overrides & top storage accounts.
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 
 import { AdminUserPicker } from "@/components/admin/admin-user-picker"
@@ -14,6 +14,8 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import {
   deleteAdminDrivePolicy,
   fetchAdminDrivePolicy,
@@ -131,6 +133,26 @@ export default function AdminDrivePage() {
     const n = Math.round((seconds ?? 0) / DAY)
     return locale === "zh-CN" ? `${n} 天` : `${n} days`
   }
+
+  const adminDriveCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!accountsError) return []
+    return [
+      {
+        id: "admin-drive-accounts-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("admin.drive.accountsLoadFailed"),
+        technicalDetail: accountsError,
+        action: {
+          label: t("wb.retry"),
+          loading: accountsLoading,
+          onClick: () => void loadAccounts(),
+        },
+      },
+    ]
+  }, [accountsError, accountsLoading, loadAccounts, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("admin-drive", adminDriveCapsuleItems, 60)
 
   return (
     <PageContainer className="max-w-5xl gap-6">
@@ -282,7 +304,7 @@ export default function AdminDrivePage() {
             }}
           />
         </div>
-        {accountsError && (
+        {!hasStatusScope && accountsError && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-card px-4 py-3 text-sm">
             <span className="min-w-0 flex-1 text-destructive">
               {t("admin.drive.accountsLoadFailed")} ({accountsError})

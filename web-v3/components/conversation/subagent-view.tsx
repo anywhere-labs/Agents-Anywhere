@@ -2,7 +2,7 @@
 
 // Side-panel tab viewer for a subagent's own timeline: subscribes live to the subagent's AAP timeline slot
 // (`watchSlot` / `getSlot`) and falls back to any inline `subagent_id` messages already in the parent session.
-import { useCallback, useMemo, useRef } from "react"
+import { useCallback, useMemo, useRef, useState } from "react"
 import { BotIcon, LoaderCircleIcon } from "lucide-react"
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
@@ -10,6 +10,8 @@ import { Markdown } from "@/components/conversation/markdown"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { mapAapTurnsToMessages } from "@/lib/aap/timeline-adapter"
 import { mapSlotStatus, useSlotWatch } from "@/lib/aap/use-slot-watch"
 import type { AapSession } from "@/lib/aap/web-client"
@@ -78,13 +80,53 @@ export function SubagentPanelView({
         : undefined,
     [device, sessionId, tunnelManager]
   )
-  const { snapshot, loaded, error } = useSlotWatch({
+  const [retryNonce, setRetryNonce] = useState(0)
+  const { snapshot, loaded, error, reconnecting, reconnectAttempt } = useSlotWatch({
     slotId: subagentId,
     enabled: Boolean(watchSlotFn),
     watchSlot: watchSlotFn,
     getSlot: getSlotFn,
-    resetKey: `${device?.id ?? ""}:${sessionId}`,
+    resetKey: `${device?.id ?? ""}:${sessionId}:${retryNonce}`,
   })
+  const subagentCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (reconnecting) {
+      return [
+        {
+          id: `panel-subagent-reconnecting-${subagentId}`,
+          tone: "info",
+          icon: "reconnecting",
+          label: t("statusCapsule.reconnecting"),
+          detail:
+            reconnectAttempt > 0
+              ? t("statusCapsule.reconnectingAttempt", { attempt: reconnectAttempt })
+              : undefined,
+          technicalDetail: error ?? undefined,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            onClick: () => setRetryNonce((n) => n + 1),
+          },
+        },
+      ]
+    }
+    if (error) {
+      return [
+        {
+          id: `panel-subagent-error-${subagentId}`,
+          tone: "danger",
+          icon: "danger",
+          label: t("statusCapsule.subagentLoadFailed"),
+          technicalDetail: error,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            onClick: () => setRetryNonce((n) => n + 1),
+          },
+        },
+      ]
+    }
+    return []
+  }, [error, reconnectAttempt, reconnecting, subagentId, t])
+
+  const hasStatusScope = useStatusCapsuleNotice(`panel-subagent-${subagentId}`, subagentCapsuleItems, 65)
   const timelineSnap = snapshot?.kind === "timeline" ? snapshot : null
   const slotTurns = timelineSnap ? timelineSnap.turns : null
   const slotMeta = useMemo(
@@ -252,7 +294,7 @@ export function SubagentPanelView({
                 <LoaderCircleIcon className="size-3.5 animate-spin" />
                 <span>{t("aap.subagentLoading")}</span>
               </div>
-            ) : error && displayedMessages.length === 0 && !parentPart?.result && !parentPart?.error ? (
+            ) : error && !hasStatusScope && displayedMessages.length === 0 && !parentPart?.result && !parentPart?.error ? (
               <div role="alert" className="rounded-2xl bg-card p-4 text-xs leading-relaxed wrap-break-word text-destructive">
                 {t("panel.subagentLoadFailed", { error })}
               </div>

@@ -22,8 +22,12 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, LogEntry } from "@/lib/mesh/device-tunnel"
+import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
+import { isTerminalStreamError } from "@/lib/platform/reconnect-policy"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -82,6 +86,9 @@ export function DeviceLogsPanel({
   const [hasOlder, setHasOlder] = useState(false)
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({})
   const [error, setError] = useState<string | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [reconnectAttempt, setReconnectAttempt] = useState(0)
+  const [reconnectedFlash, setReconnectedFlash] = useState(false)
   const [nonce, setNonce] = useState(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const programmaticScrollRef = useRef(false)
@@ -162,64 +169,158 @@ export function DeviceLogsPanel({
     const abort = new AbortController()
     if (!following) {
       queueMicrotask(() => {
-        if (!abort.signal.aborted) void loadHistory()
+        if (!abort.signal.aborted) {
+          setReconnecting(false)
+          setReconnectAttempt(0)
+          void loadHistory()
+        }
       })
       return () => abort.abort()
     }
 
+    let recoveredTimer: number | null = null
     ;(async () => {
       setLoading(true)
       setError(null)
+      setReconnecting(false)
+      setReconnectAttempt(0)
       setEntries([])
       setHasOlder(false)
       let afterSeq: number | undefined
-      try {
-        const seed = await tunnelManager.listLogs(device, {
-          limit: 150,
-          min_level: minLevel,
-          ...(sourceFilter ? { source: sourceFilter } : {}),
-        })
-        if (abort.signal.aborted) return
-        setEntries(seed.entries)
-        setHasOlder(seed.has_more)
-        setLoading(false)
-        afterSeq = seed.entries.at(-1)?.seq
-      } catch (err) {
-        if (!abort.signal.aborted) {
-          setError(inspectRpcError(err).message)
+      let seeded = false
+      let hadInterruption = false
+      let attempt = 0
+
+      while (!abort.signal.aborted) {
+        const startedAt = Date.now()
+        try {
+          if (!seeded) {
+            const seed = await tunnelManager.listLogs(device, {
+              limit: 150,
+              min_level: minLevel,
+              ...(sourceFilter ? { source: sourceFilter } : {}),
+            })
+            if (abort.signal.aborted) return
+            setEntries(seed.entries)
+            setHasOlder(seed.has_more)
+            setLoading(false)
+            afterSeq = seed.entries.at(-1)?.seq
+            seeded = true
+          }
+          for await (const entry of tunnelManager.watchLogs(
+            device,
+            {
+              ...(afterSeq !== undefined ? { after_seq: afterSeq } : { tail: 0 }),
+              min_level: minLevel,
+              ...(sourceFilter ? { source: sourceFilter } : {}),
+            },
+            abort.signal
+          )) {
+            if (abort.signal.aborted) break
+            if (Date.now() - startedAt >= 10_000) attempt = 0
+            afterSeq = entry.seq
+            setLoading(false)
+            setError(null)
+            setReconnecting(false)
+            setReconnectAttempt(0)
+            if (hadInterruption) {
+              hadInterruption = false
+              setReconnectedFlash(true)
+              if (recoveredTimer !== null) window.clearTimeout(recoveredTimer)
+              recoveredTimer = window.setTimeout(() => setReconnectedFlash(false), 1_600)
+            }
+            setEntries((prev) => {
+              if (prev.length > 0 && prev[prev.length - 1].seq === entry.seq) return prev
+              const next = [...prev, entry]
+              return next.length > MAX_BUFFER ? next.slice(next.length - MAX_BUFFER) : next
+            })
+          }
+          if (abort.signal.aborted) return
+          hadInterruption = true
+          attempt += 1
+          setReconnecting(true)
+          setReconnectAttempt(attempt)
+          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 20_000), abort.signal)
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
+        } catch (err) {
+          if (abort.signal.aborted) return
+          const msg = inspectRpcError(err).message
           setLoading(false)
+          if (isTerminalStreamError(err)) {
+            setReconnecting(false)
+            setReconnectAttempt(0)
+            setError(msg)
+            return
+          }
+          hadInterruption = true
+          if (Date.now() - startedAt >= 10_000) attempt = 0
+          attempt += 1
+          setError(msg)
+          setReconnecting(true)
+          setReconnectAttempt(attempt)
+          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 20_000), abort.signal)
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
         }
-        return
-      }
-      try {
-        for await (const entry of tunnelManager.watchLogs(
-          device,
-          {
-            ...(afterSeq !== undefined ? { after_seq: afterSeq } : { tail: 0 }),
-            min_level: minLevel,
-            ...(sourceFilter ? { source: sourceFilter } : {}),
-          },
-          abort.signal
-        )) {
-          if (abort.signal.aborted) break
-          setLoading(false)
-          setEntries((prev) => {
-            if (prev.length > 0 && prev[prev.length - 1].seq === entry.seq) return prev
-            const next = [...prev, entry]
-            return next.length > MAX_BUFFER ? next.slice(next.length - MAX_BUFFER) : next
-          })
-        }
-      } catch (err) {
-        if (!abort.signal.aborted) {
-          setError(inspectRpcError(err).message)
-        }
-      } finally {
-        if (!abort.signal.aborted) setLoading(false)
       }
     })()
 
-    return () => abort.abort()
+    return () => {
+      abort.abort()
+      if (recoveredTimer !== null) window.clearTimeout(recoveredTimer)
+    }
   }, [device, following, loadHistory, minLevel, nonce, online, sourceFilter, tunnelManager])
+
+  const logCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (reconnecting) {
+      return [
+        {
+          id: "device-logs-reconnecting",
+          tone: "info",
+          icon: "reconnecting",
+          label: t("statusCapsule.logsReconnecting"),
+          detail:
+            reconnectAttempt > 0
+              ? t("statusCapsule.reconnectingAttempt", { attempt: reconnectAttempt })
+              : undefined,
+          technicalDetail: error ?? undefined,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            onClick: () => setNonce((n) => n + 1),
+          },
+        },
+      ]
+    }
+    if (error && entries.length > 0) {
+      return [
+        {
+          id: "device-logs-error",
+          tone: "danger",
+          icon: "danger",
+          label: t("statusCapsule.logsStreamError"),
+          technicalDetail: error,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            onClick: () => setNonce((n) => n + 1),
+          },
+        },
+      ]
+    }
+    if (reconnectedFlash) {
+      return [
+        {
+          id: "device-logs-reconnected",
+          tone: "success",
+          icon: "reconnected",
+          label: t("statusCapsule.reconnected"),
+        },
+      ]
+    }
+    return []
+  }, [entries.length, error, reconnectAttempt, reconnectedFlash, reconnecting, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("device-logs", logCapsuleItems, 65)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -353,7 +454,7 @@ export function DeviceLogsPanel({
         </div>
       </div>
 
-      {error && entries.length > 0 && (
+      {!hasStatusScope && error && entries.length > 0 && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
           <span className="min-w-0 flex-1 break-words">{error}</span>
           <Button type="button" variant="outline" size="xs" onClick={() => setNonce((n) => n + 1)}>

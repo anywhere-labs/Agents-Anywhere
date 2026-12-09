@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation"
 
 import { useI18n } from "@/components/i18n-provider"
 import { StatusCapsule, type StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleItems } from "@/components/workbench/status-capsule-context"
 import { useBrowserOnline, useForegroundWake } from "@/hooks/use-browser-online"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
@@ -25,6 +26,7 @@ export function GlobalStatusCapsule() {
     retryMesh,
   } = useWorkbench()
   const browserOnline = useBrowserOnline()
+  const pageItems = useStatusCapsuleItems()
   useForegroundWake()
 
   // Suppress on conversation routes where SessionPage mounts its own unified status capsule.
@@ -102,13 +104,22 @@ export function GlobalStatusCapsule() {
           onClick: retryMesh,
         },
       })
-    } else if (reconnectedFlash) {
+    } else if (reconnectedFlash && pageItems.length === 0) {
       list.push({
         id: "mesh-reconnected",
         tone: "success",
         icon: "reconnected",
         label: t("statusCapsule.reconnected"),
       })
+    }
+    if (pageItems.length > 0) {
+      const seen = new Set(list.map((i) => i.id))
+      for (const item of pageItems) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id)
+          list.push(item)
+        }
+      }
     }
     return list
   }, [
@@ -117,6 +128,7 @@ export function GlobalStatusCapsule() {
     meshConnected,
     meshError,
     meshReconnectAttempt,
+    pageItems,
     reconnectedFlash,
     retryMesh,
     showReconnecting,
