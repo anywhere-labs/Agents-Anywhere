@@ -12,8 +12,10 @@ import { useSyncExternalStore } from "react"
 import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import type { DeviceMergeState } from "@/lib/mesh/session-merge"
+import { useWorkbench, type EncryptedMeshState } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
@@ -159,7 +161,46 @@ export function deviceState(
   return "online"
 }
 
-/** The device's state, with the last status read's error (from the shared device cache; nothing is fetched here). */
+export interface ResolvedDeviceError {
+  code: string
+  message: string
+}
+
+/**
+ * Unify all live per-device error signals (status RPC cache, remote E2EE mesh state, and session fan-out merge state)
+ * while ignoring expected unpaired-device markers (`e2e_not_paired` / `encrypted`).
+ */
+export function resolveDeviceError({
+  infoError,
+  encryptedMeshState,
+  mergeSlice,
+}: {
+  infoError?: { code: string; message: string } | null
+  encryptedMeshState?: EncryptedMeshState | null
+  mergeSlice?: Pick<DeviceMergeState, "status" | "error_code" | "error_message"> | null
+}): ResolvedDeviceError | null {
+  if (infoError && infoError.code !== "e2e_not_paired") {
+    return infoError
+  }
+  if (encryptedMeshState?.status === "error") {
+    return {
+      code: "mesh_error",
+      message: encryptedMeshState.error || "Encrypted mesh connection failed",
+    }
+  }
+  if (mergeSlice && (mergeSlice.status === "error" || mergeSlice.status === "timeout")) {
+    const code = mergeSlice.error_code ?? (mergeSlice.status === "timeout" ? "timeout" : "device_error")
+    if (code !== "e2e_not_paired") {
+      return {
+        code,
+        message: mergeSlice.error_message || (mergeSlice.status === "timeout" ? "Request timed out" : "Device request failed"),
+      }
+    }
+  }
+  return null
+}
+
+/** The device's state, with the last status/mesh/session read's error (nothing is fetched here). */
 export function useDeviceState(
   device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
 ): {
@@ -168,13 +209,17 @@ export function useDeviceState(
   color: DeviceColorSwatch
 } {
   const { t } = useI18n()
-  const { tunnelManager, deviceTrusts, isLocalDevice, preferences } = useWorkbench()
+  const { tunnelManager, deviceTrusts, encryptedMeshStates, mergeState, isLocalDevice, preferences } = useWorkbench()
   const cachedInfo = useSyncExternalStore(
     deviceInfoCache.subscribe,
     () => deviceInfoCache.get(tunnelManager, device.id),
     () => null
   )
-  const error = cachedInfo?.error ?? null
+  const error = resolveDeviceError({
+    infoError: cachedInfo?.error ?? null,
+    encryptedMeshState: encryptedMeshStates[device.id] ?? null,
+    mergeSlice: mergeState.byDevice[device.id] ?? null,
+  })
   const local = Boolean(device.is_local || isLocalDevice(device.id))
   const paired = Boolean(deviceTrusts[device.id]) || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
@@ -227,6 +272,52 @@ export function DeviceStatusIcon({
         />
       )}
     </span>
+  )
+}
+
+/** Trailing error indicator rendered directly after a device's name whenever the device is in `problem` state. */
+export function DeviceProblemIcon({
+  device,
+  withTooltip = true,
+  className,
+}: {
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  withTooltip?: boolean
+  className?: string
+}) {
+  const { state, label } = useDeviceState(device)
+  if (state !== "problem") return null
+  if (!withTooltip) {
+    return (
+      <span
+        role="img"
+        aria-label={label}
+        title={label}
+        data-device-error-icon=""
+        className={cn("inline-flex shrink-0 items-center justify-center text-destructive", className)}
+      >
+        <CircleAlertIcon className="size-3.5!" aria-hidden="true" />
+      </span>
+    )
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={label}
+            data-device-error-icon=""
+            className={cn("inline-flex shrink-0 items-center justify-center text-destructive", className)}
+          />
+        }
+      >
+        <CircleAlertIcon className="size-3.5!" aria-hidden="true" />
+      </TooltipTrigger>
+      <TooltipContent side="right" className="max-w-64 break-words">
+        {label}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
