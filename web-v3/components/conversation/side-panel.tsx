@@ -22,6 +22,7 @@ import {
   GlobeIcon,
   LayoutListIcon,
   LoaderCircleIcon,
+  MessageCircleQuestionMarkIcon,
   PlusIcon,
   RefreshCwIcon,
   SquareTerminalIcon,
@@ -33,6 +34,7 @@ import { diffCounts, isUnifiedDiffPatch, lineDiff } from "@/components/conversat
 import type { ThreadEnv } from "@/components/conversation/env"
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { SideBrowserView } from "@/components/conversation/side-browser-view"
+import { SideQuestionPanel, type SideQuestionPanelProps } from "@/components/conversation/side-question-panel"
 import { SubagentPanelView } from "@/components/conversation/subagent-view"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
@@ -75,6 +77,7 @@ const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
   file: FileTextIcon,
   subagent: BotIcon,
   browser: GlobeIcon,
+  btw: MessageCircleQuestionMarkIcon,
 }
 
 export function SidePanel({
@@ -99,6 +102,7 @@ export function SidePanel({
   onTerminal,
   onMissingCwd,
   onClose,
+  sideQuestions,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -128,6 +132,8 @@ export function SidePanel({
   /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
   onMissingCwd?: (cwd: string) => void
   onClose: () => void
+  /** The conversation's side questions (`/btw`), for the btw tab. */
+  sideQuestions?: SideQuestionPanelProps
   className?: string
 }) {
   const { t } = useI18n()
@@ -151,6 +157,7 @@ export function SidePanel({
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "file") return tab.path ? (devicePathBaseName(tab.path) || tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
+    if (tab.kind === "btw") return t("panel.btw")
     return tab.kind === "files" ? t("panel.files") : t("panel.diff")
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
@@ -202,6 +209,7 @@ export function SidePanel({
     onOpenPath,
     onOpenSubagent,
     onOpenBrowserUrl,
+    sideQuestions: Boolean(sideQuestions?.available),
   }
 
   return (
@@ -468,6 +476,11 @@ export function SidePanel({
                 className="min-h-0 flex-1"
               />
             )
+          }
+          if (tab.kind === "btw") {
+            return sideQuestions ? (
+              <SideQuestionPanel key={tab.id} {...sideQuestions} className="min-h-0 flex-1" />
+            ) : null
           }
           if (tab.kind === "diff") {
             return (

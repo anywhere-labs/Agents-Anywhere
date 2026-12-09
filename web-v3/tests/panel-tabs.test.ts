@@ -478,3 +478,31 @@ describe("the layout saved with the conversation", () => {
     })
   })
 })
+
+describe("the side questions (btw) tab", () => {
+  it("opens at most once and lands on the blank tab it is opened from", () => {
+    const added = addPanelTab([{ id: "files", kind: "files" }], "files", "btw", makeId)
+    expect(added).toEqual({ tabs: [{ id: "files", kind: "files" }, { id: "btw", kind: "btw" }], active: "btw" })
+    expect(addPanelTab(added.tabs, "files", "btw", makeId)).toEqual({ tabs: added.tabs, active: "btw" })
+    expect(navigatePanelTab([{ id: "blank:home", kind: "blank" }], "blank:home", "btw")).toEqual({
+      tabs: [{ id: "blank:home", kind: "btw" }],
+      active: "blank:home",
+    })
+    expect(
+      normalizePanelTabs([
+        { id: "btw", kind: "btw" },
+        { id: "btw-2", kind: "btw" },
+      ])
+    ).toEqual({ tabs: [{ id: "btw", kind: "btw" }], active: "btw" })
+  })
+
+  it("stays on this client: never in the layout saved on the device, kept when that layout comes back", () => {
+    const tabs: PanelTabSpec[] = [
+      { id: "files", kind: "files" },
+      { id: "btw", kind: "btw" },
+    ]
+    const saved = toSessionLayout(tabs, "btw")
+    expect(saved).toEqual({ tabs: [{ id: "files", kind: "files" }], active: "files" })
+    expect(mergeSessionPanelTabs(saved, { tabs, active: "btw" })).toEqual({ tabs, active: "btw" })
+  })
+})

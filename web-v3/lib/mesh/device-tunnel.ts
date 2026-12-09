@@ -260,6 +260,7 @@ function mapGeneratedAgentToEntry(
         }
       : {}),
     ...(supportsUsage ? { usage: true } : {}),
+    ...(info.side_question ? { side_question: true } : {}),
     status: info.status,
     sleeping: info.sleeping,
     restart_required: info.restart_required,
@@ -1537,7 +1538,12 @@ export class DeviceTunnelManager {
       ])
       const runtimes = agentsRes.agents
         .filter((a) => a.installed && a.enabled)
-        .map((a) => ({ id: a.agent_id, name: a.name, ...(a.usage_supported ? { usage: true } : {}) }))
+        .map((a) => ({
+          id: a.agent_id,
+          name: a.name,
+          ...(a.usage_supported ? { usage: true } : {}),
+          ...(a.side_question ? { side_question: true } : {}),
+        }))
       const agentScratchDirs: Record<string, string[]> = {}
       for (const a of agentsRes.agents) {
         agentScratchDirs[a.agent_id] = a.scratch_dirs ?? []
@@ -2033,6 +2039,25 @@ export class DeviceTunnelManager {
         queried_at: res.usage.queried_at,
       }
     })
+  }
+
+  /**
+   * A side question (`/btw`) about a session: answered from the conversation without tools and never added to it.
+   * `null`: the agent had nothing to say. Aborting `signal` stops the run on the device too.
+   */
+  async sideQuestion(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    question: string,
+    signal?: AbortSignal
+  ): Promise<string | null> {
+    const res = await this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).side_question(sessionId, question, {
+        timeoutMs: 120_000,
+        ...(signal ? { signal } : {}),
+      })
+    )
+    return res.answer
   }
 
   // ── FS, Git, Transfers, Paired Clients (`aa.v3.Device`) ──

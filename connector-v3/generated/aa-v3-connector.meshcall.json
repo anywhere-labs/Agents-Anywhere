@@ -3838,6 +3838,9 @@
                     },
                     "cc_switch_supported": {
                       "type": "boolean"
+                    },
+                    "side_question": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -4084,6 +4087,9 @@
                     },
                     "cc_switch_supported": {
                       "type": "boolean"
+                    },
+                    "side_question": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -4315,6 +4321,9 @@
                       "type": "boolean"
                     },
                     "cc_switch_supported": {
+                      "type": "boolean"
+                    },
+                    "side_question": {
                       "type": "boolean"
                     }
                   },
@@ -5046,6 +5055,9 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "side_question": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5332,6 +5344,9 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "side_question": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5562,6 +5577,9 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "side_question": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -5791,6 +5809,9 @@
                   "type": "boolean"
                 },
                 "cc_switch_supported": {
+                  "type": "boolean"
+                },
+                "side_question": {
                   "type": "boolean"
                 }
               },
@@ -6649,6 +6670,72 @@
             "idempotent": true,
             "read_only": false,
             "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "side_question",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceSideQuestionRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "question": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8000
+                }
+              },
+              "required": [
+                "session_id",
+                "question"
+              ]
+            }
+          },
+          "parameters": [
+            "session_id",
+            "question"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "SideQuestionResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "answer": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "session_id",
+                "answer"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Ask a side question (`/btw`) about a session: the agent answers from the conversation so far in a one-off run of its own program, without tools and in a single reply. Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs one model request and may take up to 120s.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
           },
           "deprecated": null,
           "duplex_reason": null

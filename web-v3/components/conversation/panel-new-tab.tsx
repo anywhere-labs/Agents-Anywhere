@@ -18,6 +18,7 @@ import {
   GlobeIcon,
   LayoutListIcon,
   LoaderCircleIcon,
+  MessageCircleQuestionMarkIcon,
   ScrollTextIcon,
   SearchIcon,
   SquareTerminalIcon,
@@ -64,6 +65,7 @@ export function PanelNewTab({
   onOpenPath,
   onOpenSubagent,
   onOpenBrowserUrl,
+  sideQuestions,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -81,10 +83,12 @@ export function PanelNewTab({
   currentTabId: string | null
   onActivateTab: (id: string) => void
   onCloseTab: (id: string) => void
-  onOpen: (kind: "files" | "diff" | "terminal" | "browser") => void
+  onOpen: (kind: "files" | "diff" | "terminal" | "browser" | "btw") => void
   onOpenPath: (path: string) => void
   onOpenSubagent?: (subagentId: string, title?: string) => void
   onOpenBrowserUrl?: (url: string) => void
+  /** The session's agent takes side questions (`/btw`): offer their tab. */
+  sideQuestions?: boolean
   className?: string
 }) {
   const { t, locale } = useI18n()
@@ -100,6 +104,7 @@ export function PanelNewTab({
     { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
     { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
     { kind: "browser" as const, label: t("panel.browser"), Icon: GlobeIcon },
+    ...(sideQuestions ? [{ kind: "btw" as const, label: t("panel.btw"), Icon: MessageCircleQuestionMarkIcon }] : []),
   ]
   const tabIcon = (kind: PanelViewKind) =>
     kind === "blank"
@@ -114,10 +119,13 @@ export function PanelNewTab({
               ? GlobeIcon
               : kind === "subagent"
                 ? BotIcon
-                : FileTextIcon
+                : kind === "btw"
+                  ? MessageCircleQuestionMarkIcon
+                  : FileTextIcon
   const tabLabel = (tab: PanelTabSpec): string => {
     if (tab.kind === "file") return tab.path ? (devicePathBaseName(tab.path) || tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
+    if (tab.kind === "btw") return t("panel.btw")
     if (tab.kind === "browser") {
       if (tab.title) return tab.title
       if (tab.url) {
@@ -241,7 +249,11 @@ export function PanelNewTab({
         <section
           className={cn(
             "grid shrink-0 gap-2 @max-[23rem]/panel:grid-cols-1 @max-[23rem]/panel:gap-1.5",
-            entries.length >= 4 ? "grid-cols-2 @min-[26rem]/panel:grid-cols-4" : "grid-cols-3"
+            entries.length >= 5
+              ? "grid-cols-2 @min-[26rem]/panel:grid-cols-3 @min-[36rem]/panel:grid-cols-5"
+              : entries.length >= 4
+                ? "grid-cols-2 @min-[26rem]/panel:grid-cols-4"
+                : "grid-cols-3"
           )}
         >
           {entries.map(({ kind, label, Icon }) => (

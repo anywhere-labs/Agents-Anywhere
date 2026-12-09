@@ -1388,6 +1388,16 @@ export class MultiAgentAapHub implements AapHandler {
     };
   }
 
+  /**
+   * The agent's own id of the transcript a session goes on in now. Usually the id it was listed under, but an agent
+   * may carry a conversation on in another transcript (Claude Code after compacting) and say so in
+   * `native_session_id`; without the agent's word (not running, not seen yet), the id it was listed under.
+   */
+  currentNativeSessionId(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): string {
+    const live = this.runtimes.get(meta.agent_id)?.childSessions.get(meta.native_session_id);
+    return live?.native_session_id || meta.native_session_id;
+  }
+
   private viewOfMeta(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): Session {
     const rt = this.runtimes.get(meta.agent_id);
     const live = rt?.childSessions.get(meta.native_session_id);

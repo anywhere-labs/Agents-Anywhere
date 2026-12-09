@@ -76,6 +76,7 @@ import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
+import { useSideQuestions } from "@/lib/workbench/use-side-questions"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addBrowserTab,
@@ -1119,9 +1120,35 @@ export default function SessionWorkspacePage() {
     [call, canFork, canRewind, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
   )
 
+  // ── Side questions (/btw) ──
+  // Answered on the device from this conversation's context, never added to it and never interrupting a turn. They
+  // live in the side panel's btw tab: `/btw <question>` opens it and asks there, a bare `/btw` opens it to type.
+  const canSideQuestion = Boolean(info.status?.runtimes?.find((r) => r.id === agentId)?.side_question)
+  const sideQuestions = useSideQuestions({ tunnelManager, device: tunnelDevice, sessionId })
+  const askSideQuestion = sideQuestions.ask
+  const [sideQuestionFocus, setSideQuestionFocus] = useState(0)
+  const openSideQuestions = useCallback(
+    (question: string) => {
+      const active = panelTabs.find((tab) => tab.id === panelActiveId)
+      const next =
+        active?.kind === "blank"
+          ? navigatePanelTab(panelTabs, active.id, "btw")
+          : addPanelTab(panelTabs, panelActiveId, "btw", newPanelTabId)
+      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+      setSideQuestionFocus((n) => n + 1)
+      if (question) void askSideQuestion(question)
+    },
+    [askSideQuestion, panelActiveId, panelTabs, persistPanel]
+  )
+
   const commands = useMemo<ComposerCommand[]>(() => {
     const list: ComposerCommand[] = []
     const seen = new Set<string>()
+    // Ours, not the agent's: an agent command of the same name would go into the conversation as a turn.
+    if (canSideQuestion) {
+      seen.add("btw")
+      list.push({ name: "btw", description: t("composer.cmdBtw"), run: (arg) => openSideQuestions(arg) })
+    }
     for (const cmd of session?.commands ?? []) {
       if (cmd.disabled) continue
       const cmdName = cmd.name.replace(/^\//, "")
@@ -1166,7 +1193,7 @@ export default function SessionWorkspacePage() {
       list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
     }
     return list
-  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
+  }, [call, canCompact, canFork, canInterrupt, canRename, canSideQuestion, compact, forkAt, handleStop, handleSubmit, lastAssistantId, openSideQuestions, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -1227,6 +1254,13 @@ export default function SessionWorkspacePage() {
       onTerminal={setPanelTabTerminal}
       onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}
+      sideQuestions={{
+        questions: sideQuestions,
+        available: canSideQuestion,
+        disabled: readOnly,
+        agent: agentName || "Agent",
+        focusNonce: sideQuestionFocus,
+      }}
       className="h-full"
     />
   )

@@ -22,6 +22,7 @@ import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
+import type { SideQuestionKind } from "./side-question.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
@@ -63,6 +64,8 @@ export interface CatalogAgent {
    * rather than Projects unless explicitly added as a project.
    */
   scratchDirs?: readonly string[];
+  /** How its own program answers side questions (`/btw`) about a session; absent: it cannot. */
+  sideQuestion?: SideQuestionKind;
   install: readonly AgentInstallMethod[];
 }
 
@@ -104,6 +107,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programEnv: "CLAUDE_CODE_EXECUTABLE",
     native: "claude",
     scratchDirs: ["~/Documents/Claude", "~/.claude"],
+    sideQuestion: "claude-code",
     install: [
       script("curl -fsSL https://claude.ai/install.sh | bash"),
       powershell("irm https://claude.ai/install.ps1 | iex"),

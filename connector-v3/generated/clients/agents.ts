@@ -29,6 +29,7 @@ export interface AgentsListResponseAgentInfo {
   default_scratch_dirs: Array<string>;
   usage_supported: boolean;
   cc_switch_supported: boolean;
+  side_question?: boolean;
 }
 
 export interface AgentInstallMethod {
@@ -184,6 +185,9 @@ export const AgentsListResponseSchema: JsonSchema = {
           "type": "boolean"
         },
         "cc_switch_supported": {
+          "type": "boolean"
+        },
+        "side_question": {
           "type": "boolean"
         }
       },
@@ -407,6 +411,9 @@ export const AgentsEventSchema: JsonSchema = {
           "type": "boolean"
         },
         "cc_switch_supported": {
+          "type": "boolean"
+        },
+        "side_question": {
           "type": "boolean"
         }
       },
@@ -815,6 +822,7 @@ export interface AgentInfo {
   default_scratch_dirs: Array<string>;
   usage_supported: boolean;
   cc_switch_supported: boolean;
+  side_question?: boolean;
 }
 
 export const AgentInfoSchema: JsonSchema = {
@@ -946,6 +954,9 @@ export const AgentInfoSchema: JsonSchema = {
       "type": "boolean"
     },
     "cc_switch_supported": {
+      "type": "boolean"
+    },
+    "side_question": {
       "type": "boolean"
     }
   },
@@ -1567,6 +1578,35 @@ export const SubscriptionUsageResponseSchema: JsonSchema = {
   ]
 };
 
+export interface AgentsServiceSideQuestionRequest {
+  session_id: string;
+  question: string;
+}
+
+export interface SideQuestionResponse {
+  session_id: string;
+  answer: string | null;
+}
+
+export const SideQuestionResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "string"
+    },
+    "answer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "session_id",
+    "answer"
+  ]
+};
+
 /**
  * Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.
  */
@@ -1950,6 +1990,25 @@ export class AgentsClient {
         refresh: refresh,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: SubscriptionUsageResponseSchema },
+    );
+  }
+
+  /**
+   * Ask a side question (`/btw`) about a session: the agent answers from the conversation so far in a one-off run of its own program, without tools and in a single reply. Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs one model request and may take up to 120s.
+   */
+  public side_question(
+    session_id: string,
+    question: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<SideQuestionResponse> {
+    return this.rpc.unary<AgentsServiceSideQuestionRequest, SideQuestionResponse>(
+      "aa.v3.Agents",
+      "side_question",
+      {
+        session_id: session_id,
+        question: question,
+      },
+      { ...options, instance: this.#instance, responseSchema: SideQuestionResponseSchema },
     );
   }
 }

@@ -20,6 +20,13 @@ import {
 import { CcSwitchError, ccSwitchAppOf, type CcSwitchApp, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
+import {
+  SideQuestionError,
+  runSideQuestion,
+  sideQuestionModel,
+  type SideQuestionKind,
+  type SideQuestionRunner,
+} from "../runtime/agents/side-question.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -85,6 +92,11 @@ export const AgentInfoSchema = z
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
     cc_switch_supported: z.boolean(),
+    /**
+     * Its sessions take side questions (`side_question`, the `/btw` command). Always sent; optional so clients still
+     * read the list of a Connector from before it existed (absent: no).
+     */
+    side_question: z.boolean().optional(),
   })
   .meta({ id: "AgentInfo" });
 
@@ -212,6 +224,14 @@ export const SubscriptionUsageResponseSchema = z
   })
   .meta({ id: "SubscriptionUsageResponse" });
 
+export const SideQuestionResponseSchema = z
+  .object({
+    session_id: z.string(),
+    /** `null`: the agent had nothing to say (for instance it tried to use a tool instead of answering). */
+    answer: z.string().nullable(),
+  })
+  .meta({ id: "SideQuestionResponse" });
+
 // ── Options & helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface InstallRunResult {
@@ -230,6 +250,9 @@ const INSTALL_TIMEOUT_MS = 30 * 60_000;
 const KEPT_OUTPUT = 8 * 1024;
 const USAGE_TTL_MS = 60_000;
 const MAX_AGENTS_WATCH_QUEUE = 512;
+const SIDE_QUESTION_MAX_CHARS = 8_000;
+/** Below the 120s callers are told to wait, so the caller hears why instead of a bare deadline. */
+const SIDE_QUESTION_TIMEOUT_MS = 110_000;
 
 function killInstallTree(pid: number | undefined, force: boolean): void {
   if (pid === undefined) return;
@@ -317,6 +340,9 @@ export interface AgentsServiceOptions {
   installRunner?: InstallRunner;
   /** Reads Claude / Codex / Antigravity subscription usage (default: the agent's own sign-in on this device). */
   usageReader?: (agent: UsageAgent) => Promise<SubscriptionUsage>;
+  /** Answers side questions (default: a one-off headless run of the agent's own program). */
+  sideQuestionRunner?: SideQuestionRunner;
+  sideQuestionTimeoutMs?: number;
   platform?: AgentPlatform;
   now?: () => number;
 }
@@ -379,6 +405,8 @@ export class AgentsService {
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
+  private readonly sideQuestionRunner: SideQuestionRunner;
+  private readonly sideQuestionTimeoutMs: number;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly installing = new Set<string>();
@@ -403,6 +431,8 @@ export class AgentsService {
         }
         return readSubscriptionUsage(agent);
       });
+    this.sideQuestionRunner = options.sideQuestionRunner ?? runSideQuestion;
+    this.sideQuestionTimeoutMs = options.sideQuestionTimeoutMs ?? SIDE_QUESTION_TIMEOUT_MS;
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
   }
@@ -454,7 +484,14 @@ export class AgentsService {
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: ccApp !== undefined,
+      side_question: (entry?.installed ?? false) && this.sideQuestionKind(agentId) !== undefined,
     };
+  }
+
+  /** Builtin agents whose catalog entry says how; custom agents never (their program is unknown). */
+  private sideQuestionKind(agentId: string): SideQuestionKind | undefined {
+    if (this.stateDb.getCustomAgent(agentId)) return undefined;
+    return findCatalogAgent(this.catalog, agentId)?.sideQuestion;
   }
 
   private settingsOf(agentId: string) {
@@ -1205,5 +1242,77 @@ export class AgentsService {
     const usage = await this.usageReader(agent);
     if (usage.status !== "error") this.cacheDb.setSubscriptionUsage(agent_id, usage);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
+  }
+
+  // ── Side questions ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Ask a side question (`/btw`) about a session: the agent answers from the conversation so far in a one-off run of its own program, without tools and in a single reply. Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs one model request and may take up to 120s.",
+    input: { session_id: z.string().min(1), question: z.string().min(1).max(SIDE_QUESTION_MAX_CHARS) },
+    output: SideQuestionResponseSchema,
+  })
+  async side_question(session_id: string, question: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const text = question.trim();
+    if (text === "") throw invalid("question is empty", "question_empty");
+    let agentId: string;
+    try {
+      ({ agentId } = this.hub.parseSessionId(session_id));
+    } catch (err) {
+      throw toMeshError(err);
+    }
+    const kind = this.sideQuestionKind(agentId);
+    if (kind === undefined) {
+      throw new MeshCallError("failed_precondition", `${this.hub.agentName(agentId)} does not take side questions`, {
+        retryable: false,
+        details: { reason: "side_question_unsupported", agent_id: agentId },
+      });
+    }
+    const meta = this.stateDb.getSessionMeta(session_id);
+    if (!meta || !this.hub.isEnabled(agentId)) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, { retryable: false, details: { reason: "session_not_found" } });
+    }
+    const resolved = await this.hub.resolveSpec(agentId);
+    if (!resolved.ok) {
+      throw new MeshCallError("failed_precondition", resolved.error, { retryable: false, details: { reason: "agent_unavailable", agent_id: agentId } });
+    }
+    const program = await this.sideQuestionProgram(agentId, resolved.spec.env);
+    if (!program) {
+      throw new MeshCallError("failed_precondition", `${this.hub.agentName(agentId)} is not installed on this device`, {
+        retryable: false,
+        details: { reason: "agent_not_installed", agent_id: agentId },
+      });
+    }
+    const model = sideQuestionModel(meta.selections["model"]);
+    try {
+      const { answer } = await this.sideQuestionRunner(
+        { kind, program, env: resolved.spec.env, cwd: meta.cwd, nativeSessionId: this.hub.currentNativeSessionId(meta), ...(model ? { model } : {}) },
+        text,
+        { timeoutMs: this.sideQuestionTimeoutMs, signal: ctx.signal },
+      );
+      return { session_id, answer };
+    } catch (err) {
+      if (!(err instanceof SideQuestionError)) throw toMeshError(err);
+      const code =
+        err.reason === "timeout"
+          ? "deadline_exceeded"
+          : err.reason === "aborted"
+            ? "cancelled"
+            : err.reason === "agent_error"
+              ? "internal"
+              : "unavailable";
+      throw new MeshCallError(code, err.message, { retryable: err.reason !== "agent_error", details: { reason: `side_question_${err.reason}` } });
+    }
+  }
+
+  /** The agent's own program: what its adapter is told to run (launch env), else where the scan found it. */
+  private async sideQuestionProgram(agentId: string, env: Readonly<Record<string, string>>): Promise<string | null> {
+    const programEnv = findCatalogAgent(this.catalog, agentId)?.programEnv;
+    const fromEnv = programEnv ? env[programEnv] : undefined;
+    if (fromEnv) return fromEnv;
+    const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+    const entry = scan.find((e) => e.agent_id === agentId);
+    return entry?.installed && entry.program ? entry.program : null;
   }
 }
