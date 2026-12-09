@@ -894,7 +894,13 @@ export function OrchesWorkspace({
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* Borderless overlay top header with progressive gradient blur + iOS glass pill controls */}
-          <header data-slot="orches-header" className="pointer-events-none absolute inset-x-0 top-0 z-20">
+          <header
+            data-slot="orches-header"
+            className={cn(
+              "pointer-events-none absolute inset-x-0 top-0 z-20",
+              !isSheet && "pt-[env(safe-area-inset-top,0px)] max-md:touch-none"
+            )}
+          >
             <ProgressiveBlur direction="top" />
             <div
               className={cn(
@@ -1141,7 +1147,12 @@ export function OrchesWorkspace({
 
           {/* Locked E2EE banner (non-blocking frosted floating card below the overlay header blur band) */}
           {encryptionEnabled && !encryptionUnlocked && (
-            <div className="pointer-events-none absolute inset-x-0 top-[74px] z-10 mx-auto w-full max-w-3xl px-4 pb-2 *:pointer-events-auto sm:px-6">
+            <div
+              className={cn(
+                "pointer-events-none absolute inset-x-0 z-10 mx-auto w-full max-w-3xl px-4 pb-2 *:pointer-events-auto sm:px-6",
+                isSheet ? "top-[74px]" : "top-[calc(74px+env(safe-area-inset-top,0px))]"
+              )}
+            >
               <form
                 onSubmit={handleUnlock}
                 className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-card/85 px-4 py-2.5 shadow-xs backdrop-blur-md"
@@ -1477,7 +1488,15 @@ export function OrchesWorkspace({
               <ScrollRootContext.Provider value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
                   <MessageScroller className="min-h-0 flex-1">
-                    <MessageScrollerViewport ref={viewportRef} className="scroll-pt-18 px-4 pt-18 sm:px-6">
+                    <MessageScrollerViewport
+                      ref={viewportRef}
+                      className={cn(
+                        "px-4 sm:px-6",
+                        isSheet
+                          ? "scroll-pt-18 pt-18"
+                          : "scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] pt-[calc(4.5rem+env(safe-area-inset-top,0px))]"
+                      )}
+                    >
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
                         <Thread
                           state={timelineState}
@@ -1495,7 +1514,7 @@ export function OrchesWorkspace({
               {/* Floating frosted bottom dock matching `sessions/[deviceId]/[sessionId]` */}
               <div
                 ref={composerRef}
-                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-3 pb-3 sm:px-6 sm:pb-4"
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:px-6 sm:pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
               >
                 <ProgressiveBlur direction="bottom" />
                 <div className="pointer-events-auto relative mx-auto w-full max-w-3xl">

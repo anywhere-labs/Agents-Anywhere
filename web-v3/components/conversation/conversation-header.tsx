@@ -172,6 +172,7 @@ export function ConversationHeader({
     <header
       data-slot="conversation-header"
       className={cn(
+        "pt-[env(safe-area-inset-top,0px)] max-md:touch-none",
         overlay ? "pointer-events-none absolute inset-x-0 top-0 z-20" : "relative z-20 shrink-0"
       )}
     >

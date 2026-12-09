@@ -1349,7 +1349,7 @@ export default function SessionWorkspacePage() {
           {((offline && !noMessages) ||
             (!offline && missingCwdNotice?.sessionId === sessionId) ||
             (control?.load?.state === "failed" && !noMessages)) && (
-            <div className="pointer-events-none absolute inset-x-0 top-[74px] z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
+            <div className="pointer-events-none absolute inset-x-0 top-[calc(74px+env(safe-area-inset-top,0px))] z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
               {offline && !noMessages && (
                 <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
                   {t("conv.offlineReadOnly")}
@@ -1446,7 +1446,10 @@ export default function SessionWorkspacePage() {
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
                   <MessageScroller className="min-h-0 flex-1">
-                    <MessageScrollerViewport ref={viewportRef} className="scroll-pt-18 px-4 pt-18 sm:px-6">
+                    <MessageScrollerViewport
+                      ref={viewportRef}
+                      className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
+                    >
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
                         {timeline.loadingOlder ? (
                           <div className="flex justify-center py-2">
@@ -1498,7 +1501,7 @@ export default function SessionWorkspacePage() {
                 key="composer"
                 ref={composerRef}
                 className={cn(
-                  "px-3 pb-3 sm:px-6 sm:pb-4",
+                  "px-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:px-6 sm:pb-[max(1rem,env(safe-area-inset-bottom,0px))]",
                   // Over the thread, which scrolls under it; the see-through room around the box lets clicks through.
                   centered ? "shrink-0" : "pointer-events-none absolute inset-x-0 bottom-0 z-10"
                 )}

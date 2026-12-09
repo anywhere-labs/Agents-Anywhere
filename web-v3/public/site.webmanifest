@@ -1,6 +1,9 @@
 {
+  "id": "/",
   "name": "Agents Anywhere",
   "short_name": "Agents Anywhere",
+  "start_url": "/",
+  "scope": "/",
   "icons": [
     {
       "src": "/icon-192.png",
@@ -27,7 +30,8 @@
       "purpose": "maskable"
     }
   ],
-  "theme_color": "#0a0a0b",
-  "background_color": "#0a0a0b",
-  "display": "standalone"
+  "theme_color": "#000000",
+  "background_color": "#000000",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"]
 }

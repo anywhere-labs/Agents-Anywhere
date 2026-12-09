@@ -411,6 +411,8 @@ export const zhCN: Messages = {
   "settings.sendWhileRunningDesc": "Agent 运行时按下 Enter 的默认动作。随时可用 ⌘/Ctrl+Enter 临时切换。",
   "settings.sendWhileRunning.queue": "排队",
   "settings.sendWhileRunning.steer": "引导",
+  "settings.pinMobileAddressBar": "固定地址栏路径",
+  "settings.pinMobileAddressBarDesc": "移动端与 PWA 下保持浏览器地址栏固定为根路径 /，切换对话时不改写地址，避免添加到主屏幕或重新打开时固化到单条会话。",
   "settings.orchesEnabled": "显示 Orches",
   "settings.orchesEnabledDesc": "在侧栏与命令面板中显示 Orches 入口（默认展示 Orches CLI 页面）。关闭后仅隐藏入口，已有配置与对话会保留。",
   "settings.orchesAssistantEnabled": "启用 Orches 助手",

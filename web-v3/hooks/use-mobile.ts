@@ -1,19 +1,62 @@
 import * as React from "react"
 
-const MOBILE_BREAKPOINT = 768
-const query = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`
+import { isDesktopApp } from "@/lib/platform/desktop"
 
-function subscribe(onChange: () => void) {
-  const mql = window.matchMedia(query)
+const MOBILE_BREAKPOINT = 768
+const MOBILE_WIDTH_QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`
+const COARSE_POINTER_QUERY = "(pointer: coarse)"
+const STANDALONE_DISPLAY_QUERY = "(display-mode: standalone)"
+
+function subscribeMobileWidth(onChange: () => void) {
+  const mql = window.matchMedia(MOBILE_WIDTH_QUERY)
   mql.addEventListener("change", onChange)
   return () => mql.removeEventListener("change", onChange)
 }
 
 export function useIsMobile() {
   return React.useSyncExternalStore(
-    subscribe,
-    () => window.matchMedia(query).matches,
+    subscribeMobileWidth,
+    () => window.matchMedia(MOBILE_WIDTH_QUERY).matches,
     // Prerendered HTML is the desktop layout.
+    () => false
+  )
+}
+
+function isStandaloneNavigator(): boolean {
+  if (typeof navigator === "undefined") return false
+  return Boolean((navigator as Navigator & { standalone?: boolean }).standalone)
+}
+
+function getIsMobileWebSnapshot(): boolean {
+  if (typeof window === "undefined" || isDesktopApp()) return false
+  return (
+    window.matchMedia(MOBILE_WIDTH_QUERY).matches ||
+    window.matchMedia(COARSE_POINTER_QUERY).matches ||
+    window.matchMedia(STANDALONE_DISPLAY_QUERY).matches ||
+    isStandaloneNavigator()
+  )
+}
+
+function subscribeMobileWeb(onChange: () => void) {
+  const queries = [
+    window.matchMedia(MOBILE_WIDTH_QUERY),
+    window.matchMedia(COARSE_POINTER_QUERY),
+    window.matchMedia(STANDALONE_DISPLAY_QUERY),
+  ]
+  for (const mql of queries) mql.addEventListener("change", onChange)
+  return () => {
+    for (const mql of queries) mql.removeEventListener("change", onChange)
+  }
+}
+
+/**
+ * True on mobile web viewports, coarse-pointer touch devices (phones/tablets), or installed PWAs,
+ * and always false inside the Desktop Electron app.
+ */
+export function useIsMobileWeb() {
+  return React.useSyncExternalStore(
+    subscribeMobileWeb,
+    getIsMobileWebSnapshot,
     () => false
   )
 }

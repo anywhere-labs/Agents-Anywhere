@@ -410,6 +410,8 @@ export const en = {
   "settings.sendWhileRunningDesc": "Default action for Enter while the agent is working. Use ⌘/Ctrl+Enter anytime for the other.",
   "settings.sendWhileRunning.queue": "Queue",
   "settings.sendWhileRunning.steer": "Steer",
+  "settings.pinMobileAddressBar": "Pin address bar URL",
+  "settings.pinMobileAddressBarDesc": "Keep the browser address bar pinned to / on mobile and PWA while switching views, preventing Home Screen shortcuts or relaunches from sticking to a single session.",
   "settings.orchesEnabled": "Show Orches",
   "settings.orchesEnabledDesc": "Show Orches in the sidebar and command palette (opens the Orches CLI page by default). Turning it off hides the entry while keeping your data.",
   "settings.orchesAssistantEnabled": "Enable Orches Assistant",

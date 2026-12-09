@@ -33,6 +33,7 @@ import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
+import { MobileAddressBarPinner, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { RegisterDeviceDialog, type RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
@@ -42,12 +43,14 @@ import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import { WorkbenchSidebar } from "@/components/workbench/workbench-sidebar"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
+import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const SIDEBAR_MIN = 240
 const SIDEBAR_WIDTH: PanelWidthSpec = {
@@ -79,7 +82,12 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     confirmNormalModeFallback,
   } = useWorkbench()
   const desktopMode = isDesktopApp()
+  const isMobileWeb = useIsMobileWeb()
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
+  const [localPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const pinMobileAddressBar = isMobileWeb && localPrefs.pinMobileAddressBar !== false
+  const shellRef = useRef<HTMLDivElement | null>(null)
+  useMobileViewportLock(shellRef, canRenderWorkbench && isMobileWeb)
 
   const {
     conflict,
@@ -331,12 +339,14 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     <WorkbenchUiContext.Provider value={ui}>
       <DesktopUpdateProvider>
       <SidebarProvider
+        ref={shellRef}
         open={sidebarOpen}
         onOpenChange={setSidebarOpen}
         data-workbench-shell=""
+        data-mobile-shell={isMobileWeb ? "true" : undefined}
         data-resizing={sidebarResizing ? "true" : undefined}
         style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
-        className="relative h-dvh overflow-hidden"
+        className="relative h-dvh min-h-0 overflow-hidden"
       >
         <WorkbenchSidebar
           resize={{
@@ -542,6 +552,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           initialMethod={registerMethod}
         />
         <AnnouncementGate serverUrl={activeAccount?.serverUrl ?? null} />
+        {!desktopMode && <MobileAddressBarPinner enabled={pinMobileAddressBar} />}
       </SidebarProvider>
       </DesktopUpdateProvider>
     </WorkbenchUiContext.Provider>

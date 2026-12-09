@@ -787,7 +787,7 @@ function DeviceWorkbenchPageInner() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain scroll-pt-18">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain scroll-pt-18 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
         <PageContainer className="max-w-4xl flex-1 gap-6 pt-20 pb-8">
         {/* Header: device name (click to rename), semantic color dot when online / amber degraded / grey offline, E2EE badge */}
         <div ref={headerRef} className="flex min-w-0 items-center gap-3">

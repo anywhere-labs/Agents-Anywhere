@@ -619,6 +619,28 @@ html:has([data-workbench-shell]) body {
   overscroll-behavior: contain;
 }
 
+/* Mobile Web & PWA: lock the root document and pin `[data-workbench-shell]` to the
+   live visual viewport (`--aa-vvh` / `--aa-vvt`) so iOS Safari / mobile browsers
+   cannot rubber-band the whole page on under-1-page chats or push headers off-screen
+   when the software keyboard opens. Desktop Electron never sets `data-mobile-shell`. */
+html:has([data-workbench-shell][data-mobile-shell="true"]),
+html:has([data-workbench-shell][data-mobile-shell="true"]) body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+[data-workbench-shell][data-mobile-shell="true"] {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--aa-vvt, 0px);
+  height: var(--aa-vvh, 100dvh);
+  min-height: 0;
+}
+
 /* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
 * {
   scrollbar-width: thin;
