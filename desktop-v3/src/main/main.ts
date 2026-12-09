@@ -91,6 +91,11 @@ import {
   resolveTrayIconPath,
   resolveWebRoot,
 } from "./paths.js";
+import {
+  desktopInstallation,
+  MachineStateStore,
+  resolveDesktopExecutablePath,
+} from "./machine-state.js";
 import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
@@ -1169,6 +1174,30 @@ function openDeepLink(raw: string): void {
   if (route) showWindow(route);
 }
 
+async function recordDesktopInstallation(): Promise<void> {
+  try {
+    const store = new MachineStateStore(undefined, (message) => {
+      console.warn(`[desktop-v3] ${message}`);
+    });
+    await store.recordInstallation(
+      desktopInstallation({
+        executablePath: resolveDesktopExecutablePath({
+          platform: process.platform,
+          packaged: app.isPackaged,
+          execPath: process.execPath,
+        }),
+        appPath: app.getAppPath(),
+        packaged: app.isPackaged,
+        platform: process.platform,
+      }),
+    );
+  } catch (error) {
+    console.error(
+      `[desktop-v3] Could not record Desktop installation: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -1196,6 +1225,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    void recordDesktopInstallation();
     const config = readConfig();
     settings = new SettingsStore(path.join(app.getPath("userData"), "desktop-settings.json"), {
       controlUrl: process.env.AA_DESKTOP_CONTROL_URL || config.defaultControlUrl,
