@@ -1228,7 +1228,7 @@ export class DeviceTunnelManager {
             session_id: sessionId,
             max_turns: INITIAL_WATCH_MAX_TURNS,
             include_commands: false,
-            slot_kinds: ["timeline"],
+            slot_kinds: ["timeline", "checklist"],
           },
           { signal }
         ),

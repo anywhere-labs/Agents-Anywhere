@@ -35,7 +35,8 @@ import { threadMemory } from './virtual'
 import { Markdown } from './markdown'
 import { Answered, Confirmation } from './confirmation'
 import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
-import { classifyToolForStepGroup, formatNaturalToolSummary, type StepGroupCategory } from './tool-summary'
+import { ChecklistEntriesList } from './todo-pill'
+import { classifyToolForStepGroup, formatNaturalToolSummary, parseTodoStepsFromTool, type StepGroupCategory } from './tool-summary'
 import type { Step } from './turns'
 
 /** How much of a turn's steps starts unfolded (设置 › 展开程度), as Effi Cloud has it. */
@@ -521,17 +522,35 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
   )
 }
 
+function isTrivialAckOutput(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed === 'OK' || trimmed === 'ok') return true
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const vals = Object.values(parsed as Record<string, unknown>)
+      if (vals.length === 1 && (vals[0] === 'OK' || vals[0] === 'ok' || vals[0] === true)) return true
+    }
+  } catch {
+    // Non-JSON output
+  }
+  return false
+}
+
 function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: string; rawToolName?: string }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const diffs = part.diffs ?? []
+  const todoEntries = useMemo(() => parseTodoStepsFromTool(part), [part])
+  const hasTodoEntries = Boolean(todoEntries && todoEntries.length > 0)
   const command = part.kind === 'execute' ? commandOf(part) : undefined
   const scriptCode = !command ? scriptCodeOf(part) : undefined
   // A read's excerpt and a diff name their file in their header: the location line would say it again.
   const excerpt = !command && !scriptCode && !!output && !diffs.length && part.kind === 'read' && Boolean(fileOf(part))
   const shown = new Set([...diffs.map((d) => d.path), ...(excerpt ? [fileOf(part) ?? ''] : [])])
   const locations = (part.locations ?? []).filter((l) => !shown.has(l.path))
-  const showParamsBlock = !command && !diffs.length && !excerpt && !scriptCode && Boolean(argumentsText(part))
+  const showParamsBlock = !hasTodoEntries && !command && !diffs.length && !excerpt && !scriptCode && Boolean(argumentsText(part))
+  const hideTrivialTodoOutput = hasTodoEntries && isTrivialAckOutput(output)
   const paramsText = useMemo(() => {
     if (!showParamsBlock) return ''
     if (part.input && typeof part.input === 'object') {
@@ -595,13 +614,18 @@ function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: str
       {scriptCode && (
         <ScriptInputBlock code={scriptCode} extraInput={extraScriptInput} />
       )}
+      {hasTodoEntries && todoEntries && (
+        <div className="rounded-xl border border-border/60 bg-card/50 px-2.5 py-1">
+          <ChecklistEntriesList entries={todoEntries} dense />
+        </div>
+      )}
       {showParamsBlock && paramsText && (
         <ParamsBlock text={paramsText} toolName={rawToolName} />
       )}
       {diffs.map((d, i) => (
         <DiffBlock key={i} path={d.path} oldText={d.old_text ?? ''} newText={d.new_text} />
       ))}
-      {!command && output && !diffs.length && (excerpt ? <FileExcerpt part={part} text={output} /> : <OutputBlock text={output} />)}
+      {!command && output && !diffs.length && !hideTrivialTodoOutput && (excerpt ? <FileExcerpt part={part} text={output} /> : <OutputBlock text={output} />)}
     </>
   )
 }

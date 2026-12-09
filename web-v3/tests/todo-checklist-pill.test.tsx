@@ -1,0 +1,221 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { renderToStaticMarkup } from "react-dom/server"
+import { describe, expect, it } from "vitest"
+
+import {
+  ChecklistEntriesList,
+  ConversationFloatingBottomRow,
+  readChecklistSlotProgress,
+  selectPrimaryChecklistSlot,
+} from "@/components/conversation/todo-pill"
+import { formatNaturalToolSummary, parseTodoStepsFromTool } from "@/components/conversation/tool-summary"
+import type { ChecklistEntry, SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
+import type { ToolPart } from "@/lib/types/v3"
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+describe("Checklist slot selection and progress resolution", () => {
+  const now = "2026-12-10T00:00:00Z"
+
+  it("prefers the todos checklist slot over other checklist slots and ignores non-checklist slots", () => {
+    const slots: SlotSummary[] = [
+      { id: "sub_1", kind: "timeline", role: "subagent", title: "Sub", status: "completed", updated_at: now },
+      { id: "plan_default", kind: "checklist", role: "plan", title: "Plan", status: "ready", updated_at: "2026-12-10T01:00:00Z" },
+      { id: "todos", kind: "checklist", role: "plan", title: "Todos", status: "running", updated_at: now },
+    ]
+    expect(selectPrimaryChecklistSlot(slots)?.id).toBe("todos")
+    expect(selectPrimaryChecklistSlot(slots.slice(0, 2))?.id).toBe("plan_default")
+    expect(selectPrimaryChecklistSlot([slots[0]!])).toBeNull()
+  })
+
+  it("reads progress from live snapshot first, then ext counters, then summary string", () => {
+    const slot: SlotSummary = {
+      id: "todos",
+      kind: "checklist",
+      role: "plan",
+      title: "Todos",
+      status: "running",
+      summary: "1/3",
+      updated_at: now,
+      ext: {
+        "aap/checklist_done": 2,
+        "aap/checklist_total": 4,
+        "aap/checklist_active": "Wire UI",
+      },
+    }
+    expect(readChecklistSlotProgress(slot)).toEqual({
+      done: 2,
+      total: 4,
+      hasInProgress: true,
+      hasFailed: false,
+      activeText: "Wire UI",
+    })
+
+    const snap: SlotSnapshot = {
+      kind: "checklist",
+      slot: { ...slot, kind: "checklist" },
+      entries: [
+        { id: "1", text: "A", status: "completed" },
+        { id: "2", text: "B", status: "completed" },
+        { id: "3", text: "C", status: "failed" },
+      ],
+    }
+    expect(readChecklistSlotProgress(slot, snap)).toEqual({
+      done: 2,
+      total: 3,
+      hasInProgress: false,
+      hasFailed: true,
+    })
+
+    const summaryOnly: SlotSummary = {
+      id: "plan_default",
+      kind: "checklist",
+      role: "plan",
+      title: "Plan",
+      status: "completed",
+      summary: "3/3",
+      updated_at: now,
+    }
+    expect(readChecklistSlotProgress(summaryOnly)).toEqual({
+      done: 3,
+      total: 3,
+      hasInProgress: false,
+      hasFailed: false,
+    })
+  })
+})
+
+describe("Compact timeline summary for update_steps and TodoWrite", () => {
+  it("parses AGY update_steps (array and JSON string) and formats compact natural summary", () => {
+    const agyPart: ToolPart = {
+      type: "tool",
+      id: "call_1",
+      title: "Run update_steps",
+      kind: "other",
+      status: "completed",
+      input: {
+        steps: [
+          { status: "done", title: "Step 1" },
+          { status: "done", title: "Step 2" },
+          { status: "in_progress", title: "Step 3" },
+          { status: "failed", title: "Step 4" },
+          { status: "skipped", title: "Step 5" },
+        ],
+      },
+    }
+    const entries = parseTodoStepsFromTool(agyPart)
+    expect(entries).toEqual([
+      { id: "step_1", text: "Step 1", status: "completed" },
+      { id: "step_2", text: "Step 2", status: "completed" },
+      { id: "step_3", text: "Step 3", status: "in_progress" },
+      { id: "step_4", text: "Step 4", status: "failed" },
+      { id: "step_5", text: "Step 5", status: "skipped" },
+    ])
+    expect(formatNaturalToolSummary(agyPart, "done", "OK", "zh-CN")).toEqual({
+      headline: "更新任务步骤",
+      detail: "2/5",
+      groupCategory: "other",
+    })
+    expect(formatNaturalToolSummary(agyPart, "running", "", "en")).toEqual({
+      headline: "Updating task steps",
+      detail: "2/5",
+      groupCategory: "other",
+    })
+
+    // Transcript JSON-encoded string form
+    const jsonStringPart: ToolPart = {
+      ...agyPart,
+      title: "update_steps",
+      input: { steps: JSON.stringify([{ status: "done", title: "Only step" }]) },
+    }
+    expect(parseTodoStepsFromTool(jsonStringPart)).toEqual([
+      { id: "step_1", text: "Only step", status: "completed" },
+    ])
+  })
+
+  it("parses Claude TodoWrite / Update todos cleanly", () => {
+    const claudePart: ToolPart = {
+      type: "tool",
+      id: "tool_todo_1",
+      title: "Update todos",
+      kind: "other",
+      status: "completed",
+      input: {
+        todos: [
+          { content: "Inspect codebase", status: "completed" },
+          { content: "Implement pill", activeForm: "Implementing pill", status: "in_progress" },
+          { content: "Ship PR", status: "pending" },
+        ],
+      },
+    }
+    expect(parseTodoStepsFromTool(claudePart)).toEqual([
+      { id: "step_1", text: "Inspect codebase", status: "completed" },
+      { id: "step_2", text: "Implementing pill", status: "in_progress" },
+      { id: "step_3", text: "Ship PR", status: "pending" },
+    ])
+    expect(formatNaturalToolSummary(claudePart, "done", "", "zh-CN")).toEqual({
+      headline: "更新任务步骤",
+      detail: "1/3",
+      groupCategory: "other",
+    })
+  })
+})
+
+describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () => {
+  it("renders collapsed Todo n/n pill by default alongside scroll button and renders all 5 statuses cleanly", () => {
+    const slot: SlotSummary = {
+      id: "todos",
+      kind: "checklist",
+      role: "plan",
+      title: "Todos",
+      status: "running",
+      summary: "2/4",
+      updated_at: "2026-12-10T00:00:00Z",
+      ext: {
+        "aap/checklist_done": 2,
+        "aap/checklist_total": 4,
+        "aap/checklist_active": "Building UI",
+      },
+    }
+    const html = renderToStaticMarkup(
+      <ConversationFloatingBottomRow
+        slots={[slot]}
+        tunnelManager={null}
+        device={null}
+        sessionId="antigravity:s1"
+        scrollButton={<button type="button" data-test="scroll-btn">scroll</button>}
+      />
+    )
+    expect(html).toContain("@container/todo")
+    expect(html).toContain('data-slot="todo-pill-trigger"')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain("待办 2/4")
+    expect(html).toContain('data-test="scroll-btn"')
+    expect(html).not.toContain('role="region"')
+
+    const entries: ChecklistEntry[] = [
+      { id: "1", text: "Done step", status: "completed" },
+      { id: "2", text: "Active step", status: "in_progress" },
+      { id: "3", text: "Failed step", status: "failed" },
+      { id: "4", text: "Skipped step", status: "skipped" },
+      { id: "5", text: "Pending step", status: "pending" },
+    ]
+    const listHtml = renderToStaticMarkup(<ChecklistEntriesList entries={entries} />)
+    for (const e of entries) {
+      expect(listHtml).toContain(e.text)
+    }
+    expect(listHtml).toContain("text-success")
+    expect(listHtml).toContain("text-destructive")
+  })
+
+  it("subscribes to timeline and checklist slots in device-tunnel and mounts ConversationFloatingBottomRow in session page", () => {
+    const tunnel = readFileSync(path.join(root, "lib/mesh/device-tunnel.ts"), "utf8")
+    expect(tunnel).toContain('slot_kinds: ["timeline", "checklist"]')
+
+    const page = readFileSync(path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"), "utf8")
+    expect(page).toContain("<ConversationFloatingBottomRow")
+    expect(page).toContain('<MessageScrollerButton direction="end" inline />')
+  })
+})

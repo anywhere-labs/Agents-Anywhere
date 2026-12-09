@@ -32,6 +32,7 @@ import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
+import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import type { DetailMode } from "@/components/conversation/steps"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
@@ -2150,7 +2151,14 @@ export default function SessionWorkspacePage() {
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
-                    <MessageScrollerButton direction="end" className="bottom-[calc(var(--composer-h,0px)+1rem)]" />
+                    <ConversationFloatingBottomRow
+                      key={`${deviceId}:${sessionId}`}
+                      slots={control?.slots}
+                      tunnelManager={tunnelManager}
+                      device={tunnelDevice}
+                      sessionId={sessionId}
+                      scrollButton={<MessageScrollerButton direction="end" inline />}
+                    />
                   </MessageScroller>
                 </ThreadEnvContext.Provider>
               </ScrollRootContext.Provider>
