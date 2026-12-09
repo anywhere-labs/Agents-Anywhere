@@ -19,6 +19,7 @@
 - **OS Keychain & Deep Link**：
   - `SecureStore`（[secure-store.ts](src/main/secure-store.ts)）：`0600` 原子密文存储，Linux 下显式拒绝 `basic_text` 明文回退。
   - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `dev.agentsanywhere.desktop.v3://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
+  - 本机安装登记（[machine-state.ts](src/main/machine-state.ts)）：启动时以 `contracts/local-machine/2.0` 文件事务将安装信息写入 `<OS user home>/.agents-anywhere/connector-runtime.json`（保留现有 `connectorIds`、`runtime`、`onboarding` 等字段），供 DSH 插件识别桌面端安装与运行状态。
 - **契约自动生成**：`generated/local-admin.ts` 直接由 `../connector-v3/generated/aa-v3-connector.meshcall.json` 通过 `meshcall generate` 生成，并由 `yarn contracts:check` 校验防漂移。
 
 ## 构建、校验与运行
