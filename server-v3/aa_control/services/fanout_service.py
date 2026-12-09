@@ -60,7 +60,11 @@ def _normalize_aap_sessions(
         if not sid:
             continue
         ext = item.get("ext") if isinstance(item.get("ext"), dict) else {}
-        agent = str(item.get("agent") or item.get("agent_id") or "").strip()
+        raw_agent = item.get("agent")
+        if isinstance(raw_agent, dict):
+            agent = str(raw_agent.get("id") or raw_agent.get("agent_id") or "").strip()
+        else:
+            agent = str(raw_agent or item.get("agent_id") or "").strip()
         if not agent and ":" in sid:
             agent = sid.split(":", 1)[0]
         cwd = str(item.get("cwd") or item.get("workspace") or "")

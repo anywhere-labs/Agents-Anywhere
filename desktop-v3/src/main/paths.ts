@@ -93,6 +93,44 @@ export function resolveBundledFrpcPath(options: {
   return null;
 }
 
+/**
+ * Resolves the bundled native Go `orches` CLI binary (`connector/bin/orches-<platform>-<arch>[.exe]`).
+ * Returns `null` when unavailable so the CLI installer cleanly falls back to the Electron-backed shim.
+ */
+export function resolveBundledOrchesBinPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = options.env ?? process.env;
+  if (env.AA_ORCHES_BIN?.trim()) {
+    const explicit = path.resolve(env.AA_ORCHES_BIN.trim());
+    if (existsSync(explicit)) return explicit;
+  }
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const ext = platform === "win32" ? ".exe" : "";
+  const archBin = `orches-${platform}-${arch}${ext}`;
+  const plainBin = `orches${ext}`;
+  const candidates = options.isPackaged
+    ? [
+        path.join(options.resourcesPath, "connector", "bin", archBin),
+        path.join(options.resourcesPath, "connector", "bin", plainBin),
+      ]
+    : [
+        path.join(options.appRoot, "build", "connector", "bin", archBin),
+        path.join(options.appRoot, "build", "connector", "bin", plainBin),
+        path.resolve(options.appRoot, "..", "orches-cli", "bin", plainBin),
+      ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 export function resolveIconPath(
   appRoot: string,
   options?: {

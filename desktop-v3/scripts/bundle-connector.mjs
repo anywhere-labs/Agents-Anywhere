@@ -247,6 +247,54 @@ for (const pkgName of requiredFrpcPackages) {
   stagedFrpcPackages.push(pkgName);
 }
 
+// Build & stage the native Go `orches` CLI binary into `build/connector/bin/orches-<platform>-<arch>[.exe]`.
+const orchesSrc = path.resolve(process.env.AA_ORCHES_SRC ?? path.join(root, "..", "orches-cli"));
+const orchesTargets = universalMac
+  ? [
+      { platform: "darwin", arch: "arm64" },
+      { platform: "darwin", arch: "x64" },
+    ]
+  : ["darwin", "linux", "win32"].includes(process.platform) && ["arm64", "x64"].includes(targetArch)
+    ? [{ platform: process.platform, arch: targetArch }]
+    : [];
+
+const stagedOrchesBins = [];
+const prebuiltOrches = process.env.AA_ORCHES_BIN?.trim();
+if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) {
+  const { platform, arch } = orchesTargets[0];
+  const ext = platform === "win32" ? ".exe" : "";
+  const binDir = path.join(target, "bin");
+  const outBin = path.join(binDir, `orches-${platform}-${arch}${ext}`);
+  mkdirSync(binDir, { recursive: true });
+  cpSync(prebuiltOrches, outBin);
+  if (platform !== "win32") chmodSync(outBin, 0o755);
+  stagedOrchesBins.push(path.basename(outBin));
+} else if (orchesTargets.length > 0 && existsSync(path.join(orchesSrc, "go.mod"))) {
+  const goCheck = spawnSync("go", ["version"], { encoding: "utf8", shell: process.platform === "win32" });
+  if (goCheck.status === 0) {
+    const binDir = path.join(target, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const ldflags = `-s -w -X github.com/anywhere-labs/agents-anywhere/orches-cli/internal/version.Version=${desktopManifest.version}`;
+    for (const { platform, arch } of orchesTargets) {
+      const goos = platform === "win32" ? "windows" : platform;
+      const goarch = arch === "x64" ? "amd64" : arch;
+      const ext = platform === "win32" ? ".exe" : "";
+      const outBin = path.join(binDir, `orches-${platform}-${arch}${ext}`);
+      run("go", ["build", "-trimpath", "-ldflags", ldflags, "-o", outBin, "./cmd/orches"], {
+        cwd: orchesSrc,
+        env: { ...process.env, CGO_ENABLED: "0", GOOS: goos, GOARCH: goarch },
+      });
+      if (platform !== "win32") chmodSync(outBin, 0o755);
+      stagedOrchesBins.push(path.basename(outBin));
+    }
+  } else if (process.env.AA_REQUIRE_ORCHES_BIN === "1") {
+    console.error("AA_REQUIRE_ORCHES_BIN=1 is set, but `go` toolchain was not found on PATH");
+    process.exit(1);
+  } else {
+    console.warn("warning: `go` toolchain not found; skipping native orches CLI binary (Electron shim fallback active)");
+  }
+}
+
 writeFileSync(
   path.join(target, "package.json"),
   `${JSON.stringify(
@@ -334,7 +382,7 @@ const routers = existsSync(path.join(target, "node_modules"))
 const bundleMiB = (statSync(bundlePath).size / (1024 * 1024)).toFixed(2);
 const totalFiles = countFiles(target);
 console.log(
-  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"})`,
+  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"}; orches: ${stagedOrchesBins.join(", ") || "shim-fallback"})`,
 );
 if (routers.length === 0) {
   console.warn("warning: no meshcall-router binary package found; local Router may fail to start");

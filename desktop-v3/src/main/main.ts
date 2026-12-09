@@ -82,6 +82,7 @@ import { fallbackPageHtml } from "./fallback-page.js";
 import {
   resolveBuildInfoPath,
   resolveBundledFrpcPath,
+  resolveBundledOrchesBinPath,
   resolveConfigPath,
   resolveConnectorCliEntry,
   resolveConnectorDataDir,
@@ -1141,6 +1142,12 @@ function installIpc(): void {
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
       appRoot: app.getAppPath(),
+    }),
+    orchesBin: resolveBundledOrchesBinPath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appRoot: app.getAppPath(),
+      env: shellEnv,
     }),
     env: shellEnv,
   });

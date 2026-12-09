@@ -38,6 +38,101 @@ test("renderPosixShim and renderWindowsShim safely quote paths with spaces and c
   assert.match(win, new RegExp(WIN_SHIM_MARKER));
   assert.match(win, /set "ELECTRON_RUN_AS_NODE=1"/);
   assert.match(win, /orches %\*/);
+
+  // Native Go `orchesBin` skips Electron completely for `orches` while keeping `aa-connector` on Electron.
+  const nativePosix = renderPosixShim(
+    "orches",
+    "/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere",
+    "/Applications/Agents Anywhere.app/Contents/Resources/connector/cli-entry.mjs",
+    "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches-darwin-arm64",
+  );
+  assert.match(nativePosix, new RegExp(POSIX_SHIM_MARKER));
+  assert.doesNotMatch(nativePosix, /ELECTRON_RUN_AS_NODE/);
+  assert.match(nativePosix, /exec '\/Applications\/Agents Anywhere\.app\/Contents\/Resources\/connector\/bin\/orches-darwin-arm64' "\$@"/);
+
+  const nativeConnPosix = renderPosixShim(
+    "aa-connector",
+    "/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere",
+    "/Applications/Agents Anywhere.app/Contents/Resources/connector/cli-entry.mjs",
+    "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches-darwin-arm64",
+  );
+  assert.match(nativeConnPosix, /export ELECTRON_RUN_AS_NODE=1/);
+
+  const nativeWin = renderWindowsShim(
+    "orches",
+    "C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe",
+    "C:\\Program Files\\Agents Anywhere\\resources\\connector\\cli-entry.mjs",
+    "C:\\Program Files\\Agents Anywhere\\resources\\connector\\bin\\orches-win32-x64.exe",
+  );
+  assert.match(nativeWin, new RegExp(WIN_SHIM_MARKER));
+  assert.doesNotMatch(nativeWin, /ELECTRON_RUN_AS_NODE/);
+  assert.match(nativeWin, /orches-win32-x64\.exe" %\*/);
+});
+
+test("Desktop CLI installer upgrades legacy Electron orches shim to native Go binary and invokes it for skills", async (t) => {
+  if (process.platform === "win32") return;
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-cli-native-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const binDir = path.join(tmpRoot, ".local", "bin");
+  mkdirSync(path.join(tmpRoot, ".codex"), { recursive: true });
+
+  // Create a lightweight fake native `orches` executable that asserts ELECTRON_RUN_AS_NODE is unset.
+  const fakeOrches = path.join(tmpRoot, "orches-native");
+  writeFileSync(
+    fakeOrches,
+    `#!/bin/sh
+if [ -n "\${ELECTRON_RUN_AS_NODE:-}" ]; then
+  echo "ELECTRON_RUN_AS_NODE leaked" >&2
+  exit 9
+fi
+if [ "\${1:-}" = "--version" ]; then
+  echo "3.0.0-native-test"
+  exit 0
+fi
+if [ "\${1:-}" = "skill" ] && [ "\${2:-}" = "status" ]; then
+  echo '{"ok":true,"data":{"targets":[{"id":"agents","label":"Shared Agents","dir":"~/.agents/skills/agents-anywhere","installed":false,"upToDate":false,"detected":true}]}}'
+  exit 0
+fi
+echo '{"ok":true,"data":{"entries":[{"id":"agents","label":"Shared Agents","dir":"~/.agents/skills/agents-anywhere","status":"installed"}]}}'
+`,
+    { encoding: "utf8", mode: 0o755 },
+  );
+
+  const legacyOpts = {
+    execPath: process.execPath,
+    cliEntry: CONNECTOR_CLI_ENTRY,
+    platform: process.platform,
+    homeDir: tmpRoot,
+    binDirOverride: binDir,
+    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", HOME: tmpRoot },
+    skipWindowsRegistry: true,
+  };
+
+  // 1. Install legacy Electron shim first
+  const legacyRes = await installDesktopCli(legacyOpts);
+  assert.equal(legacyRes.ok, true);
+  assert.equal(legacyRes.status.upToDate, true);
+
+  // 2. When native `orchesBin` becomes available, legacy shim is detected as managed + stale (upToDate=false)
+  const nativeOpts = { ...legacyOpts, orchesBin: fakeOrches };
+  const staleStatus = await getDesktopCliStatus(nativeOpts);
+  assert.equal(staleStatus.commands.orches.managed, true);
+  assert.equal(staleStatus.commands.orches.upToDate, false);
+  assert.equal(staleStatus.commands.aaConnector.upToDate, true);
+  assert.equal(staleStatus.skillTargets.length, 1);
+  assert.equal(staleStatus.skillTargets[0]?.id, "agents");
+
+  // 3. Re-installing upgrades `orches` to the native binary cleanly
+  const upgraded = await installDesktopCli(nativeOpts);
+  assert.equal(upgraded.ok, true);
+  assert.equal(upgraded.status.upToDate, true);
+  const out = execFileSync(path.join(binDir, "orches"), ["--version"], { encoding: "utf8" }).trim();
+  assert.equal(out, "3.0.0-native-test");
+
+  // 4. Skill install runs through the native binary without leaking ELECTRON_RUN_AS_NODE
+  const skillRes = await installDesktopCliSkill(nativeOpts);
+  assert.equal(skillRes.ok, true, skillRes.error);
+  assert.equal(skillRes.entries[0]?.status, "installed");
 });
 
 test("Desktop CLI installer installs executable shims, updates shell profile idempotently, installs skills, and refuses non-managed conflicts", async (t) => {

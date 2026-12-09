@@ -114,7 +114,7 @@
       "entitlementsInherit": "resources/entitlements.mac.plist",
       "gatekeeperAssess": false,
       "notarize": false,
-      "x64ArchFiles": "Contents/Resources/{connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,connector/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
+      "x64ArchFiles": "Contents/Resources/{connector/bin/orches-darwin-*,connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,connector/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
       "signIgnore": [
         "\\.(?:pak|dat|bin|nib|icns|ico|png|asar|wasm|pyc|pickle|whl)$"
       ],
