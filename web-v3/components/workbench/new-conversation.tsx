@@ -40,7 +40,7 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
-import { DeviceStatusIcon } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
@@ -415,6 +415,7 @@ function NewConversationInner() {
                 <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
               )}
               <span className="truncate">{device?.name ?? t("newConv.chooseDevice")}</span>
+              {device && <DeviceProblemIcon device={device} withTooltip={false} />}
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="center" className="w-72">
@@ -423,7 +424,11 @@ function NewConversationInner() {
                 <DropdownMenuRadioGroup value={deviceId ?? ""} onValueChange={(v) => setPickedDevice(String(v))}>
                   {devices.map((d) => (
                     <DropdownMenuRadioItem key={d.id} value={d.id} disabled={d.presence !== "online"} closeOnClick>
-                      <span className="min-w-0 flex-1 truncate">{d.name}</span>
+                      <DeviceStatusIcon device={d} />
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span className="min-w-0 truncate">{d.name}</span>
+                        <DeviceProblemIcon device={d} withTooltip={false} />
+                      </span>
                       <span className="text-xs text-muted-foreground">
                         {d.presence === "online" ? t("devices.online") : t("devices.offline")}
                       </span>

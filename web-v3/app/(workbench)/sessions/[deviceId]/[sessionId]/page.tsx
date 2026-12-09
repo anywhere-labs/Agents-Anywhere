@@ -87,6 +87,7 @@ import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
+import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
 import type {
   CommandDescriptorView,
@@ -670,16 +671,27 @@ export default function SessionWorkspacePage() {
     }
   }, [paired, retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
-  const loadOlder = useCallback(async () => {
-    if (!tunnelManager || !tunnelDevice) return
+  const loadOlder = useCallback(async (): Promise<{ ok: boolean; advanced: boolean }> => {
+    if (!tunnelManager || !tunnelDevice) return { ok: false, advanced: false }
+    const before = store.get()
+    if (before.loadingOlder || !before.has_more) return { ok: true, advanced: false }
     try {
       await store.loadOlder((beforeSeq) => tunnelManager.listMessages(tunnelDevice, {
         id: sessionId,
         before_seq: beforeSeq,
         limit: 10,
       }))
+      const after = store.get()
+      return {
+        ok: true,
+        advanced: didOlderHistoryAdvance(
+          { messageCount: before.messages.length, floorSeq: before.floorSeq },
+          { messageCount: after.messages.length, floorSeq: after.floorSeq }
+        ),
+      }
     } catch (err) {
       toast.error(errorText(err))
+      return { ok: false, advanced: false }
     }
   }, [sessionId, store, tunnelDevice, tunnelManager])
 
@@ -707,17 +719,6 @@ export default function SessionWorkspacePage() {
     }
   }, [sessionId, store, tunnelDevice, tunnelManager])
 
-  // Older pages load as the reader nears the top (v2: within 96 px).
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el) return
-    const onScroll = () => {
-      if (el.scrollTop < 96) void loadOlder()
-    }
-    el.addEventListener("scroll", onScroll, { passive: true })
-    return () => el.removeEventListener("scroll", onScroll)
-  }, [loadOlder, connecting])
-
   const session = timelineMeta.session
   const control = timelineMeta.control
   const agentId = session?.agent || summary?.agent || ""
@@ -730,6 +731,143 @@ export default function SessionWorkspacePage() {
   const lockedByOtherWriter = isSessionLockedByOtherWriter(session?.capabilities)
   const readOnly = transportReadOnly || lockedByOtherWriter
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
+
+  // Older pages load as the reader nears the top (v2: within 96 px).
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const onScroll = () => {
+      if (el.scrollTop < 96) void loadOlder()
+    }
+    el.addEventListener("scroll", onScroll, { passive: true })
+    return () => el.removeEventListener("scroll", onScroll)
+  }, [loadOlder, connecting, deviceId, sessionId, timelineMeta.hasMessages, timelineMeta.has_more])
+
+  // Auto-fill the first viewport whenever earlier history exists (`has_more`) but the initial messages do not yet
+  // fill the scroll viewport enough to scroll, so entering a conversation never lands on a half-empty unscrollable screen.
+  const autoFillStateRef = useRef<{ key: string; attempts: number; stopped: boolean; inFlight: boolean }>({
+    key: "",
+    attempts: 0,
+    stopped: false,
+    inFlight: false,
+  })
+  const scheduleAutoFillRef = useRef<(() => void) | null>(null)
+  const autoFillKey = `${deviceId}:${sessionId}:${retryNonce}`
+  const historyLoading = control?.load?.state === "loading"
+  const hasConnectError = Boolean(connectError)
+  useEffect(() => {
+    if (autoFillStateRef.current.key !== autoFillKey) {
+      autoFillStateRef.current = { key: autoFillKey, attempts: 0, stopped: false, inFlight: false }
+    }
+  }, [autoFillKey])
+
+  useEffect(() => {
+    if (
+      !timelineMeta.has_more ||
+      timelineMeta.loadingOlder ||
+      connecting ||
+      historyLoading ||
+      offline ||
+      hasConnectError ||
+      !tunnelManager ||
+      !tunnelDevice
+    ) {
+      scheduleAutoFillRef.current = null
+      return
+    }
+    const el = viewportRef.current
+    if (!el) {
+      scheduleAutoFillRef.current = null
+      return
+    }
+    let cancelled = false
+    let rafId: number | null = null
+
+    const checkAndFill = () => {
+      if (cancelled) return
+      const state = autoFillStateRef.current
+      if (state.key !== autoFillKey) {
+        autoFillStateRef.current = { key: autoFillKey, attempts: 0, stopped: false, inFlight: false }
+      }
+      const cur = autoFillStateRef.current
+      if (cur.inFlight) return
+      const snap = store.get()
+      if (
+        !shouldAutoFillOlderHistory({
+          hasMore: snap.has_more,
+          loadingOlder: snap.loadingOlder,
+          connecting,
+          historyLoading,
+          offline,
+          hasConnectError,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          attempts: cur.attempts,
+          stopped: cur.stopped,
+        })
+      ) {
+        return
+      }
+      const callKey = cur.key
+      cur.inFlight = true
+      cur.attempts += 1
+      void loadOlder().then((result) => {
+        if (autoFillStateRef.current.key !== callKey) return
+        autoFillStateRef.current.inFlight = false
+        if (!result.ok || !result.advanced) {
+          autoFillStateRef.current.stopped = true
+          return
+        }
+        scheduleAutoFillRef.current?.()
+      })
+    }
+
+    const scheduleCheck = () => {
+      if (cancelled) return
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId)
+      }
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          checkAndFill()
+        })
+      } else {
+        checkAndFill()
+      }
+    }
+
+    scheduleAutoFillRef.current = scheduleCheck
+    scheduleCheck()
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => scheduleCheck())
+      ro.observe(el)
+    }
+    return () => {
+      cancelled = true
+      if (scheduleAutoFillRef.current === scheduleCheck) {
+        scheduleAutoFillRef.current = null
+      }
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId)
+      }
+      ro?.disconnect()
+    }
+  }, [
+    autoFillKey,
+    connecting,
+    hasConnectError,
+    historyLoading,
+    loadOlder,
+    offline,
+    store,
+    timelineMeta.hasMessages,
+    timelineMeta.has_more,
+    timelineMeta.loadingOlder,
+    tunnelDevice,
+    tunnelManager,
+  ])
 
   // Mark unread sessions as read on Connector once opened while online.
   const markedReadRef = useRef<string | null>(null)
@@ -1963,7 +2101,7 @@ export default function SessionWorkspacePage() {
               ) : (
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
-                  <MessageScroller className="min-h-0 flex-1">
+                  <MessageScroller key={`${deviceId}:${sessionId}`} className="min-h-0 flex-1">
                     <MessageScrollerViewport
                       ref={viewportRef}
                       className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
@@ -1980,7 +2118,10 @@ export default function SessionWorkspacePage() {
                               variant="ghost"
                               size="xs"
                               className="text-muted-foreground hover:text-foreground"
-                              onClick={() => void loadOlder()}
+                              onClick={() => {
+                                autoFillStateRef.current.stopped = false
+                                void loadOlder()
+                              }}
                             >
                               {t("sessions.loadOlder")}
                             </Button>

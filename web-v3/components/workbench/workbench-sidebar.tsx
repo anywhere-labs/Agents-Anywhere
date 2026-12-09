@@ -107,7 +107,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DesktopUpdateBanner } from "@/components/desktop/desktop-update-provider"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
@@ -1494,7 +1494,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             )}
           >
             <DeviceStatusIcon device={dev} />
-            <span className="min-w-0 flex-1 truncate">{dev.name}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className="min-w-0 truncate">{dev.name}</span>
+              <DeviceProblemIcon device={dev} />
+            </span>
             {(drillIn || remoteEnc) && (
               <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden" />
             )}
@@ -2005,7 +2008,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 >
                   <DeviceStatusIcon device={dev} />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-medium">{dev.name}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="min-w-0 truncate font-medium">{dev.name}</span>
+                      <DeviceProblemIcon device={dev} />
+                    </span>
                     <span className="truncate text-xs font-normal text-muted-foreground">{subtitle}</span>
                   </span>
                 </SidebarMenuButton>

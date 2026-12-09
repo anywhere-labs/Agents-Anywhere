@@ -24,7 +24,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { DeviceStatusIcon } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { guardImeFormEnter } from "@/lib/ui/ime"
@@ -173,7 +173,10 @@ function ProjectDialogBody({
               closeOnClick
             >
               <DeviceStatusIcon device={d} />
-              <span className="min-w-0 flex-1 truncate">{friendlyDeviceName(d)}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className="min-w-0 truncate">{friendlyDeviceName(d)}</span>
+                <DeviceProblemIcon device={d} withTooltip={false} />
+              </span>
               {d.presence !== "online" && (
                 <span className="text-xs text-muted-foreground">{t("devices.offline")}</span>
               )}

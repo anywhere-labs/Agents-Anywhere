@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
-import { DeviceStatusIcon, isDeviceEncrypted } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon, isDeviceEncrypted } from "@/components/workbench/device-status"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
@@ -124,6 +124,7 @@ function PreviewsPageInner() {
                       >
                         <DeviceStatusIcon device={d} />
                         <span className="max-w-40 truncate">{d.name}</span>
+                        <DeviceProblemIcon device={d} />
                         {local && (
                           <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
                             {t("previews.localDeviceBadge")}
