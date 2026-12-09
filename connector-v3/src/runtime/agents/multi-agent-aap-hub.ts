@@ -71,7 +71,7 @@ import {
 } from "./timeline-budget.js";
 import type { CacheDb, CachedSessionSummary } from "../../storage/cache-db.js";
 import type { LogStore } from "../../storage/log-store.js";
-import type { AgentConfigRecord, CustomAgentRecord, StateDb } from "../../storage/state-db.js";
+import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord, StateDb } from "../../storage/state-db.js";
 import {
   AGENT_CATALOG,
   defaultScratchDirsForAgent,
@@ -581,6 +581,22 @@ export class MultiAgentAapHub implements AapHandler {
     return this.defaultScratchDirs(agentId);
   }
 
+  /** Antigravity only: effective app data dir for newly created conversations (`null` for other agents). */
+  effectiveAgyAppDataDir(agentId: string): AgyAppDataDir | null {
+    if (agentId !== "antigravity") return null;
+    return this.stateDb.getAgentConfig(agentId)?.agyAppDataDir ?? "antigravity-cli";
+  }
+
+  /** Apply a newly persisted `agyAppDataDir` to a running Antigravity adapter live without restarting it. */
+  applyAgyAppDataDir(agentId: string): void {
+    const dir = this.effectiveAgyAppDataDir(agentId);
+    if (!dir) return;
+    const rt = this.runtimes.get(agentId);
+    if (rt && rt.process.status === "running") {
+      rt.process.setCreateAppDataDir(dir);
+    }
+  }
+
   /**
    * Resolves a raw `cwd` into the single canonical project path it belongs to, or `null` when it is temporary/scratch.
    * Agent worktrees (`<repo>/.claude/worktrees/<name>`) resolve to their parent `<repo>`, while OS temp directories,
@@ -735,6 +751,10 @@ export class MultiAgentAapHub implements AapHandler {
           ? { selections: cachedCaps.data.selections, commands: cachedCaps.data.commands }
           : undefined;
       await rt.process.start(resolved.spec, initialCatalog ? { initialCatalog } : undefined);
+      const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
+      if (liveAgyDir) {
+        rt.process.setCreateAppDataDir(liveAgyDir);
+      }
     })().finally(() => {
       if (rt.startPromise === promise) rt.startPromise = null;
     });

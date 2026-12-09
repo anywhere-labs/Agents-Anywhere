@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -35,7 +36,7 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, AgentUpdate, DeviceRecord } from "@/lib/types/v3"
+import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord } from "@/lib/types/v3"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { tildePath } from "@/lib/workbench/tree"
@@ -142,6 +143,8 @@ function AgentSettingsBody({
   const [newScratchDir, setNewScratchDir] = useState("")
   const [savingScratch, setSavingScratch] = useState(false)
   const [browseScratchOpen, setBrowseScratchOpen] = useState(false)
+  const [savingAgyStorageDir, setSavingAgyStorageDir] = useState(false)
+  const [pendingAgyStorageDir, setPendingAgyStorageDir] = useState<AgyAppDataDir | null>(null)
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
@@ -181,6 +184,11 @@ function AgentSettingsBody({
   const savedArgs = loadedSettings !== null ? (loadedSettings.args ?? []) : (entry?.args ?? [])
   const effectiveScratchDirs = loadedSettings?.scratch_dirs ?? entry?.scratch_dirs ?? []
   const defaultScratchDirs = loadedSettings?.default_scratch_dirs ?? entry?.default_scratch_dirs ?? []
+  const effectiveAgyStorageDir: AgyAppDataDir =
+    pendingAgyStorageDir ??
+    loadedSettings?.agy_app_data_dir ??
+    entry?.agy_app_data_dir ??
+    "antigravity-cli"
   const scratchCustomized =
     effectiveScratchDirs.length !== defaultScratchDirs.length ||
     effectiveScratchDirs.some((dir, idx) => dir !== defaultScratchDirs[idx])
@@ -245,6 +253,17 @@ function AgentSettingsBody({
     const next = [...effectiveScratchDirs, trimmed]
     setNewScratchDir("")
     await saveScratchDirs(next)
+  }
+
+  const saveAgyStorageDir = async (nextDir: AgyAppDataDir) => {
+    if (!tunnelManager || !device || nextDir === effectiveAgyStorageDir) return
+    setPendingAgyStorageDir(nextDir)
+    setSavingAgyStorageDir(true)
+    const next = await update({ agy_app_data_dir: nextDir })
+    setSavingAgyStorageDir(false)
+    setPendingAgyStorageDir(null)
+    if (!next) return
+    toast.success(t("common.saved"))
   }
 
   const save = async () => {
@@ -450,6 +469,43 @@ function AgentSettingsBody({
                   </Row>
                 </Card>
               </Group>
+              {managed && entry && agent.id === "antigravity" && (
+                <Group
+                  title={t("agent.agyStorageDir")}
+                  description={t("agent.agyStorageDirDesc")}
+                >
+                  <Card>
+                    {loadingSettings && !loadedSettings && entry.agy_app_data_dir === undefined ? (
+                      <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                        <span className="sr-only">{t("common.loading")}</span>
+                        <Skeleton className="h-4 w-36 rounded-full bg-foreground/10" />
+                        <Skeleton className="h-8 w-32 rounded-full bg-foreground/10" />
+                      </div>
+                    ) : (
+                      <Row
+                        label={t("agent.agyStorageDirLabel")}
+                        hint={
+                          effectiveAgyStorageDir === "antigravity"
+                            ? t("agent.agyStorageDirDesktopHint")
+                            : t("agent.agyStorageDirCliHint")
+                        }
+                      >
+                        <DropdownSelect
+                          value={effectiveAgyStorageDir}
+                          options={[
+                            { value: "antigravity-cli", label: t("agent.agyStorageDirCli") },
+                            { value: "antigravity", label: t("agent.agyStorageDirDesktop") },
+                          ]}
+                          disabled={!online || savingAgyStorageDir}
+                          onChange={(val) => void saveAgyStorageDir(val)}
+                          label={t("agent.agyStorageDirLabel")}
+                          align="end"
+                        />
+                      </Row>
+                    )}
+                  </Card>
+                </Group>
+              )}
               {managed && entry && (
                 <Group
                   title={t("agent.scratchDirs")}

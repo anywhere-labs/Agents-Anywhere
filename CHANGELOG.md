@@ -11,6 +11,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- Google Antigravity 的 Agent 设置现已支持选择「对话保存位置」（默认「CLI 数据目录」`~/.gemini/antigravity-cli`，可切换为「桌面版数据目录」`~/.gemini/antigravity` 使新建对话同步出现在 Antigravity 桌面版对话列表中）；切换即时生效无需重启，且两边已有的历史对话仍会同时显示。
 - 修复打开 Google Antigravity 历史对话时经常要等待数秒以及标题丢失的问题，大幅加快超长历史对话的首次打开速度，并修复首次打开时所有子代理记录全部堆在对话末尾的问题，现在子代理会回到实际发起它的那一轮对话中。
 - 新增 Orches CLI（`orches` / `aa-connector orches`）与 CLI 优先的官方 `agents-anywhere` Skill：直接复用本机 Connector 登录凭据并薄代理云端/本机 MCP 工具，支持设备名模糊匹配、默认设备（`orches use`）、会话创建/追问自动有界等待（`--wait`）、远程文件分块拉取/写入、`exec` 命令退出码透传、任意 MCP 工具直调（`orches call`）、`orches skill install` 与 Shell 自动补全，彻底绕开不同 Coding Agent 间 MCP / OAuth 协议不兼容的问题。
 - 修复 Google Antigravity 与支持表单提问的 ACP Agent 提问时退化为纯文本的问题，并同步补齐 Claude Code、Codex 的 MCP 表单/URL 授权交互卡片与授权完成后的自动关闭。（[#937](https://github.com/anywhere-labs/Agents-Anywhere/pull/937)）

@@ -1306,7 +1306,7 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   const changed = resolveAgentLaunchSpec({
     agentId: "claude",
     catalog: AGENT_CATALOG,
-    config: { agentId: "claude", enabled: true, command: null, args: ["--x"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, updatedAt: "" },
+    config: { agentId: "claude", enabled: true, command: null, args: ["--x"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
     custom: null,
     program: "/bin/claude",
   });
@@ -1324,7 +1324,7 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   const bad = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
-    config: { agentId: "pi", enabled: true, command: null, args: null, env: null, gateway: null, providerId: "p", scratchDirs: null, updatedAt: "" },
+    config: { agentId: "pi", enabled: true, command: null, args: null, env: null, gateway: null, providerId: "p", scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
     custom: null,
   });
   assert.equal(bad.ok, false);
@@ -1371,7 +1371,7 @@ test("Pi launch passes the scanned Windows npm package directory to the ACP adap
   const program = path.join(prefix, "pi.cmd");
   const config = {
     agentId: "pi", enabled: true, command: null, args: null, env: { [envKey]: "chosen-install" },
-    gateway: null, providerId: null, scratchDirs: null, updatedAt: "",
+    gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "",
   };
   const configured = resolveAgentLaunchSpec({ ...options, program, config });
   assert.ok(configured.ok);
@@ -1982,4 +1982,150 @@ test("S3a: createSession places new conversation first in both recent and manual
   stateDb.updateSettings({ sortMode: "recent" });
   const recentList = await hub.getSessions({ cwd: projectCwd }, {});
   assert.equal(recentList.sessions[0]?.id, res.session.id);
+});
+
+test("hub & AgentsService: agy_app_data_dir persists, live-updates without restart, and rejects non-antigravity agents", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const liveDirCalls: string[] = [];
+  const startDirs: Array<string | null | undefined> = [];
+  const stores: Record<string, AgentStore> = {
+    antigravity: new AgentStore(2, "agy"),
+    codex: new AgentStore(1, "codex"),
+  };
+  const h = makeHarness(t, {
+    stores,
+    hubOptions: {
+      probeBinary: noProbe({ n: 0 }, { agy: "/usr/local/bin/agy", codex: "/usr/local/bin/codex" }),
+      handlerFactory: async ({ spec, title, defaultCwd }) => {
+        startDirs.push(spec.agyAppDataDir);
+        const store = stores[spec.agentId]!;
+        const clientToAgent = new PassThrough();
+        const agentToClient = new PassThrough();
+        const adapterConn = new AcpJsonRpcConnection(agentToClient, clientToAgent);
+        const mockConn = new AcpJsonRpcConnection(clientToAgent, agentToClient);
+        new MockAcpAgent(store, mockConn, agentToClient);
+        const adapter = await AcpAgentAdapter.connect(adapterConn, {
+          agentId: spec.agentId,
+          agentTitle: title,
+          defaultCwd,
+          preferredVersion: "auto",
+          strictHardGate: true,
+          probeSettleMs: 0,
+        });
+        return {
+          handler: adapter,
+          protocolVersion: null,
+          ...(spec.agentId === "antigravity"
+            ? {
+                setCreateAppDataDir: (dir: string) => {
+                  liveDirCalls.push(dir);
+                },
+              }
+            : {}),
+          close: async () => {
+            await adapter.close();
+            clientToAgent.end();
+          },
+          onExit: (cb) => adapterConn.onClose(() => cb("mock agent exited")),
+        };
+      },
+    },
+  });
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, h.caller));
+  const agentsSvc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => h.caller.current,
+    platform: "macos",
+    now: () => h.clock.now,
+  });
+  const { clientMesh } = await mountMesh(t, [aaAgents, aaSessions, agentsSvc]);
+  await h.hub.enableAgent("antigravity");
+
+  // 1. Default is "antigravity-cli" for antigravity and null for other agents.
+  const listRes = await clientMesh.unary<
+    Record<string, never>,
+    { agents: Array<{ agent_id: string; agy_app_data_dir: string | null }> }
+  >("aa.v3.Agents", "list", {}, { instance: INSTANCE });
+  assert.equal(listRes.agents.find((a) => a.agent_id === "antigravity")?.agy_app_data_dir, "antigravity-cli");
+  assert.equal(listRes.agents.find((a) => a.agent_id === "codex")?.agy_app_data_dir, null);
+
+  // 2. Switching to "antigravity" persists, applies live without restart_required, and broadcasts via watch.
+  const watchAbort = new AbortController();
+  t.after(() => watchAbort.abort());
+  const watchEvents: Array<{ type: string; agent?: { agent_id: string; agy_app_data_dir: string | null } }> = [];
+  const watchDone = (async () => {
+    try {
+      for await (const ev of clientMesh.serverStream<
+        Record<string, never>,
+        { type: string; agent?: { agent_id: string; agy_app_data_dir: string | null } }
+      >("aa.v3.Agents", "watch", {}, { instance: INSTANCE, signal: watchAbort.signal })) {
+        watchEvents.push(ev);
+      }
+    } catch {
+      // cancelled on abort
+    }
+  })();
+  await waitFor(() => watchEvents.some((e) => e.type === "snapshot"), "agents watch snapshot");
+
+  const upd = await clientMesh.unary<
+    Record<string, unknown>,
+    { settings: { agy_app_data_dir: string | null }; restart_required: boolean; restarted: boolean }
+  >(
+    "aa.v3.Agents",
+    "update_settings",
+    { agent_id: "antigravity", agy_app_data_dir: "antigravity" },
+    { instance: INSTANCE },
+  );
+  assert.equal(upd.restart_required, false);
+  assert.equal(upd.restarted, false);
+  assert.equal(upd.settings.agy_app_data_dir, "antigravity");
+  assert.equal(h.stateDb.getAgentConfig("antigravity")?.agyAppDataDir, "antigravity");
+  assert.ok(liveDirCalls.includes("antigravity"));
+  await waitFor(
+    () => watchEvents.some((e) => e.type === "upsert" && e.agent?.agent_id === "antigravity" && e.agent?.agy_app_data_dir === "antigravity"),
+    "agents watch upsert for agy_app_data_dir",
+  );
+
+  // 3. Passing null clears override back to default "antigravity-cli" and applies live.
+  const resetRes = await clientMesh.unary<
+    Record<string, unknown>,
+    { settings: { agy_app_data_dir: string | null }; restart_required: boolean }
+  >(
+    "aa.v3.Agents",
+    "update_settings",
+    { agent_id: "antigravity", agy_app_data_dir: null },
+    { instance: INSTANCE },
+  );
+  assert.equal(resetRes.restart_required, false);
+  assert.equal(resetRes.settings.agy_app_data_dir, "antigravity-cli");
+  assert.equal(liveDirCalls.at(-1), "antigravity-cli");
+
+  // 4. Rejects non-antigravity agents with structured reason code.
+  await expectCode(
+    clientMesh.unary(
+      "aa.v3.Agents",
+      "update_settings",
+      { agent_id: "codex", agy_app_data_dir: "antigravity" },
+      { instance: INSTANCE },
+    ),
+    "invalid_argument",
+    "agy_app_data_dir_unsupported",
+  );
+
+  // 5. Spec passed on subsequent restart carries the persisted agyAppDataDir.
+  await clientMesh.unary(
+    "aa.v3.Agents",
+    "update_settings",
+    { agent_id: "antigravity", agy_app_data_dir: "antigravity" },
+    { instance: INSTANCE },
+  );
+  await h.hub.restartAgent("antigravity");
+  assert.equal(startDirs.at(-1), "antigravity");
+
+  watchAbort.abort();
+  await watchDone;
 });

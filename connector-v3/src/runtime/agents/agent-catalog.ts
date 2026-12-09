@@ -16,7 +16,7 @@ import path from "node:path";
 
 import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
-import type { AgentConfigRecord, CustomAgentRecord } from "../../storage/state-db.js";
+import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
@@ -496,6 +496,8 @@ export interface AgentLaunchSpec {
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
   env: Record<string, string>;
   providerId: string | null;
+  /** Antigravity only: directory for newly created sessions (live-updatable, excluded from restart fingerprint). */
+  agyAppDataDir?: AgyAppDataDir | null;
   /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
   fingerprint: string;
 }
@@ -760,8 +762,23 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     env = { ...env, ...(launch.env ?? {}) };
   }
 
+  const agyAppDataDir = native === "agy" ? (config?.agyAppDataDir ?? null) : null;
   const fingerprint = createHash("sha256")
     .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol, providerId }))
     .digest("hex");
-  return { ok: true, spec: { agentId, name, protocol, native, command, args, env, providerId, fingerprint } };
+  return {
+    ok: true,
+    spec: {
+      agentId,
+      name,
+      protocol,
+      native,
+      command,
+      args,
+      env,
+      providerId,
+      ...(agyAppDataDir ? { agyAppDataDir } : {}),
+      fingerprint,
+    },
+  };
 }

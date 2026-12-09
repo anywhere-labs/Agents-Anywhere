@@ -7,7 +7,7 @@ import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "..
 import { inheritedEnv } from "../common/child-env.js";
 import { resolveScratchDir } from "../common/paths.js";
 import type { CacheDb } from "../storage/cache-db.js";
-import type { StateDb } from "../storage/state-db.js";
+import type { AgyAppDataDir, StateDb } from "../storage/state-db.js";
 import {
   AGENT_ID_PATTERN,
   findCatalogAgent,
@@ -25,6 +25,7 @@ import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type Usage
 
 const AgentProtocolSchema = z.enum(["acp", "aap"]);
 const AgentStatusSchema = z.enum(["disabled", "starting", "running", "error"]);
+const AgyAppDataDirSchema = z.enum(["antigravity-cli", "antigravity"]);
 
 export const AgentSettingsSchema = z
   .object({
@@ -44,6 +45,8 @@ export const AgentSettingsSchema = z
     scratch_dirs: z.array(z.string()),
     /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
     default_scratch_dirs: z.array(z.string()),
+    /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
+    agy_app_data_dir: AgyAppDataDirSchema.nullable(),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -81,6 +84,8 @@ export const AgentInfoSchema = z
     scratch_dirs: z.array(z.string()),
     /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
     default_scratch_dirs: z.array(z.string()),
+    /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
+    agy_app_data_dir: AgyAppDataDirSchema.nullable(),
     /** Subscription usage can be queried on this device via `subscription_usage`. */
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
@@ -452,6 +457,7 @@ export class AgentsService {
       install_methods: entry?.install_methods ?? [],
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
+      agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: ccApp !== undefined,
     };
@@ -473,6 +479,7 @@ export class AgentsService {
         provider_id: custom.providerId,
         scratch_dirs: this.hub.effectiveScratchDirs(agentId),
         default_scratch_dirs: [],
+        agy_app_data_dir: null,
         updated_at: custom.updatedAt,
       };
     }
@@ -491,6 +498,7 @@ export class AgentsService {
       provider_id: config?.providerId ?? null,
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
+      agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
       updated_at: config?.updatedAt ?? null,
     };
   }
@@ -612,7 +620,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -625,6 +633,7 @@ export class AgentsService {
       provider_id: z.string().min(1).nullable().optional(),
       restart_if_running: z.boolean().optional(),
       scratch_dirs: z.array(z.string()).nullable().optional(),
+      agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -639,12 +648,16 @@ export class AgentsService {
     provider_id: string | null | undefined,
     restart_if_running: boolean | undefined,
     scratch_dirs: string[] | null | undefined,
+    agy_app_data_dir: AgyAppDataDir | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
     if (provider_id && ccSwitchAppOf(agent_id) === undefined) {
       throw invalid(`${agent_id} cannot use a CC Switch provider`, "provider_unsupported");
+    }
+    if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
+      throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (scratch_dirs !== undefined) {
@@ -699,17 +712,21 @@ export class AgentsService {
           ...(gateway !== undefined ? { gateway } : {}),
           ...(provider_id !== undefined ? { providerId: provider_id } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
+          ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
         });
       }
       if (normalizedScratchDirs !== undefined) {
         this.hub.pruneAutoScratchProjects();
+      }
+      if (agy_app_data_dir !== undefined) {
+        this.hub.applyAgyAppDataDir(agent_id);
       }
       const launchChanged = command !== undefined || args !== undefined || touchesEnv || gateway !== undefined || provider_id !== undefined;
       if (provider_id !== undefined) this.cacheDb.invalidateSubscriptionUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (!launchChanged && normalizedScratchDirs !== undefined) {
+      if (!launchChanged && (normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined)) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
