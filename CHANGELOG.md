@@ -6,11 +6,13 @@
 
 ### 升级须知
 
+- v3 设备标识色持久化与跨端同步需要 Server v3 执行 `v3_5` 数据库迁移（仅在 `devices` 表新增可空 `color` 列，不改写已有数据）。
 - 启用 v3 端口预览（`--profile previews`）的自托管部署必须配置非空的 `AA_PREVIEW_FRP_PLUGIN_SECRET`，否则预览内部校验接口会默认拒绝访问；反向代理信任地址改为通过 `AA_CONTROL_FORWARDED_ALLOW_IPS` 配置（默认仅信任内网与本机回环段）。
 - v3 控制面权益持久化需要 Server v3 执行 `v3_4` 数据库迁移（仅在 `users` 表新增可空列，不改写已有数据）。
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复运行中插话（Steer）发送带图片或文件附件的消息时不显示附件、仅发送附件无文字时出现空白气泡的问题，现在插话消息会正常展示附件缩略图与文件卡片。
 - Google Antigravity 的 Agent 设置现已支持选择「对话保存位置」（默认「CLI 数据目录」`~/.gemini/antigravity-cli`，可切换为「桌面版数据目录」`~/.gemini/antigravity` 使新建对话同步出现在 Antigravity 桌面版对话列表中）；切换即时生效无需重启，且两边已有的历史对话仍会同时显示。
 - 修复打开 Google Antigravity 历史对话时经常要等待数秒以及标题丢失的问题，大幅加快超长历史对话的首次打开速度，并修复首次打开时所有子代理记录全部堆在对话末尾的问题，现在子代理会回到实际发起它的那一轮对话中。
 - 新增原生 Go 编写的 Orches CLI（`orches`，零依赖、10–25ms 响应、无 Electron 冷启动与日志噪声）与更新后的官方 `agents-anywhere` Skill：默认输出为面向 Agent 与人类的紧凑自然语言（内联精确 ID/路径、显式只读/审批约束与 `Next:` 后续命令，`--json` 仍输出严格结构化 JSON）；支持本机目标回环直连快路径与跨设备云端自动路由、设备名模糊匹配、默认设备（`orches use`）、会话创建/追问自动有界等待（`--wait`）、远程文件分块拉取/写入、`exec` 命令退出码透传、任意 MCP 工具直调（`orches call`）、`orches skill install` 与 Shell 自动补全；同时修复云端 `list_sessions` 按 `--agent` 筛选会话失效的问题。
@@ -52,6 +54,9 @@
 
 ### Desktop
 
+- 设备名称与设备标识色现已持久保存到本机设备并双向同步至云端控制面，换浏览器、换设备或设备离线时也能保持一致；首次引导新增独立的「命名与选色」步骤（带侧边栏实时预览），登录后开启远程控制弹窗也支持直接确认和修改设备名称与标识色。
+- 简化对话页顶栏：取消点击标题直接重命名（统一从右上角「更多」菜单进入重命名），移除顶栏右侧冗余的设备名与项目名文字，改为与侧边栏一致的「Agent 图标 + 设备标识色圆点」区分所属设备。
+- 修复 Windows 桌面端在展开右侧工具/Orches 分栏时，中间聊天栏顶栏按钮仍错误留出右侧窗口控制键空白而向左偏移的问题，并同步清理窄屏底部抽屉中多余的右侧留白。
 - v3 桌面端启动时会自动登记本机安装信息，供 DSH 中的 Agents Anywhere 插件识别桌面端安装与运行状态。（[#958](https://github.com/anywhere-labs/Agents-Anywhere/pull/958)）
 - 桌面端安装包现已内置 `frpc`（覆盖 macOS Universal、Windows 与 Linux），开启端口预览时不再因本机未安装 `frpc` 而启动失败；独立 CLI 在缺少 `frpc` 时也会给出明确的安装与 `AA_FRPC_BIN` 配置提示。
 - 桌面端安装包现已内置原生 Go 版 `orches` 二进制并支持一键将 `orches` 与 `aa-connector` 安装到本机系统、自动升级旧版 Electron 封装脚本以及同步官方 Agent Skill 到已安装 Coding Agent 目录，并在 macOS 主窗口与内置侧边浏览器启用原生弹性回弹滚动。
@@ -182,6 +187,7 @@
 - 计划执行开始后不再在时间线末尾长期保留「计划执行已开始」，执行状态改由计划卡片显示；以冒号结尾的引导句作为计划标题时不再保留冒号。（[#490](https://github.com/anywhere-labs/Agents-Anywhere/pull/490)）
 
 ### 会话创建与消息交付
+- 修复运行中插话（Steer）发送带图片或文件附件的消息时不显示附件、仅发送附件无文字时出现空白气泡的问题，现在插话消息会正常展示附件缩略图与文件卡片。
 
 - Desktop 准备本机 Connector 时，依赖安装与启动分开进行：安装过程单独显示进度，时间较长不再被误报为连接超时，取消或启动超时会停掉对应进程；同时准备 Pi 适配器及依赖，已有缓存有效时直接启动，不再每次弹出依赖准备窗口，首次创建 Pi 会话不再临时下载适配器。（[#460](https://github.com/anywhere-labs/Agents-Anywhere/pull/460)、[#518](https://github.com/anywhere-labs/Agents-Anywhere/pull/518)、[#527](https://github.com/anywhere-labs/Agents-Anywhere/pull/527)）
 
@@ -370,6 +376,7 @@
 - **手机端**：Android 和 iOS 的 2.0.3 仍然可以使用，但登录续期、按供应商分组模型、「未同步」状态等需要 2.1.0。
 
 ### 会话创建与消息交付
+- 修复运行中插话（Steer）发送带图片或文件附件的消息时不显示附件、仅发送附件无文字时出现空白气泡的问题，现在插话消息会正常展示附件缩略图与文件卡片。
 
 - 新建会话失败后保留草稿、附件和创建请求，可以返回编辑或手动重试；重试前会重新检查模型、权限和 Agent 模式。（[#368](https://github.com/anywhere-labs/Agents-Anywhere/pull/368)）
 - 只有 Runtime 实际收到消息才算创建成功。被明确拒绝时清理空会话、暂存附件和运行标记；结果未知时保留会话入口，避免重复创建。（[#368](https://github.com/anywhere-labs/Agents-Anywhere/pull/368)）

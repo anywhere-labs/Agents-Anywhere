@@ -173,6 +173,7 @@ export interface WorkbenchContextValue {
   setOrchesAssistantEnabled: (enabled: boolean) => Promise<void>
   setAssistantPrimary: (enabled: boolean) => Promise<void>
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
+  updateDeviceAppearance: (deviceId: string, patch: { name?: string; color?: string | null }) => Promise<void>
   resetBrowserVault: () => Promise<void>
 }
 
@@ -384,6 +385,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const localConnectorVersion = desktopState?.status?.connector_version ?? null
   const localMode = desktopState?.status?.mode ?? "normal"
   const localE2ePublicKey = desktopState?.status?.e2e_public_key ?? null
+  const localDeviceColor = desktopState?.status?.device_color ?? null
   const localMountTimestampRef = useRef<string>(new Date().toISOString())
   const localDevice = useMemo<DeviceRecord | null>(() => {
     if (!localConnDeviceId) return null
@@ -392,6 +394,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     return {
       id: localConnDeviceId,
       name: desktopStatusDeviceName || "This Computer",
+      color: localDeviceColor,
       platform: mapPlatformToDevicePlatform(bridge?.platform),
       connector_version: localConnectorVersion ?? bridge?.version ?? "3.0.0",
       mode_hint: localMode,
@@ -401,7 +404,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       e2e_public_key_hint: localE2ePublicKey,
       is_local: true,
     }
-  }, [localConnDeviceId, desktopStatusDeviceName, localConnectorVersion, localMode, localE2ePublicKey])
+  }, [localConnDeviceId, desktopStatusDeviceName, localDeviceColor, localConnectorVersion, localMode, localE2ePublicKey])
 
   const devices = useMemo<DeviceRecord[]>(() => {
     if (!localDevice) return cloudDevices
@@ -412,6 +415,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         ? {
             ...cloudMatch,
             name: localDevice.name || cloudMatch.name,
+            color: localDevice.color ?? cloudMatch.color ?? null,
             presence: "online",
             mode_hint: localDevice.mode_hint,
             is_local: true,
@@ -1937,6 +1941,90 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     [updatePreferences]
   )
 
+  const updateDeviceAppearance = useCallback(
+    async (deviceId: string, patch: { name?: string; color?: string | null }) => {
+      const cleanedName = patch.name !== undefined ? patch.name.trim() : undefined
+      const nextColor = patch.color !== undefined ? (patch.color?.trim().toLowerCase() || null) : undefined
+      if (cleanedName === "" && nextColor === undefined) return
+
+      const target = devicesRef.current.find((d) => d.id === deviceId) ?? null
+      const local = Boolean(target?.is_local || isLocalDevice(deviceId))
+      const tunnels = tunnelsRef.current
+      const control = controlRef.current
+
+      // Optimistic local cache update for instant UI feedback across sidebar & headers.
+      if (nextColor !== undefined) {
+        const nextMap = { ...(preferences.deviceColors ?? {}) }
+        if (nextColor) nextMap[deviceId] = nextColor
+        else delete nextMap[deviceId]
+        void updatePreferences({ deviceColors: nextMap })
+      }
+      setCloudDevices((prev) =>
+        prev.map((d) =>
+          d.id === deviceId
+            ? {
+                ...d,
+                ...(cleanedName ? { name: cleanedName } : {}),
+                ...(nextColor !== undefined ? { color: nextColor } : {}),
+              }
+            : d
+        )
+      )
+
+      let persistedToDevice = false
+      const canUseTunnel = Boolean(
+        tunnels &&
+          target &&
+          target.presence === "online" &&
+          (local ||
+            !isRemoteEncryptedDevice(target, {
+              isLocalDevice: (id) => tunnels.isLocalDevice(id),
+              hasTrust: Boolean(deviceTrustsRef.current[target.id]),
+            }) ||
+            Boolean(deviceTrustsRef.current[target.id]))
+      )
+
+      if (canUseTunnel && tunnels && target) {
+        const updated = await tunnels.updateDeviceSettings(target, {
+          ...(cleanedName ? { device_name: cleanedName } : {}),
+          ...(nextColor !== undefined ? { device_color: nextColor } : {}),
+        })
+        deviceInfoCache.patchSettings(tunnels, deviceId, updated)
+        persistedToDevice = true
+      }
+
+      const shouldSyncCloud = Boolean(control && (!local || desktopState?.status?.mode))
+      if (shouldSyncCloud && control) {
+        if (cleanedName) {
+          try {
+            await control.renameDevice(deviceId, cleanedName)
+          } catch (err) {
+            if (!persistedToDevice) throw err
+          }
+        }
+        if (nextColor !== undefined) {
+          try {
+            await control.setDeviceColor(deviceId, nextColor)
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            const unsupportedOnOlderServer = /method_not_found|not_found|unknown method/i.test(msg)
+            if (!persistedToDevice && !unsupportedOnOlderServer) throw err
+          }
+        }
+      } else if (!persistedToDevice && cleanedName) {
+        throw new Error("Device is offline")
+      }
+
+      if (local) {
+        await refreshDesktopState()
+      }
+      if (shouldSyncCloud) {
+        await refreshDevices()
+      }
+    },
+    [desktopState?.status?.mode, isLocalDevice, preferences.deviceColors, refreshDesktopState, refreshDevices, updatePreferences]
+  )
+
   const resetBrowserVault = useCallback(async () => {
     const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
     const trustIds = Object.keys(deviceTrustsRef.current)
@@ -2023,6 +2111,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       setOrchesAssistantEnabled,
       setAssistantPrimary,
       updatePreferences,
+      updateDeviceAppearance,
       resetBrowserVault,
     }),
     [
@@ -2078,6 +2167,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       setOrchesAssistantEnabled,
       setAssistantPrimary,
       updatePreferences,
+      updateDeviceAppearance,
       resetBrowserVault,
     ]
   )

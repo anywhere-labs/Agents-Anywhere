@@ -93,6 +93,7 @@ class DeviceRecord(BaseModel):
 
     id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=128)
+    color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
     platform: DevicePlatform
     connector_version: str = Field(min_length=1, max_length=64)
     mode_hint: DeviceMode
@@ -111,6 +112,7 @@ class PresenceReport(BaseModel):
     connector_version: str = Field(min_length=1, max_length=64)
     mode_hint: DeviceMode
     sent_at: str
+    color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
     summary: NormalDeviceSummary | None = None
     projects: list[PresenceProjectDigest] | None = None
     sessions: list[PresenceSessionDigest] | None = None
@@ -496,6 +498,7 @@ class RegisterDeviceRequest(BaseModel):
 
     device_id: str | None = Field(default=None, min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=128)
+    color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
     platform: DevicePlatform
     mode_hint: DeviceMode
     connector_version: str = Field(default="3.0.0", min_length=1, max_length=64)
@@ -512,6 +515,8 @@ class UpdateDeviceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
+    clear_color: bool = False
     mode_hint: DeviceMode | None = None
     connector_version: str | None = Field(default=None, min_length=1, max_length=64)
     e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")

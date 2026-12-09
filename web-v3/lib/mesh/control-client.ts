@@ -246,6 +246,13 @@ export class ControlPlaneClient {
     })
   }
 
+  async setDeviceColor(deviceId: string, color: string | null): Promise<DeviceRecord> {
+    return this.callUnary<{ device_id: string; color: string | null }, DeviceRecord>("set_device_color", {
+      device_id: deviceId,
+      color,
+    })
+  }
+
   async deleteDevice(deviceId: string): Promise<boolean> {
     const res = await this.callUnary<{ device_id: string }, { ok: boolean }>("delete_device", {
       device_id: deviceId,

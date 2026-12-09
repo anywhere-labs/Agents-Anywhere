@@ -10,11 +10,13 @@ export interface DeviceInfoDeviceSettings {
   sort_mode: "recent" | "manual";
   default_cwd: string | null;
   device_name: string | null;
+  device_color: string | null;
 }
 
 export interface DeviceInfo {
   device_id: string;
   device_name: string;
+  device_color: string | null;
   platform: "macos" | "linux" | "windows";
   arch: string;
   hostname: string;
@@ -37,6 +39,12 @@ export const DeviceInfoSchema: JsonSchema = {
     },
     "device_name": {
       "type": "string"
+    },
+    "device_color": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "platform": {
       "type": "string",
@@ -96,6 +104,7 @@ export const DeviceInfoSchema: JsonSchema = {
   "required": [
     "device_id",
     "device_name",
+    "device_color",
     "platform",
     "arch",
     "hostname",
@@ -142,13 +151,20 @@ export const DeviceInfoSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "idle_sleep_seconds",
         "sort_mode",
         "default_cwd",
-        "device_name"
+        "device_name",
+        "device_color"
       ]
     }
   }
@@ -159,6 +175,7 @@ export interface DeviceServiceUpdateSettingsRequest {
   sort_mode?: "recent" | "manual";
   default_cwd?: string | null;
   device_name?: string | null;
+  device_color?: string | null;
 }
 
 export interface DeviceSettings {
@@ -166,6 +183,7 @@ export interface DeviceSettings {
   sort_mode: "recent" | "manual";
   default_cwd: string | null;
   device_name: string | null;
+  device_color: string | null;
 }
 
 export const DeviceSettingsSchema: JsonSchema = {
@@ -200,13 +218,20 @@ export const DeviceSettingsSchema: JsonSchema = {
         "string",
         "null"
       ]
+    },
+    "device_color": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
     "idle_sleep_seconds",
     "sort_mode",
     "default_cwd",
-    "device_name"
+    "device_name",
+    "device_color"
   ]
 };
 
@@ -1363,13 +1388,14 @@ export class DeviceClient {
   }
 
   /**
-   * Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.
+   * Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.
    */
   public update_settings(
     idle_sleep_seconds?: number | null,
     sort_mode?: "recent" | "manual",
     default_cwd?: string | null,
     device_name?: string | null,
+    device_color?: string | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceSettings> {
     return this.rpc.unary<DeviceServiceUpdateSettingsRequest, DeviceSettings>(
@@ -1380,6 +1406,7 @@ export class DeviceClient {
         sort_mode: sort_mode,
         default_cwd: default_cwd,
         device_name: device_name,
+        device_color: device_color,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceSettingsSchema },
     );

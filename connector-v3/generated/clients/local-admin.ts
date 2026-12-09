@@ -29,6 +29,7 @@ export interface LocalAdminStatus {
   user: LocalAdminUser | null;
   device_id: string | null;
   device_name: string | null;
+  device_color: string | null;
   allow_mcp: boolean;
   mcp_url: string | null;
   e2e_public_key: string | null;
@@ -128,6 +129,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
         "null"
       ]
     },
+    "device_color": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "allow_mcp": {
       "type": "boolean"
     },
@@ -177,6 +184,7 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "user",
     "device_id",
     "device_name",
+    "device_color",
     "allow_mcp",
     "mcp_url",
     "e2e_public_key",

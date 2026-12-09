@@ -64,6 +64,7 @@ function baseStatus(): LocalAdminStatus {
     user: null,
     device_id: null,
     device_name: null,
+    device_color: null,
     allow_mcp: true,
     mcp_url: "http://127.0.0.1:18940/mcp",
     e2e_public_key: null,

@@ -247,3 +247,73 @@ async def test_tunnels_and_sas_pairing_relay(app, http_client, router_pool) -> N
     assert revoked.ok is True
     assert revoked.revoked is True
     assert revoked.device_notified is True
+
+
+async def test_device_color_persists_across_register_patch_presence_and_control_rpc(app, http_client) -> None:
+    u = await _register_user(http_client, "devcolor@example.test")
+    uid = u["user"]["id"]
+    hdr = {"Authorization": f"Bearer {u['access_token']}"}
+
+    # Register with explicit color
+    reg = await http_client.post(
+        "/devices/register",
+        json={"name": "Color Mac", "color": "violet", "platform": "macos", "mode_hint": "normal"},
+        headers=hdr,
+    )
+    assert reg.status_code == 200
+    dev = reg.json()["device"]
+    assert dev["color"] == "violet"
+
+    device_svc = app.state.device_service
+
+    # Presence report with color=None MUST NOT clobber persisted server color
+    after_null_presence = await device_svc.handle_presence_report(
+        authenticated_device_id=dev["id"],
+        report=PresenceReport(
+            device_id=dev["id"],
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+        ),
+    )
+    assert after_null_presence.color == "violet"
+
+    # Presence report with explicit new color updates persisted server color
+    after_amber_presence = await device_svc.handle_presence_report(
+        authenticated_device_id=dev["id"],
+        report=PresenceReport(
+            device_id=dev["id"],
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+            color="amber",
+        ),
+    )
+    assert after_amber_presence.color == "amber"
+
+    # PATCH /devices/{id} updates color and supports clear_color
+    patched = await http_client.patch(f"/devices/{dev['id']}", json={"color": "rose"}, headers=hdr)
+    assert patched.status_code == 200
+    assert patched.json()["device"]["color"] == "rose"
+
+    # Control service set_device_color persists and accepts None to clear
+    updated_rpc = await device_svc.set_device_color(
+        user_id=uid,
+        device_id=dev["id"],
+        color="blue",
+        actor=f"user:{uid}/client:c1",
+    )
+    assert updated_rpc.color == "blue"
+
+    listed = await device_svc.list_devices(uid)
+    assert listed[0].color == "blue"
+
+    cleared = await device_svc.set_device_color(
+        user_id=uid,
+        device_id=dev["id"],
+        color=None,
+        actor=f"user:{uid}/client:c1",
+    )
+    assert cleared.color is None

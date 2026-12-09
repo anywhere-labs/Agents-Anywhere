@@ -933,7 +933,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 title={deviceName(s.device_id)}
                 className={cn(
                   "absolute -right-1 -bottom-0.5 size-1.5 rounded-full ring-1 ring-sidebar",
-                  resolveDeviceColor(s.device_id, preferences.deviceColors?.[s.device_id]).dotClass
+                  resolveDeviceColor(
+                    s.device_id,
+                    devices.find((d) => d.id === s.device_id)?.color ?? preferences.deviceColors?.[s.device_id]
+                  ).dotClass
                 )}
               />
             )}

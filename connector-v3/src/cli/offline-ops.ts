@@ -77,6 +77,7 @@ export interface OfflineStatusResult {
   user: { id: string; email?: string; name?: string } | null;
   device_id: string | null;
   device_name: string | null;
+  device_color: string | null;
   allow_mcp: boolean;
   mcp_url: string | null;
   e2e_public_key: string | null;
@@ -230,6 +231,7 @@ export async function offlineStatus(ctx: OfflineContext): Promise<OfflineStatusR
         : null,
       device_id: binding?.deviceId ?? null,
       device_name: db.getSettings().deviceName ?? binding?.deviceName ?? null,
+      device_color: db.getSettings().deviceColor,
       allow_mcp: db.getEffectiveAllowMcp(binding),
       mcp_url: null,
       e2e_public_key: binding?.e2ePublicKey ?? null,

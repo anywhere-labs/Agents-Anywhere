@@ -1573,6 +1573,7 @@ export class DeviceTunnelManager {
         require_pairing_confirm: true,
         max_rpc_file_bytes: info.max_rpc_file_bytes ?? DEFAULT_MAX_RPC_FILE_BYTES,
         device_name: info.device_name,
+        device_color: info.device_color ?? info.settings.device_color ?? null,
         idle_sleep_seconds: info.settings.idle_sleep_seconds,
         sort_mode: info.settings.sort_mode,
         default_cwd: info.settings.default_cwd,
@@ -1590,7 +1591,8 @@ export class DeviceTunnelManager {
         patch.idle_sleep_seconds,
         patch.sort_mode,
         patch.default_cwd,
-        patch.device_name
+        patch.device_name,
+        patch.device_color
       )
       return this.getDeviceSettings(device)
     })

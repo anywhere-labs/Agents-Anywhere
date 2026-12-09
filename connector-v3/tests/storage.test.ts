@@ -35,10 +35,12 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
     sortMode: "recent",
     defaultCwd: null,
     deviceName: null,
+    deviceColor: null,
     allowMcp: true,
   });
-  db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600, deviceName: "My Mac" });
+  db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600, deviceName: "My Mac", deviceColor: "blue" });
   assert.equal(db1.getSettings().deviceName, "My Mac");
+  assert.equal(db1.getSettings().deviceColor, "blue");
 
   // Projects: test recent vs manual sort and single-row fractional reorder.
   const p1 = db1.ensureProjectForCwd("/tmp/proj-a");

@@ -43,6 +43,12 @@ export const DeviceRenameResponseSchema = z
   })
   .meta({ id: "DeviceAdminRenameResponse" });
 
+export const DeviceSetColorResponseSchema = z
+  .object({
+    device_color: z.string().nullable(),
+  })
+  .meta({ id: "DeviceAdminSetColorResponse" });
+
 export const DevicePairingStatusSchema = z.enum([
   "awaiting_allow",
   "pending_reveal",
@@ -108,6 +114,8 @@ export interface DeviceAdminController {
   getActiveProfile(): DeviceAdminProfile | null;
   /** Persist the new name locally (and best-effort in the control plane). */
   renameDevice(deviceName: string): void | Promise<void>;
+  /** Persist the new indicator color locally (or `null` to reset to default). */
+  setDeviceColor?(deviceColor: string | null): void | Promise<void>;
   /**
    * Locally drop tunnel sessions: by client public key, by tunnel id, or all when neither is given.
    * Returns the number of tunnels / sessions closed.
@@ -299,6 +307,26 @@ export class DeviceAdminService {
     }
     await this.controller.renameDevice(name);
     return { device_name: name };
+  }
+
+  @mutates({
+    description: "Persist this device's indicator color locally (or null to clear).",
+    idempotent: true,
+    input: {
+      device_color: z.string().trim().regex(/^[a-z0-9_-]{1,32}$/).nullable(),
+    },
+    output: DeviceSetColorResponseSchema,
+  })
+  async set_color(device_color: string | null, ctx: RpcContext) {
+    this.assertControlPlane(ctx);
+    const normalized = device_color === null ? null : device_color.trim().toLowerCase();
+    if (!this.controller.getActiveProfile()) {
+      throw failedPrecondition("device_not_enrolled", "Device is not enrolled for remote access");
+    }
+    if (this.controller.setDeviceColor) {
+      await this.controller.setDeviceColor(normalized);
+    }
+    return { device_color: normalized };
   }
 
   @mutates({

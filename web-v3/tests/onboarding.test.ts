@@ -35,8 +35,8 @@ describe("v2-style onboarding flow", () => {
     expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1")
   })
 
-  it("defines welcome, device agent setup, account sign-in, and complete steps with full i18n", () => {
-    expect(ONBOARDING_STEPS.map((s) => s.id)).toEqual(["welcome", "device", "account", "complete"])
+  it("defines welcome, device identity (name + color), agent setup, account sign-in, and complete steps with full i18n", () => {
+    expect(ONBOARDING_STEPS.map((s) => s.id)).toEqual(["welcome", "identity", "device", "account", "complete"])
     expect(ONBOARDING_AGENTS.length).toBeGreaterThanOrEqual(4)
     for (const step of ONBOARDING_STEPS) {
       expect(messages.en[step.labelKey]).toBeTruthy()

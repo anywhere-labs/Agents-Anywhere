@@ -243,6 +243,27 @@ class ControlRpcService:
         except ControlError as exc:
             raise _translate_error(exc) from exc
 
+    @mutates(idempotent=True)
+    async def set_device_color(
+        self,
+        device_id: str,
+        color: str | None,
+        ctx: RpcContext,
+    ) -> DeviceRecord:
+        """Persist a device's indicator color and notify it via DeviceAdmin/set_color if online."""
+        client = _require_client(ctx)
+        try:
+            return await self._on_app_loop(
+                self._devices.set_device_color(
+                    user_id=client.user_id,
+                    device_id=device_id,
+                    color=color,
+                    actor=client.format(),
+                )
+            )
+        except ControlError as exc:
+            raise _translate_error(exc) from exc
+
     @mutates(destructive=True)
     async def delete_device(self, device_id: str, ctx: RpcContext) -> OkResponse:
         """Delete an owned device, clear cached state, and revoke its credentials."""

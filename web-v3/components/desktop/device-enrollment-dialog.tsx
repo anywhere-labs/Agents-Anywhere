@@ -21,9 +21,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { getDesktopBridge, type DesktopOwnershipMode } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { isImeComposing } from "@/lib/ui/ime"
 import type { DeviceMode } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
@@ -51,9 +54,18 @@ export function shouldShowDesktopEnrollmentDialog(input: EnrollmentGateInput): b
 
 export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: boolean }) {
   const { t } = useI18n()
-  const { desktopState, devices, tunnelManager, refreshDesktopState, refreshDevices } = useWorkbench()
+  const {
+    desktopState,
+    devices,
+    preferences,
+    tunnelManager,
+    updateDeviceAppearance,
+    refreshDesktopState,
+    refreshDevices,
+  } = useWorkbench()
   const encryptedId = useId()
   const normalId = useId()
+  const enrollNameId = useId()
 
   const bridge = getDesktopBridge()
   const status = desktopState?.status ?? null
@@ -66,12 +78,32 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
   const activeProfileId = status?.active_profile_id ?? null
   const profileKey = activeProfileId ?? status?.user?.id ?? null
 
+  const localDevice = devices.find((d) => d.is_local) ?? null
+  const localId = localDevice?.id ?? localConn?.deviceId ?? null
+  const initialName = localDevice?.name || status?.device_name || ""
+  const resolvedLocalColor = resolveDeviceColor(
+    localId ?? "local",
+    localDevice?.color ?? status?.device_color ?? (localId ? preferences.deviceColors?.[localId] : null)
+  )
+
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
   const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const [choice, setChoice] = useState<DeviceMode | null>(null)
+  const [draftName, setDraftName] = useState(initialName)
+  const [draftColorId, setDraftColorId] = useState(resolvedLocalColor.id)
+  const [nameEdited, setNameEdited] = useState(false)
+  const [colorEdited, setColorEdited] = useState(false)
   const [busy, setBusy] = useState<"enroll" | "localOnly" | "conflict" | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  if (!nameEdited && initialName && draftName !== initialName) {
+    setDraftName(initialName)
+  }
+  if (!colorEdited && draftColorId !== resolvedLocalColor.id) {
+    setDraftColorId(resolvedLocalColor.id)
+  }
+  const activeEnrollColor = resolveDeviceColor(localId ?? "local", draftColorId)
 
   const syncSettings = useCallback(async () => {
     if (!bridge) return
@@ -98,6 +130,8 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
     setChoice(null)
     setError(null)
     setDismissedKey(null)
+    setNameEdited(false)
+    setColorEdited(false)
   }
 
   if (!bridge) return null
@@ -132,10 +166,23 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
     }
   }
 
+  const persistDraftIdentity = async () => {
+    if (!localId) return
+    const trimmed = draftName.trim()
+    const shouldSaveName = Boolean(trimmed && trimmed !== initialName)
+    const shouldSaveColor = Boolean(colorEdited || !(localDevice?.color ?? status?.device_color))
+    if (!shouldSaveName && !shouldSaveColor) return
+    await updateDeviceAppearance(localId, {
+      ...(shouldSaveName ? { name: trimmed } : {}),
+      ...(shouldSaveColor ? { color: draftColorId } : {}),
+    })
+  }
+
   const handleStayLocalOnly = async () => {
     setBusy("localOnly")
     setError(null)
     try {
+      await persistDraftIdentity().catch(() => undefined)
       if (activeProfileId) {
         const next = [...new Set([...localOnlyProfiles, activeProfileId])]
         if (bridge.settings.update) {
@@ -160,6 +207,7 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
     setBusy("enroll")
     setError(null)
     try {
+      await persistDraftIdentity()
       if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
         const next = localOnlyProfiles.filter((id) => id !== activeProfileId)
         if (bridge.settings.update) {
@@ -173,8 +221,8 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
       await bridge.auth.enrollOnline(choice)
       await refreshDesktopState()
       void refreshDevices()
-      const localId = localConn?.deviceId
-      const localDev = localId ? devices.find((d) => d.id === localId) : null
+      const currentLocalId = localConn?.deviceId
+      const localDev = currentLocalId ? devices.find((d) => d.id === currentLocalId) : null
       if (tunnelManager && localDev && localDev.presence === "online") {
         void deviceInfoCache.load(tunnelManager, localDev, true)
       }
@@ -248,6 +296,52 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
         </DialogHeader>
 
         <form onSubmit={(e) => void handleEnrollSubmit(e)} className="flex flex-col gap-5">
+          {localId && (
+            <div className="space-y-3 rounded-2xl bg-background/60 p-4 ring-1 ring-border/70">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor={enrollNameId} className="text-xs font-medium text-foreground">
+                  {t("desktop.enrollIdentityLabel")}
+                </label>
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className={cn("size-2 rounded-full", activeEnrollColor.dotClass)} aria-hidden="true" />
+                  {t(activeEnrollColor.labelKey)}
+                </span>
+              </div>
+              <Input
+                id={enrollNameId}
+                name="enroll_device_name"
+                value={draftName}
+                maxLength={128}
+                disabled={busy !== null}
+                placeholder={t("onboarding.identityNamePlaceholder")}
+                autoComplete="off"
+                onChange={(e) => {
+                  setDraftName(e.target.value)
+                  setNameEdited(true)
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return
+                  if (e.key === "Enter" && !choice) {
+                    e.preventDefault()
+                  }
+                }}
+              />
+              <DeviceColorSwatchGroup
+                value={activeEnrollColor.id}
+                size="compact"
+                disabled={busy !== null}
+                ariaLabel={t("device.color")}
+                onChange={(colorId) => {
+                  setDraftColorId(colorId)
+                  setColorEdited(true)
+                }}
+              />
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {t("desktop.enrollIdentityHint")}
+              </p>
+            </div>
+          )}
+
           <fieldset className="m-0 border-0 p-0">
             <legend className="sr-only">{t("desktop.enrollModeLegend")}</legend>
             <RadioGroup

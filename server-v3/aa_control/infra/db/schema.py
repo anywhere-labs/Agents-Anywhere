@@ -80,6 +80,7 @@ devices = Table(
     Column("id", Text, primary_key=True),
     Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
     Column("name", Text, nullable=False),
+    Column("color", Text),
     Column("platform", Text, nullable=False),
     Column("connector_version", Text, nullable=False),
     Column("mode_hint", Text, nullable=False),

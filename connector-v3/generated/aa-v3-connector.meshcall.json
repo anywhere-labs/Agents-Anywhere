@@ -120,6 +120,12 @@
                     "null"
                   ]
                 },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "allow_mcp": {
                   "type": "boolean"
                 },
@@ -169,6 +175,7 @@
                 "user",
                 "device_id",
                 "device_name",
+                "device_color",
                 "allow_mcp",
                 "mcp_url",
                 "e2e_public_key",
@@ -320,6 +327,12 @@
                     "null"
                   ]
                 },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "allow_mcp": {
                   "type": "boolean"
                 },
@@ -369,6 +382,7 @@
                 "user",
                 "device_id",
                 "device_name",
+                "device_color",
                 "allow_mcp",
                 "mcp_url",
                 "e2e_public_key",
@@ -1404,6 +1418,12 @@
                     "null"
                   ]
                 },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "allow_mcp": {
                   "type": "boolean"
                 },
@@ -1453,6 +1473,7 @@
                 "user",
                 "device_id",
                 "device_name",
+                "device_color",
                 "allow_mcp",
                 "mcp_url",
                 "e2e_public_key",
@@ -1602,6 +1623,12 @@
                     "null"
                   ]
                 },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "allow_mcp": {
                   "type": "boolean"
                 },
@@ -1651,6 +1678,7 @@
                 "user",
                 "device_id",
                 "device_name",
+                "device_color",
                 "allow_mcp",
                 "mcp_url",
                 "e2e_public_key",
@@ -1813,6 +1841,12 @@
                     "null"
                   ]
                 },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "allow_mcp": {
                   "type": "boolean"
                 },
@@ -1862,6 +1896,7 @@
                 "user",
                 "device_id",
                 "device_name",
+                "device_color",
                 "allow_mcp",
                 "mcp_url",
                 "e2e_public_key",
@@ -3378,6 +3413,68 @@
             "key": null
           },
           "description": "Rename this device locally; the new name is mirrored to the control plane by the Connector.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_color",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceAdminServiceSetColorRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "device_color": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_-]{1,32}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "device_color"
+              ]
+            }
+          },
+          "parameters": [
+            "device_color"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceAdminSetColorResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "device_color"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Persist this device's indicator color locally (or null to clear).",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -8259,6 +8356,12 @@
                 "device_name": {
                   "type": "string"
                 },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "platform": {
                   "type": "string",
                   "enum": [
@@ -8317,6 +8420,7 @@
               "required": [
                 "device_id",
                 "device_name",
+                "device_color",
                 "platform",
                 "arch",
                 "hostname",
@@ -8363,13 +8467,20 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
                     "idle_sleep_seconds",
                     "sort_mode",
                     "default_cwd",
-                    "device_name"
+                    "device_name",
+                    "device_color"
                   ]
                 }
               }
@@ -8434,6 +8545,17 @@
                       "type": "null"
                     }
                   ]
+                },
+                "device_color": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_-]{1,32}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }
@@ -8442,7 +8564,8 @@
             "idle_sleep_seconds",
             "sort_mode",
             "default_cwd",
-            "device_name"
+            "device_name",
+            "device_color"
           ],
           "response": {
             "module": "typescript",
@@ -8479,13 +8602,20 @@
                     "string",
                     "null"
                   ]
+                },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
                 "idle_sleep_seconds",
                 "sort_mode",
                 "default_cwd",
-                "device_name"
+                "device_name",
+                "device_color"
               ]
             }
           },
@@ -8495,7 +8625,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.",
+          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.",
           "annotations": {
             "idempotent": true,
             "read_only": false,

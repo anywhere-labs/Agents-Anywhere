@@ -213,22 +213,25 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   );
 
   const updatedSettings = await call<
-    { idle_sleep_seconds?: number | null; sort_mode?: string; default_cwd?: string | null; device_name?: string | null },
-    { idle_sleep_seconds: number | null; sort_mode: string; default_cwd: string | null; device_name: string | null }
+    { idle_sleep_seconds?: number | null; sort_mode?: string; default_cwd?: string | null; device_name?: string | null; device_color?: string | null },
+    { idle_sleep_seconds: number | null; sort_mode: string; default_cwd: string | null; device_name: string | null; device_color: string | null }
   >("update_settings", {
     idle_sleep_seconds: null,
     sort_mode: "manual",
     default_cwd: workDir,
     device_name: "Studio Mac",
+    device_color: "emerald",
   });
   assert.deepEqual(updatedSettings, {
     idle_sleep_seconds: null,
     sort_mode: "manual",
     default_cwd: workDir,
     device_name: "Studio Mac",
+    device_color: "emerald",
   });
-  const renamedInfo = await call<Record<string, never>, { device_name: string; node_version: string; uptime_seconds: number; max_rpc_file_bytes: number }>("info", {});
+  const renamedInfo = await call<Record<string, never>, { device_name: string; device_color: string | null; node_version: string; uptime_seconds: number; max_rpc_file_bytes: number }>("info", {});
   assert.equal(renamedInfo.device_name, "Studio Mac");
+  assert.equal(renamedInfo.device_color, "emerald");
   assert.equal(renamedInfo.node_version, process.version);
   assert.equal(typeof renamedInfo.uptime_seconds, "number");
   assert.equal(renamedInfo.max_rpc_file_bytes, MAX_FS_READ_BYTES);

@@ -54,6 +54,7 @@ class DeviceRow:
     e2e_public_key_hint: str | None
     created_at: str
     last_seen_at: str
+    color: str | None = None
 
 
 @dataclass(frozen=True)
@@ -982,6 +983,7 @@ class ControlRepository:
         e2e_public_key_hint: str | None,
         secret_hash: str,
         device_id: str | None = None,
+        color: str | None = None,
     ) -> DeviceRow:
         now = utc_now_iso()
         resolved_id = (device_id or "").strip() or f"dev_{secrets.token_hex(12)}"
@@ -1000,6 +1002,7 @@ class ControlRepository:
                         id=resolved_id,
                         user_id=user_id,
                         name=name,
+                        color=color,
                         platform=platform,
                         connector_version=connector_version,
                         mode_hint=mode_hint,
@@ -1031,6 +1034,7 @@ class ControlRepository:
             e2e_public_key_hint=e2e_public_key_hint,
             created_at=now,
             last_seen_at=now,
+            color=color,
         )
 
     async def update_device(
@@ -1038,6 +1042,8 @@ class ControlRepository:
         *,
         device_id: str,
         name: str | None = None,
+        color: str | None = None,
+        clear_color: bool = False,
         mode_hint: str | None = None,
         connector_version: str | None = None,
         e2e_public_key_hint: str | None = None,
@@ -1046,6 +1052,10 @@ class ControlRepository:
         values: dict[str, Any] = {}
         if name is not None:
             values["name"] = name
+        if clear_color:
+            values["color"] = None
+        elif color is not None:
+            values["color"] = color
         if mode_hint is not None:
             values["mode_hint"] = mode_hint
         if connector_version is not None:
@@ -1104,6 +1114,7 @@ class ControlRepository:
         mode_hint: str,
         e2e_public_key_hint: str | None,
         last_seen_at: str,
+        color: str | None = None,
     ) -> DeviceRow | None:
         async with self._engine.begin() as conn:
             values: dict[str, Any] = {
@@ -1112,6 +1123,8 @@ class ControlRepository:
                 "mode_hint": mode_hint,
                 "last_seen_at": last_seen_at,
             }
+            if color is not None:
+                values["color"] = color
             if mode_hint == "encrypted" and e2e_public_key_hint is not None:
                 values["e2e_public_key_hint"] = e2e_public_key_hint
             elif mode_hint == "normal":
@@ -2832,6 +2845,7 @@ def _to_device(row: Any) -> DeviceRow:
         e2e_public_key_hint=row["e2e_public_key_hint"],
         created_at=str(row["created_at"]),
         last_seen_at=str(row["last_seen_at"]),
+        color=row.get("color"),
     )
 
 

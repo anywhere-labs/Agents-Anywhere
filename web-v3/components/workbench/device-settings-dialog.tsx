@@ -18,7 +18,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
+import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
@@ -30,7 +30,7 @@ import type { DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/type
 import { cn } from "@/lib/utils"
 import { tildePath } from "@/lib/workbench/tree"
 
-type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence" | "color">
 export type DeviceSection = "general" | "permissions" | "encryption"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
@@ -79,13 +79,15 @@ export function DeviceSettingsDialog({
   const {
     preferences,
     desktopState,
-    updatePreferences,
+    updateDeviceAppearance,
     refreshDeviceProjects,
     refreshDesktopState,
     refreshDevices,
   } = useWorkbench()
   const online = device?.presence === "online"
-  const deviceColorId = device ? preferences.deviceColors?.[device.id] : undefined
+  const deviceColorId = device
+    ? device.color ?? settings?.device_color ?? preferences.deviceColors?.[device.id]
+    : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
   const [folderOpen, setFolderOpen] = useState(false)
@@ -263,31 +265,16 @@ export function DeviceSettingsDialog({
                   </div>
                   {device && (
                     <Row label={t("device.color")} hint={t("device.colorHint")}>
-                      <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={t("device.color")}>
-                        {DEVICE_COLOR_PALETTE.map((swatch) => {
-                          const selected = activeColor.id === swatch.id
-                          return (
-                            <button
-                              key={swatch.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              aria-label={swatch.id}
-                              onClick={() =>
-                                void updatePreferences({
-                                  deviceColors: { ...(preferences.deviceColors ?? {}), [device.id]: swatch.id },
-                                })
-                              }
-                              className={cn(
-                                "flex size-6 items-center justify-center rounded-full transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                                selected && "ring-2 ring-foreground/60 ring-offset-2 ring-offset-card"
-                              )}
-                            >
-                              <span className={cn("size-3.5 rounded-full", swatch.dotClass)} />
-                            </button>
+                      <DeviceColorSwatchGroup
+                        value={activeColor.id}
+                        ariaLabel={t("device.color")}
+                        onChange={(colorId) =>
+                          void call(
+                            () => updateDeviceAppearance(device.id, { color: colorId }),
+                            t("common.saved")
                           )
-                        })}
-                      </div>
+                        }
+                      />
                     </Row>
                   )}
                   {settings && (

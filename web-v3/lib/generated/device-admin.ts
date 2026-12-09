@@ -158,6 +158,29 @@ export const DeviceAdminRenameResponseSchema: JsonSchema = {
   ]
 };
 
+export interface DeviceAdminServiceSetColorRequest {
+  device_color: string | null;
+}
+
+export interface DeviceAdminSetColorResponse {
+  device_color: string | null;
+}
+
+export const DeviceAdminSetColorResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "device_color": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "device_color"
+  ]
+};
+
 export interface DeviceAdminServicePairingStartRequest {
   pairing_id: string;
   c_pub: string;
@@ -343,6 +366,23 @@ export class DeviceAdminClient {
         device_name: device_name,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceAdminRenameResponseSchema },
+    );
+  }
+
+  /**
+   * Persist this device's indicator color locally (or null to clear).
+   */
+  public set_color(
+    device_color: string | null,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceAdminSetColorResponse> {
+    return this.rpc.unary<DeviceAdminServiceSetColorRequest, DeviceAdminSetColorResponse>(
+      "aa.v3.DeviceAdmin",
+      "set_color",
+      {
+        device_color: device_color,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceAdminSetColorResponseSchema },
     );
   }
 

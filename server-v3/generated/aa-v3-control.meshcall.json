@@ -46,6 +46,19 @@
                       "title": "Name",
                       "type": "string"
                     },
+                    "color": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z0-9_-]{1,32}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Color"
+                    },
                     "platform": {
                       "enum": [
                         "macos",
@@ -253,6 +266,19 @@
                   "title": "Name",
                   "type": "string"
                 },
+                "color": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[a-z0-9_-]{1,32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Color"
+                },
                 "platform": {
                   "enum": [
                     "macos",
@@ -423,6 +449,19 @@
                   "title": "Name",
                   "type": "string"
                 },
+                "color": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[a-z0-9_-]{1,32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Color"
+                },
                 "platform": {
                   "enum": [
                     "macos",
@@ -509,6 +548,196 @@
           },
           "binding": "instance",
           "description": "Rename an owned device and notify it via DeviceAdmin/rename if online.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_device_color",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.control_service",
+            "qualname": "ControlRpcServiceSetDeviceColorRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "title": "Device Id",
+                  "type": "string"
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Color"
+                }
+              },
+              "required": [
+                "device_id",
+                "color"
+              ],
+              "title": "ControlRpcServiceSetDeviceColorRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "color"
+          ],
+          "response": {
+            "module": "aa_control.core.models",
+            "qualname": "DeviceRecord",
+            "schema": {
+              "$defs": {
+                "NormalDeviceSummary": {
+                  "additionalProperties": false,
+                  "description": "Reported ONLY by normal-mode devices. Encrypted devices MUST omit this.",
+                  "properties": {
+                    "runtimes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Runtimes",
+                      "type": "array"
+                    },
+                    "active_sessions": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Active Sessions",
+                      "type": "integer"
+                    },
+                    "pending_approvals": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Pending Approvals",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "NormalDeviceSummary",
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Id",
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Name",
+                  "type": "string"
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[a-z0-9_-]{1,32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Color"
+                },
+                "platform": {
+                  "enum": [
+                    "macos",
+                    "linux",
+                    "windows"
+                  ],
+                  "title": "Platform",
+                  "type": "string"
+                },
+                "connector_version": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "title": "Connector Version",
+                  "type": "string"
+                },
+                "mode_hint": {
+                  "enum": [
+                    "normal",
+                    "encrypted"
+                  ],
+                  "title": "Mode Hint",
+                  "type": "string"
+                },
+                "presence": {
+                  "enum": [
+                    "online",
+                    "offline"
+                  ],
+                  "title": "Presence",
+                  "type": "string"
+                },
+                "created_at": {
+                  "title": "Created At",
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "title": "Last Seen At",
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NormalDeviceSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "e2e_public_key_hint": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[A-Za-z0-9_-]{43}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "E2E Public Key Hint"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "platform",
+                "connector_version",
+                "mode_hint",
+                "presence",
+                "created_at",
+                "last_seen_at"
+              ],
+              "title": "DeviceRecord",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Persist a device's indicator color and notify it via DeviceAdmin/set_color if online.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -605,6 +834,19 @@
                       "minLength": 1,
                       "title": "Name",
                       "type": "string"
+                    },
+                    "color": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z0-9_-]{1,32}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Color"
                     },
                     "platform": {
                       "enum": [
@@ -2282,6 +2524,19 @@
                 "sent_at": {
                   "title": "Sent At",
                   "type": "string"
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[a-z0-9_-]{1,32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Color"
                 },
                 "summary": {
                   "anyOf": [

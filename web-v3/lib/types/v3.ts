@@ -201,6 +201,7 @@ export interface NormalDeviceSummary {
 export interface DeviceRecord {
   id: string
   name: string
+  color?: string | null
   platform: DevicePlatform
   connector_version: string
   mode_hint: DeviceMode
@@ -848,6 +849,7 @@ export interface DeviceSettings {
   require_pairing_confirm: boolean
   max_rpc_file_bytes: number
   device_name: string
+  device_color?: string | null
   idle_sleep_seconds?: number | null
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
