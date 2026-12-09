@@ -114,6 +114,8 @@ export interface WorkbenchContextValue {
   controlClient: ControlPlaneClient | null
   tunnelManager: DeviceTunnelManager | null
   meshConnected: boolean
+  meshReconnecting: boolean
+  meshReconnectAttempt: number
   meshError: string | null
   /** Wake the control-plane watch loop immediately to retry after a router/network failure. */
   retryMesh: () => void
@@ -204,6 +206,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [activatedEncryptedIds, setActivatedEncryptedIds] = useState<Set<string>>(() => new Set())
   const [encryptedMeshStates, setEncryptedMeshStates] = useState<Record<string, EncryptedMeshState>>({})
   const [meshConnected, setMeshConnected] = useState(false)
+  const [meshReconnecting, setMeshReconnecting] = useState(false)
+  const [meshReconnectAttempt, setMeshReconnectAttempt] = useState(0)
   const [meshError, setMeshError] = useState<string | null>(null)
   const [revokedRepairDevice, setRevokedRepairDevice] = useState<{ id: string; name: string } | null>(null)
   const revokingDeviceIdsRef = useRef<Set<string>>(new Set())
@@ -934,6 +938,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         directRefreshSeqRef.current.clear()
         deviceSnapshotKeyRef.current = ""
         setMeshConnected(false)
+        setMeshReconnecting(false)
+        setMeshReconnectAttempt(0)
         setMeshError(null)
         clearAttachmentPreviews()
         threadMemory.reset()
@@ -1055,25 +1061,38 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         emitNetworkWake()
         void refreshAccountProfile(false)
       }
+      const onPageShow = (ev: PageTransitionEvent) => {
+        if (ev.persisted) {
+          emitNetworkWake()
+          void refreshAccountProfile(false)
+        }
+      }
       if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", onVisibilityChange, { signal: abort.signal })
       }
       if (typeof window !== "undefined") {
         window.addEventListener("online", onOnline, { signal: abort.signal })
+        window.addEventListener("pageshow", onPageShow, { signal: abort.signal })
       }
 
       const HEALTHY_WATCH_RESET_MS = 10_000
       let attempt = 0
+      let everConnected = false
       while (!abort.signal.aborted) {
         const streamStartedAt = Date.now()
         try {
-          setMeshError(null)
+          if (attempt > 0 || everConnected) {
+            setMeshReconnecting(true)
+          }
           for await (const ev of control.watchDevices(abort.signal)) {
             if (abort.signal.aborted) break
+            everConnected = true
             if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
               attempt = 0
             }
             setMeshConnected(true)
+            setMeshReconnecting(false)
+            setMeshReconnectAttempt(0)
             setMeshError(null)
             if (ev.type === "snapshot") {
               const prevIds = prevCloudDeviceIdsRef.current
@@ -1153,6 +1172,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               void expireSession(acct)
             }
             setMeshConnected(false)
+            setMeshReconnecting(false)
+            setMeshReconnectAttempt(0)
             setMeshError(err.message)
             break
           }
@@ -1160,16 +1181,21 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         }
         if (abort.signal.aborted) break
         setMeshConnected(false)
+        setMeshReconnecting(true)
         if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
           attempt = 0
         }
         attempt++
+        setMeshReconnectAttempt(attempt)
         const outcome = await sleepAbortableWithWake(
           jitteredBackoffMs(attempt, 1000, 30_000),
           abort.signal
         )
         if (outcome === "aborted") break
-        if (outcome === "woken") attempt = 0
+        if (outcome === "woken") {
+          attempt = 0
+          setMeshReconnectAttempt(0)
+        }
       }
     })()
 
@@ -2080,6 +2106,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       controlClient,
       tunnelManager,
       meshConnected,
+      meshReconnecting,
+      meshReconnectAttempt,
       meshError,
       retryMesh,
       getFreshAccessToken,
@@ -2136,6 +2164,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       controlClient,
       tunnelManager,
       meshConnected,
+      meshReconnecting,
+      meshReconnectAttempt,
       meshError,
       retryMesh,
       getFreshAccessToken,

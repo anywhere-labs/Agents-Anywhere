@@ -8,6 +8,7 @@
 // thread (≥ 1280), over it (768–1279) or in a bottom sheet (phones).
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  AlertTriangleIcon,
   BotIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -48,7 +49,7 @@ import {
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
-import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
+import { inspectRpcError, isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
@@ -937,7 +938,7 @@ function ChangesTab({
     truncated: boolean
   } | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ code?: string; detail: string } | null>(null)
   const [missingPath, setMissingPath] = useState<string | null>(null)
   const loadSeqRef = useRef(0)
 
@@ -948,16 +949,26 @@ function ChangesTab({
     setError(null)
     setMissingPath(null)
     try {
-      const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-        tunnelManager.gitStatus(device, activeCwd),
+      const statusRes = await tunnelManager.gitStatus(device, activeCwd)
+      if (seq !== loadSeqRef.current) return
+      if (!statusRes?.is_repo) {
+        setGit({
+          repo: false,
+          staged: [],
+          unstaged: [],
+          untracked: [],
+          truncated: false,
+        })
+        return
+      }
+      const [unstagedRes, stagedRes] = await Promise.all([
         tunnelManager.gitDiff(device, activeCwd, { staged: false }),
         tunnelManager.gitDiff(device, activeCwd, { staged: true }),
       ])
       if (seq !== loadSeqRef.current) return
-      const isRepo = Boolean(statusRes?.is_repo ?? unstagedRes.is_repo)
-      const untracked = Array.isArray(statusRes?.untracked) ? statusRes.untracked : []
+      const untracked = Array.isArray(statusRes.untracked) ? statusRes.untracked : []
       setGit({
-        repo: isRepo,
+        repo: true,
         staged: parseUnifiedDiff(stagedRes.diff ?? ""),
         unstaged: parseUnifiedDiff(unstagedRes.diff ?? ""),
         untracked,
@@ -970,7 +981,11 @@ function ChangesTab({
         setMissingPath(activeCwd)
         if (!viewingMainRepo) onMissingCwd?.(activeCwd)
       } else {
-        setError(err instanceof Error ? err.message : String(err))
+        const info = inspectRpcError(err)
+        const raw = err instanceof Error ? err.message : String(err)
+        const code = info.code ?? (raw.startsWith("git_unavailable") ? "git_unavailable" : raw.startsWith("git_failed") ? "git_failed" : undefined)
+        setGit(null)
+        setError({ code, detail: raw })
       }
     } finally {
       if (seq === loadSeqRef.current) setLoading(false)
@@ -1025,12 +1040,63 @@ function ChangesTab({
           </p>
         )}
         {error && (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
-            <span className="min-w-0 flex-1 break-words">{error}</span>
-            <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void load()}>
-              <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
-              {t("wb.retry")}
-            </Button>
+          <div role="alert" className="space-y-3 rounded-2xl border border-border/70 bg-card p-3.5">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangleIcon
+                className="mt-0.5 size-4 shrink-0 stroke-[1.75] text-warning"
+                aria-hidden
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-sm font-medium text-foreground">
+                  {error.code === "git_unavailable"
+                    ? t("panel.gitUnavailableTitle")
+                    : t("panel.gitFailedTitle")}
+                </p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {error.code === "git_unavailable"
+                    ? t("panel.gitUnavailableHint")
+                    : t("panel.gitFailedHint")}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="shrink-0"
+                disabled={loading}
+                onClick={() => void load()}
+              >
+                <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+                {t("wb.retry")}
+              </Button>
+            </div>
+            <details className="aa-disclosure group/giterr border-t border-border/60 pt-2.5">
+              <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground select-none transition-colors hover:text-foreground">
+                <ChevronRightIcon className="size-3.5 shrink-0 transition-transform duration-150 group-open/giterr:rotate-90" />
+                <span>{t("panel.gitFailureReason")}</span>
+              </summary>
+              <div className="mt-2 space-y-2">
+                <pre className="max-h-40 overflow-auto rounded-xl bg-background/80 p-2.5 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+                  {error.detail}
+                </pre>
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(error.detail)
+                        .then(() => toast.success(t("common.copied")))
+                        .catch(() => toast.error(t("common.copyFailed")))
+                    }}
+                  >
+                    <CopyIcon className="size-3" />
+                    {t("panel.copyReason")}
+                  </Button>
+                </div>
+              </div>
+            </details>
           </div>
         )}
         {missingPath && (

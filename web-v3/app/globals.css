@@ -896,3 +896,59 @@ html:has([data-workbench-shell][data-mobile-shell="true"]) body {
     background-position: 50% 50%;
   }
 }
+
+/* Native <details> disclosure slide animation (Modern Web Guidance: ::details-content + interpolate-size,
+   progressive enhancement in browsers without interpolate-size/transition-behavior). */
+.aa-disclosure > summary {
+  list-style: none;
+}
+.aa-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.aa-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.aa-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .aa-disclosure::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 200ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Floating top status capsule entry motion (Modern Web Guidance: @starting-style + prefers-reduced-motion). */
+.aa-status-capsule {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
+  transition:
+    opacity 180ms ease-out,
+    translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@starting-style {
+  .aa-status-capsule {
+    opacity: 0;
+    translate: 0 -8px;
+    scale: 0.96;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aa-status-capsule {
+    translate: none;
+    scale: none;
+    transition: opacity 100ms ease-out;
+  }
+  @starting-style {
+    .aa-status-capsule {
+      translate: none;
+      scale: none;
+    }
+  }
+}

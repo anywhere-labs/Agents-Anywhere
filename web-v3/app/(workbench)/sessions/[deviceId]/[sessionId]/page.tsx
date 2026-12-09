@@ -44,7 +44,9 @@ import {
   MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
+  MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { useSidebar } from "@/components/ui/sidebar"
@@ -52,7 +54,9 @@ import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picke
 import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
+import { StatusCapsule, type StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { useBrowserOnline, useForegroundWake } from "@/hooks/use-browser-online"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -72,6 +76,7 @@ import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { fileRefOfUrl } from "@/lib/file-refs"
 import { PairingError } from "@/lib/mesh/pairing"
+import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
@@ -223,6 +228,224 @@ function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; se
   return <>{String(count)}</>
 }
 
+const RECONNECT_PILL_DEBOUNCE_MS = 350
+const RECONNECTED_FLASH_MS = 1600
+
+function SessionStatusCapsule({
+  hasMessages,
+  offline,
+  reconnecting,
+  reconnectAttempt,
+  connectError,
+  meshConnected,
+  meshReconnecting,
+  meshReconnectAttempt,
+  meshError,
+  canNormalFallback,
+  loadFailed,
+  loadError,
+  missingCwd,
+  blockingPendingCount,
+  onRetry,
+  onNormalFallback,
+}: {
+  hasMessages: boolean
+  offline: boolean
+  reconnecting: boolean
+  reconnectAttempt: number
+  connectError: { code: string; message: string; terminal?: boolean } | null
+  meshConnected: boolean
+  meshReconnecting: boolean
+  meshReconnectAttempt: number
+  meshError: string | null
+  canNormalFallback: boolean
+  loadFailed: boolean
+  loadError?: string
+  missingCwd: string | null
+  blockingPendingCount: number
+  onRetry: () => void
+  onNormalFallback: () => void
+}) {
+  const { t } = useI18n()
+  const browserOnline = useBrowserOnline()
+  const { atEnd, scrollToEnd } = useMessageScroller()
+
+  const activeReconnecting = browserOnline && !offline && (reconnecting || meshReconnecting)
+  const [showReconnecting, setShowReconnecting] = useState(false)
+  useEffect(() => {
+    if (!activeReconnecting) {
+      const id = window.setTimeout(() => setShowReconnecting(false), 0)
+      return () => window.clearTimeout(id)
+    }
+    const id = window.setTimeout(() => setShowReconnecting(true), RECONNECT_PILL_DEBOUNCE_MS)
+    return () => window.clearTimeout(id)
+  }, [activeReconnecting])
+
+  const wasInterruptedRef = useRef(false)
+  const [reconnectedFlash, setReconnectedFlash] = useState(false)
+  useEffect(() => {
+    const interrupted =
+      !browserOnline ||
+      reconnecting ||
+      meshReconnecting ||
+      Boolean(connectError) ||
+      Boolean(meshError && !meshConnected)
+    if (interrupted) {
+      wasInterruptedRef.current = true
+      return
+    }
+    if (wasInterruptedRef.current && !offline) {
+      wasInterruptedRef.current = false
+      const showTimer = window.setTimeout(() => setReconnectedFlash(true), 0)
+      const hideTimer = window.setTimeout(() => setReconnectedFlash(false), RECONNECTED_FLASH_MS)
+      return () => {
+        window.clearTimeout(showTimer)
+        window.clearTimeout(hideTimer)
+      }
+    }
+  }, [browserOnline, connectError, meshConnected, meshError, meshReconnecting, offline, reconnecting])
+
+  const items = useMemo<StatusCapsuleItem[]>(() => {
+    const list: StatusCapsuleItem[] = []
+
+    if (!browserOnline) {
+      list.push({
+        id: "browser-offline",
+        tone: "neutral",
+        icon: "offline",
+        label: t("statusCapsule.networkOffline"),
+        detail: t("statusCapsule.networkOfflineDetail"),
+      })
+    } else if (showReconnecting) {
+      const attempt = Math.max(reconnectAttempt, meshReconnectAttempt)
+      list.push({
+        id: "session-reconnecting",
+        tone: "info",
+        icon: "reconnecting",
+        label: t("statusCapsule.reconnecting"),
+        detail:
+          attempt > 0
+            ? t("statusCapsule.reconnectingAttempt", { attempt })
+            : undefined,
+        technicalDetail: connectError?.message ?? meshError ?? undefined,
+        action: {
+          label: t("statusCapsule.retryNow"),
+          onClick: onRetry,
+        },
+      })
+    } else if (
+      connectError &&
+      hasMessages &&
+      connectError.code !== "e2e_not_paired" &&
+      connectError.code !== "tunnel_revoked"
+    ) {
+      const isLocallyLocked = connectError.code === "e2e_required_locally"
+      list.push({
+        id: "session-connect-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.connectionLost"),
+        detail: isLocallyLocked
+          ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
+          : undefined,
+        technicalDetail: isLocallyLocked ? undefined : connectError.message,
+        action:
+          isLocallyLocked && canNormalFallback
+            ? { label: t("devices.normalFallbackAction"), onClick: onNormalFallback }
+            : { label: t("statusCapsule.retryNow"), onClick: onRetry },
+      })
+    } else if (meshError && !meshConnected && !meshReconnecting && hasMessages) {
+      list.push({
+        id: "session-mesh-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.serverDisconnected"),
+        technicalDetail: meshError,
+        action: { label: t("statusCapsule.retryNow"), onClick: onRetry },
+      })
+    } else if (reconnectedFlash) {
+      list.push({
+        id: "session-reconnected",
+        tone: "success",
+        icon: "reconnected",
+        label: t("statusCapsule.reconnected"),
+      })
+    }
+
+    if (!atEnd && blockingPendingCount > 0) {
+      list.push({
+        id: "pending-approvals",
+        tone: "warning",
+        icon: "approval",
+        label: t("statusCapsule.pendingApprovals", { count: blockingPendingCount }),
+        badge: t("statusCapsule.jump"),
+        directAction: () => scrollToEnd(true),
+      })
+    }
+
+    if (loadFailed && hasMessages) {
+      list.push({
+        id: "load-partial-failed",
+        tone: "warning",
+        icon: "warning",
+        label: t("statusCapsule.loadPartialFailed"),
+        detail: t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") }),
+        action: { label: t("wb.retry"), onClick: onRetry },
+      })
+    }
+
+    if (offline && hasMessages) {
+      list.push({
+        id: "device-offline",
+        tone: "neutral",
+        icon: "offline",
+        label: t("statusCapsule.offlineReadOnly"),
+        detail: t("conv.offlineReadOnly"),
+      })
+    }
+
+    if (!offline && missingCwd) {
+      const worktree = isWorktreePath(missingCwd)
+      list.push({
+        id: "missing-cwd",
+        tone: "warning",
+        icon: "warning",
+        label: worktree ? t("statusCapsule.worktreeMissing") : t("statusCapsule.cwdMissing"),
+        detail: worktree
+          ? t("conv.worktreeMissing", { cwd: tildePath(missingCwd) })
+          : t("conv.cwdMissing", { cwd: tildePath(missingCwd) }),
+      })
+    }
+
+    return list
+  }, [
+    atEnd,
+    blockingPendingCount,
+    browserOnline,
+    canNormalFallback,
+    connectError,
+    hasMessages,
+    loadError,
+    loadFailed,
+    meshConnected,
+    meshError,
+    meshReconnectAttempt,
+    meshReconnecting,
+    missingCwd,
+    offline,
+    onNormalFallback,
+    onRetry,
+    reconnectAttempt,
+    reconnectedFlash,
+    scrollToEnd,
+    showReconnecting,
+    t,
+  ])
+
+  if (items.length === 0) return null
+  return <StatusCapsule items={items} />
+}
+
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 /** The side panel's storage prefixes & bounds; both open state and width are remembered per session. */
@@ -242,6 +465,9 @@ export default function SessionWorkspacePage() {
   const {
     ready: workbenchReady,
     devicesLoaded,
+    meshConnected,
+    meshReconnecting,
+    meshReconnectAttempt,
     meshError,
     retryMesh,
     activeAccount,
@@ -267,9 +493,12 @@ export default function SessionWorkspacePage() {
   const timelineMeta = useTimelineMeta(store)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
-  const [connectError, setConnectError] = useState<{ code: string; message: string } | null>(null)
+  const [connectError, setConnectError] = useState<{ code: string; message: string; terminal?: boolean } | null>(null)
   const [connecting, setConnecting] = useState(true)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [reconnectAttempt, setReconnectAttempt] = useState(0)
   const [retryNonce, setRetryNonce] = useState(0)
+  useForegroundWake()
   const [pairOpen, setPairOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -308,22 +537,12 @@ export default function SessionWorkspacePage() {
 
   useEffect(() => {
     const abort = new AbortController()
-    const pause = (ms: number) =>
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, ms)
-        abort.signal.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer)
-            resolve()
-          },
-          { once: true }
-        )
-      })
     ;(async () => {
       await Promise.resolve()
       if (abort.signal.aborted) return
       setConnectError(null)
+      setReconnecting(false)
+      setReconnectAttempt(0)
       if (!tunnelManager) {
         setConnecting(true)
         return
@@ -333,16 +552,27 @@ export default function SessionWorkspacePage() {
         return
       }
       setConnecting(true)
+      const HEALTHY_WATCH_RESET_MS = 10_000
       let attempt = 0
+      let everConnected = false
       while (!abort.signal.aborted) {
+        const streamStartedAt = Date.now()
         try {
+          if (attempt > 0 || everConnected) {
+            setReconnecting(true)
+          }
           let connected = false
           for await (const ev of tunnelManager.watchSession(tunnelDevice, sessionId, abort.signal)) {
             if (abort.signal.aborted) break
-            attempt = 0
+            everConnected = true
+            if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+              attempt = 0
+            }
             if (!connected) {
               connected = true
               setConnecting(false)
+              setReconnecting(false)
+              setReconnectAttempt(0)
               setConnectError(null)
             }
             store.applyBatched(ev)
@@ -354,7 +584,9 @@ export default function SessionWorkspacePage() {
           setConnecting(false)
           // Pairing, auth, or terminal not-found errors need user action; do not retry forever.
           if (err instanceof PairingError && err.code !== "e2e_handshake_failed") {
-            setConnectError({ code: err.code, message: err.message })
+            setReconnecting(false)
+            setReconnectAttempt(0)
+            setConnectError({ code: err.code, message: err.message, terminal: true })
             return
           }
           const rpcInfo = inspectRpcError(err)
@@ -364,18 +596,33 @@ export default function SessionWorkspacePage() {
             rpcInfo.code === "not_found" ||
             rpcInfo.code === "permission_denied"
           ) {
-            setConnectError({ code: rpcInfo.code ?? "watch_error", message: errorText(err) })
+            setReconnecting(false)
+            setReconnectAttempt(0)
+            setConnectError({ code: rpcInfo.code ?? "watch_error", message: errorText(err), terminal: true })
             return
           }
           setConnectError(
             err instanceof PairingError
-              ? { code: err.code, message: err.message }
-              : { code: "watch_error", message: errorText(err) }
+              ? { code: err.code, message: err.message, terminal: false }
+              : { code: "watch_error", message: errorText(err), terminal: false }
           )
         }
         if (abort.signal.aborted) return
+        setReconnecting(true)
+        if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+          attempt = 0
+        }
         attempt++
-        await pause(Math.min(30_000, 1000 * 2 ** Math.min(attempt - 1, 5)) * (0.5 + Math.random() * 0.5))
+        setReconnectAttempt(attempt)
+        const outcome = await sleepAbortableWithWake(
+          jitteredBackoffMs(attempt, 1000, 30_000),
+          abort.signal
+        )
+        if (outcome === "aborted") return
+        if (outcome === "woken") {
+          attempt = 0
+          setReconnectAttempt(0)
+        }
       }
     })()
     return () => {
@@ -1473,6 +1720,7 @@ export default function SessionWorkspacePage() {
   return (
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
+        <MessageScrollerProvider>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" {...drop.handlers}>
           <DropOverlay show={drop.over} />
           <ConversationHeader
@@ -1499,47 +1747,29 @@ export default function SessionWorkspacePage() {
             actions={headerActions}
           />
 
-          {((offline && !noMessages) ||
-            (!offline && missingCwdNotice?.sessionId === sessionId) ||
-            (control?.load?.state === "failed" && !noMessages)) && (
-            <div className="pointer-events-none absolute inset-x-0 top-[calc(74px+env(safe-area-inset-top,0px))] z-10 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 *:pointer-events-auto sm:px-6">
-              {offline && !noMessages && (
-                <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md">
-                  {t("conv.offlineReadOnly")}
-                </p>
-              )}
-
-              {!offline && missingCwdNotice?.sessionId === sessionId && (
-                <div role="status">
-                  <p className="rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs leading-relaxed wrap-break-word text-muted-foreground shadow-xs backdrop-blur-md">
-                    {isWorktreePath(missingCwdNotice.cwd)
-                      ? t("conv.worktreeMissing", { cwd: tildePath(missingCwdNotice.cwd) })
-                      : t("conv.cwdMissing", { cwd: tildePath(missingCwdNotice.cwd) })}
-                  </p>
-                </div>
-              )}
-
-              {control?.load?.state === "failed" && !noMessages && (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/85 px-4 py-2 text-xs text-muted-foreground shadow-xs backdrop-blur-md"
-                >
-                  <span className="min-w-0 flex-1">
-                    {t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") })}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => setRetryNonce((n) => n + 1)}
-                  >
-                    <RefreshCwIcon className="size-3" />
-                    {t("wb.retry")}
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
+          <SessionStatusCapsule
+            hasMessages={!noMessages}
+            offline={offline}
+            reconnecting={reconnecting}
+            reconnectAttempt={reconnectAttempt}
+            connectError={connectError}
+            meshConnected={meshConnected}
+            meshReconnecting={meshReconnecting}
+            meshReconnectAttempt={meshReconnectAttempt}
+            meshError={meshError}
+            canNormalFallback={Boolean(device?.mode_hint === "normal" && trust)}
+            loadFailed={control?.load?.state === "failed"}
+            loadError={loadError}
+            missingCwd={missingCwdNotice?.sessionId === sessionId ? missingCwdNotice.cwd : null}
+            blockingPendingCount={blockingPendingCount}
+            onRetry={() => {
+              retryMesh()
+              setRetryNonce((n) => n + 1)
+            }}
+            onNormalFallback={() => {
+              if (device) requestNormalFallbackConfirm(device.id)
+            }}
+          />
 
           {connectError?.code === "e2e_not_paired" || connectError?.code === "tunnel_revoked" ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
@@ -1661,35 +1891,6 @@ export default function SessionWorkspacePage() {
               >
                 {!centered && <ProgressiveBlur direction="bottom" />}
                 <div className={cn("relative mx-auto w-full max-w-3xl", !centered && "pointer-events-auto")}>
-                  {connectError && (
-                    <div className="mb-2 flex items-center gap-2 rounded-xl bg-surface-raised py-1 pr-1 pl-3.5 text-xs">
-                      <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                        {connectError.code === "e2e_required_locally"
-                          ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
-                          : t("conv.connectionLost", { error: connectError.message })}
-                      </span>
-                      {connectError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 gap-1 rounded-full px-2.5 text-xs"
-                          onClick={() => requestNormalFallbackConfirm(device.id)}
-                        >
-                          {t("devices.normalFallbackAction")}
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 gap-1 rounded-full px-2.5 text-xs"
-                          onClick={() => setRetryNonce((n) => n + 1)}
-                        >
-                          <RefreshCwIcon className="size-3.5" />
-                          {t("common.refresh")}
-                        </Button>
-                      )}
-                    </div>
-                  )}
                   {(() => {
                     if (lockedByOtherWriter) {
                       return (
@@ -1781,6 +1982,7 @@ export default function SessionWorkspacePage() {
             </>
           )}
         </div>
+        </MessageScrollerProvider>
 
         {/* Side panel: beside the thread when both fit, over it when not; a bottom sheet on phones. */}
         {!isMobile && rowWidth > 0 && (

@@ -33,6 +33,7 @@ import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
+import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
 import { MobileAddressBarPinner, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
@@ -424,6 +425,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                 </GlassPillGroup>
               </>
             )}
+            <GlobalStatusCapsule />
             {children}
           </div>
         </SidebarInset>

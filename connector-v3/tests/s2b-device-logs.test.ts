@@ -452,6 +452,22 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   const nonRepo = await call<{ cwd: string }, { is_repo: boolean }>("git_status", { cwd: fsDir });
   assert.equal(nonRepo.is_repo, false);
 
+  const nonRepoUnstagedDiff = await call<
+    { cwd: string; staged?: boolean },
+    { is_repo: boolean; diff: string; bytes: number }
+  >("git_diff", { cwd: fsDir, staged: false });
+  assert.equal(nonRepoUnstagedDiff.is_repo, false);
+  assert.equal(nonRepoUnstagedDiff.diff, "");
+  assert.equal(nonRepoUnstagedDiff.bytes, 0);
+
+  const nonRepoStagedDiff = await call<
+    { cwd: string; staged?: boolean },
+    { is_repo: boolean; diff: string; bytes: number }
+  >("git_diff", { cwd: fsDir, staged: true });
+  assert.equal(nonRepoStagedDiff.is_repo, false);
+  assert.equal(nonRepoStagedDiff.diff, "");
+  assert.equal(nonRepoStagedDiff.bytes, 0);
+
   // 5. save_attachment (sanitization, 0600 permissions, <= 8 MiB cap)
   const payload = Buffer.from("attachment-hello-world", "utf8");
   const saved = await call<
