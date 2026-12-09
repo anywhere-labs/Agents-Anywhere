@@ -270,6 +270,7 @@ function mapGeneratedAgentToEntry(
     command_override: settings ? settings.command : null,
     scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
     default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
+    agy_app_data_dir: settings?.agy_app_data_dir ?? info.agy_app_data_dir,
   }
 }
 
@@ -1834,6 +1835,7 @@ export class DeviceTunnelManager {
           update.gateway !== undefined ||
           update.provider !== undefined ||
           update.scratch_dirs !== undefined ||
+          update.agy_app_data_dir !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -1848,7 +1850,8 @@ export class DeviceTunnelManager {
             update.gateway ? (update.gateway.base_url || null) : undefined,
             update.provider !== undefined ? (update.provider || null) : undefined,
             update.restart_if_running ?? false,
-            update.scratch_dirs
+            update.scratch_dirs,
+            update.agy_app_data_dir
           )
           latestSettings = res.settings
         }

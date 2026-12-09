@@ -29,6 +29,8 @@ export interface AgentHandle {
   handler: AapHandler;
   /** ACP version negotiated (acp agents only). */
   protocolVersion?: 1 | 2 | null;
+  /** Optional live update when Antigravity's conversation save directory changes (no restart required). */
+  setCreateAppDataDir?: (appDataDir: string) => void;
   close(): Promise<void>;
   /** The process died or its connection closed. Returns an unsubscribe. */
   onExit(cb: (reason: string) => void): () => void;
@@ -124,6 +126,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         agyCommand: spec.command,
         acpArgs: spec.args,
         defaultCwd,
+        ...(spec.agyAppDataDir ? { createAppDataDir: spec.agyAppDataDir } : {}),
         env: childEnv(spec),
         onStderr,
         onExit: exit.fire,
@@ -135,6 +138,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       return {
         handler: adapter,
         protocolVersion: null,
+        setCreateAppDataDir: (dir) => adapter.setCreateAppDataDir(dir),
         close: () => adapter.close(),
         onExit: exit.onExit,
       };
@@ -555,5 +559,19 @@ export class AgentProcess {
     if (this.restartRequired) return;
     this.restartRequired = true;
     for (const l of [...this.listeners]) l(this, this.status);
+  }
+
+  /** Live-update Antigravity's conversation save directory on a running adapter without restarting. */
+  setCreateAppDataDir(appDataDir: string): boolean {
+    if (this.handle?.setCreateAppDataDir) {
+      this.handle.setCreateAppDataDir(appDataDir);
+      return true;
+    }
+    const handler = this.handle?.handler as { setCreateAppDataDir?: (dir: string) => void } | undefined;
+    if (typeof handler?.setCreateAppDataDir === "function") {
+      handler.setCreateAppDataDir(appDataDir);
+      return true;
+    }
+    return false;
   }
 }

@@ -468,7 +468,11 @@ export interface AgentEntry {
   scratch_dirs?: string[]
   /** Built-in default temporary conversation subdirectories (`[]` for custom agents). */
   default_scratch_dirs?: string[]
+  /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
+  agy_app_data_dir?: AgyAppDataDir | null
 }
+
+export type AgyAppDataDir = "antigravity-cli" | "antigravity"
 
 /** A model provider kept by CC Switch on a device. Its key never leaves the device. */
 export interface ModelProvider {
@@ -580,6 +584,8 @@ export interface AgentUpdate {
   provider?: string
   /** Temporary conversation subdirectories (`null`: reset built-in agent to catalog defaults). */
   scratch_dirs?: string[] | null
+  /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
+  agy_app_data_dir?: AgyAppDataDir | null
 }
 
 /**

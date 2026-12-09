@@ -50,7 +50,7 @@ import {
   readLockFile,
 } from "../storage/lock.js";
 import { LogStore, type LogLevel, type LogListResult } from "../storage/log-store.js";
-import { StateDb, type PairedClientRecord, type ProfileRecord } from "../storage/state-db.js";
+import { StateDb, type AgyAppDataDir, type PairedClientRecord, type ProfileRecord } from "../storage/state-db.js";
 
 export interface OfflineContext {
   dataDir: string;
@@ -95,6 +95,7 @@ export interface OfflineAgentSettingsPatch {
   gateway?: string | null;
   provider_id?: string | null;
   scratch_dirs?: string[] | null;
+  agy_app_data_dir?: AgyAppDataDir | null;
 }
 
 function failedPrecondition(reason: string, message: string): MeshCallError {
@@ -553,6 +554,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
       provider_id: custom.providerId,
       scratch_dirs: [...custom.scratchDirs],
       default_scratch_dirs: [] as string[],
+      agy_app_data_dir: null as AgyAppDataDir | null,
       updated_at: custom.updatedAt,
     };
   }
@@ -578,6 +580,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
     provider_id: config?.providerId ?? null,
     scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
     default_scratch_dirs: defaults,
+    agy_app_data_dir: agentId === "antigravity" ? (config?.agyAppDataDir ?? "antigravity-cli") : null,
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -620,6 +623,7 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
         website: entry?.website ?? null,
         login: entry?.login ?? null,
         install_methods: entry?.install_methods ?? [],
+        agy_app_data_dir: !custom && id === "antigravity" ? (cfg?.agyAppDataDir ?? "antigravity-cli") : null,
       };
     });
     return { agents };
@@ -654,6 +658,11 @@ export async function offlineAgentSettings(
     if (patch.provider_id && ccSwitchAppOf(agentId) === undefined) {
       throw new InvalidArgumentError(`${agentId} cannot use a CC Switch provider`, {
         details: { reason: "provider_unsupported" },
+      });
+    }
+    if (patch.agy_app_data_dir !== undefined && patch.agy_app_data_dir !== null && agentId !== "antigravity") {
+      throw new InvalidArgumentError(`${agentId} does not support agy_app_data_dir`, {
+        details: { reason: "agy_app_data_dir_unsupported" },
       });
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
@@ -711,6 +720,7 @@ export async function offlineAgentSettings(
         ...(patch.gateway !== undefined ? { gateway: patch.gateway } : {}),
         ...(patch.provider_id !== undefined ? { providerId: patch.provider_id } : {}),
         ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
+        ...(patch.agy_app_data_dir !== undefined ? { agyAppDataDir: patch.agy_app_data_dir } : {}),
       });
     }
     if (normalizedScratchDirs !== undefined) {

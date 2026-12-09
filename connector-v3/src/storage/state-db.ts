@@ -43,6 +43,12 @@ export interface GlobalSettings {
   allowMcp: boolean;
 }
 
+export type AgyAppDataDir = "antigravity-cli" | "antigravity";
+
+function parseAgyAppDataDir(raw: unknown): AgyAppDataDir | null {
+  return raw === "antigravity-cli" || raw === "antigravity" ? raw : null;
+}
+
 export interface AgentConfigRecord {
   agentId: string;
   enabled: boolean;
@@ -53,6 +59,8 @@ export interface AgentConfigRecord {
   providerId: string | null;
   /** `null`: inherit built-in catalog defaults; `string[]`: explicit user override. */
   scratchDirs: string[] | null;
+  /** Antigravity only: where newly created conversations are stored (`null` defaults to `"antigravity-cli"`). */
+  agyAppDataDir: AgyAppDataDir | null;
   updatedAt: string;
 }
 
@@ -342,6 +350,9 @@ export class StateDb {
     if (!agentConfigCols.some((c) => String(c.name) === "scratch_dirs_json")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN scratch_dirs_json TEXT;");
     }
+    if (!agentConfigCols.some((c) => String(c.name) === "agy_app_data_dir")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN agy_app_data_dir TEXT;");
+    }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
       this.db.exec("ALTER TABLE custom_agents ADD COLUMN scratch_dirs_json TEXT;");
@@ -576,6 +587,7 @@ export class StateDb {
       gateway: row.gateway === null ? null : String(row.gateway),
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
+      agyAppDataDir: parseAgyAppDataDir(row.agy_app_data_dir),
       updatedAt: String(row.updated_at),
     };
   }
@@ -609,12 +621,13 @@ export class StateDb {
       gateway: patch.gateway === undefined ? (existing?.gateway ?? null) : patch.gateway,
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
       scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
+      agyAppDataDir: patch.agyAppDataDir === undefined ? (existing?.agyAppDataDir ?? null) : patch.agyAppDataDir,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -623,6 +636,7 @@ export class StateDb {
            gateway = excluded.gateway,
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
+           agy_app_data_dir = excluded.agy_app_data_dir,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -634,6 +648,7 @@ export class StateDb {
         merged.gateway,
         merged.providerId,
         merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
+        merged.agyAppDataDir,
         merged.updatedAt,
       );
     return merged;

@@ -27,6 +27,7 @@ export interface AgentsListResponseAgentInfo {
   install_methods: Array<AgentInstallMethod>;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
+  agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -180,6 +181,20 @@ export const AgentsListResponseSchema: JsonSchema = {
             "type": "string"
           }
         },
+        "agy_app_data_dir": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "antigravity-cli",
+                "antigravity"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "usage_supported": {
           "type": "boolean"
         },
@@ -209,6 +224,7 @@ export const AgentsListResponseSchema: JsonSchema = {
         "install_methods",
         "scratch_dirs",
         "default_scratch_dirs",
+        "agy_app_data_dir",
         "usage_supported",
         "cc_switch_supported"
       ]
@@ -403,6 +419,20 @@ export const AgentsEventSchema: JsonSchema = {
             "type": "string"
           }
         },
+        "agy_app_data_dir": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "antigravity-cli",
+                "antigravity"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "usage_supported": {
           "type": "boolean"
         },
@@ -432,6 +462,7 @@ export const AgentsEventSchema: JsonSchema = {
         "install_methods",
         "scratch_dirs",
         "default_scratch_dirs",
+        "agy_app_data_dir",
         "usage_supported",
         "cc_switch_supported"
       ]
@@ -522,6 +553,7 @@ export interface AgentSettings {
   provider_id: string | null;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
+  agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   updated_at: string | null;
 }
 
@@ -600,6 +632,20 @@ export const AgentSettingsSchema: JsonSchema = {
         "type": "string"
       }
     },
+    "agy_app_data_dir": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "antigravity-cli",
+            "antigravity"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "updated_at": {
       "type": [
         "string",
@@ -620,6 +666,7 @@ export const AgentSettingsSchema: JsonSchema = {
     "provider_id",
     "scratch_dirs",
     "default_scratch_dirs",
+    "agy_app_data_dir",
     "updated_at"
   ]
 };
@@ -635,6 +682,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   provider_id?: string | null;
   restart_if_running?: boolean;
   scratch_dirs?: Array<string> | null;
+  agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -650,6 +698,7 @@ export interface AgentSettingsResultAgentSettings {
   provider_id: string | null;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
+  agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   updated_at: string | null;
 }
 
@@ -753,6 +802,20 @@ export const AgentSettingsResultSchema: JsonSchema = {
             "type": "string"
           }
         },
+        "agy_app_data_dir": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "antigravity-cli",
+                "antigravity"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "updated_at": {
           "type": [
             "string",
@@ -773,6 +836,7 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "provider_id",
         "scratch_dirs",
         "default_scratch_dirs",
+        "agy_app_data_dir",
         "updated_at"
       ]
     }
@@ -813,6 +877,7 @@ export interface AgentInfo {
   install_methods: Array<AgentInstallMethod>;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
+  agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -942,6 +1007,20 @@ export const AgentInfoSchema: JsonSchema = {
         "type": "string"
       }
     },
+    "agy_app_data_dir": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "antigravity-cli",
+            "antigravity"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "usage_supported": {
       "type": "boolean"
     },
@@ -971,6 +1050,7 @@ export const AgentInfoSchema: JsonSchema = {
     "install_methods",
     "scratch_dirs",
     "default_scratch_dirs",
+    "agy_app_data_dir",
     "usage_supported",
     "cc_switch_supported"
   ],
@@ -1658,7 +1738,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -1671,6 +1751,7 @@ export class AgentsClient {
     provider_id?: string | null,
     restart_if_running?: boolean,
     scratch_dirs?: Array<string> | null,
+    agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -1687,6 +1768,7 @@ export class AgentsClient {
         provider_id: provider_id,
         restart_if_running: restart_if_running,
         scratch_dirs: scratch_dirs,
+        agy_app_data_dir: agy_app_data_dir,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );

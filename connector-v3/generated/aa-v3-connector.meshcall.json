@@ -3833,6 +3833,20 @@
                         "type": "string"
                       }
                     },
+                    "agy_app_data_dir": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "antigravity-cli",
+                            "antigravity"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -3862,6 +3876,7 @@
                     "install_methods",
                     "scratch_dirs",
                     "default_scratch_dirs",
+                    "agy_app_data_dir",
                     "usage_supported",
                     "cc_switch_supported"
                   ]
@@ -4079,6 +4094,20 @@
                         "type": "string"
                       }
                     },
+                    "agy_app_data_dir": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "antigravity-cli",
+                            "antigravity"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -4108,6 +4137,7 @@
                     "install_methods",
                     "scratch_dirs",
                     "default_scratch_dirs",
+                    "agy_app_data_dir",
                     "usage_supported",
                     "cc_switch_supported"
                   ]
@@ -4311,6 +4341,20 @@
                         "type": "string"
                       }
                     },
+                    "agy_app_data_dir": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "antigravity-cli",
+                            "antigravity"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -4340,6 +4384,7 @@
                     "install_methods",
                     "scratch_dirs",
                     "default_scratch_dirs",
+                    "agy_app_data_dir",
                     "usage_supported",
                     "cc_switch_supported"
                   ]
@@ -4553,6 +4598,20 @@
                     "type": "string"
                   }
                 },
+                "agy_app_data_dir": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "antigravity-cli",
+                        "antigravity"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -4573,6 +4632,7 @@
                 "provider_id",
                 "scratch_dirs",
                 "default_scratch_dirs",
+                "agy_app_data_dir",
                 "updated_at"
               ]
             }
@@ -4681,6 +4741,20 @@
                       "type": "null"
                     }
                   ]
+                },
+                "agy_app_data_dir": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "antigravity-cli",
+                        "antigravity"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4698,7 +4772,8 @@
             "gateway",
             "provider_id",
             "restart_if_running",
-            "scratch_dirs"
+            "scratch_dirs",
+            "agy_app_data_dir"
           ],
           "response": {
             "module": "typescript",
@@ -4797,6 +4872,20 @@
                         "type": "string"
                       }
                     },
+                    "agy_app_data_dir": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "antigravity-cli",
+                            "antigravity"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -4817,6 +4906,7 @@
                     "provider_id",
                     "scratch_dirs",
                     "default_scratch_dirs",
+                    "agy_app_data_dir",
                     "updated_at"
                   ]
                 }
@@ -4829,7 +4919,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -5041,6 +5131,20 @@
                     "type": "string"
                   }
                 },
+                "agy_app_data_dir": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "antigravity-cli",
+                        "antigravity"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -5070,6 +5174,7 @@
                 "install_methods",
                 "scratch_dirs",
                 "default_scratch_dirs",
+                "agy_app_data_dir",
                 "usage_supported",
                 "cc_switch_supported"
               ],
@@ -5327,6 +5432,20 @@
                     "type": "string"
                   }
                 },
+                "agy_app_data_dir": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "antigravity-cli",
+                        "antigravity"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -5356,6 +5475,7 @@
                 "install_methods",
                 "scratch_dirs",
                 "default_scratch_dirs",
+                "agy_app_data_dir",
                 "usage_supported",
                 "cc_switch_supported"
               ],
@@ -5557,6 +5677,20 @@
                     "type": "string"
                   }
                 },
+                "agy_app_data_dir": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "antigravity-cli",
+                        "antigravity"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -5586,6 +5720,7 @@
                 "install_methods",
                 "scratch_dirs",
                 "default_scratch_dirs",
+                "agy_app_data_dir",
                 "usage_supported",
                 "cc_switch_supported"
               ],
@@ -5787,6 +5922,20 @@
                     "type": "string"
                   }
                 },
+                "agy_app_data_dir": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "antigravity-cli",
+                        "antigravity"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -5816,6 +5965,7 @@
                 "install_methods",
                 "scratch_dirs",
                 "default_scratch_dirs",
+                "agy_app_data_dir",
                 "usage_supported",
                 "cc_switch_supported"
               ],
