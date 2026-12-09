@@ -1301,6 +1301,16 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   assert.ok(codexSpec.ok && codexSpec.spec.env.CODEX_PATH === "/bin/codex");
   const pi2 = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: null });
   assert.ok(pi2.ok && pi2.spec.native === null);
+  const minimax = resolveAgentLaunchSpec({ agentId: "minimax", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/mcode" });
+  assert.ok(minimax.ok && minimax.spec.protocol === "acp" && minimax.spec.native === null);
+  assert.equal(minimax.spec.command, "/bin/mcode");
+  assert.deepEqual(minimax.spec.args, ["acp"]);
+  const minimaxEntry = AGENT_CATALOG.find((a) => a.id === "minimax");
+  assert.ok(minimaxEntry);
+  assert.deepEqual(minimaxEntry.programs, ["mcode"]);
+  assert.deepEqual(minimaxEntry.login, ["login"]);
+  assert.deepEqual(minimaxEntry.scratchDirs, ["~/.minimax"]);
+  assert.ok(minimaxEntry.folders?.includes("~/.minimax-code/bin"));
   const again = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
   assert.ok(again.ok && again.spec.fingerprint === base.spec.fingerprint);
   const changed = resolveAgentLaunchSpec({

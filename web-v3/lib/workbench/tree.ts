@@ -45,6 +45,9 @@ const KNOWN_AGENTS: Record<string, string> = {
   opencode: "OpenCode",
   cursor: "Cursor",
   qwen: "Qwen Code",
+  kimi: "Kimi Code",
+  minimax: "MiniMax Code",
+  mcode: "MiniMax Code",
 }
 
 /** How an agent id reads: the device's own runtime name when known, else a known label, else the id capitalised. */
@@ -110,6 +113,7 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   opencode: ["~/.opencode"],
   qwen: ["~/.qwen"],
   kimi: ["~/.kimi-code"],
+  minimax: ["~/.minimax"],
   goose: ["~/.config/goose"],
   kilo: ["~/.kilocode"],
 }

@@ -15,6 +15,7 @@ function markFor(agent: string): AgentMark | undefined {
   if (id.startsWith("codex")) return AGENT_MARKS.codex
   if (id.startsWith("antigravity") || id === "agy") return AGENT_MARKS.antigravity
   if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return AGENT_MARKS.dsh
+  if (id.startsWith("minimax") || id === "mcode") return AGENT_MARKS.minimax
   if (id.startsWith("pi-")) return AGENT_MARKS.pi
   return undefined
 }

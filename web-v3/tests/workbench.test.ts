@@ -701,6 +701,8 @@ describe("agents of a device", () => {
       expect(width, id).toBe(height)
       expect(mark.shapes.length, id).toBeGreaterThan(0)
     }
+    expect(agentLabel("minimax")).toBe("MiniMax Code")
+    expect(agentLabel("mcode")).toBe("MiniMax Code")
   })
 
   it("count as installed when a Connector does not say", () => {
