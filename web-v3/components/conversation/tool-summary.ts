@@ -2,6 +2,7 @@
 // and arbitrary external MCP tool calls — keeping collapsed step rows & confirmation cards
 // calm and readable while preserving full raw JSON parameters/outputs inside expanded `<ToolDetail>`.
 
+import type { ChecklistEntry } from "@/lib/aap/web-client"
 import type { Locale } from "@/lib/i18n"
 import type { ToolPart } from "@/lib/types/v3"
 import { basename, commandOf, fileOf } from "./text"
@@ -425,6 +426,59 @@ function looksLikeIdentifierToolName(name: string): boolean {
   return trimmed.includes("_") || trimmed.includes("__") || trimmed.includes(".") || trimmed.includes(":")
 }
 
+function mapTodoToolStatus(raw: unknown): ChecklistEntry["status"] {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : ""
+  if (value === "done" || value === "completed" || value === "complete") return "completed"
+  if (value === "in_progress" || value === "running" || value === "active") return "in_progress"
+  if (value === "skipped" || value === "cancelled" || value === "canceled") return "skipped"
+  if (value === "failed" || value === "error") return "failed"
+  return "pending"
+}
+
+/**
+ * Extracts structured checklist entries from task/todo tool calls across agents:
+ * - Antigravity `update_steps` / `Run update_steps` (`{ steps: [...] | "[...]" }`)
+ * - Claude Code `TodoWrite` / `Update todos` (`{ todos: [...] }`)
+ */
+export function parseTodoStepsFromTool(part: ToolPart): ChecklistEntry[] | null {
+  const title = part.title.trim()
+  const isUpdateSteps = /^(?:run\s+)?update_steps$/i.test(title)
+  const isTodoWrite = /^(?:run\s+)?todowrite$/i.test(title) || /^update\s+todos$/i.test(title)
+  if (!isUpdateSteps && !isTodoWrite) return null
+  if (!part.input || typeof part.input !== "object" || Array.isArray(part.input)) return null
+  const input = part.input as Record<string, unknown>
+  let rawList: unknown = isUpdateSteps ? input.steps : (input.todos ?? input.steps)
+  if (typeof rawList === "string") {
+    try {
+      rawList = JSON.parse(rawList)
+    } catch {
+      return null
+    }
+  }
+  if (!Array.isArray(rawList)) return null
+  const entries: ChecklistEntry[] = []
+  for (const item of rawList) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const status = mapTodoToolStatus(rec.status)
+    const rawText =
+      status === "in_progress" && typeof rec.activeForm === "string" && rec.activeForm.trim()
+        ? rec.activeForm
+        : typeof rec.title === "string"
+          ? rec.title
+          : typeof rec.content === "string"
+            ? rec.content
+            : typeof rec.text === "string"
+              ? rec.text
+              : ""
+    const text = rawText.trim()
+    if (!text) continue
+    const id = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `step_${entries.length + 1}`
+    entries.push({ id, text, status })
+  }
+  return entries
+}
+
 /** Format a known AA MCP / Orches VFS / js_run / external MCP tool call into calm natural language. */
 export function formatNaturalToolSummary(
   part: ToolPart,
@@ -433,6 +487,19 @@ export function formatNaturalToolSummary(
   locale: Locale
 ): NaturalToolSummary | null {
   const en = locale !== "zh-CN"
+  const todoSteps = parseTodoStepsFromTool(part)
+  if (todoSteps !== null) {
+    const done = todoSteps.filter((s) => s.status === "completed").length
+    const total = todoSteps.length
+    const headline = en
+      ? pickPhase(phase, ["Updated task steps", "Updating task steps", "Updating task steps", "Failed to update task steps", "Stopped updating task steps"])
+      : pickPhase(phase, ["更新任务步骤", "正在更新任务步骤", "更新任务步骤", "更新任务步骤失败", "未完成更新任务步骤"])
+    return {
+      headline,
+      detail: total > 0 ? `${done}/${total}` : undefined,
+      groupCategory: "other",
+    }
+  }
   const input = asRecord(part.input)
   const parsed = parseJsonObject(output)
   const { server, tool } = splitToolIdentifier(part.title)

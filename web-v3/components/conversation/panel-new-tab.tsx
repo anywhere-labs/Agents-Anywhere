@@ -28,6 +28,7 @@ import {
 import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
+import { ChecklistEntriesList } from "@/components/conversation/todo-pill"
 import { useI18n } from "@/components/i18n-provider"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
@@ -998,27 +999,7 @@ function SlotCard({
         <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
           {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
         </p>
-        <ul className="flex flex-col divide-y divide-border/60">
-          {snap.entries.map((e, i) => (
-            <li key={e.id ?? i} className="flex items-start gap-2 px-1 py-2 text-[13px]">
-              {e.status === "completed" ? (
-                <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              ) : e.status === "in_progress" ? (
-                <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-              ) : (
-                <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              )}
-              <span
-                className={cn(
-                  "min-w-0 leading-relaxed",
-                  e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
-                )}
-              >
-                {e.text}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <ChecklistEntriesList entries={snap.entries} />
       </div>
     )
   }

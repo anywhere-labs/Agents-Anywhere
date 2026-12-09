@@ -319,6 +319,7 @@ function MessageScrollerItem({
 
 function MessageScrollerButton({
   direction = "end",
+  inline = false,
   className,
   children,
   variant = "secondary",
@@ -327,12 +328,16 @@ function MessageScrollerButton({
   ...props
 }: Omit<React.ComponentProps<typeof Button>, "children"> & {
   direction?: "start" | "end"
+  /** Render as a compact inline pill inside a shared floating action bar instead of self-positioning. */
+  inline?: boolean
   children?: React.ReactNode
 }) {
   const state = React.useContext(MessageScrollerStateContext)
   const actions = React.useContext(MessageScrollerActionsContext)
   const { t } = useI18n()
   const active = direction === "end" ? Boolean(state && state.scrollable && !state.atEnd) : false
+
+  if (inline && !active) return null
 
   return (
     <Button
@@ -346,12 +351,15 @@ function MessageScrollerButton({
       variant={variant}
       size={size}
       className={cn(
-        "absolute left-1/2 z-20 -translate-x-1/2 rounded-full transition-all duration-200 hover:bg-popover/92 dark:hover:bg-popover/85 motion-reduce:transition-none",
+        inline
+          ? "aa-composer-action-in pointer-events-auto relative shrink-0 rounded-full transition-[background-color,border-color,transform] duration-150 hover:bg-popover/92 active:scale-[0.96] dark:hover:bg-popover/85 motion-reduce:transition-none"
+          : "absolute left-1/2 z-20 -translate-x-1/2 rounded-full transition-all duration-200 hover:bg-popover/92 dark:hover:bg-popover/85 motion-reduce:transition-none",
         GLASS_PILL_SURFACE,
-        direction === "end" ? "bottom-4" : "top-4 [&_svg]:rotate-180",
-        active
-          ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
-          : "pointer-events-none translate-y-2 scale-95 opacity-0",
+        !inline && (direction === "end" ? "bottom-4" : "top-4 [&_svg]:rotate-180"),
+        !inline &&
+          (active
+            ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
+            : "pointer-events-none translate-y-2 scale-95 opacity-0"),
         className
       )}
       onClick={(e) => {
