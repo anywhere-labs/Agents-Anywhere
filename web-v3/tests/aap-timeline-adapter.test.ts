@@ -689,4 +689,52 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       summary: "summary error",
     })
   })
+
+  it("marks earlier thinking items done as soon as a subsequent item starts in the same running turn", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_1", name: "Mac" }
+
+    // Initial snapshot with two thinking blocks and a tool between them in a still-running turn.
+    const snap = makeSnapshot()
+    snap.turns = [
+      {
+        id: "turn_0",
+        seq: 0,
+        status: "running",
+        started_at: "2026-12-01T00:01:00Z",
+        items: [
+          { id: "u0", seq: 0, type: "user", parts: [{ type: "text", text: "Fix it" }] },
+          { id: "th1", seq: 1, type: "thinking", text: "First thought" },
+          { id: "t1", seq: 2, type: "tool", title: "Read file", kind: "read", status: "completed" },
+          { id: "th2", seq: 3, type: "thinking", text: "Second thought" },
+        ],
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    expect(store.snapshot().messages.find((m) => m.id === "th1")?.done).toBe(true)
+    expect(store.snapshot().messages.find((m) => m.id === "th2")?.done).toBe(false)
+
+    // Live item_upsert: a new tool arrives at seq 4 -> th2 must immediately flip to done: true.
+    for (const ev of reduceAapWatchEventToUiEvents(
+      bridge,
+      {
+        type: "item_upsert",
+        epoch: "ep_1",
+        turn_id: "turn_0",
+        item: { id: "t2", seq: 4, type: "tool", title: "Run tests", kind: "execute", status: "in_progress" },
+      },
+      dev
+    )) {
+      store.apply(ev)
+    }
+
+    expect(store.snapshot().messages.find((m) => m.id === "th1")?.done).toBe(true)
+    expect(store.snapshot().messages.find((m) => m.id === "th2")?.done).toBe(true)
+    expect(store.snapshot().messages.find((m) => m.id === "t2")?.done).toBe(false)
+  })
 })

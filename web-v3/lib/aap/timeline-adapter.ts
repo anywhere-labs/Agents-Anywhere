@@ -344,7 +344,8 @@ export function mapAapItemToMessage(
   snapshot: Pick<AapSnapshot, "session" | "slots">
 ): Message | null {
   const seq = globalItemSeq(turn.seq, item.seq)
-  const done = turn.status !== "running"
+  const turnDone = turn.status !== "running"
+  const streamDone = turnDone || turn.items.some((entry) => entry.seq > item.seq)
   const interrupted = turn.status === "interrupted" ? true : undefined
 
   if (item.type === "user") {
@@ -402,10 +403,10 @@ export function mapAapItemToMessage(
         ...(childSlot.summary ? { description: childSlot.summary } : {}),
         ...(agentType ? { agent_type: agentType } : {}),
         status: mapSlotStatus(
-          childSlot.status ?? (item.status === "failed" ? "failed" : done ? "completed" : "running")
+          childSlot.status ?? (item.status === "failed" ? "failed" : turnDone ? "completed" : "running")
         ),
         started_at: turn.started_at,
-        ...(done && turn.ended_at ? { ended_at: turn.ended_at } : {}),
+        ...(turnDone && turn.ended_at ? { ended_at: turn.ended_at } : {}),
         ...(toolOutput ? { result: toolOutput } : {}),
         tool_count: 0,
         parts: [],
@@ -441,9 +442,9 @@ export function mapAapItemToMessage(
       title: slot?.title ?? item.title,
       ...(slot?.summary ? { description: slot.summary } : {}),
       ...(roleType ? { agent_type: roleType } : {}),
-      status: mapSlotStatus(slot?.status ?? (done ? "completed" : "running")),
+      status: mapSlotStatus(slot?.status ?? (turnDone ? "completed" : "running")),
       started_at: turn.started_at,
-      ...(done && turn.ended_at ? { ended_at: turn.ended_at } : {}),
+      ...(turnDone && turn.ended_at ? { ended_at: turn.ended_at } : {}),
       tool_count: 0,
       parts: [],
     }
@@ -514,7 +515,7 @@ export function mapAapItemToMessage(
         ? item.status === "completed" || item.status === "failed"
         : part.type === "compaction"
           ? part.status !== "running"
-          : done,
+          : streamDone,
     role: "assistant",
     turn_id: turn.id,
     created_at: turn.started_at,
@@ -732,6 +733,13 @@ export function reduceAapWatchEventToUiEvents(
   device: { id: string; name: string }
 ): WatchEvent[] {
   const prevSlots = bridge.view?.slots ?? []
+  const prevTurn =
+    event.type === "item_upsert"
+      ? bridge.view?.turns.find((t) => t.id === event.turn_id)
+      : undefined
+  const prevMaxSeq = prevTurn
+    ? prevTurn.items.reduce((max, entry) => Math.max(max, entry.seq), -Infinity)
+    : -Infinity
   const next = applyAapWatchEvent(bridge.view, event)
   bridge.view = next
   if (!next) return []
@@ -783,8 +791,24 @@ export function reduceAapWatchEventToUiEvents(
       if (!turn) return []
       const item = turn.items.find((i) => i.id === event.item.id)
       if (!item) return []
+      const out: WatchEvent[] = []
+      // When a later item arrives in a running turn, finalize the preceding thinking/message item(s)
+      // whose `done` flag just transitioned from `false` -> `true` so earlier thoughts stop showing "Thinking".
+      if (turn.status === "running" && item.seq > prevMaxSeq && prevMaxSeq > -Infinity) {
+        for (const prev of turn.items) {
+          if (
+            prev.seq === prevMaxSeq &&
+            prev.id !== item.id &&
+            (prev.type === "thinking" || prev.type === "message")
+          ) {
+            const finalized = mapAapItemToMessage(prev, turn, next)
+            if (finalized) out.push({ type: "item", message: finalized })
+          }
+        }
+      }
       const msg = mapAapItemToMessage(item, turn, next)
-      return msg ? [{ type: "item", message: msg }] : []
+      if (msg) out.push({ type: "item", message: msg })
+      return out
     }
     case "slot_summary_upsert":
     case "slot_deleted": {
