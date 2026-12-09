@@ -174,6 +174,51 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
   if (href?.startsWith(CODEX_FOLLOWUP_HREF_PREFIX)) {
     return <CodexFollowupChip href={href}>{children}</CodexFollowupChip>
   }
+  const internalFile = href ? fileRefOfHref(href) : null
+  // Synthetic `/file?…` links open in the in-app side panel rather than a real Next.js route.
+  // Rendering them as inline buttons prevents mobile browsers from treating `/file?…` as a
+  // full-page navigation link or flashing broken URL previews over the pinned `/` address bar.
+  if (internalFile) {
+    const title = typeof rest.title === 'string' ? rest.title : internalFile.path
+    return (
+      <button
+        type="button"
+        title={title}
+        data-streamdown="link"
+        data-internal-ref="file"
+        className="inline cursor-pointer appearance-none bg-transparent p-0 text-start font-medium text-primary underline wrap-anywhere"
+        onClick={(e) => {
+          e.preventDefault()
+          env.open({ kind: 'file', ...internalFile })
+        }}
+        onContextMenu={(e) => {
+          const hasSelection = selectedPageText().length > 0
+          openDesktopContextMenu(e, [
+            {
+              id: 'open-file',
+              label: t('contextMenu.openFile'),
+              icon: 'file',
+              onSelect: () => env.open({ kind: 'file', ...internalFile }),
+            },
+            {
+              id: 'copy-path',
+              label: t('panel.copyPath'),
+              icon: 'copy',
+              onSelect: () => env.copy(internalFile.path),
+            },
+            ...(hasSelection
+              ? [
+                  { type: 'separator' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
+                ]
+              : []),
+          ])
+        }}
+      >
+        {children}
+      </button>
+    )
+  }
   return (
     <a
       {...rest}
@@ -183,40 +228,14 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
       onClick={(e) => {
         e.preventDefault()
         if (!href) return
-        const file = fileRefOfHref(href)
-        if (file) return env.open({ kind: 'file', ...file })
         const ref = driveRefOfHref(href)
         env.open(ref !== null ? { kind: 'drive', ref } : { kind: 'url', url: href })
       }}
       onContextMenu={(e) => {
         if (!href) return
-        const file = fileRefOfHref(href)
         const ref = driveRefOfHref(href)
         const hasSelection = selectedPageText().length > 0
         const bridge = getDesktopBridge()
-        if (file) {
-          openDesktopContextMenu(e, [
-            {
-              id: 'open-file',
-              label: t('contextMenu.openFile'),
-              icon: 'file',
-              onSelect: () => env.open({ kind: 'file', ...file }),
-            },
-            {
-              id: 'copy-path',
-              label: t('panel.copyPath'),
-              icon: 'copy',
-              onSelect: () => env.copy(file.path),
-            },
-            ...(hasSelection
-              ? [
-                  { type: 'separator' as const },
-                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
-                ]
-              : []),
-          ])
-          return
-        }
         if (ref !== null) {
           openDesktopContextMenu(e, [
             {

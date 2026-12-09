@@ -8,6 +8,7 @@ import {
   PINNED_ADDRESS_BAR_URL,
   PINNED_REAL_URL_STATE_KEY,
   hasAnyScrollableAncestor,
+  installAddressBarPinGuard,
   pinAddressBarUrl,
   readPinnedRealUrl,
   restoreAddressBarUrl,
@@ -67,9 +68,13 @@ function installFakeWindow(initialUrl = "/", initialState: unknown = null) {
     get state() {
       return currentState
     },
+    pushState: vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
+      currentState = state
+      if (url != null && url !== "") currentUrl = String(url)
+    }),
     replaceState: vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
       currentState = state
-      if (url != null) currentUrl = String(url)
+      if (url != null && url !== "") currentUrl = String(url)
     }),
   }
 
@@ -343,6 +348,41 @@ describe("mobile/PWA address bar URL pinning", () => {
 
     restoreAddressBarUrl("/drive", "path=%2FOrches")
     expect(env.getUrl()).toBe("/drive?path=%2FOrches")
+  })
+
+  it("intercepts Next.js pushState/replaceState so multi-step drive preview redirects never unpin /", () => {
+    const env = installFakeWindow("/sessions/dev-1/sess-42", { __NA: true })
+    pinAddressBarUrl("/sessions/dev-1/sess-42", "")
+    expect(env.getUrl()).toBe("/")
+
+    let enabled = true
+    const uninstall = installAddressBarPinGuard(() => enabled)
+
+    // Next.js pushes `/drive?ref=drive:/report.pdf` then replaces with `/drive?path=%2F&file=f1`
+    window.history.pushState({ __NA: true, tree: ["drive"] }, "", "/drive?ref=drive%3A%2Freport.pdf")
+    expect(env.getUrl()).toBe("/")
+    expect(readPinnedRealUrl(env.getState())).toBe("/drive?ref=drive%3A%2Freport.pdf")
+
+    window.history.replaceState({ __NA: true, tree: ["drive"] }, "", "/drive?path=%2F&file=f1")
+    expect(env.getUrl()).toBe("/")
+    expect(readPinnedRealUrl(env.getState())).toBe("/drive?path=%2F&file=f1")
+
+    // Empty URL calls keep existing pinned real URL untouched
+    window.history.replaceState(window.history.state, "", "")
+    expect(env.getUrl()).toBe("/")
+    expect(readPinnedRealUrl(env.getState())).toBe("/drive?path=%2F&file=f1")
+
+    // Non-Next external caller updates Next wrapper first then immediately re-pins to `/`
+    window.history.pushState({ custom: 1 }, "", "/previews?device=dev-1")
+    expect(env.getUrl()).toBe("/")
+    expect(readPinnedRealUrl(env.getState())).toBe("/previews?device=dev-1")
+
+    // When disabled, history writes pass through untouched
+    enabled = false
+    window.history.replaceState({ __NA: true }, "", "/sessions/dev-1/sess-42")
+    expect(env.getUrl()).toBe("/sessions/dev-1/sess-42")
+
+    uninstall()
   })
 })
 
