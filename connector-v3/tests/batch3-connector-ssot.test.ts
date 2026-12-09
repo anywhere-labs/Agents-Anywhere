@@ -326,6 +326,11 @@ test("Batch 3: MultiAgentAapHub passes remembered model in inspectContext, order
     },
     runCommand: async () => ({}),
     interact: async () => ({ resolved: true }),
+    getCommands: async ({ session_id }) => ({ commands: sessions.get(session_id)?.commands ?? [] }),
+    getSlots: async () => ({ slots: [] }),
+    watchSlots: async function* () {
+      yield { type: "slots_snapshot", slots: [] };
+    },
     getSlot: async () => {
       throw new AapError("unsupported_capability", "unsupported");
     },

@@ -30,7 +30,7 @@ import { toast } from "sonner"
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { useSlotWatch } from "@/lib/aap/use-slot-watch"
-import type { SlotSummary } from "@/lib/aap/web-client"
+import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
 import { openContextMenu } from "@/lib/platform/context-menu"
@@ -633,6 +633,8 @@ function EntryRow({
   )
 }
 
+const PANEL_SLOT_KINDS: SlotKind[] = ["document", "checklist", "log"]
+
 function SessionOverview({
   tunnelManager,
   device,
@@ -649,6 +651,38 @@ function SessionOverview({
   onOpenSubagent?: (subagentId: string, title?: string) => void
 }) {
   const { t } = useI18n()
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const slotsKey = tunnelManager && device && sessionId ? `${device.id}|${sessionId}|${reloadNonce}` : null
+  const [panelSlotsState, setPanelSlotsState] = useState<{
+    key: string
+    slots: SlotSummary[]
+    error: string | null
+  }>({ key: "", slots: [], error: null })
+
+  // Non-inline slots (`document`, `checklist`, `log`) are omitted from the main conversation stream
+  // and subscribed live here ONLY while the side panel overview is mounted.
+  useEffect(() => {
+    if (!slotsKey || !tunnelManager || !device) return
+    const abort = new AbortController()
+    let current: SlotSummary[] = []
+    void (async () => {
+      try {
+        for await (const ev of tunnelManager.watchSessionSlots(device, sessionId, PANEL_SLOT_KINDS, abort.signal)) {
+          if (abort.signal.aborted) break
+          current = applySlotsWatchEvent(current, ev)
+          setPanelSlotsState({ key: slotsKey, slots: current, error: null })
+        }
+      } catch (err) {
+        if (abort.signal.aborted) return
+        const msg = err instanceof Error ? err.message : String(err)
+        setPanelSlotsState({ key: slotsKey, slots: current, error: msg })
+      }
+    })()
+    return () => {
+      abort.abort()
+    }
+  }, [device, sessionId, slotsKey, tunnelManager])
+
   const plan = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]
@@ -656,7 +690,18 @@ function SessionOverview({
     }
     return null
   }, [messages])
-  const slots = control?.slots ?? []
+
+  const activePanelState = slotsKey && panelSlotsState.key === slotsKey ? panelSlotsState : null
+  const slots = useMemo(() => {
+    const base = control?.slots ?? []
+    const extra = activePanelState?.slots ?? []
+    if (extra.length === 0) return base
+    const byId = new Map<string, SlotSummary>()
+    for (const s of base) byId.set(s.id, s)
+    for (const s of extra) byId.set(s.id, s)
+    return [...byId.values()]
+  }, [activePanelState?.slots, control?.slots])
+  const slotsError = activePanelState?.error ?? null
   const timelines = useMemo(() => slots.filter((s) => s.kind === "timeline"), [slots])
   const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
   const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
@@ -664,10 +709,23 @@ function SessionOverview({
   const background = control?.background ?? []
   const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
 
-  if (!plan && slots.length === 0 && background.length === 0) return null
+  if (!plan && slots.length === 0 && background.length === 0 && !slotsError) return null
 
   return (
     <>
+      {slotsError && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-2.5 py-2 text-xs text-destructive">
+          <span className="min-w-0 truncate">{slotsError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
+          >
+            <RefreshCwIcon className="size-3" aria-hidden />
+            {t("wb.retry")}
+          </button>
+        </div>
+      )}
       {plan && (
         <section className="space-y-1.5">
           <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">

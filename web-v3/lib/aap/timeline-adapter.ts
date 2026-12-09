@@ -641,6 +641,12 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
   const compactCmd = (snapshot.session.commands ?? []).find(
     (c) => c.name === "compact" || c.id === "compact"
   )
+  const canCompact = compactCmd
+    ? !compactCmd.disabled
+    : Boolean(snapshot.session.capabilities?.compact?.available)
+  const compactInstructions = compactCmd
+    ? compactCmd.args?.mode !== "none"
+    : Boolean(snapshot.session.capabilities?.compact_instructions?.available)
 
   const control: Control = {
     state,
@@ -669,8 +675,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
         }
       : {}),
     capabilities: {
-      compact: Boolean(compactCmd && !compactCmd.disabled),
-      compact_instructions: compactCmd?.args?.mode !== "none",
+      compact: canCompact,
+      compact_instructions: compactInstructions,
     },
   }
   return { control, queueIdByClientMsgId }

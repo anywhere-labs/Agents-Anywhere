@@ -21,11 +21,14 @@ import path from "node:path";
 import {
   AapError,
   cap,
+  projectSessionForWatch,
+  projectSessionSummary,
   type AapHandler,
   type AgentDescriptor,
   type AgentsWatchEvent,
   type AuthenticateResult,
   type CallOptions,
+  type Command,
   type CommandInvocation,
   type ContentPart,
   type CreateSessionRequest,
@@ -41,7 +44,10 @@ import {
   type Session,
   type SessionCapabilities,
   type SessionsWatchEvent,
+  type SlotKind,
   type SlotSnapshot,
+  type SlotSummary,
+  type SlotsWatchEvent,
   type SlotWatchEvent,
   type Snapshot,
   type TimelineItem,
@@ -63,6 +69,7 @@ import {
   resolveScratchWorkspacesDir,
 } from "../../common/paths.js";
 import type { SortMode } from "../../contracts/timeline-types.js";
+import { compactToolDiffs } from "./compact-diff.js";
 import {
   HISTORY_PAGE_TAIL_BUDGET,
   INITIAL_SNAPSHOT_DEFAULT_TURNS,
@@ -390,6 +397,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly overlays = new Map<string, SidecarOverlay>();
   private readonly interactionIndex = new Map<string, Map<string, { item_id?: string }>>();
   private readonly lastViewJson = new Map<string, string>();
+  private readonly lastSummaryViewJson = new Map<string, string>();
   private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
 
@@ -1255,6 +1263,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.cacheDb.deleteAgentCachedSessions(agentId);
     for (const meta of known) {
       this.lastViewJson.delete(meta.id);
+      this.lastSummaryViewJson.delete(meta.id);
       this.sessionsBus.emit({ event: { type: "session_deleted", session_id: meta.id }, agentId, cwd: meta.cwd });
     }
     this.agentsBus.emit({ type: "agent_deleted", agent_id: agentId });
@@ -1417,10 +1426,16 @@ export class MultiAgentAapHub implements AapHandler {
   private broadcastSession(agentId: string, child: Session): void {
     const view = this.mapSession(agentId, child);
     const json = JSON.stringify(view);
-    if (this.lastViewJson.get(view.id) === json) return;
-    this.lastViewJson.set(view.id, json);
-    this.sessionsBus.emit({ event: { type: "session_upsert", session: view }, agentId, cwd: view.cwd });
-    this.metaBus.emit({ composite: view.id, session: view });
+    if (this.lastViewJson.get(view.id) !== json) {
+      this.lastViewJson.set(view.id, json);
+      this.metaBus.emit({ composite: view.id, session: view });
+    }
+    const summary = projectSessionSummary(view);
+    const summaryJson = JSON.stringify(summary);
+    if (this.lastSummaryViewJson.get(view.id) !== summaryJson) {
+      this.lastSummaryViewJson.set(view.id, summaryJson);
+      this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId, cwd: view.cwd });
+    }
   }
 
   private removeSessionLocal(agentId: string, childId: string): void {
@@ -1431,6 +1446,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.overlays.delete(composite);
     this.interactionIndex.delete(composite);
     this.lastViewJson.delete(composite);
+    this.lastSummaryViewJson.delete(composite);
     this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
     this.metaBus.emit({ composite, session: null });
   }
@@ -1440,8 +1456,10 @@ export class MultiAgentAapHub implements AapHandler {
     const meta = this.stateDb.getSessionMeta(sessionId);
     if (!meta) return;
     const view = this.viewOfMeta(meta);
+    const summary = projectSessionSummary(view);
     this.lastViewJson.set(view.id, JSON.stringify(view));
-    this.sessionsBus.emit({ event: { type: "session_upsert", session: view }, agentId: meta.agent_id, cwd: view.cwd });
+    this.lastSummaryViewJson.set(view.id, JSON.stringify(summary));
+    this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId: meta.agent_id, cwd: view.cwd });
     this.metaBus.emit({ composite: view.id, session: view });
   }
 
@@ -1457,7 +1475,7 @@ export class MultiAgentAapHub implements AapHandler {
     const out: Session[] = [];
     for (const meta of this.stateDb.listSessionsMeta({ sortMode, ...(filter.agent ? { agentId: filter.agent } : {}), ...(cwd ? { cwd } : {}) })) {
       if (!this.isEnabled(meta.agent_id)) continue;
-      out.push(this.viewOfMeta(meta));
+      out.push(projectSessionSummary(this.viewOfMeta(meta)));
     }
     return out;
   }
@@ -1662,7 +1680,14 @@ export class MultiAgentAapHub implements AapHandler {
     }
     if (item.type === "tool") {
       const resolved = overlay.byItem.get(item.id);
-      if (resolved) return { ...item, ext: { ...(item.ext ?? {}), [AA_EXT.resolvedBy]: resolved } };
+      const compactedDiffs = compactToolDiffs(item.diffs);
+      const diffsChanged = compactedDiffs !== item.diffs;
+      if (!resolved && !diffsChanged) return item;
+      return {
+        ...item,
+        ...(diffsChanged && compactedDiffs !== undefined ? { diffs: compactedDiffs } : {}),
+        ...(resolved ? { ext: { ...(item.ext ?? {}), [AA_EXT.resolvedBy]: resolved } } : {}),
+      };
     }
     return item;
   }
@@ -1689,23 +1714,48 @@ export class MultiAgentAapHub implements AapHandler {
     this.interactionIndex.set(composite, index);
   }
 
-  private mapSnapshot(agentId: string, composite: string, snap: Snapshot): Snapshot {
+  private mapSnapshot(
+    agentId: string,
+    composite: string,
+    snap: Snapshot,
+    options?: { includeCommands?: boolean; slotKinds?: readonly SlotKind[] },
+  ): Snapshot {
     this.indexInteractions(composite, snap.interactions);
-    const trimmed = trimTurnsTailByBudget(snap.turns, snap.has_more, SNAPSHOT_TAIL_BUDGET);
+    // Compact diffs & apply sidecar overlays BEFORE byte budgeting so compacted unified diffs
+    // do not prematurely trip `SNAPSHOT_TAIL_BUDGET` on whole-file edits.
+    const mappedTurns = snap.turns.map((t) => this.mapTurn(composite, t));
+    const trimmed = trimTurnsTailByBudget(mappedTurns, snap.has_more, SNAPSHOT_TAIL_BUDGET);
+    const kindSet = options?.slotKinds ? new Set(options.slotKinds) : null;
+    const slots = kindSet ? snap.slots.filter((s) => kindSet.has(s.kind)) : snap.slots;
     return {
       ...snap,
-      session: this.mapSession(agentId, snap.session),
-      turns: trimmed.turns.map((t) => this.mapTurn(composite, t)),
+      session: projectSessionForWatch(
+        this.mapSession(agentId, snap.session),
+        options?.includeCommands !== false,
+      ),
+      turns: trimmed.turns,
       has_more: trimmed.has_more,
+      slots,
     };
   }
 
-  private mapWatchEvent(agentId: string, composite: string, ev: WatchEvent): WatchEvent {
+  private mapWatchEvent(
+    agentId: string,
+    composite: string,
+    ev: WatchEvent,
+    options?: { includeCommands?: boolean; slotKinds?: readonly SlotKind[] },
+  ): WatchEvent | null {
     switch (ev.type) {
       case "snapshot":
-        return { type: "snapshot", snapshot: this.mapSnapshot(agentId, composite, ev.snapshot) };
+        return { type: "snapshot", snapshot: this.mapSnapshot(agentId, composite, ev.snapshot, options) };
       case "session_upsert":
-        return { type: "session_upsert", session: this.mapSession(agentId, ev.session) };
+        return {
+          type: "session_upsert",
+          session: projectSessionForWatch(
+            this.mapSession(agentId, ev.session),
+            options?.includeCommands !== false,
+          ),
+        };
       case "session_deleted":
         return { type: "session_deleted", session_id: composite };
       case "turn_upsert":
@@ -1715,6 +1765,9 @@ export class MultiAgentAapHub implements AapHandler {
       case "interactions_upsert":
         this.indexInteractions(composite, ev.interactions);
         return ev;
+      case "slot_summary_upsert":
+        if (options?.slotKinds && !options.slotKinds.includes(ev.slot.kind)) return null;
+        return ev;
       default:
         return ev;
     }
@@ -1722,10 +1775,11 @@ export class MultiAgentAapHub implements AapHandler {
 
   private mapSlotSnapshot(composite: string, snap: SlotSnapshot): SlotSnapshot {
     if (snap.kind === "timeline") {
-      const trimmed = trimTurnsTailByBudget(snap.turns, snap.has_more, SNAPSHOT_TAIL_BUDGET);
+      const mappedTurns = snap.turns.map((t) => this.mapTurn(composite, t));
+      const trimmed = trimTurnsTailByBudget(mappedTurns, snap.has_more, SNAPSHOT_TAIL_BUDGET);
       return {
         ...snap,
-        turns: trimmed.turns.map((t) => this.mapTurn(composite, t)),
+        turns: trimmed.turns,
         has_more: trimmed.has_more,
       };
     }
@@ -1883,7 +1937,7 @@ export class MultiAgentAapHub implements AapHandler {
   // ── AapHandler: sessions ───────────────────────────────────────────────────────────────────────────────────────
 
   async getSessions(
-    params: { agent?: string; cwd?: string; cursor?: string; limit?: number },
+    params: { agent?: string; cwd?: string; cursor?: string; limit?: number; summary_only?: boolean },
     _ctx: CallOptions,
   ): Promise<{ sessions: Session[]; next_cursor?: string }> {
     this.touch();
@@ -1895,7 +1949,10 @@ export class MultiAgentAapHub implements AapHandler {
     return { sessions: page, ...(next ? { next_cursor: next } : {}) };
   }
 
-  async *watchSessions(params: { agent?: string; cwd?: string }, ctx: CallOptions): AsyncIterable<SessionsWatchEvent> {
+  async *watchSessions(
+    params: { agent?: string; cwd?: string; summary_only?: boolean },
+    ctx: CallOptions,
+  ): AsyncIterable<SessionsWatchEvent> {
     const passive = !this.touch();
     const cwd = params.cwd ? canonicalizePath(params.cwd) : undefined;
     const queue = new AsyncQueue<SessionsWatchEvent>();
@@ -2185,14 +2242,24 @@ export class MultiAgentAapHub implements AapHandler {
     });
   }
 
-  async getSnapshot(params: { session_id: ID; max_turns?: number }, ctx: CallOptions): Promise<Snapshot> {
+  async getSnapshot(
+    params: { session_id: ID; max_turns?: number; include_commands?: boolean; slot_kinds?: SlotKind[] },
+    ctx: CallOptions,
+  ): Promise<Snapshot> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       const snap = await handler.getSnapshot(
-        { ...params, session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
+        {
+          ...params,
+          session_id: childId,
+          max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS,
+        },
         ctx,
       );
       this.rememberObservedCaps(rt, snap.session);
-      return this.mapSnapshot(rt.id, params.session_id, snap);
+      return this.mapSnapshot(rt.id, params.session_id, snap, {
+        ...(params.include_commands !== undefined ? { includeCommands: params.include_commands } : {}),
+        ...(params.slot_kinds !== undefined ? { slotKinds: params.slot_kinds } : {}),
+      });
     });
   }
 
@@ -2202,16 +2269,20 @@ export class MultiAgentAapHub implements AapHandler {
   ): Promise<TimelineSlice> {
     return this.scoped(params.session_id, async (handler, childId) => {
       const slice = await handler.getTimeline({ ...params, session_id: childId }, ctx);
-      const trimmed = trimTurnsTailByBudget(slice.turns, slice.has_more, HISTORY_PAGE_TAIL_BUDGET);
+      const mappedTurns = slice.turns.map((t) => this.mapTurn(params.session_id, t));
+      const trimmed = trimTurnsTailByBudget(mappedTurns, slice.has_more, HISTORY_PAGE_TAIL_BUDGET);
       return {
         ...slice,
-        turns: trimmed.turns.map((t) => this.mapTurn(params.session_id, t)),
+        turns: trimmed.turns,
         has_more: trimmed.has_more,
       };
     });
   }
 
-  async *watchSession(params: { session_id: ID; max_turns?: number }, ctx: CallOptions): AsyncIterable<WatchEvent> {
+  async *watchSession(
+    params: { session_id: ID; max_turns?: number; include_commands?: boolean; slot_kinds?: SlotKind[] },
+    ctx: CallOptions,
+  ): AsyncIterable<WatchEvent> {
     const passive = !this.touch();
     const composite = params.session_id;
     const { agentId, childId } = this.parseSessionId(composite);
@@ -2220,6 +2291,11 @@ export class MultiAgentAapHub implements AapHandler {
     await this.alignSession(rt, composite, childId);
     if (ctx.signal?.aborted) return;
     const handler = this.handlerOf(rt);
+    const includeCommands = params.include_commands !== false;
+    const projection = {
+      includeCommands,
+      ...(params.slot_kinds !== undefined ? { slotKinds: params.slot_kinds } : {}),
+    };
 
     const inner = new AbortController();
     const onAbort = () => inner.abort();
@@ -2229,7 +2305,9 @@ export class MultiAgentAapHub implements AapHandler {
     const pending: WatchEvent[] = [];
     const unsubscribe = this.metaBus.subscribe((e) => {
       if (e.composite !== composite) return;
-      const ev: WatchEvent = e.session ? { type: "session_upsert", session: e.session } : { type: "session_deleted", session_id: composite };
+      const ev: WatchEvent = e.session
+        ? { type: "session_upsert", session: projectSessionForWatch(e.session, includeCommands) }
+        : { type: "session_deleted", session_id: composite };
       if (ready) queue.push(ev);
       else pending.push(ev);
     });
@@ -2246,12 +2324,18 @@ export class MultiAgentAapHub implements AapHandler {
     void (async () => {
       try {
         for await (const ev of handler.watchSession(
-          { session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
+          {
+            session_id: childId,
+            max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS,
+            ...(params.include_commands !== undefined ? { include_commands: params.include_commands } : {}),
+            ...(params.slot_kinds !== undefined ? { slot_kinds: params.slot_kinds } : {}),
+          },
           { signal: inner.signal },
         )) {
           if (ev.type === "snapshot") this.rememberObservedCaps(rt, ev.snapshot.session);
           else if (ev.type === "session_upsert") this.rememberObservedCaps(rt, ev.session);
-          queue.push(this.mapWatchEvent(agentId, composite, ev));
+          const mapped = this.mapWatchEvent(agentId, composite, ev, projection);
+          if (mapped) queue.push(mapped);
           if (!ready) {
             ready = true;
             for (const p of pending.splice(0)) queue.push(p);
@@ -2380,6 +2464,46 @@ export class MultiAgentAapHub implements AapHandler {
       }
       return res;
     });
+  }
+
+  async getCommands(params: { session_id: ID }, ctx: CallOptions): Promise<{ commands: Command[] }> {
+    return this.scoped(params.session_id, async (handler, childId, rt) => {
+      const res = await handler.getCommands({ session_id: childId }, ctx);
+      if (res.commands.length > 0) {
+        this.rememberObservedCaps(rt, { selections: [], commands: res.commands });
+      }
+      return res;
+    });
+  }
+
+  async getSlots(params: { session_id: ID; kinds?: SlotKind[] }, ctx: CallOptions): Promise<{ slots: SlotSummary[] }> {
+    return this.scoped(params.session_id, (handler, childId) =>
+      handler.getSlots({ ...params, session_id: childId }, ctx),
+    );
+  }
+
+  async *watchSlots(
+    params: { session_id: ID; kinds?: SlotKind[] },
+    ctx: CallOptions,
+  ): AsyncIterable<SlotsWatchEvent> {
+    const passive = !this.touch();
+    const { agentId, childId } = this.parseSessionId(params.session_id);
+    const rt = await this.ensureRunning(agentId);
+    if (ctx.signal?.aborted) return;
+    await this.alignSession(rt, params.session_id, childId);
+    if (ctx.signal?.aborted) return;
+    const handler = this.handlerOf(rt);
+    if (!passive) this.activeWatchers++;
+    try {
+      for await (const ev of handler.watchSlots({ ...params, session_id: childId }, ctx)) {
+        yield ev;
+      }
+    } finally {
+      if (!passive) {
+        this.activeWatchers--;
+        this.lastActivityAt = this.now();
+      }
+    }
   }
 
   async getSlot(params: { session_id: ID; slot_id: ID; max_turns?: number }, ctx: CallOptions): Promise<SlotSnapshot> {

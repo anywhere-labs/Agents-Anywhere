@@ -35,8 +35,10 @@ import type {
   Session,
   SessionCapabilities,
   SessionsWatchEvent,
+  SlotKind,
   SlotSnapshot,
   SlotSummary,
+  SlotsWatchEvent,
   SlotWatchEvent,
   Snapshot,
   TimelineItem,
@@ -69,8 +71,10 @@ export type {
   Session as AapSession,
   SessionCapabilities,
   SessionsWatchEvent,
+  SlotKind,
   SlotSnapshot,
   SlotSummary,
+  SlotsWatchEvent,
   SlotWatchEvent,
   Snapshot as AapSnapshot,
   TimelineItem,
@@ -299,14 +303,14 @@ export class AapWebClient {
   // ── aap.v1.Sessions ──
 
   getSessions(
-    params: { agent?: string; cwd?: string; cursor?: string; limit?: number } = {},
+    params: { agent?: string; cwd?: string; cursor?: string; limit?: number; summary_only?: boolean } = {},
     options?: AapCallOptions
   ): Promise<{ sessions: Session[]; next_cursor?: string }> {
     return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", params, options)
   }
 
   watchSessions(
-    params: { agent?: string; cwd?: string } = {},
+    params: { agent?: string; cwd?: string; summary_only?: boolean } = {},
     options?: AapCallOptions
   ): AsyncIterable<SessionsWatchEvent> {
     return this.stream(AAP_MESHCALL_SESSIONS_SERVICE, "watch_sessions", params, options)
@@ -360,7 +364,7 @@ export class AapWebClient {
   }
 
   getSnapshot(
-    params: { session_id: ID; max_turns?: number },
+    params: { session_id: ID; max_turns?: number; include_commands?: boolean; slot_kinds?: SlotKind[] },
     options?: AapCallOptions
   ): Promise<Snapshot> {
     return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_snapshot", params, options)
@@ -380,7 +384,7 @@ export class AapWebClient {
   }
 
   watchSession(
-    params: { session_id: ID; max_turns?: number },
+    params: { session_id: ID; max_turns?: number; include_commands?: boolean; slot_kinds?: SlotKind[] },
     options?: AapCallOptions
   ): AsyncIterable<AapWatchEvent> {
     return this.stream(AAP_MESHCALL_SESSIONS_SERVICE, "watch", params, options)
@@ -453,6 +457,27 @@ export class AapWebClient {
     options?: AapCallOptions
   ): Promise<{ resolved: boolean }> {
     return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "interact", params, options)
+  }
+
+  getCommands(
+    sessionId: ID,
+    options?: AapCallOptions
+  ): Promise<{ commands: CommandDescriptor[] }> {
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_commands", { session_id: sessionId }, options)
+  }
+
+  getSlots(
+    params: { session_id: ID; kinds?: SlotKind[] },
+    options?: AapCallOptions
+  ): Promise<{ slots: SlotSummary[] }> {
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_slots", params, options)
+  }
+
+  watchSlots(
+    params: { session_id: ID; kinds?: SlotKind[] },
+    options?: AapCallOptions
+  ): AsyncIterable<SlotsWatchEvent> {
+    return this.stream(AAP_MESHCALL_SESSIONS_SERVICE, "watch_slots", params, options)
   }
 
   getSlot(
@@ -594,6 +619,21 @@ export function applySessionsWatchEvent(
   const map = new Map(sessions.map((s) => [s.id, s]))
   map.set(event.session.id, event.session)
   return [...map.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+}
+
+export function applySlotsWatchEvent(
+  slots: readonly SlotSummary[],
+  event: SlotsWatchEvent
+): SlotSummary[] {
+  if (event.type === "slots_snapshot") {
+    return [...event.slots]
+  }
+  if (event.type === "slot_deleted") {
+    return slots.filter((s) => s.id !== event.slot_id)
+  }
+  const map = new Map(slots.map((s) => [s.id, s]))
+  map.set(event.slot.id, event.slot)
+  return [...map.values()]
 }
 
 export function applySlotWatchEvent(

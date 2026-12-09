@@ -59,6 +59,14 @@ export interface AgentHandlerFactory {
   resolveStartupTimeoutMs?: (spec: AgentLaunchSpec, defaultMs: number) => Promise<number> | number;
 }
 
+function isUnknownAapMethodError(err: unknown): boolean {
+  if (!(err instanceof AapError)) return false;
+  return (
+    err.code === "unsupported_capability" ||
+    (err.code === "invalid_argument" && /unknown (?:unary|stream) method/i.test(err.message))
+  );
+}
+
 /** Wraps an `AapClient` (native AAP child over stdio) as the `AapHandler` the hub expects. */
 export function aapClientToHandler(c: AapClient): AapHandler {
   return {
@@ -85,6 +93,40 @@ export function aapClientToHandler(c: AapClient): AapHandler {
     setSelections: (p, ctx) => c.setSelections(p.session_id, p.values, ctx),
     runCommand: (p, ctx) => c.runCommand(p, ctx),
     interact: (p, ctx) => c.interact(p, ctx),
+    getCommands: async (p, ctx) => {
+      try {
+        return await c.getCommands(p.session_id, ctx);
+      } catch (err) {
+        if (!isUnknownAapMethodError(err)) throw err;
+        const { session } = await c.getSession(p.session_id, ctx);
+        return { commands: session.commands };
+      }
+    },
+    getSlots: async (p, ctx) => {
+      try {
+        return await c.getSlots(p, ctx);
+      } catch (err) {
+        if (!isUnknownAapMethodError(err)) throw err;
+        const snap = await c.getSnapshot({ session_id: p.session_id, max_turns: 1 }, ctx);
+        const kindSet = p.kinds ? new Set(p.kinds) : null;
+        return { slots: kindSet ? snap.slots.filter((s) => kindSet.has(s.kind)) : snap.slots };
+      }
+    },
+    watchSlots: async function* (p, ctx) {
+      try {
+        for await (const ev of c.watchSlots(p, ctx)) {
+          yield ev;
+        }
+      } catch (err) {
+        if (!isUnknownAapMethodError(err)) throw err;
+        const snap = await c.getSnapshot({ session_id: p.session_id, max_turns: 1 }, ctx);
+        const kindSet = p.kinds ? new Set(p.kinds) : null;
+        yield {
+          type: "slots_snapshot",
+          slots: kindSet ? snap.slots.filter((s) => kindSet.has(s.kind)) : snap.slots,
+        };
+      }
+    },
     getSlot: (p, ctx) => c.getSlot(p, ctx),
     watchSlot: (p, ctx) => c.watchSlot(p, ctx),
   };

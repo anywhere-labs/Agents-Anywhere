@@ -73,6 +73,14 @@ export function isUnifiedDiffPatch(oldText: string | undefined, newText: string)
   )
 }
 
+/** True when a ToolPart diff entry represents a newly created file rather than an edit of an existing file. */
+export function isCreatedDiff(oldText: string | undefined, newText: string): boolean {
+  if (isUnifiedDiffPatch(oldText, newText)) {
+    return /^--- \/dev\/null\b/m.test(newText) || /^new file mode\b/m.test(newText)
+  }
+  return !oldText
+}
+
 /** Compute DiffRows for either a classic `(oldText, newText)` pair or a unified diff patch. */
 export function computeToolDiffRows(oldText: string | undefined, newText: string): DiffRow[] {
   if (isUnifiedDiffPatch(oldText, newText)) {

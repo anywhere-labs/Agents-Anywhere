@@ -124,6 +124,11 @@ function minimalAapHandler(agentId: string): AapHandler {
     setSelections: async () => ({ selections: [] }),
     runCommand: async () => ({}),
     interact: async () => ({ resolved: true }),
+    getCommands: async () => ({ commands: [] }),
+    getSlots: async () => ({ slots: [] }),
+    watchSlots: async function* () {
+      yield { type: "slots_snapshot", slots: [] };
+    },
     getSlot: async () => {
       throw new AapError("unsupported_capability", "unsupported");
     },

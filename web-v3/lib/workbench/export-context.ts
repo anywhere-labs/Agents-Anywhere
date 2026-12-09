@@ -1,5 +1,6 @@
 // Pure conversation context exporter for Clipboard copy, Markdown download, and Agent handoff.
 // Reuses `turnsOf` so steered messages and nested subagent steps stay attached to their parent turns.
+import { isUnifiedDiffPatch } from "@/components/conversation/diff"
 import { turnsOf, userText } from "@/components/conversation/turns"
 import { argumentsText, outputText } from "@/components/conversation/text"
 import type {
@@ -173,6 +174,9 @@ function formatToolBlock(part: ToolPart, opts: ExportContextOptions): string {
       .map((d) => {
         const before = d.old_text ?? ""
         const after = d.new_text ?? ""
+        if (isUnifiedDiffPatch(d.old_text, after)) {
+          return truncateText(after, opts.maxToolChars)
+        }
         const combined = `--- ${d.path}\n+++ ${d.path}\n${before ? `@@ before @@\n${before}\n` : ""}@@ after @@\n${after}`
         return truncateText(combined, opts.maxToolChars)
       })
