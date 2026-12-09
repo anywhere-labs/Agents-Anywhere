@@ -2179,6 +2179,35 @@ export class DeviceTunnelManager {
     })
   }
 
+  async statFile(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    filePath: string,
+    includeSha256 = false
+  ): Promise<{
+    path: string
+    name: string
+    kind: "dir" | "file" | "symlink" | "other"
+    is_dir: boolean
+    is_file: boolean
+    size: number
+    mtime: string
+    sha256: string | null
+  }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).fs_stat(filePath, includeSha256)
+      return {
+        path: res.path,
+        name: res.name,
+        kind: res.kind,
+        is_dir: res.is_dir,
+        is_file: res.is_file,
+        size: res.size_bytes,
+        mtime: res.mtime,
+        sha256: res.sha256,
+      }
+    })
+  }
+
   async readFile(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     filePath: string,

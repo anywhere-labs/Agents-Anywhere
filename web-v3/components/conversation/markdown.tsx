@@ -325,18 +325,34 @@ function resolveMarkdownControls(controls: ControlsConfig | undefined): Controls
  */
 type MarkdownSize = 'reading' | 'compact'
 
-function MarkdownImpl({ children, streaming = false, className, size = 'reading' }: { children: string; streaming?: boolean; className?: string; size?: MarkdownSize }) {
+function MarkdownImpl({
+  children,
+  streaming = false,
+  className,
+  size = 'reading',
+  imageComponent,
+}: {
+  children: string
+  streaming?: boolean
+  className?: string
+  size?: MarkdownSize
+  imageComponent?: React.ComponentType<React.ComponentProps<'img'> & ExtraProps>
+}) {
   const env = useThreadEnv()
   const { locale } = useI18n()
   const content = useMemo(() => preprocessCodexDirectives(children, { streaming }), [children, streaming])
   const plugins = usePlugins(content)
   const controls = useMemo(() => resolveMarkdownControls(env.markdownControls), [env.markdownControls])
+  const resolvedComponents = useMemo(
+    () => (imageComponent ? { ...components, img: imageComponent } : components),
+    [imageComponent]
+  )
   return (
     <Streamdown
       className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
       plugins={plugins}
       remarkPlugins={remarkPlugins}
-      components={components}
+      components={resolvedComponents}
       translations={locale === 'zh-CN' ? translations : undefined}
       animated={!env.reduceMotion}
       isAnimating={streaming}
@@ -348,4 +364,10 @@ function MarkdownImpl({ children, streaming = false, className, size = 'reading'
   )
 }
 
-export const Markdown = memo(MarkdownImpl) as (props: { children: string; streaming?: boolean; className?: string; size?: MarkdownSize }) => React.ReactElement
+export const Markdown = memo(MarkdownImpl) as (props: {
+  children: string
+  streaming?: boolean
+  className?: string
+  size?: MarkdownSize
+  imageComponent?: React.ComponentType<React.ComponentProps<'img'> & ExtraProps>
+}) => React.ReactElement

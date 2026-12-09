@@ -47,7 +47,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
-import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
+import { FileBrowser, FilePreview, FileTypeIcon } from "@/components/workbench/file-browser"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { ScopedStatusCapsule, StatusCapsuleScope, useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
@@ -102,6 +102,7 @@ export const SidePanel = memo(function SidePanel({
   onTerminal,
   onMissingCwd,
   onClose,
+  activeFileEditVersion = 0,
   clearWinTitlebar = true,
   className,
 }: {
@@ -120,7 +121,7 @@ export const SidePanel = memo(function SidePanel({
   onNewTab: () => void
   /** Open a view from the new-tab page: navigate the active blank tab, or focus/open that view's tab. */
   onOpenView: (kind: PanelViewKind) => void
-  onOpenPath: (path: string) => void
+  onOpenPath: (path: string, line?: number) => void
   /** Open a subagent timeline in its own tab (or focus the tab already showing it). */
   onOpenSubagent: (subagentId: string, title?: string) => void
   /** Open a URL in a Desktop side-browser tab. */
@@ -132,6 +133,8 @@ export const SidePanel = memo(function SidePanel({
   /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
   onMissingCwd?: (cwd: string) => void
   onClose: () => void
+  /** Incremented when the Agent completes a tool edit targeting the active file tab so FilePreview auto-refreshes. */
+  activeFileEditVersion?: number
   /** Reserve right-side clearance for Windows native titleBarOverlay when docked against the window's right edge. */
   clearWinTitlebar?: boolean
   className?: string
@@ -369,7 +372,11 @@ export const SidePanel = memo(function SidePanel({
                   }}
                   className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
                 >
-                  <Icon className="size-3.5 shrink-0" />
+                  {tab.kind === "file" && tab.path ? (
+                    <FileTypeIcon path={tab.path} className="size-3.5 shrink-0" />
+                  ) : (
+                    <Icon className="size-3.5 shrink-0" />
+                  )}
                   <span className="hidden truncate @min-[22.5rem]/panel:inline">{tabLabel(tab)}</span>
                 </button>
                 <button
@@ -441,32 +448,53 @@ export const SidePanel = memo(function SidePanel({
               </div>
             )
           }
-          if (!active) return null
           if (tab.kind === "files") {
+            // Keep open file-tree tabs mounted while switching tabs so expanded folders & scroll stay intact.
             return (
-              <FileBrowser
+              <div
                 key={tab.id}
-                tunnelManager={tunnelManager}
-                device={device}
-                initialPath={cwd}
-                onOpenFile={onOpenPath}
-                onMissingInitialPath={onMissingCwd}
-                layout="stack"
-                className="min-h-0 flex-1"
-              />
+                className={cn(
+                  "min-h-0 flex-1 flex-col",
+                  active ? "flex" : "hidden [content-visibility:hidden]"
+                )}
+              >
+                <FileBrowser
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  initialPath={cwd}
+                  onOpenFile={onOpenPath}
+                  onMissingInitialPath={onMissingCwd}
+                  layout="stack"
+                  className="min-h-0 flex-1"
+                />
+              </div>
             )
           }
           if (tab.kind === "file") {
+            // Keep open file previews mounted so scroll position, view modes, search & unsaved drafts survive tab switches.
             return (
-              <FilePreview
+              <div
                 key={tab.id}
-                tunnelManager={tunnelManager}
-                device={device}
-                path={tab.path ?? cwd ?? ""}
-                className="min-h-0 flex-1"
-              />
+                className={cn(
+                  "min-h-0 flex-1 flex-col",
+                  active ? "flex" : "hidden [content-visibility:hidden]"
+                )}
+              >
+                <FilePreview
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  path={tab.path ?? cwd ?? ""}
+                  cwd={cwd}
+                  active={active}
+                  targetLine={tab.line}
+                  lineNonce={tab.lineNonce}
+                  changeVersion={active ? activeFileEditVersion : 0}
+                  className="min-h-0 flex-1"
+                />
+              </div>
             )
           }
+          if (!active) return null
           if (tab.kind === "subagent" && tab.subagentId) {
             return (
               <SubagentPanelView
