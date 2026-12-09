@@ -1,5 +1,5 @@
 // electron-builder afterPack hook: copies the staged connector's node_modules into packaged Resources.
-const { cpSync, existsSync } = require("node:fs");
+const { chmodSync, cpSync, existsSync, readdirSync } = require("node:fs");
 const path = require("node:path");
 
 exports.default = async function afterPack(context) {
@@ -18,5 +18,18 @@ exports.default = async function afterPack(context) {
       : path.join(context.appOutDir, "resources");
   const target = path.join(resources, "connector", "node_modules");
   cpSync(source, target, { recursive: true, verbatimSymlinks: true });
+
+  // Ensure bundled Unix `frpc` binaries retain executable permissions before code signing.
+  if (context.electronPlatformName !== "win32") {
+    const corsairDir = path.join(target, "@corsair-dev");
+    if (existsSync(corsairDir)) {
+      for (const entry of readdirSync(corsairDir)) {
+        if (!entry.startsWith("frpc-") || entry.includes("-win32-")) continue;
+        const binPath = path.join(corsairDir, entry, "frpc");
+        if (existsSync(binPath)) chmodSync(binPath, 0o755);
+      }
+    }
+  }
+
   console.log(`  • copied connector node_modules → ${path.relative(context.appOutDir, target)}`);
 };

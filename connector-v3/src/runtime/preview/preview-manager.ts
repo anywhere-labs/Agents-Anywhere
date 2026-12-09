@@ -351,7 +351,8 @@ export class DefaultFrpcRunner implements FrpcRunner {
     this.baseTempDir = options.dataDir
       ? path.join(path.resolve(options.dataDir), "previews")
       : path.join(os.tmpdir(), "aa-connector-v3-previews");
-    this.frpcBinary = options.frpcBinary ?? process.env.AA_FRPC_BIN ?? "frpc";
+    const envFrpc = process.env.AA_FRPC_BIN?.trim();
+    this.frpcBinary = options.frpcBinary ?? (envFrpc || "frpc");
     this.extraArgs = options.extraArgs ?? [];
     this.logStore = options.logStore;
     this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
@@ -405,6 +406,17 @@ export class DefaultFrpcRunner implements FrpcRunner {
       );
     }
 
+    const formatSpawnError = (err: unknown): string => {
+      const e = err as NodeJS.ErrnoException;
+      if (e?.code === "ENOENT") {
+        return `frpc binary not found (${this.frpcBinary}). Install frpc on PATH or set AA_FRPC_BIN to its path.`;
+      }
+      if (e?.code === "EACCES") {
+        return `frpc binary is not executable (${this.frpcBinary}): ${e.message}`;
+      }
+      return `failed to start frpc (${this.frpcBinary}): ${e?.message ?? String(err)}`;
+    };
+
     let child: ChildProcess;
     try {
       child = spawn(this.frpcBinary, [...this.extraArgs, "-c", configPath], {
@@ -414,7 +426,9 @@ export class DefaultFrpcRunner implements FrpcRunner {
       });
     } catch (err) {
       cleanupFiles();
-      throw new PreviewError("frpc_failed", `failed to spawn frpc: ${(err as Error).message}`, {
+      const message = formatSpawnError(err);
+      this.logStore?.warn("frpc", message, { preview_id: params.previewId });
+      throw new PreviewError("frpc_failed", message, {
         cause: err,
       });
     }
@@ -460,7 +474,9 @@ export class DefaultFrpcRunner implements FrpcRunner {
       });
     } catch (err) {
       cleanupFiles();
-      throw new PreviewError("frpc_failed", `failed to start frpc: ${(err as Error).message}`, {
+      const message = formatSpawnError(err);
+      this.logStore?.warn("frpc", message, { preview_id: params.previewId });
+      throw new PreviewError("frpc_failed", message, {
         cause: err,
       });
     }

@@ -31,7 +31,7 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from "electron";
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, statSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,6 +81,7 @@ import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
   resolveBuildInfoPath,
+  resolveBundledFrpcPath,
   resolveConfigPath,
   resolveConnectorCliEntry,
   resolveConnectorDataDir,
@@ -1215,6 +1216,19 @@ if (!app.requestSingleInstanceLock()) {
     });
     if (quitting) return;
 
+    const bundledFrpc = resolveBundledFrpcPath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appRoot: app.getAppPath(),
+    });
+    if (bundledFrpc && !app.isPackaged && process.platform !== "win32") {
+      try {
+        if ((statSync(bundledFrpc).mode & 0o111) === 0) chmodSync(bundledFrpc, 0o755);
+      } catch {
+        // Ignore permission errors on read-only paths; packaged builds already ship with 0755.
+      }
+    }
+
     supervisor = new ConnectorSupervisor({
       entry: resolveConnectorEntry({
         isPackaged: app.isPackaged,
@@ -1223,7 +1237,10 @@ if (!app.requestSingleInstanceLock()) {
       }),
       execPath: process.execPath,
       dataDir: resolveConnectorDataDir(),
-      env: () => shellEnv,
+      env: () =>
+        bundledFrpc && !shellEnv.AA_FRPC_BIN?.trim()
+          ? { ...shellEnv, AA_FRPC_BIN: bundledFrpc }
+          : shellEnv,
       openExternal: (url) => safeOpenExternal(url),
       getDefaultServerUrl: () => effectiveControlUrl(),
       onConflict: (conflict) => void handleConflictPrompt(conflict),
