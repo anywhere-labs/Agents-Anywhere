@@ -86,7 +86,7 @@ export function shouldPreventTouchScroll({
 }: TouchScrollEvaluationInput): boolean {
   if (isMultiTouch || isZoomed) return false
 
-  let node: HTMLElement | null = isElement(target)
+  const node: HTMLElement | null = isElement(target)
     ? target
     : target && typeof target === "object" && "parentElement" in target
       ? ((target as Node).parentElement as HTMLElement | null)
@@ -167,12 +167,17 @@ export function useMobileViewportLock(shellRef: RefObject<HTMLElement | null>, a
 
     syncVisualViewport()
 
+    const onVisibilitySync = () => {
+      if (document.visibilityState === "visible") scheduleSync()
+    }
     const vv = window.visualViewport
     vv?.addEventListener("resize", scheduleSync)
     vv?.addEventListener("scroll", scheduleSync)
     window.addEventListener("resize", scheduleSync)
     window.addEventListener("orientationchange", scheduleSync)
     window.addEventListener("focusout", scheduleSync)
+    window.addEventListener("pageshow", scheduleSync)
+    document.addEventListener("visibilitychange", onVisibilitySync)
 
     const shell = shellRef.current
     let startX = 0
@@ -247,6 +252,8 @@ export function useMobileViewportLock(shellRef: RefObject<HTMLElement | null>, a
       window.removeEventListener("resize", scheduleSync)
       window.removeEventListener("orientationchange", scheduleSync)
       window.removeEventListener("focusout", scheduleSync)
+      window.removeEventListener("pageshow", scheduleSync)
+      document.removeEventListener("visibilitychange", onVisibilitySync)
       shell?.removeEventListener("touchstart", onTouchStart)
       shell?.removeEventListener("touchmove", onTouchMove)
       shell?.removeEventListener("touchend", resetGesture)
@@ -268,6 +275,97 @@ function nativeReplaceState(state: unknown, url: string) {
     History.prototype.replaceState.call(window.history, state, "", url)
   } catch {
     // Ignore restricted/opaque origin errors (e.g. sandboxed test environments).
+  }
+}
+
+function normalizeSameOriginHistoryUrl(url: string | URL | null | undefined): string | null {
+  if (url === undefined || url === null || url === "") return null
+  const raw = String(url)
+  if (raw.startsWith("/") && !raw.startsWith("//")) {
+    try {
+      const parsed = new URL(raw, "https://aa.local")
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    } catch {
+      return raw
+    }
+  }
+  try {
+    const base =
+      window.location?.href ||
+      `https://aa.local${window.location?.pathname ?? "/"}${window.location?.search ?? ""}`
+    const parsed = new URL(raw, base)
+    const expectedOrigin = window.location?.origin || new URL(base).origin
+    if (parsed.origin !== expectedOrigin) return null
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return null
+  }
+}
+
+function attachPinnedRealUrl(state: unknown, realUrl: string): PinnedHistoryState {
+  const base: PinnedHistoryState = state && typeof state === "object" ? { ...(state as PinnedHistoryState) } : {}
+  if (realUrl !== PINNED_ADDRESS_BAR_URL) {
+    base[PINNED_REAL_URL_STATE_KEY] = realUrl
+  } else {
+    delete base[PINNED_REAL_URL_STATE_KEY]
+  }
+  return base
+}
+
+/**
+ * Intercept `window.history.pushState` / `replaceState` while address-bar pinning is active so
+ * Next.js App Router's `HistoryUpdater` (including multi-step redirects like `/drive?ref=...` →
+ * `/drive?path=...&file=...`, same-route refreshes, and async `popstate` commits) never flashes
+ * or leaves a non-root URL in the mobile browser address bar.
+ */
+export function installAddressBarPinGuard(isEnabled: () => boolean): () => void {
+  if (typeof window === "undefined") return () => {}
+  const prevPushState = window.history.pushState
+  const prevReplaceState = window.history.replaceState
+
+  const wrap = (prev: History["pushState"] | History["replaceState"]): History["pushState"] =>
+    function wrappedHistoryMethod(
+      this: History,
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) {
+      if (!isEnabled()) {
+        return prev.call(this, data, unused, url)
+      }
+      const nextRealUrl = normalizeSameOriginHistoryUrl(url)
+      if (nextRealUrl === null) {
+        return prev.call(this, data, unused, url)
+      }
+      const isNextInternal = Boolean(
+        data && typeof data === "object" && ("__NA" in data || "_N" in data)
+      )
+      if (isNextInternal) {
+        const nextState = attachPinnedRealUrl(data, nextRealUrl)
+        return prev.call(this, nextState, unused, PINNED_ADDRESS_BAR_URL)
+      }
+      // Let Next.js's own wrapper observe the real URL first so `usePathname` / `useSearchParams`
+      // stay synchronized, then immediately re-pin the visible address bar to `/`.
+      const result = prev.call(this, data, unused, url)
+      if (nextRealUrl !== PINNED_ADDRESS_BAR_URL) {
+        const pinnedState = attachPinnedRealUrl(window.history.state, nextRealUrl)
+        nativeReplaceState(pinnedState, PINNED_ADDRESS_BAR_URL)
+      }
+      return result
+    }
+
+  const wrappedPushState = wrap(prevPushState)
+  const wrappedReplaceState = wrap(prevReplaceState)
+  window.history.pushState = wrappedPushState
+  window.history.replaceState = wrappedReplaceState
+
+  return () => {
+    if (window.history.pushState === wrappedPushState) {
+      window.history.pushState = prevPushState
+    }
+    if (window.history.replaceState === wrappedReplaceState) {
+      window.history.replaceState = prevReplaceState
+    }
   }
 }
 
@@ -364,11 +462,22 @@ function MobileAddressBarPinnerInner({ enabled }: { enabled: boolean }) {
     }
   }, [enabled, pathname, search])
 
-  // Capture-phase popstate handler stays mounted so even after turning the toggle OFF,
-  // pressing Back onto an earlier pinned entry still restores its real URL before Next.js handles it.
+  // Capture-phase popstate handler + history write guard stay mounted so:
+  // - Any pushState/replaceState while enabled pins directly to `/` with zero URL flash.
+  // - Returning from external preview tabs (`pageshow` / `visibilitychange`) or hash changes re-pin cleanly.
+  // - Even after turning the toggle OFF, pressing Back onto an earlier pinned entry still restores its real URL.
   useEffect(() => {
     if (typeof window === "undefined") return
     let rafId = 0
+    const uninstallHistoryGuard = installAddressBarPinGuard(() => enabledRef.current)
+    const repinCurrent = () => {
+      if (!enabledRef.current) return
+      const { pathname: curPath, search: curSearch } = latestRouteRef.current
+      pinAddressBarUrl(curPath, curSearch)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") repinCurrent()
+    }
     const onPopState = (event: PopStateEvent) => {
       const realUrl = readPinnedRealUrl(event.state)
       if (realUrl && realUrl !== PINNED_ADDRESS_BAR_URL) {
@@ -377,9 +486,7 @@ function MobileAddressBarPinnerInner({ enabled }: { enabled: boolean }) {
           if (rafId) cancelAnimationFrame(rafId)
           rafId = requestAnimationFrame(() => {
             rafId = 0
-            if (!enabledRef.current) return
-            const { pathname: curPath, search: curSearch } = latestRouteRef.current
-            pinAddressBarUrl(curPath, curSearch)
+            repinCurrent()
           })
         } else {
           const cleanedState: PinnedHistoryState =
@@ -392,9 +499,16 @@ function MobileAddressBarPinnerInner({ enabled }: { enabled: boolean }) {
       }
     }
     window.addEventListener("popstate", onPopState, { capture: true })
+    window.addEventListener("hashchange", repinCurrent)
+    window.addEventListener("pageshow", repinCurrent)
+    document.addEventListener("visibilitychange", onVisibilityChange)
     return () => {
       if (rafId) cancelAnimationFrame(rafId)
+      uninstallHistoryGuard()
       window.removeEventListener("popstate", onPopState, { capture: true })
+      window.removeEventListener("hashchange", repinCurrent)
+      window.removeEventListener("pageshow", repinCurrent)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
     }
   }, [])
 

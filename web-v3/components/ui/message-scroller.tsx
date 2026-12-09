@@ -263,7 +263,7 @@ function MessageScrollerViewport({
       data-slot="message-scroller-viewport"
       onScroll={handleScroll}
       className={cn(
-        "size-full min-h-0 min-w-0 overflow-y-auto overscroll-contain",
+        "size-full min-h-0 min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]",
         className
       )}
       {...props}

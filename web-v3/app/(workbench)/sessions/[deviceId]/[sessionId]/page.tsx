@@ -1131,9 +1131,57 @@ export default function SessionWorkspacePage() {
   const compact = useCallback(
     (instructions?: string) => {
       if (!tunnelManager || !tunnelDevice) return
-      void call(() => tunnelManager.compactSession(tunnelDevice, sessionId, instructions), t("conv.compactStarted"))
+      const runTurnCompact = async (cmdId: string, cmdName: string) => {
+        const command: CommandInvocation = {
+          id: cmdId,
+          name: cmdName,
+          ...(instructions?.trim() ? { args: instructions.trim() } : {}),
+        }
+        const clientMsgId = `msg_${crypto.randomUUID()}`
+        store.addOutgoing({
+          id: clientMsgId,
+          seq: Number.MAX_SAFE_INTEGER,
+          done: true,
+          role: "user",
+          client_msg_id: clientMsgId,
+          created_at: new Date().toISOString(),
+          parts: [{ type: "text", text: formatCommandInvocationText(command) }],
+        })
+        try {
+          await tunnelManager.sendMessage(tunnelDevice, {
+            id: sessionId,
+            client_msg_id: clientMsgId,
+            command,
+            delivery: "auto",
+          })
+          return { message_id: clientMsgId }
+        } catch (err) {
+          store.removeOutgoing(clientMsgId)
+          throw err
+        }
+      }
+      const knownCompact = (session?.commands ?? []).find(
+        (c) => c.name.replace(/^\//, "").toLowerCase() === "compact" || c.id.toLowerCase() === "compact"
+      )
+      if (knownCompact && knownCompact.execution !== "action") {
+        void call(
+          () => runTurnCompact(knownCompact.id, knownCompact.name.replace(/^\//, "")),
+          t("conv.compactStarted")
+        )
+        return
+      }
+      void call(async () => {
+        try {
+          return await tunnelManager.compactSession(tunnelDevice, sessionId, instructions)
+        } catch (err) {
+          // ACP agents execute `/compact` as a `turn` slash command via `sessions.send` rather than `runCommand`.
+          const msg = err instanceof Error ? err.message : String(err)
+          if (!/unsupported_capability|sessions\.send|`turn`/i.test(msg)) throw err
+          return await runTurnCompact("compact", "compact")
+        }
+      }, t("conv.compactStarted"))
     },
-    [call, sessionId, t, tunnelDevice, tunnelManager]
+    [call, session?.commands, sessionId, store, t, tunnelDevice, tunnelManager]
   )
   const canCompact = Boolean(control?.capabilities?.compact)
 
@@ -1883,35 +1931,47 @@ export default function SessionWorkspacePage() {
     }),
     [agentId, runtimeSupportsUsage, tunnelDevice, tunnelManager]
   )
-  const composerContext = useMemo(() => <ContextMeter usage={control?.usage} />, [control?.usage])
+  const composerContext = useMemo(
+    () => (
+      <ContextMeter
+        usage={control?.usage}
+        canCompact={canCompact}
+        compactDisabled={readOnly || running}
+        onCompact={() => compact()}
+      />
+    ),
+    [canCompact, compact, control?.usage, readOnly, running]
+  )
 
   const panel = (
-    <ConnectedSidePanel
-      store={store}
-      open={panelOpen}
-      tunnelManager={tunnelManager}
-      device={tunnelDevice}
-      sessionId={sessionId}
-      cwd={cwd}
-      control={control}
-      threadEnv={threadEnv}
-      tabs={panelTabs}
-      activeId={panelActiveId}
-      onActivate={handleActivatePanelTab}
-      onCloseTab={closePanelTabFor}
-      onCloseTabs={closePanelTabsFor}
-      onNewTab={addBlankPanelTab}
-      onOpenView={openPanelView}
-      onOpenPath={openPathInPanel}
-      onOpenSubagent={openSubagentInPanel}
-      onOpenBrowserUrl={openBrowserUrlInPanel}
-      onBrowserMeta={setPanelTabBrowser}
-      onTerminal={setPanelTabTerminal}
-      onMissingCwd={reportMissingCwd}
-      onClose={handleClosePanel}
-      clearWinTitlebar={!isMobile}
-      className="h-full"
-    />
+    <ThreadEnvContext.Provider value={threadEnv}>
+      <ConnectedSidePanel
+        store={store}
+        open={panelOpen}
+        tunnelManager={tunnelManager}
+        device={tunnelDevice}
+        sessionId={sessionId}
+        cwd={cwd}
+        control={control}
+        threadEnv={threadEnv}
+        tabs={panelTabs}
+        activeId={panelActiveId}
+        onActivate={handleActivatePanelTab}
+        onCloseTab={closePanelTabFor}
+        onCloseTabs={closePanelTabsFor}
+        onNewTab={addBlankPanelTab}
+        onOpenView={openPanelView}
+        onOpenPath={openPathInPanel}
+        onOpenSubagent={openSubagentInPanel}
+        onOpenBrowserUrl={openBrowserUrlInPanel}
+        onBrowserMeta={setPanelTabBrowser}
+        onTerminal={setPanelTabTerminal}
+        onMissingCwd={reportMissingCwd}
+        onClose={handleClosePanel}
+        clearWinTitlebar={!isMobile}
+        className="h-full"
+      />
+    </ThreadEnvContext.Provider>
   )
 
   const noMessages = timelineMeta.noMessages

@@ -221,7 +221,7 @@ export function PanelNewTab({
   }, [cwd, device, tunnelManager])
 
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 pt-3 pb-2", className)}>
+    <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-3 pb-2", className)}>
       <label className="relative block shrink-0">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <input

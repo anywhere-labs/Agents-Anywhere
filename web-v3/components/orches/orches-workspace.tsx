@@ -1260,7 +1260,7 @@ export function OrchesWorkspace({
             </div>
           ) : !showThread ? (
             /* ── Centered Draft Launcher (`/orches`), aligned with `NewConversation` ── */
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-14">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] pt-14">
               <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 py-10 sm:px-6">
                 <div className="space-y-1.5 text-center">
                   <h1 className="font-heading text-2xl font-semibold tracking-tight text-foreground">

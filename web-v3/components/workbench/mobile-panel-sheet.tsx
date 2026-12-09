@@ -53,7 +53,7 @@ export function MobilePanelSheet({
           finalFocus={false}
           style={
             {
-              "--drawer-content-max-height": "calc(100dvh - env(safe-area-inset-top) - 8px)",
+              "--drawer-content-max-height": "calc(var(--aa-vvh, 100dvh) - env(safe-area-inset-top) - 8px)",
               "--drawer-bleed-background": "var(--color-background)",
             } as CSSProperties
           }

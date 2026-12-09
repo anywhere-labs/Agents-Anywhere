@@ -1019,7 +1019,7 @@ function ChangesTab({
   const totalCount = (git?.staged.length ?? 0) + (git?.unstaged.length ?? 0) + (git?.untracked.length ?? 0)
 
   return (
-    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain">
+    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
       {edits.length > 0 && (
         <section className="space-y-2">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>
