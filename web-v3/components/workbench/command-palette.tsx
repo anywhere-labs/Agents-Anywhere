@@ -371,10 +371,11 @@ export function CommandPalette({
     <Dialog open={open} onOpenChange={(v) => (v ? onOpenChange(true) : close())}>
       <DialogContent
         showCloseButton={false}
-        className="top-[14%] max-w-[calc(100%-1.5rem)] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl"
+        data-top-anchored="true"
+        className="top-[14%] flex max-w-[calc(100%-1.5rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
       >
         <DialogTitle className="sr-only">{t("wb.search")}</DialogTitle>
-        <div className="flex items-center gap-2.5 border-b border-border px-4">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-border px-4">
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
           <input
             autoFocus
@@ -409,7 +410,7 @@ export function CommandPalette({
           />
           <kbd className="hidden rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground sm:inline">Esc</kbd>
         </div>
-        <div id="command-palette-listbox" className="max-h-[min(60dvh,28rem)] overflow-y-auto p-1.5" role="listbox" aria-label={t("wb.search")}>
+        <div id="command-palette-listbox" className="min-h-0 max-h-[min(60dvh,28rem)] overflow-y-auto p-1.5" role="listbox" aria-label={t("wb.search")}>
           {flat.length === 0 && (
             <p className="px-3 py-8 text-center text-sm text-muted-foreground">{t("palette.noResults")}</p>
           )}

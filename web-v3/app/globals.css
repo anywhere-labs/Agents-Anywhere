@@ -590,9 +590,15 @@ html[data-desktop-platform="win32"] [data-slot="sheet-content"][data-side="right
 }
 
 /* Keep centered dialogs & settings modals clear of Windows' 56px native titleBarOverlay (— □ ×). */
-html[data-desktop-platform="win32"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]) {
+html[data-desktop-platform="win32"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
   top: calc(50% + 1.75rem);
   max-height: calc(100dvh - 5rem);
+}
+
+/* Keep top-anchored dialogs (e.g. CommandPalette) near the top while clearing Windows' 56px titleBarOverlay on short windows. */
+html[data-desktop-platform="win32"] [data-slot="dialog-content"][data-top-anchored="true"] {
+  top: max(14%, 4rem);
+  max-height: calc(100dvh - max(14%, 4rem) - 1.5rem);
 }
 
 html[data-desktop-platform="win32"] [data-slot="dialog-content"][data-split-dialog="true"]:not([data-phone-fullscreen="true"]) {

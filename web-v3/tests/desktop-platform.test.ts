@@ -276,4 +276,85 @@ describe("Desktop top-bar clickability on narrow and desktop viewports", () => {
     expect(navBar).toContain("z-30")
     expect(css).toMatch(/@media \(min-width:\s*768px\)\s*\{\s*html\[data-desktop-platform\] \.desktop-top-drag-strip/)
   })
+
+  it("keeps top-anchored dialogs like CommandPalette out of win32 centered 50% dialog offset", async () => {
+    const fs = await import("node:fs")
+    const path = await import("node:path")
+    const root = path.resolve(__dirname, "..")
+    const palette = fs.readFileSync(path.join(root, "components/workbench/command-palette.tsx"), "utf8")
+    const css = fs.readFileSync(path.join(root, "app/globals.css"), "utf8")
+
+    expect(palette).toContain('data-top-anchored="true"')
+    expect(palette).toContain("translate-y-0")
+    expect(palette).toContain("min-h-0")
+
+    // Centered win32 rule must exclude both phone-fullscreen and top-anchored dialogs,
+    // otherwise top: calc(50% + 1.75rem) combines with translate-y-0 and pushes the dialog
+    // into the bottom half of the viewport.
+    expect(css).toMatch(
+      /html\[data-desktop-platform="win32"\] \[data-slot="dialog-content"\]:not\(\[data-phone-fullscreen="true"\]\):not\(\[data-top-anchored="true"\]\)\s*\{[\s\S]*?top:\s*calc\(50% \+ 1\.75rem\);/
+    )
+    expect(css).toMatch(
+      /html\[data-desktop-platform="win32"\] \[data-slot="dialog-content"\]\[data-top-anchored="true"\]\s*\{[\s\S]*?top:\s*max\(14%,\s*4rem\);[\s\S]*?max-height:\s*calc\(100dvh - max\(14%,\s*4rem\) - 1\.5rem\);/
+    )
+
+    // Guard against any future non-centered <DialogContent> (translate-y-0) forgetting to opt out.
+    const walkTsx = (dir: string): string[] => {
+      const out: string[] = []
+      for (const entry of fs.readdirSync(dir)) {
+        const full = path.join(dir, entry)
+        if (fs.statSync(full).isDirectory()) out.push(...walkTsx(full))
+        else if (full.endsWith(".tsx")) out.push(full)
+      }
+      return out
+    }
+    const extractOpeningTags = (src: string, tagName: string): string[] => {
+      const tags: string[] = []
+      const marker = `<${tagName}`
+      let idx = 0
+      while ((idx = src.indexOf(marker, idx)) !== -1) {
+        const next = src[idx + marker.length]
+        if (next && /[\w$-]/.test(next)) {
+          idx += marker.length
+          continue
+        }
+        let braceDepth = 0
+        let quote: string | null = null
+        let end = idx + marker.length
+        for (; end < src.length; end++) {
+          const ch = src[end]
+          if (quote) {
+            if (ch === "\\" && end + 1 < src.length) end++
+            else if (ch === quote) quote = null
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch
+          } else if (ch === "{") {
+            braceDepth++
+          } else if (ch === "}") {
+            if (braceDepth > 0) braceDepth--
+          } else if (ch === ">" && braceDepth === 0) {
+            tags.push(src.slice(idx, end + 1))
+            idx = end + 1
+            break
+          }
+        }
+        if (end >= src.length) break
+      }
+      return tags
+    }
+    const offenders: string[] = []
+    for (const file of [...walkTsx(path.join(root, "app")), ...walkTsx(path.join(root, "components"))]) {
+      const src = fs.readFileSync(file, "utf8")
+      for (const tag of extractOpeningTags(src, "DialogContent")) {
+        if (
+          tag.includes("translate-y-0") &&
+          !tag.includes("data-phone-fullscreen") &&
+          !tag.includes('data-top-anchored="true"')
+        ) {
+          offenders.push(path.relative(root, file))
+        }
+      }
+    }
+    expect(offenders).toEqual([])
+  })
 })
