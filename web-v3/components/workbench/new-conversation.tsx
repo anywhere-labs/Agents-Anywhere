@@ -42,6 +42,8 @@ import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picke
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
 import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
@@ -361,21 +363,119 @@ function NewConversationInner() {
   const noDevices = devicesLoaded && devices.length === 0 && !meshError
   const devicesLoading = !devicesLoaded && devices.length === 0 && !meshError
 
+  const newConvCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    const list: StatusCapsuleItem[] = []
+    if (!noDevices && device && !online) {
+      list.push({
+        id: `new-conv-device-offline-${device.id}`,
+        tone: "neutral",
+        icon: "offline",
+        label: t("statusCapsule.deviceOffline"),
+        detail: t("newConv.offline"),
+      })
+    } else if (!noDevices && info.error?.code === "e2e_not_paired") {
+      list.push({
+        id: `new-conv-device-unpaired-${device?.id ?? "unknown"}`,
+        tone: "warning",
+        icon: "warning",
+        label: t("statusCapsule.deviceUnpaired"),
+        detail: t("devices.unpairedHint"),
+        ...(device
+          ? {
+              action: {
+                label: t("statusCapsule.goPair"),
+                onClick: () => router.push(deviceHref(device.id)),
+              },
+              secondaryAction: {
+                label: t("wb.retry"),
+                loading: info.loading,
+                onClick: () => void reload(),
+              },
+            }
+          : {
+              action: {
+                label: t("wb.retry"),
+                loading: info.loading,
+                onClick: () => void reload(),
+              },
+            }),
+      })
+    } else if (!noDevices && info.error) {
+      list.push({
+        id: `new-conv-device-error-${device?.id ?? "unknown"}`,
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.deviceConnectFailed"),
+        technicalDetail: info.error.message,
+        action: {
+          label: t("wb.retry"),
+          loading: info.loading,
+          onClick: () => void reload(),
+        },
+      })
+    } else if (prep.status === "failed") {
+      const signInList = prep.reason === "agent_auth_required" ? (prep.signIn?.methods ?? []) : []
+      const detail =
+        prep.reason === "agent_auth_required"
+          ? signInText(t, agentName, prep.signIn)
+          : prep.reason === "invalid_cwd"
+            ? t("newConv.invalidCwd")
+            : prep.reason === "unknown_agent"
+              ? t("newConv.unknownAgent", { agent: agentName })
+              : prep.reason === "agent_disabled"
+                ? t("newConv.agentDisabled", { agent: agentName })
+                : prep.reason === "agent_not_installed"
+                  ? t("newConv.agentNotInstalled", { agent: agentName })
+                  : t("newConv.agentStartFailed", { agent: agentName, error: prep.message })
+      list.push({
+        id: `new-conv-prep-failed-${agent ?? "agent"}`,
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.agentPrepareFailed"),
+        detail,
+        technicalDetail:
+          prep.reason !== "agent_auth_required" && prep.reason !== "invalid_cwd" ? prep.message : undefined,
+        ...(signInList.length > 0 && agent
+          ? {
+              action: {
+                label: t("agentSignIn.action"),
+                onClick: () => setSignIn({ id: agent, name: agentName, methods: signInList }),
+              },
+              secondaryAction: {
+                label: t("wb.retry"),
+                onClick: retryPrepare,
+              },
+            }
+          : {
+              action: {
+                label: t("wb.retry"),
+                onClick: retryPrepare,
+              },
+            }),
+      })
+    }
+    return list
+  }, [agent, agentName, device, info.error, info.loading, noDevices, online, prep, reload, retryPrepare, router, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("new-conversation", newConvCapsuleItems, 75)
+
   let notice: string | null = null
   let onRetry: (() => void) | null = null
   let signInMethods: SignInMethod[] = []
-  if (meshError && !meshConnected) {
+  if (!hasStatusScope && meshError && !meshConnected) {
     notice = `${t("devices.listLoadFailed")}：${meshError}`
     onRetry = retryMesh
-  } else if (devicesLoading) {
-    notice = t("common.loading")
-  } else if (!noDevices && device && !online) notice = t("newConv.offline")
-  else if (!noDevices && info.error) {
-    notice = info.error.code === "e2e_not_paired" ? t("devices.unpairedHint") : info.error.message
+  } else if (!hasStatusScope && !noDevices && device && !online) {
+    notice = t("newConv.offline")
+  } else if (!hasStatusScope && !noDevices && info.error?.code === "e2e_not_paired") {
+    notice = t("devices.unpairedHint")
     onRetry = () => void reload()
-  } else if (loadingAgents) notice = t("newConv.loadingAgents")
-  else if (online && info.status && runtimes.length === 0) notice = `${t("newConv.noAgents")} — ${t("newConv.noAgentsHint")}`
-  else if (prep.status === "failed") {
+  } else if (!hasStatusScope && !noDevices && info.error) {
+    notice = info.error.message
+    onRetry = () => void reload()
+  } else if (online && info.status && runtimes.length === 0) {
+    notice = `${t("newConv.noAgents")} — ${t("newConv.noAgentsHint")}`
+  } else if (!hasStatusScope && prep.status === "failed") {
     if (prep.reason === "agent_auth_required") {
       notice = signInText(t, agentName, prep.signIn)
       signInMethods = prep.signIn?.methods ?? []
@@ -405,11 +505,14 @@ function NewConversationInner() {
                   variant="outline"
                   className={CHIP}
                   disabled={devices.length === 0}
+                  aria-busy={devicesLoading || undefined}
                   aria-label={t("newConv.device")}
                 />
               }
             >
-              {device ? (
+              {devicesLoading ? (
+                <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
+              ) : device ? (
                 <DeviceStatusIcon device={device} />
               ) : (
                 <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -443,7 +546,13 @@ function NewConversationInner() {
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
-                <Button variant="outline" className={CHIP} disabled={devices.length === 0 || !runtimes.length} aria-label={t("newConv.agent")} />
+                <Button
+                  variant="outline"
+                  className={CHIP}
+                  disabled={devices.length === 0 || !runtimes.length}
+                  aria-busy={loadingAgents || undefined}
+                  aria-label={t("newConv.agent")}
+                />
               }
             >
               {loadingAgents ? (
@@ -591,12 +700,6 @@ function NewConversationInner() {
           onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
           onSubmit={(text) => start(text)}
         />
-        {starting && (
-          <p className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
-            {t("newConv.starting")}
-          </p>
-        )}
       </div>
 
       <FolderPickerDialog

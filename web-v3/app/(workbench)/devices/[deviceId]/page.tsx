@@ -63,11 +63,14 @@ import { FileBrowser } from "@/components/workbench/file-browser"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useHeaderFit } from "@/hooks/use-header-fit"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -604,6 +607,156 @@ function DeviceWorkbenchPageInner() {
     ]
   }, [device, encrypted, locale, settings, status, t])
 
+  const deviceOnline = device?.presence === "online"
+  const activeTunnelError =
+    tunnelError && tunnelError.code !== "e2e_not_paired" && tunnelError.code !== "tunnel_revoked"
+      ? tunnelError
+      : null
+  const isTerminalTunnelError = Boolean(
+    activeTunnelError &&
+      (activeTunnelError.code === "e2e_required_locally" ||
+        activeTunnelError.code === "e2e_not_paired" ||
+        activeTunnelError.code === "tunnel_revoked")
+  )
+  const retryDeviceNow = useCallback(() => {
+    void reload()
+    void deviceAgents.search()
+    if (device) void refreshDeviceProjects(device.id)
+  }, [device, deviceAgents, refreshDeviceProjects, reload])
+
+  // Auto-reconnect when an online device fails its status/tunnel read transiently (with jittered backoff + foreground wake).
+  const [deviceReconnectAttempt, setDeviceReconnectAttempt] = useState(0)
+  const [deviceReconnectedFlash, setDeviceReconnectedFlash] = useState(false)
+  const wasDeviceErroredRef = useRef(false)
+  const shouldAutoReconnectDevice = Boolean(device && deviceOnline && activeTunnelError && !isTerminalTunnelError)
+
+  useEffect(() => {
+    if (!shouldAutoReconnectDevice) {
+      queueMicrotask(() => setDeviceReconnectAttempt(0))
+      return
+    }
+    wasDeviceErroredRef.current = true
+    const abort = new AbortController()
+    let attempt = 0
+    void (async () => {
+      while (!abort.signal.aborted) {
+        attempt += 1
+        setDeviceReconnectAttempt(attempt)
+        const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1500, 20_000), abort.signal)
+        if (outcome === "aborted") return
+        if (outcome === "woken") attempt = 0
+        await reload()
+        if (abort.signal.aborted) return
+        void deviceAgents.search()
+        if (device) void refreshDeviceProjects(device.id)
+      }
+    })()
+    return () => abort.abort()
+  }, [device, deviceAgents, refreshDeviceProjects, reload, shouldAutoReconnectDevice])
+
+  useEffect(() => {
+    if (!device || !deviceOnline) {
+      wasDeviceErroredRef.current = false
+      return
+    }
+    if (!activeTunnelError && wasDeviceErroredRef.current) {
+      wasDeviceErroredRef.current = false
+      const showId = window.setTimeout(() => setDeviceReconnectedFlash(true), 0)
+      const hideId = window.setTimeout(() => setDeviceReconnectedFlash(false), 1_600)
+      return () => {
+        window.clearTimeout(showId)
+        window.clearTimeout(hideId)
+      }
+    }
+  }, [activeTunnelError, device, deviceOnline])
+
+  const deviceCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!device || !deviceOnline || unpaired) return []
+    const list: StatusCapsuleItem[] = []
+    if (activeTunnelError) {
+      if (activeTunnelError.code === "e2e_required_locally") {
+        list.push({
+          id: `device-tunnel-e2ee-${device.id}`,
+          tone: "danger",
+          icon: "danger",
+          label: t("statusCapsule.deviceConnectFailed"),
+          detail: t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError"),
+          ...(device.mode_hint === "normal" && trust
+            ? {
+                action: {
+                  label: t("devices.normalFallbackAction"),
+                  onClick: () => requestNormalFallbackConfirm(device.id),
+                },
+              }
+            : {}),
+        })
+      } else if (deviceReconnectAttempt > 0) {
+        list.push({
+          id: `device-tunnel-reconnecting-${device.id}`,
+          tone: "info",
+          icon: "reconnecting",
+          label: t("statusCapsule.deviceReconnecting"),
+          detail: t("statusCapsule.reconnectingAttempt", { attempt: deviceReconnectAttempt }),
+          technicalDetail: activeTunnelError.message,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            loading: info.loading,
+            onClick: retryDeviceNow,
+          },
+        })
+      } else {
+        list.push({
+          id: `device-tunnel-error-${device.id}`,
+          tone: "danger",
+          icon: "danger",
+          label: t("statusCapsule.deviceConnectFailed"),
+          technicalDetail: activeTunnelError.message,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            loading: info.loading,
+            onClick: retryDeviceNow,
+          },
+        })
+      }
+    } else if (deviceAgents.error) {
+      list.push({
+        id: `device-agents-error-${device.id}`,
+        tone: "danger",
+        icon: "danger",
+        label: t("devices.agentsLoadFailed"),
+        technicalDetail: deviceAgents.error,
+        action: {
+          label: t("statusCapsule.retryNow"),
+          loading: info.loading,
+          onClick: retryDeviceNow,
+        },
+      })
+    } else if (deviceReconnectedFlash) {
+      list.push({
+        id: `device-reconnected-${device.id}`,
+        tone: "success",
+        icon: "reconnected",
+        label: t("statusCapsule.reconnected"),
+      })
+    }
+    return list
+  }, [
+    activeTunnelError,
+    device,
+    deviceAgents.error,
+    deviceOnline,
+    deviceReconnectAttempt,
+    deviceReconnectedFlash,
+    info.loading,
+    requestNormalFallbackConfirm,
+    retryDeviceNow,
+    t,
+    trust,
+    unpaired,
+  ])
+
+  useStatusCapsuleNotice("device-page", deviceCapsuleItems, 80)
+
   if (!device) {
     if (!devicesLoaded) {
       if (meshError) {
@@ -640,10 +793,6 @@ function DeviceWorkbenchPageInner() {
   const online = device.presence === "online"
   const degraded = liveDeviceState.state === "problem"
   const deviceColor = liveDeviceState.color
-  const activeTunnelError =
-    tunnelError && tunnelError.code !== "e2e_not_paired" && tunnelError.code !== "tunnel_revoked"
-      ? tunnelError
-      : null
   const agentsError = activeTunnelError?.message ?? deviceAgents.error
   const newHref = (query: Record<string, string>) =>
     `/new?${new URLSearchParams({ device: device.id, ...query }).toString()}`
@@ -884,45 +1033,6 @@ function DeviceWorkbenchPageInner() {
           </div>
         ) : (
           <>
-            {activeTunnelError && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/25 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive"
-              >
-                <div className="flex min-w-0 flex-1 items-start gap-2">
-                  <CircleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
-                  <span className="min-w-0 break-words">
-                    {activeTunnelError.code === "e2e_required_locally"
-                      ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
-                      : t("devices.connectFailedDetail", { error: activeTunnelError.message })}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {activeTunnelError.code === "e2e_required_locally" && device?.mode_hint === "normal" && trust ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => requestNormalFallbackConfirm(device.id)}
-                    >
-                      {t("devices.normalFallbackAction")}
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={info.loading}
-                      onClick={refresh}
-                    >
-                      <RefreshCwIcon className={cn("size-3.5", info.loading && "animate-spin")} />
-                      {t("wb.retry")}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
-
             <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
               <TabsList variant="pill" scrollable>
                 <TabsTrigger value="overview">{t("devices.tabOverview")}</TabsTrigger>
@@ -943,7 +1053,7 @@ function DeviceWorkbenchPageInner() {
                   agents={agents}
                   loading={!status && !deviceAgents.entries && !agentsError}
                   error={agentsError}
-                  showErrorRetry={!activeTunnelError}
+                  showErrorRetry={false}
                   refreshing={info.loading}
                   onRefresh={refresh}
                   onOpenTerminal={() => {

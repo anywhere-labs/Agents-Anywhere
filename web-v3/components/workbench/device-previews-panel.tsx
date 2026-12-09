@@ -23,6 +23,8 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import type {
   DeviceTunnelManager,
   ListeningPortInfo,
@@ -313,6 +315,42 @@ export function DevicePreviewsPanel({
     }
   }
 
+  const previewCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!online) return []
+    const list: StatusCapsuleItem[] = []
+    if (error && previews.length > 0) {
+      list.push({
+        id: "device-previews-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.previewsLoadFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          loading,
+          onClick: () => void reload(),
+        },
+      })
+    }
+    if (portsError && !portsUnsupported) {
+      list.push({
+        id: "device-ports-error",
+        tone: "warning",
+        icon: "warning",
+        label: t("previews.runningPortsTitle"),
+        technicalDetail: portsError,
+        action: {
+          label: t("wb.retry"),
+          loading: portsLoading,
+          onClick: () => void loadListeningPorts(portRange),
+        },
+      })
+    }
+    return list
+  }, [error, loadListeningPorts, loading, online, portRange, portsError, portsLoading, portsUnsupported, previews.length, reload, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("device-previews", previewCapsuleItems, 60)
+
   if (!online) {
     return (
       <div className="py-16 text-center text-sm text-muted-foreground">
@@ -423,7 +461,7 @@ export function DevicePreviewsPanel({
           <div className="rounded-card bg-card px-4 py-4 text-xs leading-relaxed text-muted-foreground">
             {t("previews.runningPortsUnsupported")}
           </div>
-        ) : portsError ? (
+        ) : portsError && !hasStatusScope ? (
           <div className="flex items-center justify-between gap-3 rounded-card bg-card px-4 py-3.5 text-xs text-destructive">
             <span className="min-w-0 truncate">
               {t("previews.runningPortsLoadFailed", { error: portsError })}
@@ -626,7 +664,7 @@ export function DevicePreviewsPanel({
             </form>
           </section>
 
-          {error && (
+          {!hasStatusScope && error && previews.length > 0 && (
             <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
               <span className="min-w-0 flex-1 break-words">{error}</span>
               <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void reload()}>

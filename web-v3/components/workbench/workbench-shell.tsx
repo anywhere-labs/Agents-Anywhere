@@ -34,6 +34,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
+import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
 import { MobileAddressBarPinner, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
@@ -364,7 +365,8 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         />
 
         <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <StatusCapsuleScope>
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {!hideMobileBar && (
               <>
                 <div
@@ -425,9 +427,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                 </GlassPillGroup>
               </>
             )}
-            <GlobalStatusCapsule />
-            {children}
-          </div>
+              <GlobalStatusCapsule />
+              {children}
+            </div>
+          </StatusCapsuleScope>
         </SidebarInset>
 
         {orchesAssistantEnabled && <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />}

@@ -1,7 +1,7 @@
 "use client"
 
 // Admin Port Previews & Per-User Policy Console (`/admin/previews`, inside `AdminLayout`, spec §4.4 & §5).
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { GlobeIcon, LoaderCircleIcon, LockIcon, PlusIcon, RefreshCwIcon, SaveIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -14,6 +14,8 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import {
   listAdminPreviewPolicies,
   listAdminPreviews,
@@ -273,6 +275,26 @@ export default function AdminPreviewsPage() {
     setNewUserHit(null)
   }
 
+  const adminPreviewsCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!error) return []
+    return [
+      {
+        id: "admin-previews-error",
+        tone: "danger",
+        icon: "danger",
+        label: t("devices.previewsLoadFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          loading,
+          onClick: () => void load(),
+        },
+      },
+    ]
+  }, [error, load, loading, t])
+
+  const hasStatusScope = useStatusCapsuleNotice("admin-previews", adminPreviewsCapsuleItems, 60)
+
   return (
     <PageContainer className="max-w-5xl gap-8">
       <PageHeader
@@ -298,7 +320,7 @@ export default function AdminPreviewsPage() {
         }
       />
 
-      {error && <Notice tone="error">{error}</Notice>}
+      {!hasStatusScope && error && <Notice tone="error">{error}</Notice>}
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-foreground">{t("admin.activePreviews")}</h2>

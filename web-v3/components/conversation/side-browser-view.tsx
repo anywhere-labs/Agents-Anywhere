@@ -39,6 +39,8 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import type {
   DeviceTunnelManager,
   ListeningPortInfo,
@@ -839,6 +841,26 @@ export function SideBrowserView({
       ? extractLoopbackPort(activeDisplayUrl)
       : null
 
+  const browserCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!active || !frpAvailable || !previewsError) return []
+    return [
+      {
+        id: `panel-browser-previews-error-${tabId}`,
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.previewsLoadFailed"),
+        technicalDetail: previewsError,
+        action: {
+          label: t("wb.retry"),
+          loading: previewsLoading,
+          onClick: () => void reloadPreviews(),
+        },
+      },
+    ]
+  }, [active, frpAvailable, previewsError, previewsLoading, reloadPreviews, t, tabId])
+
+  const hasStatusScope = useStatusCapsuleNotice(`panel-browser-${tabId}`, browserCapsuleItems, 60)
+
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col gap-2 px-3 pt-2 pb-2", className)}>
       {/* Flat, sleek Browser Navigation Bar aligned with PanelNewTab */}
@@ -1431,7 +1453,7 @@ export function SideBrowserView({
                   <LoaderCircleIcon className="size-3.5 animate-spin" />
                   <span>{t("common.loading")}</span>
                 </div>
-              ) : previewsError && activePreviews.length === 0 ? (
+              ) : previewsError && activePreviews.length === 0 && !hasStatusScope ? (
                 <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs">
                   <span className="min-w-0 flex-1 break-words text-destructive">
                     {t("devices.previewsLoadFailed")} ({previewsError})

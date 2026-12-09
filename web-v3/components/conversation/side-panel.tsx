@@ -48,6 +48,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { FileBrowser, FilePreview } from "@/components/workbench/file-browser"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { ScopedStatusCapsule, StatusCapsuleScope, useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { inspectRpcError, isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -395,7 +397,9 @@ export const SidePanel = memo(function SidePanel({
           </Button>
         </GlassPillGroup>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
+      <StatusCapsuleScope>
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
+          <ScopedStatusCapsule className="top-2" />
         {tabs.map((tab) => {
           const active = tab.id === activeId
           if (tab.kind === "terminal") {
@@ -504,7 +508,8 @@ export const SidePanel = memo(function SidePanel({
             <span className="text-xs">{t("panel.noTabs")}</span>
           </button>
         )}
-      </div>
+        </div>
+      </StatusCapsuleScope>
     </aside>
   )
 })
@@ -1351,6 +1356,26 @@ function ConversationTerminal({
     await create()
   }
 
+  const terminalErrorItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!active || !error) return []
+    return [
+      {
+        id: `panel-terminal-error-${tabId}`,
+        tone: "danger",
+        icon: "danger",
+        label: t("statusCapsule.terminalFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          loading: busy,
+          onClick: () => void create(),
+        },
+      },
+    ]
+  }, [active, busy, create, error, t, tabId])
+
+  const hasStatusScope = useStatusCapsuleNotice(`panel-terminal-${tabId}`, terminalErrorItems, 60)
+
   if (!device || device.presence !== "online") {
     return <p className="p-4 text-sm text-muted-foreground">{t("panel.offline")}</p>
   }
@@ -1399,7 +1424,7 @@ function ConversationTerminal({
             </Button>
           </>
         )}
-        {error && (
+        {!hasStatusScope && error && (
           <p role="alert" className="text-xs text-destructive">
             {error}
           </p>

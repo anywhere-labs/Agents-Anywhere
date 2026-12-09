@@ -144,7 +144,7 @@ export function StatusCapsule({
     <div
       data-slot="status-capsule-host"
       className={cn(
-        "pointer-events-none absolute inset-x-0 top-[calc(3.875rem+env(safe-area-inset-top,0px))] z-30 flex justify-center px-3 sm:px-6",
+        "@container/capsule pointer-events-none absolute inset-x-0 top-[calc(3.875rem+env(safe-area-inset-top,0px))] z-30 flex justify-center px-3",
         className
       )}
     >
@@ -169,7 +169,7 @@ export function StatusCapsule({
               }
             }}
             className={cn(
-              "aa-status-capsule desktop-no-drag inline-flex h-8 max-w-[min(calc(100vw-2rem),24rem)] cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-medium transition-[background-color,border-color,transform] duration-150 hover:bg-popover/96 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none motion-reduce:active:scale-100",
+              "aa-status-capsule desktop-no-drag inline-flex h-8 max-w-[min(100cqi,24rem)] cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-medium transition-[background-color,border-color,transform] duration-150 hover:bg-popover/96 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none motion-reduce:active:scale-100",
               GLASS_PILL_SURFACE,
               "bg-popover/88 dark:bg-popover/84",
               toneRing
@@ -201,7 +201,7 @@ export function StatusCapsule({
         ) : (
           <div
             className={cn(
-              "aa-status-capsule inline-flex h-8 max-w-[min(calc(100vw-2rem),24rem)] items-center gap-2 rounded-full px-3 text-xs font-medium",
+              "aa-status-capsule inline-flex h-8 max-w-[min(100cqi,24rem)] items-center gap-2 rounded-full px-3 text-xs font-medium",
               GLASS_PILL_SURFACE,
               "bg-popover/88 dark:bg-popover/84",
               toneRing
@@ -223,7 +223,7 @@ export function StatusCapsule({
             role="region"
             aria-label={primary.label}
             className={cn(
-              "aa-status-capsule mt-2 w-[min(calc(100vw-2rem),24rem)] overflow-hidden rounded-2xl border border-border/90 bg-popover/96 p-3 text-popover-foreground shadow-[0_8px_28px_-8px_rgb(0_0_0/0.18)] backdrop-blur-xl dark:border-border/75 dark:bg-popover/95 dark:shadow-[0_12px_32px_-8px_rgb(0_0_0/0.85)]"
+              "aa-status-capsule mt-2 w-[min(100cqi,24rem)] overflow-hidden rounded-2xl border border-border/90 bg-popover/96 p-3 text-popover-foreground shadow-[0_8px_28px_-8px_rgb(0_0_0/0.18)] backdrop-blur-xl dark:border-border/75 dark:bg-popover/95 dark:shadow-[0_12px_32px_-8px_rgb(0_0_0/0.85)]"
             )}
           >
             <div className="flex items-center justify-between gap-2 pb-2">

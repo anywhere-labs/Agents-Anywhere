@@ -4,7 +4,7 @@
 // conversation can open (files, changes, terminal) and — below them — what the session holds so far: the agent's plan,
 // checklists, artifacts, command logs and background tasks. Tab kinds are the views; this page is the overview.
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   BotIcon,
   ChevronRightIcon,
@@ -29,11 +29,15 @@ import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useSlotWatch } from "@/lib/aap/use-slot-watch"
 import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
+import { isTerminalStreamError } from "@/lib/platform/reconnect-policy"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import {
@@ -634,6 +638,8 @@ function EntryRow({
 }
 
 const PANEL_SLOT_KINDS: SlotKind[] = ["document", "checklist", "log"]
+const PANEL_SLOTS_HEALTHY_RESET_MS = 10_000
+const PANEL_SLOTS_RECOVERED_MS = 1_600
 
 function SessionOverview({
   tunnelManager,
@@ -652,36 +658,96 @@ function SessionOverview({
 }) {
   const { t } = useI18n()
   const [reloadNonce, setReloadNonce] = useState(0)
-  const slotsKey = tunnelManager && device && sessionId ? `${device.id}|${sessionId}|${reloadNonce}` : null
+  const slotsOnline = device?.presence === "online"
+  const slotsKey = tunnelManager && device && slotsOnline && sessionId ? `${device.id}|${sessionId}` : null
   const [panelSlotsState, setPanelSlotsState] = useState<{
     key: string
     slots: SlotSummary[]
     error: string | null
-  }>({ key: "", slots: [], error: null })
+    reconnecting: boolean
+    attempt: number
+  }>({ key: "", slots: [], error: null, reconnecting: false, attempt: 0 })
+  const [reconnectedFlash, setReconnectedFlash] = useState(false)
+  const hadSlotErrorRef = useRef(false)
 
   // Non-inline slots (`document`, `checklist`, `log`) are omitted from the main conversation stream
-  // and subscribed live here ONLY while the side panel overview is mounted.
+  // and subscribed live here ONLY while the side panel overview is mounted, with automatic backoff reconnect.
   useEffect(() => {
     if (!slotsKey || !tunnelManager || !device) return
     const abort = new AbortController()
     let current: SlotSummary[] = []
+    let attempt = 0
+    let recoveredTimer: number | null = null
+
     void (async () => {
-      try {
-        for await (const ev of tunnelManager.watchSessionSlots(device, sessionId, PANEL_SLOT_KINDS, abort.signal)) {
-          if (abort.signal.aborted) break
-          current = applySlotsWatchEvent(current, ev)
-          setPanelSlotsState({ key: slotsKey, slots: current, error: null })
+      while (!abort.signal.aborted) {
+        const startedAt = Date.now()
+        try {
+          for await (const ev of tunnelManager.watchSessionSlots(device, sessionId, PANEL_SLOT_KINDS, abort.signal)) {
+            if (abort.signal.aborted) break
+            if (Date.now() - startedAt >= PANEL_SLOTS_HEALTHY_RESET_MS) {
+              attempt = 0
+            }
+            current = applySlotsWatchEvent(current, ev)
+            setPanelSlotsState({ key: slotsKey, slots: current, error: null, reconnecting: false, attempt: 0 })
+            if (hadSlotErrorRef.current) {
+              hadSlotErrorRef.current = false
+              setReconnectedFlash(true)
+              if (recoveredTimer !== null) window.clearTimeout(recoveredTimer)
+              recoveredTimer = window.setTimeout(() => setReconnectedFlash(false), PANEL_SLOTS_RECOVERED_MS)
+            }
+          }
+          if (abort.signal.aborted) return
+          // Stream ended unexpectedly while session overview is mounted: retry with backoff.
+          hadSlotErrorRef.current = true
+          attempt += 1
+          setPanelSlotsState((prev) => ({
+            key: slotsKey,
+            slots: prev.key === slotsKey ? prev.slots : current,
+            error: null,
+            reconnecting: true,
+            attempt,
+          }))
+          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 20_000), abort.signal)
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
+        } catch (err) {
+          if (abort.signal.aborted) return
+          const msg = err instanceof Error ? err.message : String(err)
+          if (isTerminalStreamError(err)) {
+            setPanelSlotsState((prev) => ({
+              key: slotsKey,
+              slots: prev.key === slotsKey ? prev.slots : current,
+              error: msg,
+              reconnecting: false,
+              attempt: 0,
+            }))
+            return
+          }
+          hadSlotErrorRef.current = true
+          if (Date.now() - startedAt >= PANEL_SLOTS_HEALTHY_RESET_MS) {
+            attempt = 0
+          }
+          attempt += 1
+          setPanelSlotsState((prev) => ({
+            key: slotsKey,
+            slots: prev.key === slotsKey ? prev.slots : current,
+            error: msg,
+            reconnecting: true,
+            attempt,
+          }))
+          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 20_000), abort.signal)
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
         }
-      } catch (err) {
-        if (abort.signal.aborted) return
-        const msg = err instanceof Error ? err.message : String(err)
-        setPanelSlotsState({ key: slotsKey, slots: current, error: msg })
       }
     })()
+
     return () => {
       abort.abort()
+      if (recoveredTimer !== null) window.clearTimeout(recoveredTimer)
     }
-  }, [device, sessionId, slotsKey, tunnelManager])
+  }, [device, reloadNonce, sessionId, slotsKey, tunnelManager])
 
   const plan = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -702,6 +768,59 @@ function SessionOverview({
     return [...byId.values()]
   }, [activePanelState?.slots, control?.slots])
   const slotsError = activePanelState?.error ?? null
+  const slotsReconnecting = Boolean(activePanelState?.reconnecting)
+  const slotsAttempt = activePanelState?.attempt ?? 0
+
+  const slotStatusItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (slotsReconnecting) {
+      return [
+        {
+          id: "panel-slots-reconnecting",
+          tone: "info",
+          icon: "reconnecting",
+          label: t("statusCapsule.panelSlotsReconnecting"),
+          detail:
+            slotsAttempt > 0
+              ? t("statusCapsule.reconnectingAttempt", { attempt: slotsAttempt })
+              : undefined,
+          technicalDetail: slotsError ?? undefined,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            onClick: () => setReloadNonce((n) => n + 1),
+          },
+        },
+      ]
+    }
+    if (slotsError) {
+      return [
+        {
+          id: "panel-slots-error",
+          tone: "danger",
+          icon: "danger",
+          label: t("statusCapsule.panelSlotsError"),
+          technicalDetail: slotsError,
+          action: {
+            label: t("statusCapsule.retryNow"),
+            onClick: () => setReloadNonce((n) => n + 1),
+          },
+        },
+      ]
+    }
+    if (reconnectedFlash) {
+      return [
+        {
+          id: "panel-slots-reconnected",
+          tone: "success",
+          icon: "reconnected",
+          label: t("statusCapsule.reconnected"),
+        },
+      ]
+    }
+    return []
+  }, [reconnectedFlash, slotsAttempt, slotsError, slotsReconnecting, t])
+
+  useStatusCapsuleNotice("panel-slots", slotStatusItems, 70)
+
   const timelines = useMemo(() => slots.filter((s) => s.kind === "timeline"), [slots])
   const checklists = useMemo(() => slots.filter((s) => s.kind === "checklist"), [slots])
   const documents = useMemo(() => slots.filter((s) => s.kind === "document"), [slots])
@@ -709,23 +828,10 @@ function SessionOverview({
   const background = control?.background ?? []
   const done = plan?.entries.filter((e) => e.status === "completed").length ?? 0
 
-  if (!plan && slots.length === 0 && background.length === 0 && !slotsError) return null
+  if (!plan && slots.length === 0 && background.length === 0) return null
 
   return (
     <>
-      {slotsError && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-2.5 py-2 text-xs text-destructive">
-          <span className="min-w-0 truncate">{slotsError}</span>
-          <button
-            type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
-            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
-          >
-            <RefreshCwIcon className="size-3" aria-hidden />
-            {t("wb.retry")}
-          </button>
-        </div>
-      )}
       {plan && (
         <section className="space-y-1.5">
           <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
