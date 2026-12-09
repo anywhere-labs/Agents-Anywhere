@@ -264,6 +264,22 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     ],
   },
   {
+    id: "minimax",
+    name: "MiniMax Code",
+    website: "https://github.com/MiniMax-AI/minimax-code",
+    protocol: "acp",
+    programs: ["mcode"],
+    folders: ["%MCODE_INSTALL_DIR%/bin", "~/.minimax-code/bin", "~/.local/bin"],
+    args: ["acp"],
+    login: ["login"],
+    scratchDirs: ["~/.minimax"],
+    install: [
+      script("curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash"),
+      powershell("irm https://filecdn.minimax.chat/public/install.ps1 | iex"),
+      npm("@minimax-ai/code", "--allow-scripts=@minimax-ai/code,better-sqlite3"),
+    ],
+  },
+  {
     id: "goose",
     name: "goose",
     website: "https://goose-docs.ai/docs/getting-started/installation",

@@ -79,6 +79,8 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   pi: "Pi",
   cursor: "Cursor",
   amp: "Amp",
+  minimax: "MiniMax Code",
+  mcode: "MiniMax Code",
 }
 
 const IGNORED_PARAM_KEYS = new Set([
