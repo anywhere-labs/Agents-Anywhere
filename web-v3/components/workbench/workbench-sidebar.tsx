@@ -22,7 +22,6 @@ import {
   BarChart3Icon,
   CheckCheckIcon,
   CheckIcon,
-  ChevronDownIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
   CircleAlertIcon,
@@ -134,6 +133,7 @@ import {
   deviceHref,
   formatProjectDisplayName,
   isRemoteEncryptedDevice,
+  partitionSidebarSessions,
   sessionHref,
   sessionKey,
   tildePath,
@@ -191,7 +191,12 @@ function SectionTrigger({ label, open }: { label: string; open: boolean }) {
       }
     >
       <span className="truncate">{label}</span>
-      {open ? <ChevronDownIcon className="size-3.5 shrink-0" /> : <ChevronRightIcon className="size-3.5 shrink-0" />}
+      <ChevronRightIcon
+        className={cn(
+          "size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          open && "rotate-90"
+        )}
+      />
     </CollapsibleTrigger>
   )
 }
@@ -1001,12 +1006,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       tildePath(project.cwd) === "~" && project.name === "~" ? t("newConv.homeDirectory") : project.name
     const containsActiveSession = project.sessions.some((s) => sessionKey(s) === activeSessionKey)
     const menuOpen = openProjectMenuKey === project.key
+    const keepActionsVisible = containsActiveSession || menuOpen
     const showAllSessions = Boolean(expandedSessionProjects[project.key])
-    const { visible: visibleSessions, hiddenCount } = capSidebarSessions(project.sessions, {
-      expanded: showAllSessions,
+    const sessionPartition = partitionSidebarSessions(project.sessions, {
       activeKey: activeSessionKey,
       limit: PROJECT_SESSION_PREVIEW,
     })
+    const renderProjectSessionRow = (s: SessionSummary) => {
+      const fullIndex = project.sessions.findIndex((item) => item.id === s.id)
+      return renderRow(s, true, {
+        projectKey: project.key,
+        list: project.sessions,
+        index: fullIndex >= 0 ? fullIndex : 0,
+        online: project.deviceOnline,
+      })
+    }
 
     const sameDeviceProjects = sectionList.filter((g) => g.deviceId === project.deviceId)
     const sameDeviceIndex = sameDeviceProjects.findIndex((g) => g.key === project.key)
@@ -1158,8 +1172,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       <SidebarMenuButton
                         data-multiline={identityLine ? "" : undefined}
                         className={cn(
-                          "pr-3 text-muted-foreground group-focus-within/project:pr-14 group-hover/project:pr-14",
-                          menuOpen && "pr-14",
+                          "pr-3 text-muted-foreground group-focus-within/project:pr-15 group-hover/project:bg-sidebar-accent group-hover/project:pr-15 group-hover/project:text-sidebar-accent-foreground",
+                          menuOpen && "bg-sidebar-accent text-sidebar-accent-foreground",
+                          keepActionsVisible && "pr-15",
                           identityLine && "h-auto rounded-[16px] py-1.5",
                           containsActiveSession && "text-foreground"
                         )}
@@ -1188,11 +1203,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </Tooltip>
 
             <div
+              data-project-actions=""
+              data-visible={keepActionsVisible ? "true" : undefined}
               className={cn(
-                "pointer-events-none absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity",
+                "pointer-events-none absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
                 "group-hover/project:pointer-events-auto group-hover/project:opacity-100",
                 "group-focus-within/project:pointer-events-auto group-focus-within/project:opacity-100",
-                menuOpen && "pointer-events-auto opacity-100"
+                keepActionsVisible && "pointer-events-auto opacity-100"
               )}
             >
               <DropdownMenu
@@ -1205,7 +1222,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       type="button"
                       aria-label={t("conv.more")}
                       onClick={(e) => e.stopPropagation()}
-                      className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                      className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none dark:hover:bg-foreground/12"
                     />
                   }
                 >
@@ -1290,7 +1307,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         e.stopPropagation()
                         go(`/new?device=${encodeURIComponent(project.deviceId)}&cwd=${encodeURIComponent(project.cwd)}`)
                       }}
-                      className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none disabled:opacity-40"
+                      className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none disabled:opacity-40 dark:hover:bg-foreground/12"
                     />
                   }
                 >
@@ -1301,39 +1318,56 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </div>
           </div>
 
-          <CollapsibleContent>
-            <SidebarMenu className="mt-0.5 pl-3">
+          <CollapsibleContent className="-mx-1 px-1">
+            <div className="pt-0.5 pb-0.5 pl-3">
               {project.sessions.length === 0 ? (
-                <SidebarMenuItem>
-                  <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("projects.emptySessions")}</p>
-                </SidebarMenuItem>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("projects.emptySessions")}</p>
+                  </SidebarMenuItem>
+                </SidebarMenu>
               ) : (
-                visibleSessions.map((s) => {
-                  const fullIndex = project.sessions.findIndex((item) => item.id === s.id)
-                  return renderRow(s, true, {
-                    projectKey: project.key,
-                    list: project.sessions,
-                    index: fullIndex >= 0 ? fullIndex : 0,
-                    online: project.deviceOnline,
-                  })
-                })
+                <>
+                  <SidebarMenu>{sessionPartition.head.map(renderProjectSessionRow)}</SidebarMenu>
+                  {sessionPartition.beforeActive.length > 0 && (
+                    <Collapsible open={showAllSessions}>
+                      <CollapsibleContent className="-mx-1 px-1">
+                        <SidebarMenu className="pt-1">
+                          {sessionPartition.beforeActive.map(renderProjectSessionRow)}
+                        </SidebarMenu>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  )}
+                  {sessionPartition.activeOverflow && (
+                    <SidebarMenu className="pt-1">
+                      {renderProjectSessionRow(sessionPartition.activeOverflow)}
+                    </SidebarMenu>
+                  )}
+                  {sessionPartition.afterActive.length > 0 && (
+                    <Collapsible open={showAllSessions}>
+                      <CollapsibleContent className="-mx-1 px-1">
+                        <SidebarMenu className="pt-1">
+                          {sessionPartition.afterActive.map(renderProjectSessionRow)}
+                        </SidebarMenu>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  )}
+                  {sessionPartition.overflowCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedSessionProjects((prev) => ({ ...prev, [project.key]: !prev[project.key] }))
+                      }
+                      className="mt-1 w-full rounded-full px-3 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                    >
+                      {showAllSessions
+                        ? t("projects.showFewerSessions")
+                        : t("projects.showMoreSessions", { count: sessionPartition.overflowCount })}
+                    </button>
+                  )}
+                </>
               )}
-              {project.sessions.length > PROJECT_SESSION_PREVIEW && (
-                <SidebarMenuItem>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedSessionProjects((prev) => ({ ...prev, [project.key]: !prev[project.key] }))
-                    }
-                    className="w-full rounded-full px-3 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
-                  >
-                    {showAllSessions
-                      ? t("projects.showFewerSessions")
-                      : t("projects.showMoreSessions", { count: hiddenCount })}
-                  </button>
-                </SidebarMenuItem>
-              )}
-            </SidebarMenu>
+            </div>
           </CollapsibleContent>
         </Collapsible>
       </li>
@@ -1523,8 +1557,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </button>
           )}
         </SidebarGroupLabel>
-        <CollapsibleContent>
-          <SidebarGroupContent>
+        <CollapsibleContent className="-mx-1 px-1">
+          <SidebarGroupContent className="py-0.5">
             <SidebarMenu>
               {devices.length === 0 ? (
                 <SidebarMenuItem>
@@ -2091,8 +2125,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <SidebarGroupLabel>
                     <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
                   </SidebarGroupLabel>
-                  <CollapsibleContent>
-                    <SidebarGroupContent>
+                  <CollapsibleContent className="-mx-1 px-1">
+                    <SidebarGroupContent className="py-0.5">
                       <SidebarMenu>
                         {devSections.pinnedProjects.map((project) =>
                           renderCrossDeviceProjectItem(project, devSections.pinnedProjects, { hideDeviceName: true })
@@ -2127,8 +2161,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     </Tooltip>
                   )}
                 </SidebarGroupLabel>
-                <CollapsibleContent>
-                  <SidebarGroupContent>
+                <CollapsibleContent className="-mx-1 px-1">
+                  <SidebarGroupContent className="py-0.5">
                     <SidebarMenu>
                       {devSections.regularProjects.length === 0 ? (
                         <SidebarMenuItem>
@@ -2188,8 +2222,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       </Tooltip>
                     )}
                   </SidebarGroupLabel>
-                  <CollapsibleContent>
-                    <SidebarGroupContent>
+                  <CollapsibleContent className="-mx-1 px-1">
+                    <SidebarGroupContent className="py-0.5">
                       <SidebarMenu>
                         {renderRecentGroups(devRecentCapped.visible)}
                         {devRecentCapped.hiddenCount > 0 && (
@@ -2266,8 +2300,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <SidebarGroupLabel>
               <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
             </SidebarGroupLabel>
-            <CollapsibleContent>
-              <SidebarGroupContent>
+            <CollapsibleContent className="-mx-1 px-1">
+              <SidebarGroupContent className="py-0.5">
                 <SidebarMenu>
                   {pinnedProjects.map((project) => renderCrossDeviceProjectItem(project, pinnedProjects))}
                   {pinnedSessions.map((s) => renderRow(s, false))}
@@ -2376,8 +2410,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
             </Tooltip>
           </SidebarGroupLabel>
-          <CollapsibleContent>
-            <SidebarGroupContent>
+          <CollapsibleContent className="-mx-1 px-1">
+            <SidebarGroupContent className="py-0.5">
               <SidebarMenu>
                 {regularProjects.length === 0 ? (
                   <SidebarMenuItem>
@@ -2447,8 +2481,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 </Tooltip>
               )}
             </SidebarGroupLabel>
-            <CollapsibleContent>
-              <SidebarGroupContent>
+            <CollapsibleContent className="-mx-1 px-1">
+              <SidebarGroupContent className="py-0.5">
                 <SidebarMenu>
                   {renderRecentGroups(recentCapped.visible)}
                   {recentCapped.hiddenCount > 0 && (
