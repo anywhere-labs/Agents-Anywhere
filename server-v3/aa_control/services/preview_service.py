@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlencode
@@ -50,6 +51,9 @@ from aa_control.core.utc import unix_ms_to_iso
 from aa_control.infra.db.repositories import ControlRepository, PreviewPolicyRow, PreviewRow
 from aa_control.infra.redis_store import PreviewAuthCodeRecord, RedisControlStore
 
+_GATEWAY_CACHE_TTL_SECONDS = 5.0
+_GATEWAY_CACHE_MAX_ENTRIES = 2048
+
 
 class PreviewService:
     """Port preview slot allocation, FRP HTTP Plugin verification, private gateway auth, and admin policies."""
@@ -60,10 +64,42 @@ class PreviewService:
         settings: ControlSettings,
         repo: ControlRepository,
         redis_store: RedisControlStore,
+        gateway_cache_ttl_seconds: float = _GATEWAY_CACHE_TTL_SECONDS,
     ) -> None:
         self._settings = settings
         self._repo = repo
         self._redis = redis_store
+        self._gateway_cache_ttl = max(0.0, float(gateway_cache_ttl_seconds))
+        self._gateway_cache: OrderedDict[str, tuple[float, PreviewRow]] = OrderedDict()
+
+    def _get_cached_gateway_row(self, subdomain: str) -> PreviewRow | None:
+        if self._gateway_cache_ttl <= 0.0:
+            return None
+        key = subdomain.lower()
+        entry = self._gateway_cache.get(key)
+        if entry is None:
+            return None
+        expires_mono, row = entry
+        if time.monotonic() >= expires_mono:
+            self._gateway_cache.pop(key, None)
+            return None
+        self._gateway_cache.move_to_end(key)
+        return row
+
+    def _put_cached_gateway_row(self, row: PreviewRow) -> None:
+        if self._gateway_cache_ttl <= 0.0:
+            return
+        key = row.subdomain.lower()
+        self._gateway_cache[key] = (time.monotonic() + self._gateway_cache_ttl, row)
+        self._gateway_cache.move_to_end(key)
+        while len(self._gateway_cache) > _GATEWAY_CACHE_MAX_ENTRIES:
+            self._gateway_cache.popitem(last=False)
+
+    def invalidate_gateway_cache(self, subdomain: str | None = None) -> None:
+        if subdomain is None:
+            self._gateway_cache.clear()
+        else:
+            self._gateway_cache.pop(subdomain.lower(), None)
 
     async def _policy_defaults(self) -> PreviewPolicyDefaults:
         base = self._settings.previews.policy_defaults()
@@ -250,6 +286,7 @@ class PreviewService:
             update_title=update_title,
         )
         assert updated is not None
+        self.invalidate_gateway_cache(updated.subdomain)
         await self._repo.record_audit(
             user_id=user_id,
             actor=f"user:{user_id}",
@@ -272,6 +309,7 @@ class PreviewService:
         if row.user_id != user_id:
             raise ForbiddenError("preview belongs to another account")
         closed = await self._repo.close_preview(row.id)
+        self.invalidate_gateway_cache(row.subdomain)
         if closed:
             await self._repo.record_audit(
                 user_id=user_id,
@@ -385,12 +423,19 @@ class PreviewService:
         sub = extract_preview_subdomain(host, domain)
         if sub is None:
             return False, None, "invalid_preview_host"
-        row = await self._repo.get_preview_by_subdomain(sub)
-        if row is None or row.status != "active" or row.expires_at <= int(time.time()):
-            return False, None, "preview_not_found"
-        owner = await self._repo.get_user_by_id(row.user_id)
-        if owner is None or owner.disabled:
-            return False, None, "preview_not_found"
+        now_ts = int(time.time())
+        row = self._get_cached_gateway_row(sub)
+        if row is not None and (row.status != "active" or row.expires_at <= now_ts):
+            self.invalidate_gateway_cache(sub)
+            row = None
+        if row is None:
+            row = await self._repo.get_preview_by_subdomain(sub)
+            if row is None or row.status != "active" or row.expires_at <= now_ts:
+                return False, None, "preview_not_found"
+            owner = await self._repo.get_user_by_id(row.user_id)
+            if owner is None or owner.disabled:
+                return False, None, "preview_not_found"
+            self._put_cached_gateway_row(row)
         if row.visibility == "public":
             return True, row, "public"
         if not cookie_value:
@@ -454,7 +499,10 @@ class PreviewService:
 
     async def close_expired_slots(self, *, now_unix: int | None = None) -> int:
         """Mark expired active preview rows as closed in Postgres."""
-        return await self._repo.close_expired_previews(now_unix=now_unix)
+        closed = await self._repo.close_expired_previews(now_unix=now_unix)
+        if closed > 0:
+            self.invalidate_gateway_cache()
+        return closed
 
     # ------------------------------------------------------------------
     # Admin Console: Active Previews & Per-User Policies
@@ -497,6 +545,7 @@ class PreviewService:
         if row is None:
             raise NotFoundError(f"preview {preview_id} not found", code="preview_not_found")
         closed = await self._repo.close_preview(row.id)
+        self.invalidate_gateway_cache(row.subdomain)
         if closed:
             await self._repo.record_audit(
                 user_id=row.user_id,

@@ -1,0 +1,113 @@
+# Agents Anywhere v3 reverse proxy (Caddy 2) — Wildcard TLS edition for Port Previews
+#
+# Use together with `compose.preview-wildcard.yml` so a standalone `preview-cert-renewer` container
+# (`acme.sh` + DNS-01, e.g. Volcengine `dns_volcengine`) issues and renews `*.{$AA_PREVIEW_DOMAIN}`
+# into the shared `preview-certs` volume mounted read-only at `/etc/caddy/certs`.
+#
+# Eliminates the 3–15s first-open latency of `on_demand_tls` and avoids Let's Encrypt's 50 certs/week
+# per-registered-domain rate limit.
+
+{$AA_DOMAIN} {
+	# Never expose internal control-plane endpoints (frps plugin, preview check, tls-ask) publicly.
+	handle /api/control/internal/* {
+		respond 404
+	}
+	handle /internal/* {
+		respond 404
+	}
+
+	# Control plane HTTP + SSE + MCP API under /api/control/*
+	handle_path /api/control/* {
+		encode zstd gzip
+		reverse_proxy control:8080 {
+			flush_interval -1
+		}
+	}
+
+	# Root-level MCP OAuth discovery (RFC 8414 / RFC 9728) + MCP endpoint + health probes
+	@well_known_protected path /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+	handle @well_known_protected {
+		rewrite * /.well-known/oauth-protected-resource
+		reverse_proxy control:8080
+	}
+	@well_known_auth path /.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/*
+	handle @well_known_auth {
+		rewrite * /.well-known/oauth-authorization-server
+		reverse_proxy control:8080
+	}
+	handle /mcp {
+		reverse_proxy control:8080 {
+			flush_interval -1
+		}
+	}
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy control:8080
+	}
+
+	# MeshCall Router (WebSocket at /mesh and HTTP /v1/call under /mesh/*)
+	handle /mesh {
+		rewrite * /
+		reverse_proxy router:8765 {
+			flush_interval -1
+		}
+	}
+	handle_path /mesh/* {
+		reverse_proxy router:8765 {
+			flush_interval -1
+		}
+	}
+
+	# Bundled Cloud Drive S3 (RustFS, path-style) under /<bucket>/* — preserves URI & Host for SigV4.
+	handle /{$AA_S3_BUCKET:aa-drive}/* {
+		@s3_preflight method OPTIONS
+		handle @s3_preflight {
+			header Access-Control-Allow-Origin "*"
+			header Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+			header Access-Control-Allow-Headers "Content-Type, Content-MD5, Content-Disposition, Content-Length, Authorization, X-Amz-Content-Sha256, X-Amz-Date, X-Amz-Security-Token, X-Amz-User-Agent"
+			header Access-Control-Max-Age "86400"
+			respond 204
+		}
+		request_body {
+			max_size 2GB
+		}
+		header Content-Security-Policy "default-src 'none'; sandbox"
+		header X-Content-Type-Options "nosniff"
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Expose-Headers "ETag, Content-Length, Content-Type"
+		reverse_proxy s3:9000
+	}
+
+	# Web workbench (Next.js standalone)
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
+	}
+}
+
+# Authenticated Port Previews gateway using a pre-issued wildcard certificate shared from `preview-cert-renewer`.
+*.{$AA_PREVIEW_DOMAIN:preview.localhost} {
+	tls /etc/caddy/certs/preview.crt /etc/caddy/certs/preview.key
+
+	# One-time auth code exchange -> sets host-only __Host-aa_preview cookie & 302 redirects.
+	handle /__aa/auth {
+		reverse_proxy control:8080 {
+			header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+		}
+	}
+
+	# Strip Upgrade/Connection on the forward_auth subrequest so Uvicorn handles /internal/previews/check as plain HTTP;
+	# the upstream reverse_proxy to frps:8081 still preserves the original WebSocket upgrade headers.
+	handle {
+		forward_auth control:8080 {
+			uri /internal/previews/check
+			header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+			header_up -Upgrade
+			header_up -Connection
+			copy_headers X-Robots-Tag
+		}
+		reverse_proxy frps:8081 {
+			flush_interval -1
+		}
+	}
+}
