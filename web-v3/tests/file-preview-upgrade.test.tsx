@@ -1,0 +1,180 @@
+import { renderToStaticMarkup } from "react-dom/server"
+import { describe, expect, it } from "vitest"
+
+import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
+import { CsvTableViewer, ImageFileViewer, JsonTreeViewer } from "@/components/workbench/media-file-viewers"
+import { classifyPreviewFile, languageForPath, mimeOfPath } from "@/lib/workbench/file-lang"
+import {
+  FilePreviewCache,
+  findLineMatches,
+  parseDelimitedTable,
+  resolveRelativeDevicePath,
+  shouldHighlightCode,
+  tryParseJsonPreview,
+} from "@/lib/workbench/file-preview-utils"
+import { addFileTab, type PanelTabSpec } from "@/lib/workbench/panel-tabs"
+import type { ReadFileResult } from "@/lib/types/v3"
+
+function makeReadResult(content: string, overrides: Partial<ReadFileResult> = {}): ReadFileResult {
+  return {
+    path: "/repo/a.ts",
+    size: content.length,
+    offset: 0,
+    bytes_read: content.length,
+    eof: true,
+    encoding: "utf8",
+    content,
+    mtime: "2026-12-10T00:00:00Z",
+    ...overrides,
+  }
+}
+
+describe("file-lang classification & languages", () => {
+  it("classifies SVG separately from raster images and recognizes media, csv, json, and binaries", () => {
+    expect(classifyPreviewFile("/a/logo.svg")).toBe("svg")
+    expect(classifyPreviewFile("/a/photo.PNG")).toBe("image")
+    expect(classifyPreviewFile("/a/doc.pdf")).toBe("pdf")
+    expect(classifyPreviewFile("/a/voice.mp3")).toBe("audio")
+    expect(classifyPreviewFile("/a/demo.mp4")).toBe("video")
+    expect(classifyPreviewFile("/a/data.csv")).toBe("csv")
+    expect(classifyPreviewFile("/a/data.tsv")).toBe("csv")
+    expect(classifyPreviewFile("/a/config.json")).toBe("json")
+    expect(classifyPreviewFile("/a/README.md")).toBe("markdown")
+    expect(classifyPreviewFile("/a/archive.zip")).toBe("binary")
+    expect(classifyPreviewFile("/a/app.tsx")).toBe("code")
+  })
+
+  it("maps extended languages and dotfiles cleanly", () => {
+    expect(languageForPath("/a/icon.svg")).toBe("xml")
+    expect(languageForPath("/a/.env.local")).toBe("dotenv")
+    expect(languageForPath("/a/Dockerfile.prod")).toBe("dockerfile")
+    expect(languageForPath("/a/schema.prisma")).toBe("prisma")
+    expect(languageForPath("/a/service.proto")).toBe("proto")
+    expect(mimeOfPath("/a/icon.svg")).toBe("image/svg+xml")
+    expect(mimeOfPath("/a/clip.webm")).toBe("video/webm")
+    expect(mimeOfPath("/a/song.mp3")).toBe("audio/mpeg")
+  })
+})
+
+describe("FilePreviewCache (byte-budgeted LRU)", () => {
+  it("evicts oldest entries once byte budget is exceeded and validates mtime/size matches", () => {
+    const cache = new FilePreviewCache(1000, 10)
+    const a = makeReadResult("a".repeat(200), { path: "/a.ts", mtime: "t1" }) // 400 bytes UTF-16
+    const b = makeReadResult("b".repeat(200), { path: "/b.ts", mtime: "t2" }) // 400 bytes
+    const c = makeReadResult("c".repeat(200), { path: "/c.ts", mtime: "t3" }) // 400 bytes -> evicts a
+
+    cache.set("d1", "/a.ts", a)
+    cache.set("d1", "/b.ts", b)
+    expect(cache.size).toBe(2)
+    // Touch /a.ts so /b.ts becomes oldest
+    expect(cache.getMatching("d1", "/a.ts", "t1", 200)).toBe(a)
+    expect(cache.getMatching("d1", "/a.ts", "stale-mtime", 200)).toBeUndefined()
+
+    cache.set("d1", "/c.ts", c)
+    expect(cache.size).toBe(2)
+    expect(cache.get("d1", "/b.ts")).toBeUndefined()
+    expect(cache.get("d1", "/a.ts")?.result).toBe(a)
+    expect(cache.get("d1", "/c.ts")?.result).toBe(c)
+    expect(cache.byteSize).toBeLessThanOrEqual(1000)
+  })
+})
+
+describe("code syntax guards, search, CSV/JSON & relative Markdown paths", () => {
+  it("blocks highlighting on excessive line counts, huge files, and minified single lines", () => {
+    expect(shouldHighlightCode("const x = 1\nconst y = 2")).toEqual({ allowed: true })
+    expect(shouldHighlightCode("a\n".repeat(2005))).toEqual({ allowed: false, reason: "too_many_lines" })
+    expect(shouldHighlightCode("x".repeat(250_005))).toEqual({ allowed: false, reason: "too_large" })
+    expect(shouldHighlightCode("x".repeat(2500))).toEqual({ allowed: false, reason: "long_line" })
+  })
+
+  it("finds case-insensitive matches across lines", () => {
+    const res = findLineMatches(["Alpha beta", "no hit", "BETA and beta"], "beta")
+    expect(res.totalHits).toBe(3)
+    expect(res.matches).toEqual([
+      { lineIndex: 0, ranges: [[6, 10]] },
+      { lineIndex: 2, ranges: [[0, 4], [9, 13]] },
+    ])
+  })
+
+  it("parses RFC 4180 CSV with quoted commas and escaped quotes", () => {
+    const csv = 'name,note,score\n"Alice, A","said ""hi""",95\nBob,ok,88\n'
+    const parsed = parseDelimitedTable(csv, ",")
+    expect(parsed.headers).toEqual(["name", "note", "score"])
+    expect(parsed.rows).toEqual([
+      ["Alice, A", 'said "hi"', "95"],
+      ["Bob", "ok", "88"],
+    ])
+    expect(parsed.truncatedRows).toBe(false)
+  })
+
+  it("parses valid JSON and resolves relative Markdown image paths on POSIX and Windows", () => {
+    const parsed = tryParseJsonPreview('{"ok":true,"items":[1,2]}')
+    expect(parsed?.value).toEqual({ ok: true, items: [1, 2] })
+    expect(parsed?.formatted).toContain('\n  "ok": true')
+    expect(tryParseJsonPreview("{invalid")).toBeNull()
+
+    expect(resolveRelativeDevicePath("/Users/a/docs/README.md", "./img/arch.png")).toBe("/Users/a/docs/img/arch.png")
+    expect(resolveRelativeDevicePath("/Users/a/docs/README.md", "../assets/logo.svg")).toBe("/Users/a/assets/logo.svg")
+    expect(resolveRelativeDevicePath("D:\\repo\\docs\\guide.md", "../img/demo.webp")).toBe("D:\\repo\\img\\demo.webp")
+    expect(resolveRelativeDevicePath("/Users/a/README.md", "https://example.com/a.png")).toBeNull()
+  })
+})
+
+describe("panel-tabs line jump preservation", () => {
+  it("stores line and bumps lineNonce when re-opening an existing file tab at a new line", () => {
+    const initial: PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
+    const first = addFileTab(initial, "blank:home", "/repo/src/app.ts", () => "tab:1", 42)
+    expect(first.active).toBe("tab:1")
+    expect(first.tabs[1]).toMatchObject({ kind: "file", path: "/repo/src/app.ts", line: 42, lineNonce: 1 })
+
+    const second = addFileTab(first.tabs, "tab:1", "/repo/src/app.ts", () => "tab:2", 180)
+    expect(second.tabs).toHaveLength(2)
+    expect(second.active).toBe("tab:1")
+    expect(second.tabs[1]).toMatchObject({ path: "/repo/src/app.ts", line: 180, lineNonce: 2 })
+  })
+})
+
+describe("SSR rendering smoke for upgraded preview viewers", () => {
+  it("renders CodeFileViewer with line numbers, target line highlight, search bar, and load-more footer", () => {
+    const html = renderToStaticMarkup(
+      <CodeFileViewer
+        text={"const a = 1\nconst b = 2\nconst c = 3"}
+        path="/repo/app.ts"
+        targetLine={2}
+        searchOpen
+        eof={false}
+        loadedBytes={1024 * 1024}
+        totalBytes={3 * 1024 * 1024}
+        onLoadMore={() => undefined}
+      />
+    )
+    expect(html).toContain('data-line="2"')
+    expect(html).toContain('data-highlighted-line="true"')
+    expect(html).toContain('data-slot="code-preview-find-bar"')
+    expect(html).toMatch(/继续加载|Load more/)
+  })
+
+  it("renders virtualized CodeFileViewer without mounting all 5,000 rows", () => {
+    const bigText = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`).join("\n")
+    const html = renderToStaticMarkup(<CodeFileViewer text={bigText} path="/repo/big.log" />)
+    expect(html).toContain('data-line="1"')
+    expect(html).not.toContain('data-line="4999"')
+    expect(html).toMatch(/大文件已关闭语法高亮|Syntax highlighting paused/)
+  })
+
+  it("renders ImageFileViewer, CsvTableViewer, JsonTreeViewer, and guarded HighlightedText cleanly", () => {
+    const imgHtml = renderToStaticMarkup(<ImageFileViewer blobUrl="blob:test" name="logo.svg" path="/a/logo.svg" />)
+    expect(imgHtml).toContain('src="blob:test"')
+
+    const csvHtml = renderToStaticMarkup(<CsvTableViewer text={"a,b\n1,2\n3,4"} path="/a/data.csv" />)
+    expect(csvHtml).toContain("<table")
+    expect(csvHtml).toContain("sticky top-0")
+
+    const jsonHtml = renderToStaticMarkup(<JsonTreeViewer value={{ name: "aa", count: 3 }} />)
+    expect(jsonHtml).toContain("name")
+    expect(jsonHtml).toContain("&quot;aa&quot;")
+
+    const plainHtml = renderToStaticMarkup(<HighlightedText text={"x".repeat(3000)} path="/a/min.js" />)
+    expect(plainHtml).toContain("data-slot=\"code-block\"")
+  })
+})

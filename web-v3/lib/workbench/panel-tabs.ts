@@ -17,6 +17,10 @@ export interface PanelTabSpec {
   terminalId?: string
   /** The file a file tab shows. */
   path?: string
+  /** Optional 1-based line number to jump to & highlight when opened from a citation/link. */
+  line?: number
+  /** Monotonic counter bumped when jumping to a line on an already-open file tab. */
+  lineNonce?: number
   /** The subagent slot / part id a subagent tab shows. */
   subagentId?: string
   /** Display label for a subagent or browser tab before/after its content hydrates. */
@@ -128,21 +132,45 @@ export function normalizePanelTabs(
   return { tabs, active }
 }
 
-/** Open a file in a new tab, or focus the tab already showing it. */
+/** Open a file in a new tab, or focus the tab already showing it (updating target line when given). */
 export function addFileTab(
   tabs: readonly PanelTabSpec[],
   active: string | null,
   path: string,
-  newId: () => string
+  newId: () => string,
+  line?: number
 ): { tabs: PanelTabSpec[]; active: string } {
   const repaired = stripWindowsUriLeadingSlash(path)
+  const validLine = typeof line === "number" && Number.isFinite(line) && line > 0 ? Math.floor(line) : undefined
   const targetKey = canonicalFileTabPathKey(repaired)
   const existing = tabs.find(
     (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
   )
-  if (existing) return { tabs: [...tabs], active: existing.id }
+  if (existing) {
+    if (validLine !== undefined) {
+      const nextNonce = (existing.lineNonce ?? 0) + 1
+      return {
+        tabs: tabs.map((t) =>
+          t.id === existing.id ? { ...t, line: validLine, lineNonce: nextNonce } : t
+        ),
+        active: existing.id,
+      }
+    }
+    return { tabs: [...tabs], active: existing.id }
+  }
   const id = newId()
-  return { tabs: [...tabs, { id, kind: "file", path: repaired }], active: id }
+  return {
+    tabs: [
+      ...tabs,
+      {
+        id,
+        kind: "file",
+        path: repaired,
+        ...(validLine !== undefined ? { line: validLine, lineNonce: 1 } : {}),
+      },
+    ],
+    active: id,
+  }
 }
 
 /** Open a subagent in a new tab, or focus the tab already showing it. */

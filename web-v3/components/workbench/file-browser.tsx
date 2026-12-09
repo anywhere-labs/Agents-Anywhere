@@ -1,10 +1,12 @@
 "use client"
 
 // Files on a device (client-experience-proposal §2.3 文件 / §3.3 预览): a directory list and a file preview, read over
-// the tunnel (Device/list_dirs, Device/read_file ≤ the RPC cap). Text and code are highlighted, Markdown rendered (with
-// a source toggle), images and PDFs shown inline from the bytes; anything else gets a download. `layout="split"` puts
-// list and preview side by side (device page), `"stack"` shows one at a time (the conversation's side panel). Reads
-// are cached per device + path + mtime.
+// the tunnel (Device/list_dirs, Device/fs_stat, Device/fs_read).
+// - Uses `fs_stat` pre-check + byte-budgeted LRU cache to avoid redundant full transfers on tab switches and to skip
+//   blind reads on known non-previewable binaries or oversized media.
+// - Renders virtualized, syntax-guarded code with line numbers, `#L123` jump, `Cmd/Ctrl+F` search, word wrap and
+//   chunked "load more" pagination; Markdown (with relative device images), SVG (rendered/source), raster images
+//   (zoom/fit/checkerboard/dimensions), PDF (with new-tab fallback), audio, video, CSV/TSV tables, and JSON trees.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftIcon,
@@ -19,8 +21,14 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
+  FileArchiveIcon,
+  FileAudioIcon,
+  FileCodeIcon,
   FileIcon,
+  FileJsonIcon,
+  FileSpreadsheetIcon,
   FileTextIcon,
+  FileVideoIcon,
   FolderIcon,
   FolderOpenIcon,
   FolderXIcon,
@@ -29,18 +37,13 @@ import {
   LoaderCircleIcon,
   PencilIcon,
   RefreshCwIcon,
+  SearchIcon,
+  WrapTextIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { Markdown } from "@/components/conversation/markdown"
-import { languageForPath } from "@/lib/workbench/file-lang"
-
-export { languageForPath }
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
-import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
-import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
-import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,15 +51,50 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
+import {
+  AudioFileViewer,
+  CsvTableViewer,
+  DeviceMarkdownPreview,
+  ImageFileViewer,
+  JsonTreeViewer,
+  PdfFileViewer,
+  VideoFileViewer,
+} from "@/components/workbench/media-file-viewers"
+import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
+import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import {
+  classifyPreviewFile,
+  IMAGE_EXT,
+  languageForPath,
+  MD_EXT,
+  mimeOfPath,
+  PDF_EXT,
+  SVG_EXT,
+  type PreviewFileKind,
+} from "@/lib/workbench/file-lang"
+import {
+  bytesOfReadResult,
+  concatBytes,
+  decodeContinuationText,
+  DOWNLOAD_MAX_BYTES,
+  IMAGE_PDF_PREVIEW_MAX_BYTES,
+  MEDIA_PREVIEW_MAX_BYTES,
+  RPC_READ_CHUNK_BYTES,
+  sharedFilePreviewCache,
+  TEXT_PREVIEW_CHUNK_BYTES,
+  tryParseJsonPreview,
+} from "@/lib/workbench/file-preview-utils"
 import { formatSize } from "@/lib/workbench/time"
 import {
+  devicePathBaseName,
+  devicePathDirName,
   isWindowsDriveEntry,
   isWindowsDrivesRoot,
   isWindowsPath,
@@ -66,67 +104,129 @@ import {
   tildePath,
 } from "@/lib/workbench/tree"
 
+export { HighlightedText, IMAGE_EXT, languageForPath, MD_EXT, PDF_EXT, SVG_EXT }
+
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 type DirEntry = ListDirsResult["entries"][number]
 
-const PREVIEW_MAX = 1024 * 1024
-const BINARY_MAX = 8 * 1024 * 1024
-/** A download reads the whole file over the tunnel in BINARY_MAX slices; past this it is not offered. */
-const DOWNLOAD_MAX = 256 * 1024 * 1024
+type PreviewPayload =
+  | { kind: "ready"; result: ReadFileResult; blobBytes?: Uint8Array }
+  | { kind: "binary_meta"; size: number; mtime: string; reason: "binary" | "too_large"; limit?: number }
+  | { kind: "directory" }
 
-const bytesOf = (r: ReadFileResult) =>
-  r.encoding === "base64" ? base64ToBytes(r.content) : new TextEncoder().encode(r.content)
-
-export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i
-export const PDF_EXT = /\.pdf$/i
-export const MD_EXT = /\.(md|markdown|mdx)$/i
-const MIME_BY_EXT: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  svg: "image/svg+xml",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-  pdf: "application/pdf",
-}
-const mimeOf = (path: string) => MIME_BY_EXT[(path.split(".").pop() ?? "").toLowerCase()] ?? "application/octet-stream"
-
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
-
-// device + path + mtime → read result (a few recent ones).
-const readCache = new Map<string, ReadFileResult>()
-function remember(key: string, value: ReadFileResult) {
-  readCache.set(key, value)
-  if (readCache.size > 40) readCache.delete(readCache.keys().next().value!)
-}
-
-export function HighlightedText({ text, path }: { text: string; path: string }) {
-  const lines = useHighlightedCode(text, languageForPath(path))
-  return (
-    <CodeBlock size="sm" className="rounded-2xl border-0 bg-background">
-      <CodeBlockContent lineNumbers={false} className="text-xs">
-        {lines.map((line, i) => (
-          <CodeBlockLine key={i}>{line}</CodeBlockLine>
-        ))}
-      </CodeBlockContent>
-    </CodeBlock>
-  )
+/** File-type specific icon used in FilePreview header, FileBrowser tree, and SidePanel tabs. */
+export function FileTypeIcon({
+  path,
+  className = "size-4 shrink-0 text-muted-foreground",
+}: {
+  path: string
+  className?: string
+}) {
+  const kind = classifyPreviewFile(path)
+  switch (kind) {
+    case "image":
+    case "svg":
+      return <ImageIcon className={className} aria-hidden />
+    case "audio":
+      return <FileAudioIcon className={className} aria-hidden />
+    case "video":
+      return <FileVideoIcon className={className} aria-hidden />
+    case "csv":
+      return <FileSpreadsheetIcon className={className} aria-hidden />
+    case "json":
+      return <FileJsonIcon className={className} aria-hidden />
+    case "binary":
+      return /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$/i.test(path) ? (
+        <FileArchiveIcon className={className} aria-hidden />
+      ) : (
+        <FileIcon className={className} aria-hidden />
+      )
+    case "code":
+      return languageForPath(path) !== "text" ? (
+        <FileCodeIcon className={className} aria-hidden />
+      ) : (
+        <FileTextIcon className={className} aria-hidden />
+      )
+    default:
+      return <FileTextIcon className={className} aria-hidden />
+  }
 }
 
-/** One file's preview, read on demand. */
+function relativeParentLabel(filePath: string, cwd?: string): string | null {
+  const dir = devicePathDirName(filePath)
+  if (!dir) return null
+  if (cwd) {
+    const cleanCwd = cwd.replace(/[\\/]+$/, "")
+    const normDir = dir.replace(/[\\/]+$/, "")
+    if (normDir === cleanCwd) return null
+    if (normDir.startsWith(`${cleanCwd}/`) || normDir.startsWith(`${cleanCwd}\\`)) {
+      return normDir.slice(cleanCwd.length + 1)
+    }
+  }
+  return tildePath(dir)
+}
+
+function isMediaKind(kind: PreviewFileKind): boolean {
+  return kind === "image" || kind === "pdf" || kind === "audio" || kind === "video"
+}
+
+function mediaLimitForKind(kind: PreviewFileKind): number {
+  return kind === "audio" || kind === "video" ? MEDIA_PREVIEW_MAX_BYTES : IMAGE_PDF_PREVIEW_MAX_BYTES
+}
+
+async function readChunkedBinary(
+  tunnelManager: DeviceTunnelManager,
+  device: TunnelDevice,
+  path: string,
+  maxTotalBytes: number
+): Promise<{ result: ReadFileResult; bytes: Uint8Array } | null> {
+  const first = await tunnelManager.readFile(device, path, { maxBytes: RPC_READ_CHUNK_BYTES })
+  if (first.size > maxTotalBytes) return null
+  const chunks: Uint8Array[] = [bytesOfReadResult(first)]
+  let offset = first.offset + first.bytes_read
+  let lastEof = first.eof
+  while (!lastEof && offset < first.size && offset < maxTotalBytes) {
+    const next = await tunnelManager.readFile(device, path, {
+      offsetBytes: offset,
+      maxBytes: RPC_READ_CHUNK_BYTES,
+    })
+    if (next.bytes_read === 0) break
+    chunks.push(bytesOfReadResult(next))
+    offset += next.bytes_read
+    lastEof = next.eof
+  }
+  if (!lastEof) return null
+  const bytes = concatBytes(chunks)
+  return {
+    result: {
+      ...first,
+      bytes_read: bytes.byteLength,
+      eof: true,
+    },
+    bytes,
+  }
+}
+
+type ViewMode = "rendered" | "source" | "table" | "tree" | "formatted"
+
+function defaultViewModeFor(kind: PreviewFileKind): ViewMode {
+  if (kind === "markdown" || kind === "svg") return "rendered"
+  if (kind === "csv") return "table"
+  if (kind === "json") return "tree"
+  return "source"
+}
+
+/** One file's preview, stat-validated, cached, and read on demand. */
 export function FilePreview({
   tunnelManager,
   device,
   path,
+  cwd,
   mtime,
+  active = true,
+  targetLine,
+  lineNonce = 0,
+  changeVersion = 0,
   onSaved,
   onOpenInNewTab,
   className,
@@ -134,7 +234,17 @@ export function FilePreview({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   path: string
+  /** Optional project/session root for compact relative parent breadcrumbs. */
+  cwd?: string
   mtime?: string | null
+  /** False while hidden in an inactive side-panel tab; re-becoming true checks disk freshness via `fs_stat`. */
+  active?: boolean
+  /** 1-based line number to jump to & highlight (e.g. from `#L123` link). */
+  targetLine?: number
+  /** Monotonic counter bumped when jumping to a line on an already-open tab. */
+  lineNonce?: number
+  /** Incremented by SidePanel when the Agent finishes editing this file so the preview auto-refreshes. */
+  changeVersion?: number
   onSaved?: () => void
   onOpenInNewTab?: () => void
   className?: string
@@ -142,78 +252,291 @@ export function FilePreview({
   const { t } = useI18n()
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
-  const [state, setState] = useState<{ path: string; result?: ReadFileResult; error?: string; isDirectory?: boolean } | null>(null)
-  const [showSource, setShowSource] = useState(false)
+  const fileKind = useMemo(() => classifyPreviewFile(path), [path])
+
+  const [state, setState] = useState<{
+    path: string
+    payload?: PreviewPayload
+    error?: string
+  } | null>(null)
+  const viewKey = `${path}:${targetLine && targetLine >= 1 ? lineNonce : 0}`
+  const defaultViewMode: ViewMode =
+    targetLine && targetLine >= 1 ? "source" : defaultViewModeFor(fileKind)
+  const [viewModeState, setViewModeState] = useState<{ key: string; mode: ViewMode }>(() => ({
+    key: viewKey,
+    mode: defaultViewMode,
+  }))
+  const [wrap, setWrap] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
   const [saving, setSaving] = useState(false)
-  const binaryKind = IMAGE_EXT.test(path) ? "image" : PDF_EXT.test(path) ? "pdf" : null
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [diskChanged, setDiskChanged] = useState(false)
   const [nonce, setNonce] = useState(0)
+
   const editing = editState?.path === path
   const draft = editing ? editState.draft : ""
+  const viewMode = viewModeState.key === viewKey ? viewModeState.mode : defaultViewMode
+  const setViewMode = useCallback((mode: ViewMode) => setViewModeState({ key: viewKey, mode }), [viewKey])
 
+  // Primary load pipeline: fs_stat pre-check -> LRU cache -> chunked binary / text read.
   useEffect(() => {
     if (!tunnelManager || !device) return
     let alive = true
-    const key = `${device.id}:${path}:${mtime ?? ""}`
-    const cached = nonce === 0 ? readCache.get(key) : undefined
+    const forceReload = nonce > 0
+    const cachedEntry = !forceReload ? sharedFilePreviewCache.get(device.id, path) : undefined
+
     queueMicrotask(() => {
-      if (alive) setState(cached ? { path, result: cached } : { path })
+      if (!alive) return
+      setDiskChanged(false)
+      if (cachedEntry) {
+        setState({ path, payload: { kind: "ready", result: cachedEntry.result } })
+      } else {
+        setState({ path })
+      }
     })
-    void tunnelManager
-      .readFile(device, path, { maxBytes: binaryKind ? BINARY_MAX : PREVIEW_MAX })
-      .then((result) => {
-        remember(`${device.id}:${path}:${result.mtime}`, result)
-        remember(key, result)
-        if (alive) setState({ path, result })
-      })
-      .catch((err) => {
-        if (alive && !cached) {
-          const message = err instanceof Error ? err.message : String(err)
-          const isDirectory = /is_a_directory|is a directory|EISDIR/i.test(message)
-          setState({ path, error: message, isDirectory })
+
+    const loadFile = async () => {
+      // 1. Lightweight stat pre-check (falls back gracefully if an older connector lacks fs_stat)
+      let stat: Awaited<ReturnType<DeviceTunnelManager["statFile"]>> | null = null
+      try {
+        stat = await tunnelManager.statFile(device, path)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        // If stat says method unsupported, fall through to direct readFile; otherwise report real fs errors.
+        if (!/unknown method|not_found.*method|unimplemented/i.test(msg)) {
+          if (alive && !cachedEntry) {
+            const isDir = /is_a_directory|is a directory|EISDIR/i.test(msg)
+            setState(isDir ? { path, payload: { kind: "directory" } } : { path, error: msg })
+          }
+          return
         }
-      })
+      }
+
+      if (!alive) return
+
+      if (stat?.is_dir) {
+        setState({ path, payload: { kind: "directory" } })
+        return
+      }
+
+      // Skip blind 1 MiB read for known non-previewable binaries (zip, dmg, docx, sqlite, etc.)
+      if (stat && fileKind === "binary") {
+        setState({
+          path,
+          payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "binary" },
+        })
+        return
+      }
+
+      // Skip read when media exceeds preview cap
+      if (stat && isMediaKind(fileKind)) {
+        const limit = mediaLimitForKind(fileKind)
+        if (stat.size > limit) {
+          setState({
+            path,
+            payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "too_large", limit },
+          })
+          return
+        }
+      }
+
+      // Freshness cache hit: mtime & size unchanged -> zero fs_read transfer!
+      if (stat && !forceReload && cachedEntry && cachedEntry.mtime === stat.mtime && cachedEntry.size === stat.size) {
+        return
+      }
+
+      try {
+        if (isMediaKind(fileKind)) {
+          const limit = mediaLimitForKind(fileKind)
+          const assembled = await readChunkedBinary(tunnelManager, device, path, limit)
+          if (!alive) return
+          if (!assembled) {
+            setState({
+              path,
+              payload: {
+                kind: "binary_meta",
+                size: stat?.size ?? 0,
+                mtime: stat?.mtime ?? "",
+                reason: "too_large",
+                limit,
+              },
+            })
+            return
+          }
+          // Only cache single-chunk responses directly; multi-chunk assembled bytes stay in component state.
+          if (assembled.result.bytes_read <= RPC_READ_CHUNK_BYTES) {
+            sharedFilePreviewCache.set(device.id, path, assembled.result)
+          }
+          setState({
+            path,
+            payload: { kind: "ready", result: assembled.result, blobBytes: assembled.bytes },
+          })
+          return
+        }
+
+        const result = await tunnelManager.readFile(device, path, { maxBytes: TEXT_PREVIEW_CHUNK_BYTES })
+        if (!alive) return
+        sharedFilePreviewCache.set(device.id, path, result)
+        setState({ path, payload: { kind: "ready", result } })
+      } catch (err) {
+        if (!alive) return
+        const message = err instanceof Error ? err.message : String(err)
+        if (/is_a_directory|is a directory|EISDIR/i.test(message)) {
+          setState({ path, payload: { kind: "directory" } })
+        } else if (!cachedEntry) {
+          setState({ path, error: message })
+        }
+      }
+    }
+
+    void loadFile()
     return () => {
       alive = false
     }
-  }, [binaryKind, device, mtime, nonce, path, tunnelManager])
+  }, [device, fileKind, mtime, nonce, path, tunnelManager])
 
-  const result = state?.path === path ? state.result : undefined
+  // Live freshness check when tab becomes active again or when the Agent finishes editing this file.
+  const payload = state?.path === path ? state.payload : undefined
+  const result = payload?.kind === "ready" ? payload.result : undefined
   const error = state?.path === path ? state.error : undefined
+  const lastActiveRef = useRef(active)
+  const lastChangeVerRef = useRef(changeVersion)
 
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
   useEffect(() => {
-    if (!result || result.encoding !== "base64" || !binaryKind || !result.eof) {
-      setBlobUrl(null)
-      return
-    }
-    const url = URL.createObjectURL(new Blob([base64ToBytes(result.content) as BlobPart], { type: mimeOf(path) }))
-    setBlobUrl(url)
+    const becameActive = active && !lastActiveRef.current
+    const agentEdited = changeVersion !== lastChangeVerRef.current
+    lastActiveRef.current = active
+    lastChangeVerRef.current = changeVersion
+    if (!active || (!becameActive && !agentEdited)) return
+    if (!tunnelManager || !device || device.presence !== "online" || !result) return
+
+    let alive = true
+    void tunnelManager
+      .statFile(device, path)
+      .then((stat) => {
+        if (!alive) return
+        if (stat.mtime !== result.mtime || stat.size !== result.size) {
+          if (editing) {
+            setDiskChanged(true)
+          } else {
+            sharedFilePreviewCache.delete(device.id, path)
+            setNonce((n) => n + 1)
+          }
+        }
+      })
+      .catch(() => undefined)
     return () => {
+      alive = false
+    }
+  }, [active, changeVersion, device, editing, path, result, tunnelManager])
+
+  // Build Blob URL for raster images, PDFs, audio, video, AND UTF-8 SVG files!
+  const blobBytes = payload?.kind === "ready" ? payload.blobBytes : undefined
+  const previewBlob = useMemo<Blob | null>(() => {
+    if (!result || !result.eof) return null
+    const needsBlob = isMediaKind(fileKind) || fileKind === "svg"
+    if (!needsBlob) return null
+    if (fileKind === "svg") {
+      return result.encoding === "utf8"
+        ? new Blob([result.content], { type: "image/svg+xml;charset=utf-8" })
+        : new Blob([bytesOfReadResult(result) as BlobPart], { type: "image/svg+xml" })
+    }
+    if (blobBytes) return new Blob([blobBytes as BlobPart], { type: mimeOfPath(path) })
+    if (result.encoding === "base64") {
+      return new Blob([bytesOfReadResult(result) as BlobPart], { type: mimeOfPath(path) })
+    }
+    return null
+  }, [blobBytes, fileKind, path, result])
+
+  const [blobUrlState, setBlobUrlState] = useState<{ blob: Blob; url: string } | null>(null)
+  useEffect(() => {
+    if (!previewBlob) return
+    let alive = true
+    const url = URL.createObjectURL(previewBlob)
+    queueMicrotask(() => {
+      if (alive) setBlobUrlState({ blob: previewBlob, url })
+    })
+    return () => {
+      alive = false
       URL.revokeObjectURL(url)
     }
-  }, [binaryKind, path, result])
+  }, [previewBlob])
+  const blobUrl = blobUrlState?.blob === previewBlob ? blobUrlState.url : null
 
-  // The preview holds only the first slice of a large file: a download reads the rest before saving.
+  // Load next 1 MiB text chunk when file was truncated
+  const loadMoreText = useCallback(async () => {
+    if (!tunnelManager || !device || !result || result.eof || loadingMore) return
+    setLoadingMore(true)
+    try {
+      const nextOffset = result.offset + result.bytes_read
+      const chunk = await tunnelManager.readFile(device, path, {
+        offsetBytes: nextOffset,
+        maxBytes: TEXT_PREVIEW_CHUNK_BYTES,
+      })
+      const appended = decodeContinuationText(chunk)
+      const merged: ReadFileResult = {
+        ...result,
+        content: result.content + appended,
+        bytes_read: result.bytes_read + chunk.bytes_read,
+        eof: chunk.eof,
+        size: chunk.size,
+        mtime: chunk.mtime,
+      }
+      sharedFilePreviewCache.set(device.id, path, merged)
+      setState({ path, payload: { kind: "ready", result: merged } })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [device, loadingMore, path, result, tunnelManager])
+
+  // Chunked download for partial text, media, or non-previewable binaries
   const [downloading, setDownloading] = useState(false)
   const download = useCallback(async () => {
-    if (!result) return
-    const parts: Uint8Array[] = [bytesOf(result)]
-    if (!result.eof) {
-      if (!tunnelManager || !device) return
-      if (result.size > DOWNLOAD_MAX) {
-        toast.error(t("panel.tooLargeToDownload", { size: formatSize(result.size), limit: formatSize(DOWNLOAD_MAX) }))
-        return
-      }
+    if (!tunnelManager || !device) return
+    const knownSize =
+      payload?.kind === "ready"
+        ? payload.result.size
+        : payload?.kind === "binary_meta"
+          ? payload.size
+          : 0
+    if (knownSize > DOWNLOAD_MAX_BYTES) {
+      toast.error(
+        t("panel.tooLargeToDownload", { size: formatSize(knownSize), limit: formatSize(DOWNLOAD_MAX_BYTES) })
+      )
+      return
+    }
+
+    const parts: Uint8Array[] = []
+    let offset = 0
+    let done = false
+
+    if (payload?.kind === "ready") {
+      parts.push(payload.blobBytes ?? bytesOfReadResult(payload.result))
+      offset = payload.result.offset + payload.result.bytes_read
+      done = payload.result.eof
+    }
+
+    if (!done) {
       setDownloading(true)
       try {
-        let offset = result.offset + result.bytes_read
-        while (offset < result.size) {
-          const chunk = await tunnelManager.readFile(device, path, { offsetBytes: offset, maxBytes: BINARY_MAX })
+        while (true) {
+          const chunk = await tunnelManager.readFile(device, path, {
+            offsetBytes: offset,
+            maxBytes: RPC_READ_CHUNK_BYTES,
+          })
+          if (offset === 0 && chunk.size > DOWNLOAD_MAX_BYTES) {
+            toast.error(
+              t("panel.tooLargeToDownload", { size: formatSize(chunk.size), limit: formatSize(DOWNLOAD_MAX_BYTES) })
+            )
+            return
+          }
           if (chunk.bytes_read === 0) break
-          parts.push(bytesOf(chunk))
+          parts.push(bytesOfReadResult(chunk))
           offset += chunk.bytes_read
-          if (chunk.eof) break
+          if (chunk.eof || offset >= chunk.size) break
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err))
@@ -222,27 +545,50 @@ export function FilePreview({
         setDownloading(false)
       }
     }
-    const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOf(path) }))
+
+    const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOfPath(path) }))
     const a = document.createElement("a")
     a.href = url
-    a.download = path.split(/[\\/]/).pop() || "file"
+    a.download = devicePathBaseName(path) || "file"
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 5000)
-  }, [device, path, result, t, tunnelManager])
+  }, [device, path, payload, t, tunnelManager])
 
-  const name = path.split(/[\\/]/).pop() || path
-  const isMarkdown = MD_EXT.test(path)
-  const canEdit = Boolean(result && result.encoding === "utf8" && result.eof && !binaryKind && device?.presence === "online")
+  const name = devicePathBaseName(path) || path
+  const parentLabel = useMemo(() => relativeParentLabel(path, cwd), [cwd, path])
+  const isTextReady = Boolean(result && result.encoding === "utf8")
+  const parsedJson = useMemo(
+    () => (fileKind === "json" && isTextReady && result?.eof ? tryParseJsonPreview(result.content) : null),
+    [fileKind, isTextReady, result]
+  )
+  const canEdit = Boolean(
+    result && result.encoding === "utf8" && result.eof && !isMediaKind(fileKind) && device?.presence === "online"
+  )
+  const showingCode =
+    !editing &&
+    isTextReady &&
+    (fileKind === "code" ||
+      viewMode === "source" ||
+      (fileKind === "json" && (viewMode === "formatted" || !parsedJson)))
+
+  const copyVal = useCallback(
+    (val: string) => {
+      void navigator.clipboard
+        ?.writeText(val)
+        .then(() => toast.success(t("common.copied")))
+        .catch(() => toast.error(t("common.copyFailed")))
+    },
+    [t]
+  )
 
   const saveEdit = async () => {
     if (!tunnelManager || !device) return
     setSaving(true)
     try {
       await tunnelManager.writeFile(device, path, draft, "utf8")
-      for (const k of [...readCache.keys()]) {
-        if (k.startsWith(`${device.id}:${path}:`)) readCache.delete(k)
-      }
+      sharedFilePreviewCache.delete(device.id, path)
       setEditState(null)
+      setDiskChanged(false)
       setNonce((n) => n + 1)
       onSaved?.()
       toast.success(t("panel.savedFile"))
@@ -253,7 +599,26 @@ export function FilePreview({
     }
   }
 
-  if (state?.path === path && state.isDirectory) {
+  // Publish read errors to the scoped floating StatusCapsule instead of raw inline red paragraphs.
+  const previewErrorItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!active || !error) return []
+    return [
+      {
+        id: `file-preview-error:${path}`,
+        tone: "danger",
+        icon: "danger",
+        label: t("preview.fileLoadFailed"),
+        technicalDetail: error,
+        action: {
+          label: t("wb.retry"),
+          onClick: () => setNonce((n) => n + 1),
+        },
+      },
+    ]
+  }, [active, error, path, t])
+  const hasStatusScope = useStatusCapsuleNotice(`file-preview:${path}`, previewErrorItems, 55)
+
+  if (payload?.kind === "directory") {
     return (
       <FileBrowser
         tunnelManager={tunnelManager}
@@ -266,16 +631,38 @@ export function FilePreview({
     )
   }
 
+  const displaySize =
+    payload?.kind === "ready"
+      ? payload.result.size
+      : payload?.kind === "binary_meta"
+        ? payload.size
+        : null
+
   return (
-    <div className={cn("flex min-h-0 flex-col gap-3", className)}>
-      <div className="flex min-w-0 items-center gap-2">
-        <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={path}>
-          {name}
-        </span>
-        {result && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(result.size)}</span>}
+    <div className={cn("flex min-h-0 flex-col gap-2.5", className)}>
+      {/* Header row: file icon, name + relative parent path, size, and compact actions */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <FileTypeIcon path={path} className="size-4 shrink-0 text-muted-foreground" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate font-mono text-xs font-medium text-foreground" title={path}>
+              {name}
+            </span>
+            {displaySize !== null && (
+              <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                {formatSize(displaySize)}
+              </span>
+            )}
+          </div>
+          {parentLabel && (
+            <span className="truncate font-mono text-[10px] leading-tight text-muted-foreground/75" title={path}>
+              {parentLabel}
+            </span>
+          )}
+        </div>
+
         {editing ? (
-          <>
+          <div className="flex shrink-0 items-center gap-1">
             <Button variant="ghost" size="xs" disabled={saving} onClick={() => setEditState(null)}>
               {t("common.cancel")}
             </Button>
@@ -283,24 +670,102 @@ export function FilePreview({
               {saving ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <CheckIcon className="size-3.5" />}
               {t("common.save")}
             </Button>
-          </>
+          </div>
         ) : (
-          <>
-            {canEdit && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {/* Mode switches for Markdown / SVG / CSV / JSON */}
+            {(fileKind === "markdown" || fileKind === "svg") && isTextReady && (
               <Button
                 variant="ghost"
                 size="xs"
+                onClick={() => setViewMode(viewMode === "source" ? "rendered" : "source")}
+              >
+                {viewMode === "source" ? t("panel.rendered") : t("panel.source")}
+              </Button>
+            )}
+            {fileKind === "csv" && isTextReady && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setViewMode(viewMode === "table" ? "source" : "table")}
+              >
+                {viewMode === "table" ? t("panel.source") : t("preview.viewTable")}
+              </Button>
+            )}
+            {fileKind === "json" && parsedJson && (
+              <div className="mr-0.5 inline-flex items-center rounded-lg bg-secondary/60 p-0.5">
+                {(["tree", "formatted", "source"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setViewMode(m)}
+                    className={cn(
+                      "cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors",
+                      viewMode === m
+                        ? "bg-background text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {m === "tree"
+                      ? t("preview.viewTree")
+                      : m === "formatted"
+                        ? t("preview.viewFormatted")
+                        : t("panel.source")}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Code reading controls */}
+            {showingCode && (
+              <>
+                <Button
+                  variant={searchOpen ? "secondary" : "ghost"}
+                  size="icon-xs"
+                  aria-label={t("preview.findInFile")}
+                  aria-pressed={searchOpen}
+                  title={t("preview.findInFile")}
+                  onClick={() => setSearchOpen((v) => !v)}
+                >
+                  <SearchIcon className="size-3.5" />
+                </Button>
+                <Button
+                  variant={wrap ? "secondary" : "ghost"}
+                  size="icon-xs"
+                  aria-label={t("preview.wordWrap")}
+                  aria-pressed={wrap}
+                  title={t("preview.wordWrap")}
+                  onClick={() => setWrap((v) => !v)}
+                >
+                  <WrapTextIcon className="size-3.5" />
+                </Button>
+              </>
+            )}
+
+            {isTextReady && result && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("preview.copyContent")}
+                title={t("preview.copyContent")}
+                onClick={() => copyVal(result.content)}
+              >
+                <CopyIcon className="size-3.5" />
+              </Button>
+            )}
+
+            {canEdit && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("panel.editFile")}
+                title={t("panel.editFile")}
                 onClick={() => setEditState({ path, draft: result?.content ?? "" })}
               >
                 <PencilIcon className="size-3.5" />
-                {t("panel.editFile")}
               </Button>
             )}
-            {isMarkdown && result?.encoding === "utf8" && (
-              <Button variant="ghost" size="xs" onClick={() => setShowSource((v) => !v)}>
-                {showSource ? t("panel.rendered") : t("panel.source")}
-              </Button>
-            )}
+
             {onOpenInNewTab && (
               <Button
                 variant="ghost"
@@ -312,7 +777,8 @@ export function FilePreview({
                 <ExternalLinkIcon className="size-3.5" />
               </Button>
             )}
-            {driveEnabled && result && device && (
+
+            {driveEnabled && payload && device && (
               <Button
                 variant="ghost"
                 size="icon-xs"
@@ -323,72 +789,181 @@ export function FilePreview({
                     device,
                     path,
                     name,
-                    size: result.size,
+                    ...(displaySize !== null ? { size: displaySize } : {}),
                   })
                 }
               >
                 <CloudUploadIcon className="size-3.5" />
               </Button>
             )}
-            <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={() => setNonce((n) => n + 1)}>
+
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("common.refresh")}
+              title={t("common.refresh")}
+              onClick={() => {
+                if (device) sharedFilePreviewCache.delete(device.id, path)
+                setNonce((n) => n + 1)
+              }}
+            >
               <RefreshCwIcon className="size-3.5" />
             </Button>
-            {result && (
-              <Button variant="ghost" size="icon-xs" aria-label={t("attach.download")} disabled={downloading} onClick={() => void download()}>
+
+            {payload && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("attach.download")}
+                title={t("attach.download")}
+                disabled={downloading}
+                onClick={() => void download()}
+              >
                 {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
               </Button>
             )}
-          </>
+          </div>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto overscroll-contain [scrollbar-gutter:stable]">
+
+      {/* Non-destructive disk change notification while editing */}
+      {diskChanged && (
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-1.5 text-xs">
+          <span className="text-muted-foreground">{t("preview.diskChanged")}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => {
+              if (device) sharedFilePreviewCache.delete(device.id, path)
+              setEditState(null)
+              setDiskChanged(false)
+              setNonce((n) => n + 1)
+            }}
+          >
+            <RefreshCwIcon className="size-3" />
+            {t("preview.reloadFile")}
+          </Button>
+        </div>
+      )}
+
+      {/* Main preview surface */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {editing ? (
           <textarea
             aria-label={name}
             value={draft}
             disabled={saving}
             onChange={(e) => setEditState({ path, draft: e.target.value })}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                e.preventDefault()
+                if (!saving) void saveEdit()
+              }
+            }}
             spellCheck={false}
-            className="h-full min-h-64 w-full resize-none rounded-2xl border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+            className="h-full min-h-64 w-full flex-1 resize-none rounded-2xl border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
           />
-        ) : error ? (
-          <p className="rounded-2xl bg-background p-4 text-xs text-destructive">{error}</p>
-        ) : !result ? (
+        ) : error && !payload ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
+            <FileTypeIcon path={path} className="size-7 stroke-[1.5] text-muted-foreground" />
+            <p className="text-xs font-medium text-foreground">{t("preview.fileLoadFailed")}</p>
+            {!hasStatusScope && <p className="max-w-sm break-words text-xs text-muted-foreground">{error}</p>}
+            <Button type="button" variant="outline" size="sm" onClick={() => setNonce((n) => n + 1)}>
+              <RefreshCwIcon className="size-3.5" />
+              {t("wb.retry")}
+            </Button>
+          </div>
+        ) : !payload ? (
           <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
             {t("common.loading")}
           </div>
-        ) : binaryKind === "image" && blobUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={blobUrl} alt={name} className="mx-auto max-h-full max-w-full rounded-2xl object-contain" />
-        ) : binaryKind === "pdf" && blobUrl ? (
-          <iframe src={blobUrl} title={name} className="h-full min-h-[60vh] w-full rounded-2xl bg-background" />
-        ) : result.encoding === "base64" ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-background p-8 text-center">
-            <FileIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+        ) : payload.kind === "binary_meta" ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
+            <FileTypeIcon path={path} className="size-8 stroke-[1.5] text-muted-foreground" />
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">{name}</p>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                {payload.reason === "too_large" && payload.limit
+                  ? t("preview.mediaTooLarge", {
+                      size: formatSize(payload.size),
+                      limit: formatSize(payload.limit),
+                    })
+                  : t("panel.binary")}
+              </p>
+            </div>
+            <Button variant="outline" size="sm" disabled={downloading} onClick={() => void download()}>
+              {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+              {t("attach.download")}
+            </Button>
+          </div>
+        ) : (fileKind === "image" || (fileKind === "svg" && viewMode === "rendered")) && blobUrl ? (
+          <ImageFileViewer blobUrl={blobUrl} name={name} path={path} />
+        ) : fileKind === "audio" && blobUrl ? (
+          <AudioFileViewer blobUrl={blobUrl} name={name} size={payload.result.size} />
+        ) : fileKind === "video" && blobUrl ? (
+          <VideoFileViewer blobUrl={blobUrl} name={name} />
+        ) : fileKind === "pdf" && blobUrl ? (
+          <PdfFileViewer
+            blobUrl={blobUrl}
+            name={name}
+            downloading={downloading}
+            onDownload={() => void download()}
+          />
+        ) : payload.result.encoding === "base64" ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
+            <FileTypeIcon path={path} className="size-8 stroke-[1.5] text-muted-foreground" />
             <p className="text-xs text-muted-foreground">
-              {binaryKind ? t("panel.truncated", { size: formatSize(result.bytes_read) }) : t("panel.binary")}
+              {isMediaKind(fileKind)
+                ? t("panel.truncated", { size: formatSize(payload.result.bytes_read) })
+                : t("panel.binary")}
             </p>
             <Button variant="outline" size="sm" disabled={downloading} onClick={() => void download()}>
               {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
               {t("attach.download")}
             </Button>
           </div>
+        ) : fileKind === "markdown" && viewMode === "rendered" ? (
+          <DeviceMarkdownPreview
+            content={payload.result.content}
+            path={path}
+            tunnelManager={tunnelManager}
+            device={device}
+          />
+        ) : fileKind === "csv" && viewMode === "table" ? (
+          <CsvTableViewer text={payload.result.content} path={path} />
+        ) : fileKind === "json" && viewMode === "tree" && parsedJson ? (
+          <JsonTreeViewer value={parsedJson.value} />
+        ) : fileKind === "json" && viewMode === "formatted" && parsedJson ? (
+          <CodeFileViewer
+            text={parsedJson.formatted}
+            path={path}
+            languageOverride="json"
+            wrap={wrap}
+            searchOpen={searchOpen}
+            onSearchOpenChange={setSearchOpen}
+            eof={payload.result.eof}
+            loadedBytes={payload.result.bytes_read}
+            totalBytes={payload.result.size}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadMoreText()}
+          />
         ) : (
-          <div className="space-y-2">
-            {isMarkdown && !showSource ? (
-              <div className="rounded-2xl bg-background px-5 py-4 text-sm">
-                <Markdown>{result.content}</Markdown>
-              </div>
-            ) : (
-              <HighlightedText text={result.content} path={path} />
-            )}
-            {!result.eof && (
-              <p className="text-xs text-muted-foreground">
-                {t("panel.truncated", { size: formatSize(result.bytes_read) })}
-              </p>
-            )}
-          </div>
+          <CodeFileViewer
+            text={payload.result.content}
+            path={path}
+            targetLine={targetLine}
+            lineNonce={lineNonce}
+            wrap={wrap}
+            searchOpen={searchOpen}
+            onSearchOpenChange={setSearchOpen}
+            eof={payload.result.eof}
+            loadedBytes={payload.result.bytes_read}
+            totalBytes={payload.result.size}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadMoreText()}
+          />
         )}
       </div>
     </div>
@@ -565,8 +1140,10 @@ export function FileBrowser({
   const downloadEntry = useCallback(
     async (entry: DirEntry) => {
       if (!tunnelManager || !device || entry.is_dir) return
-      if (entry.size > DOWNLOAD_MAX) {
-        toast.error(t("panel.tooLargeToDownload", { size: formatSize(entry.size), limit: formatSize(DOWNLOAD_MAX) }))
+      if (entry.size > DOWNLOAD_MAX_BYTES) {
+        toast.error(
+          t("panel.tooLargeToDownload", { size: formatSize(entry.size), limit: formatSize(DOWNLOAD_MAX_BYTES) })
+        )
         return
       }
       setDownloadingPath(entry.path)
@@ -576,17 +1153,19 @@ export function FileBrowser({
         while (true) {
           const chunk = await tunnelManager.readFile(device, entry.path, {
             offsetBytes: offset,
-            maxBytes: BINARY_MAX,
+            maxBytes: RPC_READ_CHUNK_BYTES,
           })
-          if (offset === 0 && chunk.size > DOWNLOAD_MAX) {
-            toast.error(t("panel.tooLargeToDownload", { size: formatSize(chunk.size), limit: formatSize(DOWNLOAD_MAX) }))
+          if (offset === 0 && chunk.size > DOWNLOAD_MAX_BYTES) {
+            toast.error(
+              t("panel.tooLargeToDownload", { size: formatSize(chunk.size), limit: formatSize(DOWNLOAD_MAX_BYTES) })
+            )
             return
           }
-          parts.push(bytesOf(chunk))
+          parts.push(bytesOfReadResult(chunk))
           offset += chunk.bytes_read
           if (chunk.eof || chunk.bytes_read === 0 || offset >= chunk.size) break
         }
-        const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOf(entry.path) }))
+        const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOfPath(entry.path) }))
         const a = document.createElement("a")
         a.href = url
         a.download = entry.name || "file"
@@ -766,10 +1345,8 @@ export function FileBrowser({
                 ) : (
                   <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                 )
-              ) : IMAGE_EXT.test(entry.name) ? (
-                <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : (
-                <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+                <FileTypeIcon path={entry.name} className="size-4 shrink-0 text-muted-foreground" />
               )}
               <span className="min-w-0 flex-1 truncate">{entry.name}</span>
               {!entry.is_dir && (

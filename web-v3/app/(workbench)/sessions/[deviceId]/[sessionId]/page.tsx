@@ -98,6 +98,7 @@ import type {
   Message,
   QueuedMessage,
   Session,
+  ToolPart,
 } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
@@ -115,7 +116,7 @@ import {
   toSessionLayout,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
-import { isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
+import { canonicalFileTabPathKey, isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceHref, isWorktreePath, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
@@ -218,22 +219,50 @@ function ConnectedApprovalDock({
   return <ApprovalDock {...props} messages={messages} />
 }
 
+function countCompletedFileEdits(messages: readonly Message[], targetPath: string, cwd?: string): number {
+  const targetKey = canonicalFileTabPathKey(resolveDevicePath(targetPath, cwd))
+  if (!targetKey) return 0
+  let count = 0
+  for (const m of messages) {
+    if (m.role !== "assistant" || !m.done) continue
+    const part = m.parts[0]
+    if (!part || part.type !== "tool") continue
+    const diffs = (part as ToolPart).diffs
+    if (!diffs || diffs.length === 0) continue
+    for (const d of diffs) {
+      if (canonicalFileTabPathKey(resolveDevicePath(d.path, cwd)) === targetKey) {
+        count += 1
+      }
+    }
+  }
+  return count
+}
+
 function ConnectedSidePanel({
   store,
   open,
   ...props
-}: Omit<React.ComponentProps<typeof SidePanel>, "messages"> & {
+}: Omit<React.ComponentProps<typeof SidePanel>, "messages" | "activeFileEditVersion"> & {
   store: TimelineStore
   open: boolean
 }) {
-  const activeKind = props.tabs.find((t) => t.id === props.activeId)?.kind
+  const activeTab = props.tabs.find((t) => t.id === props.activeId)
+  const activeKind = activeTab?.kind
+  const activeFilePath = activeKind === "file" ? activeTab?.path : undefined
   const needsMessages = open && (activeKind === "blank" || activeKind === "diff" || activeKind === "subagent")
   const messages = useSyncExternalStore(
     needsMessages ? store.subscribe : noopSubscribe,
     () => (needsMessages ? store.snapshot().messages : EMPTY_MESSAGES),
     () => EMPTY_MESSAGES
   )
-  return <SidePanel {...props} messages={messages} />
+  // Primitive counter selector: only triggers a SidePanel re-render when a tool edit touching the active file completes,
+  // avoiding re-renders on streaming text deltas.
+  const activeFileEditVersion = useSyncExternalStore(
+    open && activeFilePath ? store.subscribe : noopSubscribe,
+    () => (open && activeFilePath ? countCompletedFileEdits(store.snapshot().messages, activeFilePath, props.cwd) : 0),
+    () => 0
+  )
+  return <SidePanel {...props} messages={messages} activeFileEditVersion={activeFileEditVersion} />
 }
 
 function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; sessionCount?: number }) {
@@ -1584,13 +1613,13 @@ export default function SessionWorkspacePage() {
     },
     [panelActiveId, panelTabs, persistPanel]
   )
-  /** Open a path from the new-tab page's search in the Files view (relative paths resolve against the conversation). */
+  /** Open a path in a file preview tab (optionally jumping to & highlighting a 1-based line number). */
   const openPathInPanel = useCallback(
-    (path: string) => {
+    (path: string, line?: number) => {
       const resolved = resolveDevicePath(path, cwd)
       if (!resolved) return
       pushRecentFile(deviceId, sessionId, resolved)
-      const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId)
+      const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId, line)
       persistPanel({ tabs: next.tabs, active: next.active, open: true })
     },
     [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId]
@@ -1667,11 +1696,13 @@ export default function SessionWorkspacePage() {
           return
         }
         let path: string
+        let line: number | undefined
         if (target.kind === "url") {
           const url = target.url
           const fileRef = fileRefOfUrl(url)
           if (fileRef) {
             path = resolveDevicePath(fileRef.path, cwd)
+            line = fileRef.line
           } else {
             let decodedUrl = url
             try {
@@ -1689,8 +1720,9 @@ export default function SessionWorkspacePage() {
           }
         } else {
           path = resolveDevicePath(target.path, cwd)
+          line = target.line
         }
-        panelOpenRef.current.openPath(path)
+        panelOpenRef.current.openPath(path, line)
       },
       openSubagent: (subagentId, title) => {
         panelOpenRef.current.openSubagent(subagentId, title)
