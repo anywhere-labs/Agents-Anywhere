@@ -170,6 +170,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "composer.uploadImage": "上传图片",
   "composer.uploadFile": "上传文件",
   "composer.commands": "命令",
+  "composer.files": "文件",
   "composer.cmdCompact": "压缩 Agent 的上下文（可附说明）",
   "composer.cmdRename": "重命名这个对话",
   "composer.cmdFork": "把这个对话分叉成新对话",

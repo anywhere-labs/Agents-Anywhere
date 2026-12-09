@@ -447,7 +447,7 @@ const FS_SEARCH_MAX_RESULTS = 50;
 const FS_SEARCH_MAX_VISITED = 20000;
 const FS_SEARCH_MAX_DEPTH = 12;
 /** Heavy directories that are almost never what someone is searching for by hand. */
-const FS_SEARCH_SKIP_DIRS: ReadonlySet<string> = new Set([
+export const FS_SEARCH_SKIP_DIRS: ReadonlySet<string> = new Set([
   ".git",
   "node_modules",
   ".venv",
@@ -798,14 +798,14 @@ export interface GitDiffResult {
   bytes: number;
 }
 
-interface GitRun {
+export interface GitRun {
   code: number;
   stdout: Buffer;
   stderr: string;
   truncated: boolean;
 }
 
-function runGit(cwd: string, args: readonly string[], maxBytes: number): Promise<GitRun> {
+export function runGit(cwd: string, args: readonly string[], maxBytes: number): Promise<GitRun> {
   return new Promise((resolve, reject) => {
     execFile(
       "git",
@@ -863,7 +863,7 @@ function runGit(cwd: string, args: readonly string[], maxBytes: number): Promise
   });
 }
 
-async function requireDirectory(cwd: string): Promise<string> {
+export async function requireDirectory(cwd: string): Promise<string> {
   const target = resolveUserPath(cwd);
   let stat: Stats;
   try {
@@ -877,7 +877,7 @@ async function requireDirectory(cwd: string): Promise<string> {
   return target;
 }
 
-function isNotGitRepo(run: GitRun): boolean {
+export function isNotGitRepo(run: GitRun): boolean {
   return run.code !== 0 && /not a git repository/i.test(run.stderr);
 }
 

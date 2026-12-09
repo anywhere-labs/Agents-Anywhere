@@ -170,6 +170,7 @@ export const enWorkbench = {
   "composer.uploadImage": "Upload image",
   "composer.uploadFile": "Upload file",
   "composer.commands": "Commands",
+  "composer.files": "Files",
   "composer.cmdCompact": "Compact the agent's context (optional instructions)",
   "composer.cmdRename": "Rename this conversation",
   "composer.cmdFork": "Fork this conversation into a new one",

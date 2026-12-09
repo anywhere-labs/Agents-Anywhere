@@ -853,6 +853,78 @@ export const FsStatResponseSchema: JsonSchema = {
   ]
 };
 
+export interface DeviceServiceFsFindFilesRequest {
+  cwd: string;
+  query: string;
+  max_results?: number;
+}
+
+export interface FsFindFilesEntry {
+  path: string;
+  abs_path: string;
+  is_dir: boolean;
+}
+
+export interface FsFindFilesResponse {
+  root: string;
+  source: "git" | "walk" | "dir";
+  entries: Array<FsFindFilesEntry>;
+  truncated: boolean;
+}
+
+export const FsFindFilesResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "root": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "git",
+        "walk",
+        "dir"
+      ]
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FsFindFilesEntry"
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "root",
+    "source",
+    "entries",
+    "truncated"
+  ],
+  "$defs": {
+    "FsFindFilesEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "abs_path": {
+          "type": "string"
+        },
+        "is_dir": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "abs_path",
+        "is_dir"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceFsReadRequest {
   file_path: string;
   max_bytes?: number;
@@ -1660,6 +1732,27 @@ export class DeviceClient {
         include_sha256: include_sha256,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: FsStatResponseSchema },
+    );
+  }
+
+  /**
+   * Complete an @-mention in the composer: fuzzy-rank the files and folders of a conversation directory (git ls-files with .gitignore respected, or a bounded walk outside a repository; cached per directory). An empty query lists the top level and a folder path ending in / lists its children; a path-like query (./, ../, ~/, /abs) lists that folder on disk instead.
+   */
+  public fs_find_files(
+    cwd: string,
+    query: string,
+    max_results?: number,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<FsFindFilesResponse> {
+    return this.rpc.unary<DeviceServiceFsFindFilesRequest, FsFindFilesResponse>(
+      "aa.v3.Device",
+      "fs_find_files",
+      {
+        cwd: cwd,
+        query: query,
+        max_results: max_results,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: FsFindFilesResponseSchema },
     );
   }
 

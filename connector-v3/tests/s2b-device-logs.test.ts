@@ -336,6 +336,14 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   >("fs_list", { dir_path: fsDir, show_hidden: true });
   assert.ok(listedWithHidden.entries.some((e) => e.name === ".secret"));
 
+  const found = await call<
+    { cwd: string; query: string; max_results?: number },
+    { root: string; source: string; entries: Array<{ path: string; abs_path: string; is_dir: boolean }> }
+  >("fs_find_files", { cwd: fsDir, query: "hel", max_results: 5 });
+  assert.equal(found.entries[0]?.path, "hello.txt");
+  assert.equal(found.entries[0]?.abs_path, path.join(fsDir, "hello.txt"));
+  assert.equal(found.entries[0]?.is_dir, false);
+
   const readUtf8 = await call<
     { file_path: string; max_bytes?: number },
     { encoding: string; content: string; truncated: boolean }
