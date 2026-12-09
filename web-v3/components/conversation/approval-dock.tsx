@@ -19,7 +19,7 @@ import {
   ShieldAlertIcon,
   TerminalIcon,
 } from "lucide-react"
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
@@ -90,7 +90,7 @@ function orderDecisionItems(actions: readonly InteractionAction[]): DecisionItem
   return [...primaryButtons, ...neutralButtons, ...urlItems, ...dangerButtons, ...textItems]
 }
 
-export function ApprovalDock({
+export const ApprovalDock = memo(function ApprovalDock({
   pending,
   messages,
   agent,
@@ -122,7 +122,7 @@ export function ApprovalDock({
       onAnswer={onAnswer}
     />
   )
-}
+})
 
 function ApprovalDockCard({
   request,

@@ -25,7 +25,9 @@ import { Markdown } from './markdown'
 import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type TurnData } from './turns'
-import { LazyTurn } from './virtual'
+import { LazyTurn, threadMemory } from './virtual'
+
+const EMPTY_STRING_SET = new Set<string>()
 
 /** One scroller item (MessageScrollerItem on the web, a plain block in the document scroller). */
 export type ThreadItem = React.ComponentType<{ id: string; anchor: boolean; children: React.ReactNode }>
@@ -95,21 +97,26 @@ export function Thread({
     }),
     [control?.pending, control?.answered, state.requests],
   )
-  const waiting = new Set((control?.pending ?? []).map((p) => p.message_id))
+  const waiting = useMemo(
+    () => (control?.pending?.length ? new Set(control.pending.map((p) => p.message_id)) : EMPTY_STRING_SET),
+    [control?.pending],
+  )
+  const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
   return (
     <DetailProvider detail={detail}>
     <>
       {turns.map((t, i) => {
         const last = i === turns.length - 1
         const live = last && running
+        const pinned = live || (waiting.size > 0 && t.items.some((m) => waiting.has(m.id)))
         return (
           <Item key={t.key} id={t.key} anchor={!!t.user}>
             <LazyTurn
               id={t.key}
               firstSeq={t.firstSeq}
-              pinned={live || t.items.some((m) => waiting.has(m.id))}
+              pinned={pinned}
               initiallyNear={i >= turns.length - 3}
-              estimate={estimateHeight(t)}
+              estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
               <Turn turn={t} live={live} last={last} control={last ? control : null} ctx={ctx} />
             </LazyTurn>
@@ -135,9 +142,7 @@ export function Thread({
 }
 
 /** A turn's height before it was ever drawn (rem-based, roughly): replaced by the measured height once drawn. */
-function estimateHeight(t: TurnData) {
-  // The renderer sets the root size inline (surroundings.ts); reading it there forces no style recalculation.
-  const rem = parseFloat(document.documentElement.style.fontSize) || 16
+function estimateHeight(t: TurnData, rem: number) {
   let h = t.user ? 6 + (t.user.parts.some((p) => p.type !== 'text') ? 12 : 0) : 0
   let group = false
   for (const m of t.items) {
@@ -424,7 +429,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
   // Between items (the agent is working, nothing streams yet): one running line, like the patterns' "Thinking" — unless
   // the running step group's own line already says so.
   const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.length && lastSegment?.kind !== 'steps'
-  const text = replyText(turn.items)
+  const text = useMemo(() => (live ? '' : replyText(turn.items)), [live, turn.items])
   const error = last && control?.state === 'error' ? (control.error ?? t('conv.turnFailed')) : null
   // How long the turn took, on its last step group once it is done (from its first item to its last).
   const span = !live && assistant.length > 1 ? new Date(lastItem!.created_at).getTime() - new Date(assistant[0].created_at).getTime() : 0
@@ -571,9 +576,12 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
 }
 
 /** Streamdown animates the words of each push in (and repairs unterminated Markdown) while the item streams. */
-function TextBlock({ message, text }: { message: AssistantMessage; text: string }) {
-  return <Markdown streaming={!message.done}>{text}</Markdown>
-}
+const TextBlock = memo(
+  function TextBlock({ message, text }: { message: AssistantMessage; text: string }) {
+    return <Markdown streaming={!message.done}>{text}</Markdown>
+  },
+  (a, b) => a.text === b.text && a.message.done === b.message.done,
+)
 
 function Compaction({ part }: { part: CompactPart }) {
   const { t } = useI18n()

@@ -16,6 +16,9 @@ export interface TurnData {
   firstSeq: number
 }
 
+/** Shared immutable empty Map so turns without subagents keep a stable `sub` reference across streaming updates. */
+const EMPTY_SUBAGENT_STEPS = new Map<string, AssistantMessage[]>()
+
 export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: TurnData[]; subagentSteps: Map<string, AssistantMessage[]> } {
   const turns: TurnData[] = []
   const subagentSteps = new Map<string, AssistantMessage[]>()
@@ -24,7 +27,7 @@ export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: 
       if (m.steered && turns.length) turns[turns.length - 1].items.push(m)
       // Keyed by client_msg_id when there is one, so the optimistic copy and the pushed item are the same element
       // (the scroller tracks items by key: a key change mid-anchor would lose the reader's place).
-      else turns.push({ key: m.client_msg_id ?? m.id, user: m, items: [], sub: new Map(), firstSeq: m.seq })
+      else turns.push({ key: m.client_msg_id ?? m.id, user: m, items: [], sub: EMPTY_SUBAGENT_STEPS, firstSeq: m.seq })
       continue
     }
     if (m.subagent_id) {
@@ -39,23 +42,38 @@ export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: 
       last?.user?.id ??
       last?.items.find((x): x is AssistantMessage => x.role === 'assistant')?.turn_id
     if (last && turnId === m.turn_id) last.items.push(m)
-    else turns.push({ key: `t-${m.turn_id}`, user: null, items: [m], sub: new Map(), firstSeq: m.seq })
+    else turns.push({ key: `t-${m.turn_id}`, user: null, items: [m], sub: EMPTY_SUBAGENT_STEPS, firstSeq: m.seq })
   }
-  for (const o of outgoing) turns.push({ key: o.client_msg_id ?? o.id, user: o, items: [], outgoing: true, sub: new Map(), firstSeq: o.seq })
+  for (const o of outgoing) turns.push({ key: o.client_msg_id ?? o.id, user: o, items: [], outgoing: true, sub: EMPTY_SUBAGENT_STEPS, firstSeq: o.seq })
   for (const t of turns)
     for (const m of t.items) {
       const p = m.role === 'assistant' ? m.parts[0] : null
-      if (p?.type === 'subagent') t.sub.set(p.id, subagentSteps.get(p.id) ?? [])
+      if (p?.type === 'subagent') {
+        if (t.sub === EMPTY_SUBAGENT_STEPS) t.sub = new Map()
+        t.sub.set(p.id, subagentSteps.get(p.id) ?? [])
+      }
     }
   return { turns, subagentSteps }
 }
 
 const sameList = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
+const sameSubMap = (a: Map<string, AssistantMessage[]>, b: Map<string, AssistantMessage[]>) => {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const [k, v] of b) {
+    const prev = a.get(k)
+    if (!prev || !sameList(prev, v)) return false
+  }
+  return true
+}
+
 /**
  * `turnsOf`, keeping the previous TurnData object for every turn whose items (and subagent steps) are the very same
  * objects as before. The store replaces only the item that changed, so a push re-renders its own turn and nothing else:
  * memoised turns get the same props, and the cost of an update does not grow with the length of the thread.
+ * When a turn does update, its `sub` Map reference is still preserved if subagent steps did not change, so sibling
+ * StepGroup/StepRow memos keep hitting.
  */
 export class TurnCache {
   private prev = new Map<string, TurnData>()
@@ -65,14 +83,14 @@ export class TurnCache {
     const next = new Map<string, TurnData>()
     const out = turns.map((t) => {
       const p = this.prev.get(t.key)
+      const subEqual = p ? sameSubMap(p.sub, t.sub) : false
       const same =
         p &&
         p.user === t.user &&
         p.outgoing === t.outgoing &&
         sameList(p.items, t.items) &&
-        p.sub.size === t.sub.size &&
-        [...t.sub].every(([k, v]) => p.sub.has(k) && sameList(p.sub.get(k)!, v))
-      const kept = same ? p : t
+        subEqual
+      const kept = same ? p : subEqual && p ? { ...t, sub: p.sub } : t
       next.set(t.key, kept)
       return kept
     })

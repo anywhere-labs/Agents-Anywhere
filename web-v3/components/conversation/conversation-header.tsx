@@ -7,7 +7,7 @@
 // details, copy ID, export, open device, delete.
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useRef, useState } from "react"
+import { memo, useRef, useState } from "react"
 import {
   CopyIcon,
   DownloadIcon,
@@ -63,7 +63,7 @@ export interface HeaderActions {
   remove: () => void
 }
 
-export function ConversationHeader({
+export const ConversationHeader = memo(function ConversationHeader({
   title,
   deviceId,
   deviceName,
@@ -381,4 +381,4 @@ export function ConversationHeader({
       </div>
     </header>
   )
-}
+})

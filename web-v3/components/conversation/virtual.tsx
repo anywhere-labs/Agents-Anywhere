@@ -6,7 +6,7 @@
 //   - the store keeps a window of items (store.trimHead): far above the reader, whole turns are let go and come back as
 //     older pages (`loadOlder`), as the protocol's "the snapshot is the last ~100 items" already implies;
 //   - under memory pressure (host message `memoryPressure`) both get tighter.
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { TimelineStore } from '@/lib/timeline/store'
 import { WINDOW } from '@/lib/timeline/store'
@@ -95,12 +95,56 @@ function useLevel() {
   return level
 }
 
+/** Shared ResizeObserver for pinned turns (at most 1-2 live/waiting turns) so height is cached without forced reflows. */
+let pinnedRo: ResizeObserver | null = null
+const pinnedResizeIds = new WeakMap<Element, string>()
+let pinnedRoCount = 0
+
+function observePinnedHeight(el: Element, id: string): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  if (!pinnedRo) {
+    pinnedRo = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const turnId = pinnedResizeIds.get(e.target)
+        const h = e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height
+        if (turnId && h > 0) threadMemory.heights.set(turnId, Math.round(h))
+      }
+    })
+  }
+  pinnedResizeIds.set(el, id)
+  pinnedRo.observe(el)
+  pinnedRoCount++
+  return () => {
+    pinnedRo?.unobserve(el)
+    pinnedResizeIds.delete(el)
+    pinnedRoCount = Math.max(0, pinnedRoCount - 1)
+    if (pinnedRoCount === 0 && pinnedRo) {
+      pinnedRo.disconnect()
+      pinnedRo = null
+    }
+  }
+}
+
 /**
  * A turn that keeps its DOM only while it is near the viewport. `pinned` turns are always drawn (the live one, one
  * waiting for an answer). `estimate`: the height of a turn never drawn yet. The wrapper carries `data-turn-seq` for
- * the window (trimWindow).
+ * the window (trimWindow) and applies CSS `contain: layout style` to isolate per-turn reflows.
  */
-export function LazyTurn({ id, firstSeq, pinned, initiallyNear, estimate, children }: { id: string; firstSeq: number; pinned: boolean; initiallyNear: boolean; estimate: number; children: React.ReactNode }) {
+export const LazyTurn = memo(function LazyTurn({
+  id,
+  firstSeq,
+  pinned,
+  initiallyNear,
+  estimate,
+  children,
+}: {
+  id: string
+  firstSeq: number
+  pinned: boolean
+  initiallyNear: boolean
+  estimate: number
+  children: React.ReactNode
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const getRoot = useContext(ScrollRootContext)
   const level = useLevel()
@@ -120,19 +164,25 @@ export function LazyTurn({ id, firstSeq, pinned, initiallyNear, estimate, childr
       releaseObserver(o)
     }
   }, [id, getRoot, level])
+  // Track pinned turn height asynchronously post-layout (no forced synchronous offsetHeight reflow).
+  useEffect(() => {
+    if (!pinned || !ref.current) return
+    return observePinnedHeight(ref.current, id)
+  }, [id, pinned])
   // Let go of the turn (the window moved past it): forget its height too.
   useEffect(() => () => void threadMemory.heights.delete(id), [id])
   const drawn = pinned || near
-  // The height it is drawn at, for when it is let go (a turn unpinned off screen has no observer callback first).
-  useLayoutEffect(() => {
-    if (drawn && ref.current) threadMemory.heights.set(id, ref.current.offsetHeight)
-  })
   return (
-    <div ref={ref} data-turn-seq={firstSeq} style={drawn ? undefined : { height: threadMemory.heights.get(id) ?? estimate }}>
+    <div
+      ref={ref}
+      data-turn-seq={firstSeq}
+      className="[contain:layout_style]"
+      style={drawn ? undefined : { height: threadMemory.heights.get(id) ?? estimate }}
+    >
       {drawn ? children : null}
     </div>
   )
-}
+})
 
 /**
  * Let go of whole turns far above the reader so the store keeps about `WINDOW[level]` items. The reader's place is

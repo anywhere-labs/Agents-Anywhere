@@ -17,6 +17,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
+import type * as React from "react"
 import { LaptopIcon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -31,6 +32,7 @@ import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
+import type { DetailMode } from "@/components/conversation/steps"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
@@ -73,8 +75,8 @@ import { PairingError } from "@/lib/mesh/pairing"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
-import { TimelineStore } from "@/lib/timeline/store"
-import type { FilePart, ImagePart, QueuedMessage } from "@/lib/types/v3"
+import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
+import type { Control, FilePart, ImagePart, Message, QueuedMessage, Session } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
@@ -104,6 +106,122 @@ const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
     {children}
   </MessageScrollerItem>
 )
+
+const EMPTY_MESSAGES: Message[] = []
+const noopSubscribe = () => () => {}
+
+interface TimelineMeta {
+  session: Session | null
+  control: Control | null
+  has_more: boolean
+  loadingOlder: boolean
+  noMessages: boolean
+  hasMessages: boolean
+  lastAssistantId: string | null
+}
+
+const EMPTY_TIMELINE_META: TimelineMeta = {
+  session: null,
+  control: null,
+  has_more: false,
+  loadingOlder: false,
+  noMessages: true,
+  hasMessages: false,
+  lastAssistantId: null,
+}
+
+/**
+ * Subscribe only to coarse timeline metadata so `SessionWorkspacePage` (and its Composer, Header, and idle SidePanel)
+ * skips re-rendering on every in-flight streaming text/tool chunk.
+ */
+function useTimelineMeta(store: TimelineStore): TimelineMeta {
+  const cacheRef = useRef<{ source: TimelineState | null; meta: TimelineMeta }>({
+    source: null,
+    meta: EMPTY_TIMELINE_META,
+  })
+  const getSnapshot = useCallback((): TimelineMeta => {
+    const s = store.snapshot()
+    if (cacheRef.current.source === s) return cacheRef.current.meta
+    let lastAssistantId: string | null = null
+    for (let i = s.messages.length - 1; i >= 0; i--) {
+      if (s.messages[i].role === "assistant") {
+        lastAssistantId = s.messages[i].id
+        break
+      }
+    }
+    const prev = cacheRef.current.meta
+    const noMessages = s.messages.length === 0 && s.outgoing.length === 0
+    const hasMessages = s.messages.length > 0
+    const next: TimelineMeta =
+      prev.session === s.session &&
+      prev.control === s.control &&
+      prev.has_more === s.has_more &&
+      prev.loadingOlder === s.loadingOlder &&
+      prev.noMessages === noMessages &&
+      prev.hasMessages === hasMessages &&
+      prev.lastAssistantId === lastAssistantId
+        ? prev
+        : {
+            session: s.session,
+            control: s.control,
+            has_more: s.has_more,
+            loadingOlder: s.loadingOlder,
+            noMessages,
+            hasMessages,
+            lastAssistantId,
+          }
+    cacheRef.current = { source: s, meta: next }
+    return next
+  }, [store])
+
+  return useSyncExternalStore(store.subscribe, getSnapshot, () => EMPTY_TIMELINE_META)
+}
+
+function ConnectedThread({ store, detail }: { store: TimelineStore; detail: DetailMode }) {
+  const timeline = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot)
+  return <Thread state={timeline} Item={WebThreadItem} showQueued={false} detail={detail} />
+}
+
+function ConnectedApprovalDock({
+  store,
+  ...props
+}: Omit<React.ComponentProps<typeof ApprovalDock>, "messages"> & { store: TimelineStore }) {
+  const hasPending = props.pending.length > 0
+  const messages = useSyncExternalStore(
+    hasPending ? store.subscribe : noopSubscribe,
+    () => (hasPending ? store.snapshot().messages : EMPTY_MESSAGES),
+    () => EMPTY_MESSAGES
+  )
+  if (!hasPending) return null
+  return <ApprovalDock {...props} messages={messages} />
+}
+
+function ConnectedSidePanel({
+  store,
+  open,
+  ...props
+}: Omit<React.ComponentProps<typeof SidePanel>, "messages"> & {
+  store: TimelineStore
+  open: boolean
+}) {
+  const activeKind = props.tabs.find((t) => t.id === props.activeId)?.kind
+  const needsMessages = open && (activeKind === "blank" || activeKind === "diff" || activeKind === "subagent")
+  const messages = useSyncExternalStore(
+    needsMessages ? store.subscribe : noopSubscribe,
+    () => (needsMessages ? store.snapshot().messages : EMPTY_MESSAGES),
+    () => EMPTY_MESSAGES
+  )
+  return <SidePanel {...props} messages={messages} />
+}
+
+function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; sessionCount?: number }) {
+  const count = useSyncExternalStore(
+    sessionCount === undefined ? store.subscribe : noopSubscribe,
+    () => (sessionCount !== undefined ? sessionCount : store.snapshot().messages.length),
+    () => sessionCount ?? 0
+  )
+  return <>{String(count)}</>
+}
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -146,7 +264,7 @@ export default function SessionWorkspacePage() {
   )
 
   const [store] = useState(() => new TimelineStore())
-  const timeline = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot)
+  const timelineMeta = useTimelineMeta(store)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const [connectError, setConnectError] = useState<{ code: string; message: string } | null>(null)
@@ -218,14 +336,20 @@ export default function SessionWorkspacePage() {
       let attempt = 0
       while (!abort.signal.aborted) {
         try {
+          let connected = false
           for await (const ev of tunnelManager.watchSession(tunnelDevice, sessionId, abort.signal)) {
             if (abort.signal.aborted) break
             attempt = 0
-            setConnecting(false)
-            setConnectError(null)
-            store.apply(ev)
+            if (!connected) {
+              connected = true
+              setConnecting(false)
+              setConnectError(null)
+            }
+            store.applyBatched(ev)
           }
+          store.flush()
         } catch (err) {
+          store.flush()
           if (abort.signal.aborted) return
           setConnecting(false)
           // Pairing, auth, or terminal not-found errors need user action; do not retry forever.
@@ -256,6 +380,7 @@ export default function SessionWorkspacePage() {
     })()
     return () => {
       abort.abort()
+      store.cancelBatch()
     }
   }, [paired, retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
@@ -283,8 +408,8 @@ export default function SessionWorkspacePage() {
     return () => el.removeEventListener("scroll", onScroll)
   }, [loadOlder, connecting])
 
-  const session = timeline.session
-  const control = timeline.control
+  const session = timelineMeta.session
+  const control = timelineMeta.control
   const agentId = session?.agent || summary?.agent || ""
   const agentName = agentLabel(agentId, info.status?.runtimes)
   const cwd = session?.cwd || summary?.cwd
@@ -538,12 +663,7 @@ export default function SessionWorkspacePage() {
     [call, refreshSessions, sessionId, store, tunnelDevice, tunnelManager]
   )
 
-  const lastAssistantId = useMemo(() => {
-    for (let i = timeline.messages.length - 1; i >= 0; i--) {
-      if (timeline.messages[i].role === "assistant") return timeline.messages[i].id
-    }
-    return null
-  }, [timeline.messages])
+  const lastAssistantId = timelineMeta.lastAssistantId
 
   const forkAt = useCallback(
     (messageId: string) => {
@@ -736,8 +856,9 @@ export default function SessionWorkspacePage() {
     }
   }
 
-  const exportJson = () => {
-    const blob = new Blob([JSON.stringify({ session, control, messages: timeline.messages }, null, 2)], {
+  const exportJson = useCallback(() => {
+    const snap = store.get()
+    const blob = new Blob([JSON.stringify({ session: snap.session, control: snap.control, messages: snap.messages }, null, 2)], {
       type: "application/json",
     })
     const url = URL.createObjectURL(blob)
@@ -746,7 +867,7 @@ export default function SessionWorkspacePage() {
     a.download = `${(title || sessionId).replace(/[\\/:*?"<>|]+/g, "_")}.json`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 5000)
-  }
+  }, [sessionId, store, title])
 
   const copy = useCallback(
     (text: string) => {
@@ -1002,6 +1123,10 @@ export default function SessionWorkspacePage() {
   const canAttachImage = caps?.input_image ? caps.input_image.available : true
   const canAttachFile = caps?.input_file ? caps.input_file.available : true
 
+  const sessionMetaId = session?.id
+  const sessionMetaAgent = session?.agent
+  const sessionMetaCwd = session?.cwd
+  const sessionMetaTitle = session?.title
   const myName = activeAccount?.user.display_name ?? ""
   const myId = activeAccount?.user.id
   const myPub = clientIdentity?.publicKey
@@ -1112,11 +1237,12 @@ export default function SessionWorkspacePage() {
         tunnelManager && tunnelDevice
           ? (slotId, signal) => tunnelManager.watchSlot(tunnelDevice, sessionId, slotId, signal)
           : undefined,
-      sessionMeta: session
-        ? { id: session.id, agent: session.agent, cwd: session.cwd, title: session.title }
-        : undefined,
+      sessionMeta:
+        sessionMetaId && sessionMetaAgent !== undefined
+          ? { id: sessionMetaId, agent: sessionMetaAgent, cwd: sessionMetaCwd ?? "", title: sessionMetaTitle ?? "" }
+          : undefined,
     }),
-    [call, canFork, canRewind, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, session, sessionId, setPanel, store, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
   )
 
   const commands = useMemo<ComposerCommand[]>(() => {
@@ -1202,20 +1328,54 @@ export default function SessionWorkspacePage() {
     ? t("composer.placeholderOffline")
     : t("composer.placeholder", { agent: agentName || "Agent" })
 
+  const handleTogglePanel = useCallback(() => setPanel(!panelOpen), [panelOpen, setPanel])
+  const handleClosePanel = useCallback(() => setPanel(false), [setPanel])
+  const handleActivatePanelTab = useCallback(
+    (id: string) => {
+      persistPanel({ tabs: panelTabs, active: id, open: true })
+    },
+    [panelTabs, persistPanel]
+  )
+  const handleAttachDeviceFile = useCallback(() => setDeviceFileOpen(true), [])
+  const headerActions = useMemo(
+    () => ({
+      rename,
+      togglePin: handleTogglePin,
+      fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
+      compact: () => compact(),
+      reload: () => void reload(),
+      details: () => setDetailsOpen(true),
+      copyId: () => copy(sessionId),
+      exportJson,
+      remove: () => setDeleteOpen(true),
+    }),
+    [canFork, compact, copy, exportJson, forkAt, handleTogglePin, lastAssistantId, reload, rename, sessionId]
+  )
+  const runtimeSupportsUsage = Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage)
+  const composerUsageContext = useMemo(
+    () => ({
+      tunnelManager,
+      device: tunnelDevice,
+      agentId,
+      supported: runtimeSupportsUsage,
+    }),
+    [agentId, runtimeSupportsUsage, tunnelDevice, tunnelManager]
+  )
+  const composerContext = useMemo(() => <ContextMeter usage={control?.usage} />, [control?.usage])
+
   const panel = (
-    <SidePanel
+    <ConnectedSidePanel
+      store={store}
+      open={panelOpen}
       tunnelManager={tunnelManager}
       device={tunnelDevice}
       sessionId={sessionId}
       cwd={cwd}
-      messages={timeline.messages}
       control={control}
       threadEnv={threadEnv}
       tabs={panelTabs}
       activeId={panelActiveId}
-      onActivate={(id) => {
-        persistPanel({ tabs: panelTabs, active: id, open: true })
-      }}
+      onActivate={handleActivatePanelTab}
       onCloseTab={closePanelTabFor}
       onCloseTabs={closePanelTabsFor}
       onNewTab={addBlankPanelTab}
@@ -1226,13 +1386,13 @@ export default function SessionWorkspacePage() {
       onBrowserMeta={setPanelTabBrowser}
       onTerminal={setPanelTabTerminal}
       onMissingCwd={reportMissingCwd}
-      onClose={() => setPanel(false)}
+      onClose={handleClosePanel}
       clearWinTitlebar={!isMobile}
       className="h-full"
     />
   )
 
-  const noMessages = timeline.messages.length === 0 && timeline.outgoing.length === 0
+  const noMessages = timelineMeta.noMessages
   // The device reports how far it has got reading history; neither `loading` nor `failed` is an empty conversation.
   const loadState = control?.load?.state ?? "ready"
   const loadError = control?.load?.error
@@ -1245,7 +1405,7 @@ export default function SessionWorkspacePage() {
     !offline &&
     !connectError &&
     !lockedByOtherWriter &&
-    !timeline.has_more
+    !timelineMeta.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
   if (!device && workbenchReady) {
@@ -1326,7 +1486,7 @@ export default function SessionWorkspacePage() {
             paired={Boolean(trust || isLocalDevice(deviceId))}
             pinned={pinned}
             panelOpen={panelOpen}
-            onTogglePanel={() => setPanel(!panelOpen)}
+            onTogglePanel={handleTogglePanel}
             canCompact={canCompact}
             canRename={canRename}
             canDelete={canDelete}
@@ -1335,17 +1495,7 @@ export default function SessionWorkspacePage() {
             readOnly={readOnly}
             canReload={!transportReadOnly}
             clearWinTitlebar={!(panelOpen && panelDocked && !isMobile)}
-            actions={{
-              rename,
-              togglePin: handleTogglePin,
-              fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
-              compact: () => compact(),
-              reload: () => void reload(),
-              details: () => setDetailsOpen(true),
-              copyId: () => copy(sessionId),
-              exportJson,
-              remove: () => setDeleteOpen(true),
-            }}
+            actions={headerActions}
           />
 
           {((offline && !noMessages) ||
@@ -1397,7 +1547,7 @@ export default function SessionWorkspacePage() {
               <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{t("devices.unpairedHint")}</p>
               <Button size="sm" className="mt-5" onClick={() => setPairOpen(true)}>{t("devices.pair")}</Button>
             </div>
-          ) : connectError && timeline.messages.length === 0 ? (
+          ) : connectError && !timelineMeta.hasMessages ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
               <p className="max-w-md text-sm font-medium text-foreground">
                 {connectError.code === "e2e_required_locally"
@@ -1453,11 +1603,11 @@ export default function SessionWorkspacePage() {
                       className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
                     >
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
-                        {timeline.loadingOlder ? (
+                        {timelineMeta.loadingOlder ? (
                           <div className="flex justify-center py-2">
                             <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
                           </div>
-                        ) : timeline.has_more && !noMessages ? (
+                        ) : timelineMeta.has_more && !noMessages ? (
                           <div className="flex justify-center pb-2">
                             <Button
                               type="button"
@@ -1489,7 +1639,7 @@ export default function SessionWorkspacePage() {
                                 : t("common.loading")}
                           </p>
                         ) : (
-                          <Thread state={timeline} Item={WebThreadItem} showQueued={false} detail={prefs.detail ?? "normal"} />
+                          <ConnectedThread store={store} detail={prefs.detail ?? "normal"} />
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
@@ -1561,9 +1711,9 @@ export default function SessionWorkspacePage() {
                       />
                     )
                     const approvalDock = (
-                      <ApprovalDock
+                      <ConnectedApprovalDock
+                        store={store}
                         pending={pending}
-                        messages={timeline.messages}
                         agent={agentName || "Agent"}
                         disabled={readOnly}
                         className={hasBlockingApproval ? undefined : "mb-2"}
@@ -1600,12 +1750,7 @@ export default function SessionWorkspacePage() {
                           config={session?.config ?? []}
                           configLoading={!session}
                           onConfig={handleConfig}
-                          usageContext={{
-                            tunnelManager,
-                            device: tunnelDevice,
-                            agentId,
-                            supported: Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage),
-                          }}
+                          usageContext={composerUsageContext}
                           running={running}
                           steer={control?.steer ?? "interrupt"}
                           defaultRunningDelivery={prefs.sendWhileRunning ?? "queue"}
@@ -1619,8 +1764,8 @@ export default function SessionWorkspacePage() {
                           canAttachFile={canAttachFile}
                           canQueue={canQueue}
                           canSetSelections={canSetSelections}
-                          onAttachDeviceFile={!readOnly ? () => setDeviceFileOpen(true) : undefined}
-                          context={<ContextMeter usage={control?.usage} />}
+                          onAttachDeviceFile={!readOnly ? handleAttachDeviceFile : undefined}
+                          context={composerContext}
                           above={queueTray}
                           onSubmit={handleSubmit}
                           onStop={canInterrupt ? handleStop : undefined}
@@ -1677,7 +1822,7 @@ export default function SessionWorkspacePage() {
               [t("conv.directory"), cwd ? tildePath(cwd) : "—", true],
               [t("conv.branch"), session?.branch ?? "—", true],
               [t("conv.state"), control?.state ?? summary?.state ?? "—", false],
-              [t("conv.messages"), String(session?.message_count ?? timeline.messages.length), false],
+              [t("conv.messages"), <DetailsMessageCount key="msg-count" store={store} sessionCount={session?.message_count} />, false],
               [
                 t("conv.created"),
                 session?.created_at ? new Date(session.created_at).toLocaleString(locale === "zh-CN" ? "zh-CN" : "en-US") : "—",

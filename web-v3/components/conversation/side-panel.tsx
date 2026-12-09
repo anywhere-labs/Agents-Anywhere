@@ -6,7 +6,7 @@
 // files the thread points at), Changes (what this conversation's edits did, and the directory's uncommitted git diff)
 // and Terminal (one or more in the conversation's directory). The page decides where the panel sits: beside the
 // thread (≥ 1280), over it (768–1279) or in a bottom sheet (phones).
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   BotIcon,
   ChevronDownIcon,
@@ -77,7 +77,7 @@ const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
   browser: GlobeIcon,
 }
 
-export function SidePanel({
+export const SidePanel = memo(function SidePanel({
   tunnelManager,
   device,
   sessionId,
@@ -506,7 +506,7 @@ export function SidePanel({
       </div>
     </aside>
   )
-}
+})
 
 // ── Changes ───────────────────────────────────────────────────────────────────────────────────────────────────────
 

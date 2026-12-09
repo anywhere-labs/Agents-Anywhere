@@ -11,7 +11,7 @@
 //   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes);
 //   - the draft is kept per conversation (localStorage) until it is sent;
 //   - sending waits for attachments to finish uploading and refuses ones that cannot go.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type * as React from "react"
 import {
   ArrowUpIcon,
@@ -105,7 +105,7 @@ function commandToken(text: string): string | null {
   return m ? (m[1] ?? "") : null
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   agent,
   config,
   configLoading,
@@ -754,4 +754,4 @@ export function Composer({
       )}
     </div>
   )
-}
+})
