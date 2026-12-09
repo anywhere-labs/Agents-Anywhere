@@ -881,6 +881,20 @@ function isNotGitRepo(run: GitRun): boolean {
   return run.code !== 0 && /not a git repository/i.test(run.stderr);
 }
 
+/**
+ * Outside a git work tree, `git diff --cached` (or `git diff`) falls back to `--no-index`
+ * and exits with 129 (`error: unknown option 'cached'` / `usage: git diff --no-index ...`)
+ * without printing "not a git repository". Confirm via `git rev-parse` before returning `is_repo: false`.
+ */
+async function confirmNotGitWorkTree(dir: string, run: GitRun): Promise<boolean> {
+  if (isNotGitRepo(run)) return true;
+  if (run.code !== 129 || !/--no-index/i.test(run.stderr)) return false;
+  const probe = await runGit(dir, ["rev-parse", "--is-inside-work-tree"], 4096);
+  if (isNotGitRepo(probe)) return true;
+  if (probe.code === 0 && probe.stdout.toString("utf8").trim() !== "true") return true;
+  return false;
+}
+
 function gitFailure(run: GitRun, command: string): DeviceOpsError {
   const detail = run.stderr.trim().split("\n").slice(0, 3).join(" ").slice(0, 500);
   return new DeviceOpsError(
@@ -1047,10 +1061,10 @@ export async function gitDiff(cwd: string, opts: GitDiffOptions = {}): Promise<G
   }
 
   const run = await runGit(dir, args, maxBytes);
-  if (isNotGitRepo(run)) {
-    return { is_repo: false, diff: "", truncated: false, bytes: 0 };
-  }
   if (run.code !== 0 && !run.truncated) {
+    if (await confirmNotGitWorkTree(dir, run)) {
+      return { is_repo: false, diff: "", truncated: false, bytes: 0 };
+    }
     throw gitFailure(run, "git diff");
   }
 

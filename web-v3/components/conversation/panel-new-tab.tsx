@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from "react"
 import {
   BotIcon,
   ChevronRightIcon,
+  CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
   CircleIcon,
@@ -18,6 +19,7 @@ import {
   GlobeIcon,
   LayoutListIcon,
   LoaderCircleIcon,
+  RefreshCwIcon,
   ScrollTextIcon,
   SearchIcon,
   SquareTerminalIcon,
@@ -772,9 +774,11 @@ function SlotCard({
   slot: SlotSummary
 }) {
   const { t } = useI18n()
-  // Documents and logs open on demand: a session may hold dozens of artifacts and hundreds of task logs, and the
-  // new-tab page should stay a list of what exists until one is asked for.
+  // Documents and logs open strictly on demand: a session may hold dozens of artifacts and command logs, so
+  // collapsed rows render straight from `slot` summary without opening concurrent watchSlot streams.
   const [open, setOpen] = useState(false)
+  const [retryNonce, setRetryNonce] = useState(0)
+  const isChecklist = slot.kind === "checklist"
 
   const watchSlotFn = useMemo(
     () =>
@@ -790,16 +794,32 @@ function SlotCard({
         : undefined,
     [device, sessionId, tunnelManager]
   )
-  const { snapshot: snap } = useSlotWatch({
+  const { snapshot: snap, loaded, error: slotError } = useSlotWatch({
     slotId: slot.id,
-    enabled: Boolean(watchSlotFn),
+    enabled: Boolean(watchSlotFn) && (isChecklist || open),
     watchSlot: watchSlotFn,
     getSlot: getSlotFn,
-    resetKey: `${device?.id ?? ""}:${sessionId}`,
+    resetKey: `${device?.id ?? ""}:${sessionId}:${retryNonce}`,
   })
 
-  if (!snap) {
-    if (slot.kind === "checklist") {
+  if (isChecklist) {
+    if (!snap) {
+      if (slotError) {
+        return (
+          <div className="flex h-9 items-center gap-2 px-1 text-xs text-muted-foreground">
+            <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+            <span className="min-w-0 flex-1 truncate">{slot.title}</span>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground hover:bg-surface-hover"
+            >
+              <RefreshCwIcon className="size-3" />
+              {t("wb.retry")}
+            </button>
+          </div>
+        )
+      }
       return (
         <div className="flex h-9 items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
           <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
@@ -807,19 +827,7 @@ function SlotCard({
         </div>
       )
     }
-    return (
-      <li>
-        <div className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-[13px] text-muted-foreground">
-          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
-          <span className={cn("min-w-0 flex-1 truncate", slot.kind === "log" && "font-mono")}>
-            {slot.title || (slot.kind === "log" ? t("aap.slotLogs") : t("aap.planDocument"))}
-          </span>
-        </div>
-      </li>
-    )
-  }
-
-  if (snap.kind === "checklist") {
+    if (snap.kind !== "checklist") return null
     const doneCount = snap.entries.filter((e) => e.status === "completed").length
     return (
       <div className="space-y-1.5">
@@ -851,7 +859,7 @@ function SlotCard({
     )
   }
 
-  if (snap.kind === "document") {
+  if (slot.kind === "document") {
     return (
       <li>
         <button
@@ -867,16 +875,40 @@ function SlotCard({
         </button>
         {open && (
           <div className="pb-2">
-            <div className="rounded-xl bg-card/60 px-2.5 py-2 text-xs">
-              <Markdown size="compact">{snap.content}</Markdown>
-            </div>
+            {snap?.kind === "document" ? (
+              <div className="rounded-xl bg-card/60 px-2.5 py-2 text-xs">
+                <Markdown size="compact">{snap.content}</Markdown>
+              </div>
+            ) : slotError ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-card/60 px-3 py-2 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate">{slotError}</span>
+                <button
+                  type="button"
+                  onClick={() => setRetryNonce((n) => n + 1)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-foreground hover:bg-surface-hover"
+                >
+                  <RefreshCwIcon className="size-3" />
+                  {t("wb.retry")}
+                </button>
+              </div>
+            ) : !loaded && watchSlotFn ? (
+              <div className="flex items-center gap-2 rounded-xl bg-card/60 px-3 py-2 text-xs text-muted-foreground">
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+                <span>{t("common.loading")}</span>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-card/60 px-3 py-2 text-xs text-muted-foreground">
+                {t("panel.slotEmpty")}
+              </div>
+            )}
           </div>
         )}
       </li>
     )
   }
 
-  if (snap.kind === "log") {
+  if (slot.kind === "log") {
+    const exitCode = snap?.kind === "log" ? snap.exit_code : undefined
     return (
       <li>
         <button
@@ -891,16 +923,41 @@ function SlotCard({
             <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
-          {snap.exit_code != null && (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {snap.exit_code}</span>
-          )}
+          {exitCode != null ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {exitCode}</span>
+          ) : slot.summary ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
+          ) : null}
           <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         </button>
         {open && (
           <div className="pb-2">
-            <pre className="max-h-56 overflow-auto rounded-xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-              {snap.text}
-            </pre>
+            {snap?.kind === "log" ? (
+              <pre className="max-h-56 overflow-auto rounded-xl bg-card p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                {snap.text || t("panel.slotEmpty")}
+              </pre>
+            ) : slotError ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate">{slotError}</span>
+                <button
+                  type="button"
+                  onClick={() => setRetryNonce((n) => n + 1)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-foreground hover:bg-surface-hover"
+                >
+                  <RefreshCwIcon className="size-3" />
+                  {t("wb.retry")}
+                </button>
+              </div>
+            ) : !loaded && watchSlotFn ? (
+              <div className="flex items-center gap-2 rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+                <span>{t("common.loading")}</span>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
+                {t("panel.slotEmpty")}
+              </div>
+            )}
           </div>
         )}
       </li>
