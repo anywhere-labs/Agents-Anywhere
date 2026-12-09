@@ -939,10 +939,7 @@ export function OrchesWorkspace({
                       className="h-8 max-w-md min-w-0 flex-1 rounded-full border border-input bg-popover/85 px-3 text-sm font-medium text-foreground shadow-xs backdrop-blur-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                     />
                   ) : (
-                    <button
-                      type="button"
-                      title={t("conv.rename")}
-                      onClick={startRename}
+                    <span
                       onContextMenu={(e) =>
                         openContextMenu(e, [
                           {
@@ -992,10 +989,10 @@ export function OrchesWorkspace({
                           },
                         ])
                       }
-                      className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-foreground/[0.06] dark:hover:bg-foreground/[0.1]"
+                      className="max-w-md min-w-0 shrink truncate pl-0.5 text-sm font-medium text-foreground select-none"
                     >
                       {conversation.title || t("wb.untitled")}
-                    </button>
+                    </span>
                   )
                 ) : (
                   <span className="truncate px-1 text-sm font-medium text-foreground">{t("assistant.title")}</span>

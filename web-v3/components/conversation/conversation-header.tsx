@@ -2,12 +2,12 @@
 
 // The conversation's top bar (client-experience-proposal §2.4; v2 session-view-header): the sidebar button (on phones,
 // and with a new-conversation button while the sidebar is folded away);
-// the agent's icon and the title (click to rename in place: Enter saves, Esc cancels), its state and lock, then where it
-// runs (device · project) in quieter type; then the side-panel toggle and the menu — rename, pin, fork, compact context,
+// the agent icon badged with the device's signature color dot and the read-only title (rename via the top-right menu),
+// its state and lock; then the side-panel toggle and the menu — rename, pin, fork, compact context,
 // details, copy ID, export, open device, delete.
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useMemo, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import {
   CopyIcon,
   DownloadIcon,
@@ -38,8 +38,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -49,14 +49,7 @@ import { openContextMenu } from "@/lib/platform/context-menu"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { SessionState } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { useTemporarySessionContext } from "@/lib/workbench/device-info"
-import {
-  deviceHref,
-  explicitProjectCwdSet,
-  formatProjectDisplayName,
-  resolveProjectCwd,
-  tildePath,
-} from "@/lib/workbench/tree"
+import { deviceHref } from "@/lib/workbench/tree"
 
 export interface HeaderActions {
   rename: (title: string) => Promise<void>
@@ -124,25 +117,10 @@ export function ConversationHeader({
   const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
   const { orchesAssistantEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
-  const { deviceProjectsMap } = useWorkbench()
-  const headerDeviceIds = useMemo(() => [deviceId], [deviceId])
-  const tempContext = useTemporarySessionContext(headerDeviceIds)
-  const resolvedProject = useMemo(() => {
-    if (!cwd) return null
-    const records = deviceProjectsMap[deviceId] ?? []
-    const projectCwd = resolveProjectCwd(cwd, {
-      deviceId,
-      agent,
-      tempContext,
-      explicitManualCwds: explicitProjectCwdSet(records),
-    })
-    if (!projectCwd) return null
-    const record = records.find((r) => !r.archived && r.cwd === projectCwd)
-    return {
-      cwd: projectCwd,
-      label: formatProjectDisplayName(projectCwd, record?.name, t("newConv.homeDirectory")),
-    }
-  }, [agent, cwd, deviceId, deviceProjectsMap, t, tempContext])
+  const { devices, preferences } = useWorkbench()
+  const deviceRecord = devices.find((d) => d.id === deviceId) ?? null
+  const deviceLabel = deviceName ?? deviceRecord?.name ?? deviceId
+  const deviceColor = resolveDeviceColor(deviceId, deviceRecord?.color ?? preferences.deviceColors?.[deviceId])
   const [editing, setEditing] = useState<string | null>(null)
   const doneRef = useRef(false)
   const sessionActive = state === "running" || state === "waiting" || pendingCount > 0
@@ -189,10 +167,31 @@ export function ConversationHeader({
       >
         <SidebarReopen />
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {/* The conversation first, like any chat app, behind its agent's icon; where it runs follows in quieter type. */}
-          {agent && (
-            <span role="img" aria-label={agentName ?? agent} title={agentName ?? agent} className="-mr-1.5 flex shrink-0 pl-1">
+          {/* Match sidebar identity: agent icon badged with the device's signature color dot. */}
+          {agent ? (
+            <span
+              role="img"
+              aria-label={`${agentName ?? agent} · ${deviceLabel}`}
+              title={`${agentName ?? agent} · ${deviceLabel}`}
+              className="relative ml-1 flex shrink-0 items-center"
+            >
               <AgentIcon agent={agent} name={agentName} className="text-foreground" />
+              <span
+                aria-hidden
+                className={cn(
+                  "absolute -right-1 -bottom-0.5 size-1.5 rounded-full ring-1 ring-background",
+                  deviceColor.dotClass
+                )}
+              />
+            </span>
+          ) : (
+            <span
+              role="img"
+              aria-label={deviceLabel}
+              title={deviceLabel}
+              className="ml-1 flex shrink-0 items-center"
+            >
+              <span className={cn("size-2 rounded-full", deviceColor.dotClass)} />
             </span>
           )}
           {editing !== null ? (
@@ -216,11 +215,7 @@ export function ConversationHeader({
               className="h-8 max-w-md min-w-0 flex-1 rounded-full border border-input bg-popover/85 px-3 text-sm font-medium text-foreground shadow-xs backdrop-blur-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
             />
           ) : (
-            <button
-              type="button"
-              disabled={readOnly || !canRename}
-              title={t("conv.rename")}
-              onClick={startRename}
+            <span
               onContextMenu={(e) =>
                 openContextMenu(e, [
                   {
@@ -293,10 +288,10 @@ export function ConversationHeader({
                   },
                 ])
               }
-              className="h-8 max-w-md min-w-0 shrink truncate rounded-full px-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-foreground/[0.06] disabled:hover:bg-transparent dark:hover:bg-foreground/[0.1]"
+              className="max-w-md min-w-0 shrink truncate pl-0.5 text-sm font-medium text-foreground select-none"
             >
               {title}
-            </button>
+            </span>
           )}
           {state === "running" && <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
           {state === "error" && (
@@ -310,34 +305,6 @@ export function ConversationHeader({
             </Badge>
           )}
           {encrypted && <E2eeLockBadge paired={paired} compact className="shrink-0" />}
-          <nav
-            aria-label={t("conv.details")}
-            className="hidden min-w-0 shrink-[2] items-center gap-1.5 text-sm text-muted-foreground md:flex"
-          >
-            <Link href={deviceHref(deviceId)} className="min-w-0 truncate transition-colors hover:text-foreground">
-              {deviceName ?? deviceId}
-            </Link>
-            {resolvedProject && (
-              <>
-                <span aria-hidden className="hidden shrink-0 lg:inline">·</span>
-                <Tooltip hideOnWindowsDesktop>
-                  <TooltipTrigger
-                    render={
-                      <Link
-                        href={`${deviceHref(deviceId, "conversations")}&cwd=${encodeURIComponent(resolvedProject.cwd)}`}
-                        className="hidden max-w-48 min-w-0 truncate transition-colors hover:text-foreground lg:inline"
-                      />
-                    }
-                  >
-                    {resolvedProject.label}
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <span className="font-mono">{tildePath(resolvedProject.cwd)}</span>
-                  </TooltipContent>
-                </Tooltip>
-              </>
-            )}
-          </nav>
         </div>
 
         <GlassPillGroup aria-label={t("conv.more")}>
