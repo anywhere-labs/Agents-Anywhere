@@ -71,6 +71,7 @@ import {
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { DropInsertionLine } from "@/components/ui/drop-insertion-line"
 import {
   Dialog,
   DialogContent,
@@ -123,6 +124,12 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import {
+  computeDropEdge,
+  isLeavingDragContainer,
+  resolveDropTargetIndex,
+  type DropTarget,
+} from "@/lib/workbench/drag-reorder"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
 import {
@@ -288,7 +295,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     | { kind: "session"; deviceId: string; projectKey: string; sessionId: string }
     | null
   >(null)
-  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
 
   const {
     conversations,
@@ -882,6 +889,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   ) => {
     const href = sessionHref(s.device_id, s.id)
     const rowDropKey = orderCtx ? `sess:${orderCtx.projectKey}:${s.id}` : null
+    const rowDropEdge = rowDropKey && dropTarget?.key === rowDropKey ? dropTarget.edge : null
+    const isDraggingRow =
+      Boolean(orderCtx) &&
+      dragState?.kind === "session" &&
+      dragState.projectKey === orderCtx?.projectKey &&
+      dragState.sessionId === s.id
     return (
       <SidebarMenuItem
         key={sessionKey(s)}
@@ -899,31 +912,54 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           e.dataTransfer.effectAllowed = "move"
         }}
         onDragOver={(e) => {
-          if (!orderCtx || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
+          if (!orderCtx || !rowDropKey || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
+          const targetPinned = isPinned(s)
+          const samePartition = orderCtx.list.filter((item) => isPinned(item) === targetPinned)
+          const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
+          const hoverIdx = samePartition.findIndex((item) => item.id === s.id)
+          if (fromIdx < 0 || hoverIdx < 0) {
+            setDropTarget((prev) => (prev?.key === rowDropKey ? null : prev))
+            return
+          }
           e.preventDefault()
+          e.stopPropagation()
           e.dataTransfer.dropEffect = "move"
-          if (rowDropKey) setDropTargetKey(rowDropKey)
+          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+          if (resolveDropTargetIndex(fromIdx, hoverIdx, edge) === null) {
+            setDropTarget((prev) => (prev?.key === rowDropKey ? null : prev))
+            return
+          }
+          setDropTarget((prev) =>
+            prev && prev.key === rowDropKey && prev.edge === edge ? prev : { key: rowDropKey, edge }
+          )
         }}
-        onDragLeave={() => {
-          if (rowDropKey && dropTargetKey === rowDropKey) setDropTargetKey(null)
+        onDragLeave={(e) => {
+          if (!rowDropKey || !isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+          setDropTarget((prev) => (prev?.key === rowDropKey ? null : prev))
         }}
         onDrop={(e) => {
           if (!orderCtx || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
+          const targetPinned = isPinned(s)
+          const samePartition = orderCtx.list.filter((item) => isPinned(item) === targetPinned)
+          const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
+          const hoverIdx = samePartition.findIndex((item) => item.id === s.id)
+          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+          const targetIdx = resolveDropTargetIndex(fromIdx, hoverIdx, edge)
           e.preventDefault()
           e.stopPropagation()
-          const fromIndex = orderCtx.list.findIndex((item) => item.id === dragState.sessionId)
           setDragState(null)
-          setDropTargetKey(null)
-          if (fromIndex >= 0 && fromIndex !== orderCtx.index) {
-            void moveSession(s.device_id, orderCtx.list, fromIndex, orderCtx.index)
+          setDropTarget(null)
+          if (targetIdx !== null) {
+            void moveSession(s.device_id, samePartition, fromIdx, targetIdx)
           }
         }}
         onDragEnd={() => {
           setDragState(null)
-          setDropTargetKey(null)
+          setDropTarget(null)
         }}
-        className={cn(rowDropKey && dropTargetKey === rowDropKey && "rounded-lg ring-1 ring-ring")}
+        className={cn(isDraggingRow && "opacity-45 transition-opacity motion-reduce:transition-none")}
       >
+        <DropInsertionLine edge={rowDropEdge} placement="compact" surface="sidebar" />
         <SidebarMenuButton
           isActive={pathname === href}
           render={<Link href={href} scroll={false} onClick={closeOnMobile} />}
@@ -1024,7 +1060,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
     const sameDeviceProjects = sectionList.filter((g) => g.deviceId === project.deviceId)
     const sameDeviceIndex = sameDeviceProjects.findIndex((g) => g.key === project.key)
+    const samePartitionProjects = sameDeviceProjects.filter((g) => Boolean(g.pinned) === Boolean(project.pinned))
+    const samePartitionIndex = samePartitionProjects.findIndex((g) => g.key === project.key)
     const projDropKey = `proj:${project.key}`
+    const projDropEdge = dropTarget?.key === projDropKey ? dropTarget.edge : null
+    const isDraggingProject = dragState?.kind === "project" && dragState.projectKey === project.key
 
     const identityParts: string[] = []
     if (!opts?.hideDeviceName && (sidebarFilter.deviceId !== "all" || duplicateProjectNames.has(displayName))) {
@@ -1059,29 +1099,46 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         }}
         onDragOver={(e) => {
           if (dragState?.kind !== "project" || dragState.deviceId !== project.deviceId) return
+          const fromIdx = samePartitionProjects.findIndex((g) => g.key === dragState.projectKey)
+          if (fromIdx < 0 || samePartitionIndex < 0) {
+            setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
+            return
+          }
           e.preventDefault()
           e.dataTransfer.dropEffect = "move"
-          setDropTargetKey(projDropKey)
+          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+          if (resolveDropTargetIndex(fromIdx, samePartitionIndex, edge) === null) {
+            setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
+            return
+          }
+          setDropTarget((prev) =>
+            prev && prev.key === projDropKey && prev.edge === edge ? prev : { key: projDropKey, edge }
+          )
         }}
-        onDragLeave={() => {
-          if (dropTargetKey === projDropKey) setDropTargetKey(null)
+        onDragLeave={(e) => {
+          if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+          setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
         }}
         onDrop={(e) => {
           if (dragState?.kind !== "project" || dragState.deviceId !== project.deviceId) return
+          const fromIdx = samePartitionProjects.findIndex((g) => g.key === dragState.projectKey)
+          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+          const targetIdx = resolveDropTargetIndex(fromIdx, samePartitionIndex, edge)
           e.preventDefault()
-          const fromIdx = sameDeviceProjects.findIndex((g) => g.key === dragState.projectKey)
+          e.stopPropagation()
           setDragState(null)
-          setDropTargetKey(null)
-          if (fromIdx >= 0 && sameDeviceIndex >= 0 && fromIdx !== sameDeviceIndex) {
-            void moveProject(project.deviceId, sameDeviceProjects, fromIdx, sameDeviceIndex)
+          setDropTarget(null)
+          if (targetIdx !== null) {
+            void moveProject(project.deviceId, samePartitionProjects, fromIdx, targetIdx)
           }
         }}
         onDragEnd={() => {
           setDragState(null)
-          setDropTargetKey(null)
+          setDropTarget(null)
         }}
-        className={cn(dropTargetKey === projDropKey && "rounded-lg ring-1 ring-ring")}
+        className={cn("relative", isDraggingProject && "opacity-45 transition-opacity motion-reduce:transition-none")}
       >
+        <DropInsertionLine edge={projDropEdge} placement="compact" surface="sidebar" />
         <Collapsible open={isExpanded} onOpenChange={(open) => setProjectExpanded(project.key, open)}>
           <div
             className="group/project relative flex items-center"
@@ -1319,7 +1376,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </div>
 
           <CollapsibleContent className="-mx-1 px-1">
-            <div className="pt-0.5 pb-0.5 pl-3">
+            <div className="py-1 pl-3">
               {project.sessions.length === 0 ? (
                 <SidebarMenu>
                   <SidebarMenuItem>
@@ -1561,7 +1618,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           )}
         </SidebarGroupLabel>
         <CollapsibleContent className="-mx-1 px-1">
-          <SidebarGroupContent className="py-0.5">
+          <SidebarGroupContent className="py-1">
             <SidebarMenu>
               {devices.length === 0 ? (
                 <SidebarMenuItem>
@@ -2132,7 +2189,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
                   </SidebarGroupLabel>
                   <CollapsibleContent className="-mx-1 px-1">
-                    <SidebarGroupContent className="py-0.5">
+                    <SidebarGroupContent className="py-1">
                       <SidebarMenu>
                         {devSections.pinnedProjects.map((project) =>
                           renderCrossDeviceProjectItem(project, devSections.pinnedProjects, { hideDeviceName: true })
@@ -2168,7 +2225,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   )}
                 </SidebarGroupLabel>
                 <CollapsibleContent className="-mx-1 px-1">
-                  <SidebarGroupContent className="py-0.5">
+                  <SidebarGroupContent className="py-1">
                     <SidebarMenu>
                       {devSections.regularProjects.length === 0 ? (
                         <SidebarMenuItem>
@@ -2229,7 +2286,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     )}
                   </SidebarGroupLabel>
                   <CollapsibleContent className="-mx-1 px-1">
-                    <SidebarGroupContent className="py-0.5">
+                    <SidebarGroupContent className="py-1">
                       <SidebarMenu>
                         {renderRecentGroups(devRecentCapped.visible)}
                         {devRecentCapped.hiddenCount > 0 && (
@@ -2307,7 +2364,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
             </SidebarGroupLabel>
             <CollapsibleContent className="-mx-1 px-1">
-              <SidebarGroupContent className="py-0.5">
+              <SidebarGroupContent className="py-1">
                 <SidebarMenu>
                   {pinnedProjects.map((project) => renderCrossDeviceProjectItem(project, pinnedProjects))}
                   {pinnedSessions.map((s) => renderRow(s, false))}
@@ -2417,7 +2474,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </Tooltip>
           </SidebarGroupLabel>
           <CollapsibleContent className="-mx-1 px-1">
-            <SidebarGroupContent className="py-0.5">
+            <SidebarGroupContent className="py-1">
               <SidebarMenu>
                 {regularProjects.length === 0 ? (
                   <SidebarMenuItem>
@@ -2488,7 +2545,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               )}
             </SidebarGroupLabel>
             <CollapsibleContent className="-mx-1 px-1">
-              <SidebarGroupContent className="py-0.5">
+              <SidebarGroupContent className="py-1">
                 <SidebarMenu>
                   {renderRecentGroups(recentCapped.visible)}
                   {recentCapped.hiddenCount > 0 && (

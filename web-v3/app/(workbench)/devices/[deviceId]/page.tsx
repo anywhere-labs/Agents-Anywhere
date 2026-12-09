@@ -42,6 +42,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { TerminalsPanel } from "@/components/terminal/terminals-panel"
 import { Button } from "@/components/ui/button"
+import { DropInsertionLine } from "@/components/ui/drop-insertion-line"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,6 +79,13 @@ import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import {
+  computeDropEdge,
+  isLeavingDragContainer,
+  resolveDropTargetIndex,
+  type DropEdge,
+  type DropTarget,
+} from "@/lib/workbench/drag-reorder"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { formatSize, shortAgo } from "@/lib/workbench/time"
 import {
@@ -123,7 +131,8 @@ function SessionRow({
   pinned = false,
   showAgent = true,
   draggable = false,
-  dropHighlight = false,
+  dragging = false,
+  dropEdge = null,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -139,10 +148,11 @@ function SessionRow({
   pinned?: boolean
   showAgent?: boolean
   draggable?: boolean
-  dropHighlight?: boolean
+  dragging?: boolean
+  dropEdge?: DropEdge | null
   onDragStart?: (e: React.DragEvent) => void
   onDragOver?: (e: React.DragEvent) => void
-  onDragLeave?: () => void
+  onDragLeave?: (e: React.DragEvent) => void
   onDrop?: (e: React.DragEvent) => void
   onDragEnd?: () => void
   onMoveUp?: () => void
@@ -223,10 +233,11 @@ function SessionRow({
         ])
       }
       className={cn(
-        "group/srow flex items-center gap-1 rounded-lg transition-colors hover:bg-surface-hover",
-        dropHighlight && "ring-1 ring-ring"
+        "group/srow relative flex items-center gap-1 rounded-lg transition-colors hover:bg-surface-hover",
+        dragging && "opacity-45 transition-opacity motion-reduce:transition-none"
       )}
     >
+      <DropInsertionLine edge={dropEdge} placement="flush" />
       <Link
         href={sessionHref(deviceId, s.id)}
         className="flex min-h-10 min-w-0 flex-1 items-center gap-3 px-2 py-2"
@@ -442,7 +453,7 @@ function DeviceWorkbenchPageInner() {
     | { kind: "session"; projectKey: string; sessionId: string }
     | null
   >(null)
-  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
 
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -1095,9 +1106,13 @@ function DeviceWorkbenchPageInner() {
                   ) : (
                     <>
                       <div className="grid gap-2 sm:grid-cols-2">
-                        {shownProjects.map((p, idx) => {
+                        {shownProjects.map((p) => {
                           const pName = displayProjectName(p)
                           const dropKey = `ov:${p.key}`
+                          const ovDropEdge = dropTarget?.key === dropKey ? dropTarget.edge : null
+                          const samePartition = projectGroups.filter((g) => g.pinned === p.pinned)
+                          const partIdx = samePartition.findIndex((g) => g.key === p.key)
+                          const isDraggingProject = dragState?.kind === "project" && dragState.projectKey === p.key
                           return (
                             <div
                               key={p.key}
@@ -1109,29 +1124,43 @@ function DeviceWorkbenchPageInner() {
                               }}
                               onDragOver={(e) => {
                                 if (dragState?.kind !== "project") return
+                                const fromIdx = samePartition.findIndex((g) => g.key === dragState.projectKey)
+                                if (fromIdx < 0 || partIdx < 0) {
+                                  setDropTarget((prev) => (prev?.key === dropKey ? null : prev))
+                                  return
+                                }
                                 e.preventDefault()
-                                setDropTargetKey(dropKey)
+                                e.dataTransfer.dropEffect = "move"
+                                const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+                                if (resolveDropTargetIndex(fromIdx, partIdx, edge) === null) {
+                                  setDropTarget((prev) => (prev?.key === dropKey ? null : prev))
+                                  return
+                                }
+                                setDropTarget((prev) =>
+                                  prev && prev.key === dropKey && prev.edge === edge ? prev : { key: dropKey, edge }
+                                )
                               }}
-                              onDragLeave={() => {
-                                if (dropTargetKey === dropKey) setDropTargetKey(null)
+                              onDragLeave={(e) => {
+                                if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+                                setDropTarget((prev) => (prev?.key === dropKey ? null : prev))
                               }}
                               onDrop={(e) => {
                                 if (dragState?.kind !== "project") return
+                                const fromIdx = samePartition.findIndex((g) => g.key === dragState.projectKey)
+                                const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+                                const targetIdx = resolveDropTargetIndex(fromIdx, partIdx, edge)
                                 e.preventDefault()
-                                const fromIdx = projectGroups.findIndex((g) => g.key === dragState.projectKey)
                                 setDragState(null)
-                                setDropTargetKey(null)
-                                if (fromIdx >= 0 && fromIdx !== idx) {
-                                  void moveProject(projectGroups, fromIdx, idx)
+                                setDropTarget(null)
+                                if (targetIdx !== null) {
+                                  void moveProject(samePartition, fromIdx, targetIdx)
                                 }
                               }}
                               onDragEnd={() => {
                                 setDragState(null)
-                                setDropTargetKey(null)
+                                setDropTarget(null)
                               }}
                               onContextMenu={(e) => {
-                                const samePartition = projectGroups.filter((g) => g.pinned === p.pinned)
-                                const partIdx = samePartition.findIndex((g) => g.key === p.key)
                                 openContextMenu(e, [
                                   {
                                     id: "new-conversation",
@@ -1229,10 +1258,11 @@ function DeviceWorkbenchPageInner() {
                                 ])
                               }}
                               className={cn(
-                                "flex min-w-0 items-center rounded-xl bg-card transition-colors hover:bg-surface-hover",
-                                dropTargetKey === dropKey && "ring-1 ring-ring"
+                                "relative flex min-w-0 items-center rounded-xl bg-card transition-colors hover:bg-surface-hover",
+                                isDraggingProject && "opacity-45 transition-opacity motion-reduce:transition-none"
                               )}
                             >
+                              <DropInsertionLine edge={ovDropEdge} placement="spaced" />
                               <button
                                 type="button"
                                 title={t("device.projectConversations")}
@@ -1559,9 +1589,13 @@ function DeviceWorkbenchPageInner() {
                   )
                 ) : (
                   <>
-                    {filteredGroups.map((p, projIdx) => {
+                    {filteredGroups.map((p) => {
                     const pName = displayProjectName(p)
                     const dropProjKey = `conv:${p.key}`
+                    const convProjDropEdge = dropTarget?.key === dropProjKey ? dropTarget.edge : null
+                    const samePartitionProjects = filteredGroups.filter((g) => g.pinned === p.pinned)
+                    const partProjIdx = samePartitionProjects.findIndex((g) => g.key === p.key)
+                    const isDraggingProject = dragState?.kind === "project" && dragState.projectKey === p.key
                     return (
                       <section
                         key={p.key}
@@ -1573,28 +1607,50 @@ function DeviceWorkbenchPageInner() {
                         }}
                         onDragOver={(e) => {
                           if (dragState?.kind !== "project") return
+                          const fromIdx = samePartitionProjects.findIndex((g) => g.key === dragState.projectKey)
+                          if (fromIdx < 0 || partProjIdx < 0) {
+                            setDropTarget((prev) => (prev?.key === dropProjKey ? null : prev))
+                            return
+                          }
                           e.preventDefault()
-                          setDropTargetKey(dropProjKey)
+                          e.dataTransfer.dropEffect = "move"
+                          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+                          if (resolveDropTargetIndex(fromIdx, partProjIdx, edge) === null) {
+                            setDropTarget((prev) => (prev?.key === dropProjKey ? null : prev))
+                            return
+                          }
+                          setDropTarget((prev) =>
+                            prev && prev.key === dropProjKey && prev.edge === edge
+                              ? prev
+                              : { key: dropProjKey, edge }
+                          )
                         }}
-                        onDragLeave={() => {
-                          if (dropTargetKey === dropProjKey) setDropTargetKey(null)
+                        onDragLeave={(e) => {
+                          if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+                          setDropTarget((prev) => (prev?.key === dropProjKey ? null : prev))
                         }}
                         onDrop={(e) => {
                           if (dragState?.kind !== "project") return
+                          const fromIdx = samePartitionProjects.findIndex((g) => g.key === dragState.projectKey)
+                          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+                          const targetIdx = resolveDropTargetIndex(fromIdx, partProjIdx, edge)
                           e.preventDefault()
-                          const fromIdx = filteredGroups.findIndex((g) => g.key === dragState.projectKey)
                           setDragState(null)
-                          setDropTargetKey(null)
-                          if (fromIdx >= 0 && fromIdx !== projIdx) {
-                            void moveProject(filteredGroups, fromIdx, projIdx)
+                          setDropTarget(null)
+                          if (targetIdx !== null) {
+                            void moveProject(samePartitionProjects, fromIdx, targetIdx)
                           }
                         }}
                         onDragEnd={() => {
                           setDragState(null)
-                          setDropTargetKey(null)
+                          setDropTarget(null)
                         }}
-                        className={cn("pt-2", dropTargetKey === dropProjKey && "rounded-xl ring-1 ring-ring")}
+                        className={cn(
+                          "relative pt-2",
+                          isDraggingProject && "opacity-45 transition-opacity motion-reduce:transition-none"
+                        )}
                       >
+                        <DropInsertionLine edge={convProjDropEdge} placement="section" />
                         <div
                           onContextMenu={(e) => {
                             const samePartition = filteredGroups.filter((g) => g.pinned === p.pinned)
@@ -1738,6 +1794,11 @@ function DeviceWorkbenchPageInner() {
                               const samePartition = p.sessions.filter((item) => isSessionPinned(item) === sPinned)
                               const partIdx = samePartition.findIndex((item) => item.id === s.id)
                               const sDropKey = `csess:${p.key}:${s.id}`
+                              const sDropEdge = dropTarget?.key === sDropKey ? dropTarget.edge : null
+                              const isDraggingSession =
+                                dragState?.kind === "session" &&
+                                dragState.projectKey === p.key &&
+                                dragState.sessionId === s.id
                               return (
                                 <SessionRow
                                   key={s.id}
@@ -1746,7 +1807,8 @@ function DeviceWorkbenchPageInner() {
                                   pinned={sPinned}
                                   showAgent
                                   draggable={online && !filter.trim()}
-                                  dropHighlight={dropTargetKey === sDropKey}
+                                  dragging={isDraggingSession}
+                                  dropEdge={sDropEdge}
                                   onDragStart={(e) => {
                                     if (!online || filter.trim()) return
                                     e.stopPropagation()
@@ -1755,26 +1817,45 @@ function DeviceWorkbenchPageInner() {
                                   }}
                                   onDragOver={(e) => {
                                     if (dragState?.kind !== "session" || dragState.projectKey !== p.key) return
+                                    const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
+                                    if (fromIdx < 0 || partIdx < 0) {
+                                      setDropTarget((prev) => (prev?.key === sDropKey ? null : prev))
+                                      return
+                                    }
                                     e.preventDefault()
-                                    setDropTargetKey(sDropKey)
+                                    e.stopPropagation()
+                                    e.dataTransfer.dropEffect = "move"
+                                    const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+                                    if (resolveDropTargetIndex(fromIdx, partIdx, edge) === null) {
+                                      setDropTarget((prev) => (prev?.key === sDropKey ? null : prev))
+                                      return
+                                    }
+                                    setDropTarget((prev) =>
+                                      prev && prev.key === sDropKey && prev.edge === edge
+                                        ? prev
+                                        : { key: sDropKey, edge }
+                                    )
                                   }}
-                                  onDragLeave={() => {
-                                    if (dropTargetKey === sDropKey) setDropTargetKey(null)
+                                  onDragLeave={(e) => {
+                                    if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+                                    setDropTarget((prev) => (prev?.key === sDropKey ? null : prev))
                                   }}
                                   onDrop={(e) => {
                                     if (dragState?.kind !== "session" || dragState.projectKey !== p.key) return
+                                    const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
+                                    const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+                                    const targetIdx = resolveDropTargetIndex(fromIdx, partIdx, edge)
                                     e.preventDefault()
                                     e.stopPropagation()
-                                    const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
                                     setDragState(null)
-                                    setDropTargetKey(null)
-                                    if (fromIdx >= 0 && partIdx >= 0 && fromIdx !== partIdx) {
-                                      void moveSession(samePartition, fromIdx, partIdx)
+                                    setDropTarget(null)
+                                    if (targetIdx !== null) {
+                                      void moveSession(samePartition, fromIdx, targetIdx)
                                     }
                                   }}
                                   onDragEnd={() => {
                                     setDragState(null)
-                                    setDropTargetKey(null)
+                                    setDropTarget(null)
                                   }}
                                   onTogglePin={() => toggleSessionPin(s)}
                                   onDelete={online ? () => setDeletingSession(s) : undefined}
