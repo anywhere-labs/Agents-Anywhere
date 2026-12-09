@@ -52,6 +52,7 @@ env:
   UV_VERSION: 0.12.3
   PYTHON_VERSION: "3.12"
   NODE_VERSION: 22.23.2
+  GO_VERSION: "1.24"
 
 jobs:
   changes:
@@ -69,6 +70,7 @@ jobs:
       web_v3: ${{ steps.paths.outputs.web_v3 }}
       desktop_v3: ${{ steps.paths.outputs.desktop_v3 }}
       server_v3: ${{ steps.paths.outputs.server_v3 }}
+      orches_cli: ${{ steps.paths.outputs.orches_cli }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -89,6 +91,7 @@ jobs:
           web_v3=false
           desktop_v3=false
           server_v3=false
+          orches_cli=false
 
           run_everything() {
             echo "::notice::$1; running every check"
@@ -102,6 +105,7 @@ jobs:
             web_v3=true
             desktop_v3=true
             server_v3=true
+            orches_cli=true
           }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
@@ -125,7 +129,7 @@ jobs:
                   ;;
                 .github/workflows/dsh-bridge.yml) plugin=true ;;
                 .github/workflows/release-v3.yml)
-                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true ;;
+                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true; orches_cli=true ;;
                 .github/actions/setup-yarn/action.yml)
                   plugin=true; web=true; desktop=true
                   connector_v3=true; web_v3=true; desktop_v3=true ;;
@@ -150,11 +154,13 @@ jobs:
                 web-v3/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
                 server-v3/*) server_v3=true ;;
+                orches-cli/*) orches_cli=true ;;
+                skills/*) connector_v3=true; web_v3=true; orches_cli=true ;;
               esac
             done < "$RUNNER_TEMP/changed-paths"
           fi
 
-          for scope in plugin connector acp server web desktop connector_v3 web_v3 desktop_v3 server_v3; do
+          for scope in plugin connector acp server web desktop connector_v3 web_v3 desktop_v3 server_v3 orches_cli; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -555,3 +561,30 @@ jobs:
         run: |
           uv run ruff check aa_control tests
           uv run pytest -q
+
+  orches-cli:
+    name: Orches CLI (Go) checks
+    needs: changes
+    if: needs.changes.outputs.orches_cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: orches-cli
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Vet, test, and cross-compile Orches CLI
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/orches ./cmd/orches
+          /tmp/orches --version
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-arm64 ./cmd/orches
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-amd64 ./cmd/orches
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-windows-amd64.exe ./cmd/orches

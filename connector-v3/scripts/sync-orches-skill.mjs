@@ -52,6 +52,14 @@ const targets = [
     file: path.join(repoRoot, "web-v3", "lib", "orches", "skill-bundle.ts"),
     content: renderTsModule(false),
   },
+  {
+    file: path.join(repoRoot, "orches-cli", "internal", "skill", "assets", "SKILL.md"),
+    content: skillMd,
+  },
+  {
+    file: path.join(repoRoot, "orches-cli", "internal", "skill", "assets", "references", "tools.md"),
+    content: toolsMd,
+  },
 ];
 
 let drifted = false;

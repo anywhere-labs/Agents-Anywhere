@@ -919,3 +919,33 @@ def test_drive_policy_default_2g_and_max_file_follows_user_quota() -> None:
     )
     assert capped.quota_bytes == 10 * 1024 * MIB
     assert capped.max_file_bytes == 256 * MIB
+
+
+def test_fanout_normalizes_aap_agent_ref_dict() -> None:
+    from aa_control.services.fanout_service import _normalize_aap_sessions
+
+    payload = _normalize_aap_sessions(
+        device_id="dev_1",
+        raw_sessions={
+            "sessions": [
+                {
+                    "id": "antigravity:sess-1",
+                    "title": "AGY chat",
+                    "agent": {"id": "antigravity", "title": "Antigravity", "version": "1.5.26"},
+                    "cwd": "/work/repo",
+                    "status": "running",
+                    "updated_at": "2026-12-09T11:00:00Z",
+                },
+                {
+                    "id": "codex:sess-2",
+                    "title": "Codex chat",
+                    "agent": "codex",
+                    "cwd": "/work/repo",
+                    "status": "idle",
+                    "updated_at": "2026-12-09T10:00:00Z",
+                },
+            ]
+        },
+        raw_projects=None,
+    )
+    assert [s.agent for s in payload.sessions] == ["antigravity", "codex"]

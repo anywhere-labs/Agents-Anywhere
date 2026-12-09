@@ -2,13 +2,15 @@
 
 ## 1. Connecting with Orches CLI (Recommended)
 
-`orches` (alias for `aa-connector orches`) is a thin CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `aa-connector`), eliminating incompatible MCP client & OAuth setup across different coding agents.
+`orches` (native Go CLI shipped with Agents Anywhere Desktop, with Node fallback via `aa-connector orches`) is a fast CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `aa-connector`), eliminating incompatible MCP client & OAuth setup across different coding agents.
+
+By default, `orches` outputs **compact Natural Language** designed for both coding agents and humans (exact inline IDs/paths, explicit read-only/approval constraints, and CLI-native `Next:` hints). Pass `--json` whenever you want strict machine-readable JSON.
 
 ### Transport & Credential Resolution
-1. **Cloud mode (default when signed in with `full` access)**:
-   - Reuses Connector's `full` account session (automatically present when signed in via Agents Anywhere Desktop or `orches login`).
-   - Silently provisions and caches a scoped `aamcp_...` OAuth token (`<dataDir>/orches-mcp-auth.json`, mode `0600`) and forwards all calls as standard MCP JSON-RPC to `<server_url>/mcp`.
-   - Re-provisions transparently on HTTP 401.
+1. **Smart `auto` routing (default)**:
+   - When signed in with `full` access, reads the cached `aamcp_...` OAuth token directly from `<dataDir>/orches-mcp-auth.json` (mode `0600`) without spawning or polling Connector on hot-path calls, and transparently re-provisions via LocalAdmin HTTP + OAuth 2.1 PKCE on HTTP 401.
+   - Whenever a target `device_id` matches this machine's running Local MCP (`<dataDir>/local-mcp.json`) on a non-Cloud-Drive tool, `orches` automatically takes the **loopback `127.0.0.1` fast-path** (~10–25ms).
+   - Cross-device queries and Cloud Drive tools route to `<server_url>/mcp`.
 2. **Local mode (`--local` or automatic fallback when offline / `device`-only)**:
    - Reads `<dataDir>/local-mcp.json` (`http://127.0.0.1:<port>/mcp`) from a running local Connector (requires normal mode and MCP enabled).
    - `device_id` is optional in local mode and automatically targets this machine.
@@ -17,7 +19,7 @@
    - Pass `--endpoint <url> --token <bearer>` or set `ORCHES_MCP_URL` / `ORCHES_MCP_TOKEN`.
 
 ### Global CLI Flags
-- `--json`: emit structured JSON (`{ "ok": true, "mode": "cloud"|"local"|"direct", "tool": "...", "data": ... }`)
+- `--json`: emit strict structured JSON (`{ "ok": true, "mode": "cloud"|"local"|"direct", "tool": "...", "data": ... }`) instead of default compact Natural Language
 - `--cloud` / `--local`: force Cloud `/mcp` or Local Connector MCP
 - `--data-dir <dir>`: override Connector data directory (default `~/.agents-anywhere/connector-v3`, or `AA_CONNECTOR_DATA_DIR`)
 - `--scopes <s1,s2,...>`: override Cloud MCP scopes (default `devices:read,sessions:read,sessions:write,approvals:answer`, or `ORCHES_MCP_SCOPES`)

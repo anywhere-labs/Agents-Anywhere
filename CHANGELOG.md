@@ -13,7 +13,7 @@
 ### 会话创建与消息交付
 - Google Antigravity 的 Agent 设置现已支持选择「对话保存位置」（默认「CLI 数据目录」`~/.gemini/antigravity-cli`，可切换为「桌面版数据目录」`~/.gemini/antigravity` 使新建对话同步出现在 Antigravity 桌面版对话列表中）；切换即时生效无需重启，且两边已有的历史对话仍会同时显示。
 - 修复打开 Google Antigravity 历史对话时经常要等待数秒以及标题丢失的问题，大幅加快超长历史对话的首次打开速度，并修复首次打开时所有子代理记录全部堆在对话末尾的问题，现在子代理会回到实际发起它的那一轮对话中。
-- 新增 Orches CLI（`orches` / `aa-connector orches`）与 CLI 优先的官方 `agents-anywhere` Skill：直接复用本机 Connector 登录凭据并薄代理云端/本机 MCP 工具，支持设备名模糊匹配、默认设备（`orches use`）、会话创建/追问自动有界等待（`--wait`）、远程文件分块拉取/写入、`exec` 命令退出码透传、任意 MCP 工具直调（`orches call`）、`orches skill install` 与 Shell 自动补全，彻底绕开不同 Coding Agent 间 MCP / OAuth 协议不兼容的问题。
+- 新增原生 Go 编写的 Orches CLI（`orches`，零依赖、10–25ms 响应、无 Electron 冷启动与日志噪声）与更新后的官方 `agents-anywhere` Skill：默认输出为面向 Agent 与人类的紧凑自然语言（内联精确 ID/路径、显式只读/审批约束与 `Next:` 后续命令，`--json` 仍输出严格结构化 JSON）；支持本机目标回环直连快路径与跨设备云端自动路由、设备名模糊匹配、默认设备（`orches use`）、会话创建/追问自动有界等待（`--wait`）、远程文件分块拉取/写入、`exec` 命令退出码透传、任意 MCP 工具直调（`orches call`）、`orches skill install` 与 Shell 自动补全；同时修复云端 `list_sessions` 按 `--agent` 筛选会话失效的问题。
 - 修复 Google Antigravity 与支持表单提问的 ACP Agent 提问时退化为纯文本的问题，并同步补齐 Claude Code、Codex 的 MCP 表单/URL 授权交互卡片与授权完成后的自动关闭。（[#937](https://github.com/anywhere-labs/Agents-Anywhere/pull/937)）
 - 云端与本机 MCP 工具面统一升级为 22 个编排工具：补齐 `list_agents`、`list_projects` 与有界等待 `wait_session`，新增设备文件读写（`list_files` / `search_files` / `read_file` / `write_file`）、设备文件直传云盘（`list_drive_files` / `save_to_drive`）、一次性非交互命令（`run_shell`）与持久交互式 PTY 终端（`list_terminals` / `open_terminal` / `terminal_read` / `terminal_write` / `close_terminal`），`create_session` 支持直接附带首条 `prompt` 与 `selections`，`read_session` 透出只读锁状态，`answer_approval` 支持结构化表单回复；登录账号后 Orches 始终自动使用远程云端 MCP 端点并自动续期，云盘默认空间提升至 2 GiB 且客户端直传改为流式上传并跟随当前用户云盘上限；同时提供官方 `agents-anywhere` Skill、接入指南与 Orches 动态系统提示词。
 - 优化 Orches 助手中的 MCP、脚本与工具调用展示：步骤折叠汇总与单步摘要均改为自然语言显示，不再直接平铺原始工具名与参数键值对，展开后仍保留完整格式化参数与输出。
@@ -54,7 +54,7 @@
 
 - v3 桌面端启动时会自动登记本机安装信息，供 DSH 中的 Agents Anywhere 插件识别桌面端安装与运行状态。（[#958](https://github.com/anywhere-labs/Agents-Anywhere/pull/958)）
 - 桌面端安装包现已内置 `frpc`（覆盖 macOS Universal、Windows 与 Linux），开启端口预览时不再因本机未安装 `frpc` 而启动失败；独立 CLI 在缺少 `frpc` 时也会给出明确的安装与 `AA_FRPC_BIN` 配置提示。
-- 桌面端新增一键将 `orches` 与 `aa-connector` 安装到本机系统并同步官方 Agent Skill 到已安装 Coding Agent 目录的能力，并在 macOS 主窗口与内置侧边浏览器启用原生弹性回弹滚动。
+- 桌面端安装包现已内置原生 Go 版 `orches` 二进制并支持一键将 `orches` 与 `aa-connector` 安装到本机系统、自动升级旧版 Electron 封装脚本以及同步官方 Agent Skill 到已安装 Coding Agent 目录，并在 macOS 主窗口与内置侧边浏览器启用原生弹性回弹滚动。
 - 修复桌面端更新下载超时或重置数据时卡在「下载中」或残留过期安装包的问题：启动与版本切换时自动清理旧下载文件，恢复出厂设置前立即中止进行中的下载，同步修复托盘菜单频繁重建、侧边浏览器刷新/崩溃后视图残留、代理请求首包无限挂起与退出竞态。
 - 修复电脑休眠唤醒后桌面端实时连接与自动更新检查停滞的问题：唤醒时同步唤醒前端断线重连退避并立即补检超时更新；修复自动更新安装失败后残留退出状态并停掉本机 Connector 的问题，调整 `/healthz` 检查早于更新源拉取以即时生效服务端下发的更新地址；修复刷新页面后深度链接丢失、外部跳转重复投递及退出前窗口位置未落盘的问题。
 - 修复 Desktop 点击「退出登录」后看似无反应的问题，并在退出登录时自动从账号设备列表中注销本机、清理本地绑定并返回离线模式；移除账号菜单与设置页中的「上线 / 下线」按钮，统一为「允许远程控制此设备」和「使用端到端加密」两个开关，同时修复远端设备被删除或吊销后再次开启远程控制报内部错误的问题，并将桌面端浏览器登录轮询间隔缩短为 1 秒；macOS 默认发布包改为 Universal（原生兼容 Apple Silicon 与 Intel Mac）。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）

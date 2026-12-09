@@ -45,6 +45,8 @@ const CLI_EXEC_TIMEOUT_MS = 15_000;
 export interface CliInstallerOptions {
   execPath: string;
   cliEntry: string;
+  /** Optional bundled native Go `orches` binary; when present, `orches` skips Electron entirely. */
+  orchesBin?: string | null;
   platform?: NodeJS.Platform;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -66,7 +68,17 @@ export function renderPosixShim(
   command: "orches" | "aa-connector",
   execPath: string,
   cliEntry: string,
+  orchesBin?: string | null,
 ): string {
+  if (command === "orches" && orchesBin) {
+    return [
+      "#!/bin/sh",
+      POSIX_SHIM_MARKER,
+      "set -eu",
+      `exec ${posixSingleQuote(orchesBin)} "$@"`,
+      "",
+    ].join("\n");
+  }
   const extraArg = command === "orches" ? " orches" : "";
   return [
     "#!/bin/sh",
@@ -82,7 +94,16 @@ export function renderWindowsShim(
   command: "orches" | "aa-connector",
   execPath: string,
   cliEntry: string,
+  orchesBin?: string | null,
 ): string {
+  if (command === "orches" && orchesBin) {
+    return [
+      "@echo off",
+      WIN_SHIM_MARKER,
+      `"${escapeWinCmdDoubleQuoted(orchesBin)}" %*`,
+      "",
+    ].join("\r\n");
+  }
   const extraArg = command === "orches" ? " orches" : "";
   return [
     "@echo off",
@@ -190,8 +211,8 @@ function inspectCommand(
   const filePath = path.join(binDir, shimFilename(command, platform));
   const expected =
     platform === "win32"
-      ? renderWindowsShim(command, opts.execPath, opts.cliEntry)
-      : renderPosixShim(command, opts.execPath, opts.cliEntry);
+      ? renderWindowsShim(command, opts.execPath, opts.cliEntry, opts.orchesBin)
+      : renderPosixShim(command, opts.execPath, opts.cliEntry, opts.orchesBin);
   const existing = readUtf8Safe(filePath);
 
   if (existing === null) {
@@ -279,17 +300,22 @@ async function runBundledOrchesJson<T>(
   opts: CliInstallerOptions,
   orchesArgs: string[],
 ): Promise<T> {
+  const useNative = Boolean(opts.orchesBin && existsSync(opts.orchesBin));
   const env: NodeJS.ProcessEnv = {
     ...(opts.env ?? process.env),
-    ELECTRON_RUN_AS_NODE: "1",
   };
+  if (useNative) {
+    delete env.ELECTRON_RUN_AS_NODE;
+  } else {
+    env.ELECTRON_RUN_AS_NODE = "1";
+  }
   if (opts.homeDir) {
     env.HOME = opts.homeDir;
     env.USERPROFILE = opts.homeDir;
   }
   const { stdout } = await execFileAsync(
-    opts.execPath,
-    [opts.cliEntry, "orches", ...orchesArgs, "--json"],
+    useNative ? (opts.orchesBin as string) : opts.execPath,
+    useNative ? [...orchesArgs, "--json"] : [opts.cliEntry, "orches", ...orchesArgs, "--json"],
     { env, timeout: CLI_EXEC_TIMEOUT_MS, windowsHide: true },
   );
   const parsed = JSON.parse(stdout.trim()) as { ok?: boolean; data?: T; error?: { message?: string } };
@@ -320,7 +346,8 @@ export async function getDesktopCliStatus(
   const pathExportLine = platform === "win32" ? `setx PATH "%PATH%;${binDir}"` : `export PATH="${displayDir}:$PATH"`;
 
   let skillTargets: DesktopCliSkillTargetStatus[] = [];
-  if (options.includeSkills !== false && existsSync(opts.cliEntry)) {
+  const hasOrchesRunner = Boolean((opts.orchesBin && existsSync(opts.orchesBin)) || existsSync(opts.cliEntry));
+  if (options.includeSkills !== false && hasOrchesRunner) {
     try {
       const data = await runBundledOrchesJson<{ targets: DesktopCliSkillTargetStatus[] }>(opts, ["skill", "status"]);
       if (Array.isArray(data?.targets)) skillTargets = data.targets;
@@ -369,8 +396,8 @@ export async function installDesktopCli(opts: CliInstallerOptions): Promise<Desk
     const dest = path.join(binDir, shimFilename(command, platform));
     const content =
       platform === "win32"
-        ? renderWindowsShim(command, opts.execPath, opts.cliEntry)
-        : renderPosixShim(command, opts.execPath, opts.cliEntry);
+        ? renderWindowsShim(command, opts.execPath, opts.cliEntry, opts.orchesBin)
+        : renderPosixShim(command, opts.execPath, opts.cliEntry, opts.orchesBin);
     writeFileSync(dest, content, "utf8");
     if (platform !== "win32") {
       chmodSync(dest, 0o755);

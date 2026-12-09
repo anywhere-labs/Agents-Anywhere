@@ -941,7 +941,10 @@ class McpService:
                 dev_matched = 0
                 if r.value and r.value.sessions:
                     for s in r.value.sessions:
-                        if agent_filter and s.agent.lower() != agent_filter:
+                        norm_agent = s.agent
+                        if norm_agent.startswith("{") and ":" in s.id:
+                            norm_agent = s.id.split(":", 1)[0]
+                        if agent_filter and norm_agent.lower() != agent_filter:
                             continue
                         if cwd_filter and cwd_filter not in s.cwd.lower():
                             continue
@@ -952,7 +955,7 @@ class McpService:
                             if ts is None or ts < updated_after_ms:
                                 continue
                         if query_filter:
-                            hay = f"{s.title} {s.id} {s.cwd} {s.agent}".lower()
+                            hay = f"{s.title} {s.id} {s.cwd} {norm_agent}".lower()
                             if query_filter not in hay:
                                 continue
                         dev_matched += 1
@@ -960,7 +963,7 @@ class McpService:
                             {
                                 "id": s.id,
                                 "title": s.title,
-                                "agent": s.agent,
+                                "agent": norm_agent,
                                 "device_id": s.device_id,
                                 "device_name": dev_names.get(s.device_id, s.device_id),
                                 "cwd": s.cwd,
