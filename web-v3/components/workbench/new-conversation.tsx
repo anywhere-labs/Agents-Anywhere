@@ -362,7 +362,7 @@ function NewConversationInner() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain" {...drop.handlers}>
       <DropOverlay show={drop.over} />
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-20 pb-10 sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] sm:px-6">
         <div className="space-y-1.5 text-center">
           <h1 className="font-heading text-2xl font-semibold tracking-tight">{t("newConv.title")}</h1>
           <p className="text-sm text-muted-foreground">{t("newConv.subtitle")}</p>

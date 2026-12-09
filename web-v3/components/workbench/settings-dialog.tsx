@@ -29,6 +29,8 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
+import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { fetchAuthConfig, fetchDriveQuota, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
 import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
@@ -235,8 +237,10 @@ function SettingsBody({
     resetBrowserVault,
   } = useWorkbench()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const isMobileWeb = useIsMobileWeb()
   const detail = localPrefs.detail ?? "normal"
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
+  const pinMobileAddressBar = localPrefs.pinMobileAddressBar !== false
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
   const [freshDriveQuotaState, setFreshDriveQuotaState] = useState<{
@@ -434,6 +438,14 @@ function SettingsBody({
                 ))}
               </div>
             </Row>
+            {isMobileWeb && (
+              <Row label={t("settings.pinMobileAddressBar")} hint={t("settings.pinMobileAddressBarDesc")}>
+                <Switch
+                  checked={pinMobileAddressBar}
+                  onCheckedChange={(checked) => setLocalPrefs({ pinMobileAddressBar: Boolean(checked) })}
+                />
+              </Row>
+            )}
             {isDesktopApp() && (
               <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
                 <Button

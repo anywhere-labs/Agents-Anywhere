@@ -207,7 +207,7 @@ function Sidebar({
             <DrawerTitle>{t("ui.sidebarTitle")}</DrawerTitle>
             <DrawerDescription>{t("ui.sidebarDesc")}</DrawerDescription>
           </DrawerHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
+          <div className="flex h-full w-full flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">{children}</div>
         </DrawerContent>
       </Drawer>
     )
