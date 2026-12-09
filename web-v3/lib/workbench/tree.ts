@@ -1194,6 +1194,47 @@ export function capSidebarSessions<T extends Pick<SessionSummary, "id" | "device
 }
 
 /**
+ * Partition a sidebar session list into always-visible preview rows and collapsible overflow slices while
+ * preserving exact list order when expanded (even if the active session lives past the preview cap).
+ */
+export function partitionSidebarSessions<T extends Pick<SessionSummary, "id" | "device_id">>(
+  items: readonly T[],
+  {
+    activeKey = null,
+    limit = 8,
+  }: {
+    activeKey?: string | null
+    limit?: number
+  }
+): {
+  head: T[]
+  beforeActive: T[]
+  activeOverflow: T | null
+  afterActive: T[]
+  overflowCount: number
+} {
+  if (items.length <= limit) {
+    return { head: [...items], beforeActive: [], activeOverflow: null, afterActive: [], overflowCount: 0 }
+  }
+  const head = items.slice(0, limit)
+  const tail = items.slice(limit)
+  const activeIdx = activeKey ? tail.findIndex((s) => sessionKey(s) === activeKey) : -1
+  if (activeIdx < 0) {
+    return { head, beforeActive: [], activeOverflow: null, afterActive: tail, overflowCount: tail.length }
+  }
+  const beforeActive = tail.slice(0, activeIdx)
+  const activeOverflow = tail[activeIdx]!
+  const afterActive = tail.slice(activeIdx + 1)
+  return {
+    head,
+    beforeActive,
+    activeOverflow,
+    afterActive,
+    overflowCount: beforeActive.length + afterActive.length,
+  }
+}
+
+/**
  * Whether a device is a remote encrypted device whose projects & conversations live behind its own
  * dedicated E2EE mesh tunnel (not in the global Page 1 sidebar).
  * Desktop's own local Connector (`is_local` / `isLocalDevice`) speaks loopback `127.0.0.1` and stays on Page 1.
