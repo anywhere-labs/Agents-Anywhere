@@ -8,6 +8,7 @@ DOMAIN="${AA_PREVIEW_DOMAIN:-}"
 EMAIL="${AA_PREVIEW_ACME_EMAIL:-}"
 DNS_HOOK="${AA_PREVIEW_ACME_DNS:-dns_volcengine}"
 CA_SERVER="${AA_PREVIEW_ACME_SERVER:-letsencrypt}"
+KEYLENGTH="${AA_PREVIEW_ACME_KEYLENGTH:-ec-384}"
 DNSSLEEP="${AA_PREVIEW_ACME_DNSSLEEP:-30}"
 RENEW_INTERVAL="${AA_PREVIEW_CERT_RENEW_INTERVAL:-43200}"
 ACME_CONFIG_HOME="${LE_CONFIG_HOME:-/acme.sh}"
@@ -72,7 +73,7 @@ ensure_account_and_cert() {
       --dns "${DNS_HOOK}" \
       --dnssleep "${DNSSLEEP}" \
       --server "${CA_SERVER}" \
-      --keylength ec-256 \
+      --keylength "${KEYLENGTH}" \
       -d "${WILDCARD}" || rc=$?
     if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 2 ]; then
       echo "[preview-cert-renewer] ERROR: acme.sh --issue exited with code ${rc}" >&2
