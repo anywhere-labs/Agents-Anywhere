@@ -2,7 +2,7 @@
   "name": "@anywhere-labs/aa-desktop-v3",
   "productName": "Agents Anywhere",
   "private": true,
-  "version": "3.0.0-beta.2",
+  "version": "3.0.0-beta.3",
   "description": "Agents Anywhere v3 Desktop: Electron host shell, managed/attached connector-v3 supervisor, app://aa/ workbench protocol and OS keychain bridge",
   "homepage": "https://agents-anywhere.com",
   "packageManager": "yarn@4.6.0",
