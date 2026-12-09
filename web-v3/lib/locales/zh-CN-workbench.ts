@@ -189,6 +189,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "attach.waiting": "随消息一起发送",
   "attach.viaDrive": "经云盘中转 · {size}",
   "attach.tooMany": "一条消息最多带 {count} 个附件",
+  "attach.folderNotSupported": "不支持上传文件夹「{name}」",
+  "attach.foldersNotSupported": "不支持上传文件夹（已跳过 {count} 个）",
   "attach.empty": "空文件",
   "attach.driveDisabled": "超过 {limit}：设备只直接接收这么大的文件，更大的文件需要云盘，而云盘目前不可用",
   "attach.tooLarge": "文件太大（{size}），云盘单个文件最多 {limit}",

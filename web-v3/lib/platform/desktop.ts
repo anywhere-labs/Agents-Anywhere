@@ -353,6 +353,13 @@ export interface DesktopCliSkillInstallResult {
   status: DesktopCliStatus
 }
 
+export interface DesktopFileStat {
+  exists: boolean
+  isDirectory: boolean
+  isFile: boolean
+  size: number
+}
+
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
@@ -446,6 +453,10 @@ export interface DesktopBridge {
     install(): Promise<DesktopCliInstallResult>
     uninstall(): Promise<DesktopCliInstallResult>
     installSkill(targets?: string[]): Promise<DesktopCliSkillInstallResult>
+  }
+  readonly files?: {
+    getPathForFile(file: File): string | null
+    statPath(filePath: string): Promise<DesktopFileStat | null>
   }
   openExternal(url: string): Promise<void>
   showContextMenu?: (
@@ -641,4 +652,25 @@ export async function forgetSecret(key: string): Promise<void> {
   ephemeralDesktopSecrets.delete(key)
   const bridge = getDesktopBridge()
   if (bridge) await bridge.secureStore.delete(key).catch(() => undefined)
+}
+
+/** Resolve the native OS file path for a dropped/picked File inside Electron (`webUtils.getPathForFile`). */
+export function getDesktopFilePath(file: File): string | null {
+  try {
+    const value = getDesktopBridge()?.files?.getPathForFile(file)
+    return typeof value === "string" && value.length > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Stat a local path via the Electron main process (`fs.stat`), returning null outside Desktop or on invalid paths. */
+export async function statDesktopPath(filePath: string): Promise<DesktopFileStat | null> {
+  const bridge = getDesktopBridge()
+  if (!bridge?.files?.statPath) return null
+  try {
+    return await bridge.files.statPath(filePath)
+  } catch {
+    return null
+  }
 }

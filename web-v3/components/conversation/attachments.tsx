@@ -7,11 +7,20 @@
 // cannot go.
 import { useCallback, useEffect, useRef, useState } from "react"
 import type * as React from "react"
-import { CircleAlertIcon, FileTextIcon, LoaderCircleIcon, UploadIcon, XIcon } from "lucide-react"
+import { CircleAlertIcon, FileTextIcon, FolderIcon, LoaderCircleIcon, UploadIcon, XIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { completeDriveUpload, createDriveUpload, deleteDriveFile, fetchDriveDownloadUrl } from "@/lib/api/control-http"
+import {
+  classifyIncomingAttachments,
+  extractIncomingFromDataTransfer,
+  extractIncomingFromFiles,
+  isImageAttachmentFile,
+  isIncomingFileItemList,
+  type IncomingFileItem,
+} from "@/lib/attachments/incoming"
 import { rememberPreview, sentPreview } from "@/lib/attachments/previews"
 import {
   MAX_ATTACHMENTS,
@@ -27,6 +36,7 @@ import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, DriveQuotaView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { formatSize } from "@/lib/workbench/time"
+import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -34,6 +44,7 @@ export interface Draft {
   id: string
   file: File
   image: boolean
+  isDirectory?: boolean
   preview?: string
   route: TransferRoute
   status: "waiting" | "reading" | "uploading" | "saving" | "ready" | "error"
@@ -44,9 +55,9 @@ export interface Draft {
 
 export interface DraftAttachments {
   items: Draft[]
-  add: (files: File[]) => void
-  /** Attach an existing file path on the device directly as an AAP `file_ref` (no upload). */
-  addFileRef: (path: string, name?: string, size?: number) => void
+  add: (files: File[] | IncomingFileItem[]) => void
+  /** Attach an existing file or folder path on the device directly as an AAP `file_ref` (no upload). */
+  addFileRef: (path: string, name?: string, size?: number, opts?: { isDirectory?: boolean }) => void
   remove: (id: string) => void
   /** Drop these chips (the ones just sent), or all of them. Chips added while a send was in flight stay. */
   clear: (ids?: string[]) => void
@@ -86,6 +97,8 @@ export function useDraftAttachments(opts: {
   sessionId?: string
   /** Optional conversation cwd so Connector saves attachments inside `<cwd>/.agents-anywhere/attachments/`. */
   cwd?: string
+  /** True when targeting this Desktop machine's own local device (folders & non-image local files auto-ref paths). */
+  isLocalDevice?: boolean
   encrypted: boolean
   rpcMaxBytes?: number | null
   quota?: DriveQuotaView | null
@@ -93,6 +106,13 @@ export function useDraftAttachments(opts: {
   const { t } = useI18n()
   const [items, setItems] = useState<Draft[]>([])
   const itemsRef = useRef(items)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   useEffect(() => {
     itemsRef.current = items
   }, [items])
@@ -150,61 +170,153 @@ export function useDraftAttachments(opts: {
     [limitText, set, t]
   )
 
+  const addFileRef = useCallback(
+    (path: string, name?: string, size = 0, fileRefOpts?: { isDirectory?: boolean }) => {
+      if (itemsRef.current.some((x) => x.ref?.isFileRef && x.ref.path === path)) return
+      const activeCount = itemsRef.current.filter((x) => x.status !== "error").length
+      if (activeCount >= MAX_ATTACHMENTS) {
+        toast.error(t("attach.tooMany", { count: MAX_ATTACHMENTS }))
+        return
+      }
+      const label = name || path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path
+      const isDirectory = Boolean(fileRefOpts?.isDirectory)
+      const ref: AttachmentRef = {
+        path,
+        name: label,
+        mime: isDirectory ? "inode/directory" : "text/plain",
+        size: isDirectory ? 0 : size,
+        isFileRef: true,
+        ...(isDirectory ? { isDirectory: true } : {}),
+      }
+      const nextDraft: Draft = {
+        id: Math.random().toString(36).slice(2, 10),
+        file: new File([], label, { type: ref.mime }),
+        image: false,
+        isDirectory,
+        route: { kind: "rpc" },
+        status: "ready",
+        sent: ref.size,
+        ref,
+      }
+      setItems((all) => [...all, nextDraft])
+      itemsRef.current = [...itemsRef.current, nextDraft]
+    },
+    [t]
+  )
+
   const add = useCallback(
-    (files: File[]) => {
-      const { rpcMaxBytes, quota, sessionId } = optsRef.current
-      const room = MAX_ATTACHMENTS - itemsRef.current.filter((x) => x.status !== "error").length
-      const added: Draft[] = files.map((file, i) => {
-        const image = file.type.startsWith("image/")
-        const id = Math.random().toString(36).slice(2, 10)
-        const preview = image ? URL.createObjectURL(file) : undefined
-        const route = planTransfer(file.size, { rpcMaxBytes, quota })
-        const base = { id, file, image, preview, route, sent: 0 }
-        if (i >= room) {
-          return { ...base, route: { kind: "reject", reason: "empty" } as TransferRoute, status: "error", error: t("attach.tooMany", { count: MAX_ATTACHMENTS }) }
+    (input: File[] | IncomingFileItem[]) => {
+      if (!input.length) return
+      const incoming: IncomingFileItem[] = isIncomingFileItemList(input)
+        ? [...input]
+        : extractIncomingFromFiles(input)
+
+      void (async () => {
+        const classified = await classifyIncomingAttachments(incoming, {
+          isLocalDevice: Boolean(optsRef.current.isLocalDevice),
+        })
+        if (!mountedRef.current) return
+
+        const rejectedFolders: string[] = []
+        const { rpcMaxBytes, quota, sessionId } = optsRef.current
+        const existingRefPaths = new Set(
+          itemsRef.current
+            .filter((x) => x.ref?.isFileRef)
+            .map((x) => x.ref!.path)
+        )
+        let room = MAX_ATTACHMENTS - itemsRef.current.filter((x) => x.status !== "error").length
+        const added: Draft[] = []
+
+        for (const entry of classified) {
+          if (entry.kind === "reject_folder") {
+            rejectedFolders.push(entry.name)
+            continue
+          }
+          if (entry.kind === "file_ref") {
+            if (existingRefPaths.has(entry.path)) continue
+            existingRefPaths.add(entry.path)
+            const id = Math.random().toString(36).slice(2, 10)
+            if (room <= 0) {
+              added.push({
+                id,
+                file: new File([], entry.name, { type: entry.isDirectory ? "inode/directory" : "text/plain" }),
+                image: false,
+                isDirectory: entry.isDirectory,
+                route: { kind: "reject", reason: "empty" },
+                status: "error",
+                sent: 0,
+                error: t("attach.tooMany", { count: MAX_ATTACHMENTS }),
+              })
+              continue
+            }
+            room -= 1
+            const ref: AttachmentRef = {
+              path: entry.path,
+              name: entry.name,
+              mime: entry.isDirectory ? "inode/directory" : "text/plain",
+              size: entry.size,
+              isFileRef: true,
+              ...(entry.isDirectory ? { isDirectory: true } : {}),
+            }
+            added.push({
+              id,
+              file: new File([], entry.name, { type: ref.mime }),
+              image: false,
+              isDirectory: entry.isDirectory,
+              route: { kind: "rpc" },
+              status: "ready",
+              sent: ref.size,
+              ref,
+            })
+            continue
+          }
+
+          const file = entry.file
+          const image = isImageAttachmentFile(file)
+          const id = Math.random().toString(36).slice(2, 10)
+          const preview = image ? URL.createObjectURL(file) : undefined
+          const route = planTransfer(file.size, { rpcMaxBytes, quota })
+          const base = { id, file, image, preview, route, sent: 0 }
+          if (room <= 0) {
+            added.push({
+              ...base,
+              route: { kind: "reject", reason: "empty" } as TransferRoute,
+              status: "error",
+              error: t("attach.tooMany", { count: MAX_ATTACHMENTS }),
+            })
+            continue
+          }
+          if (route.kind === "reject") {
+            const limit = route.limit != null ? formatSize(route.limit) : ""
+            const error =
+              route.reason === "empty"
+                ? t("attach.empty")
+                : route.reason === "drive_disabled"
+                  ? t("attach.driveDisabled", { limit })
+                  : route.reason === "too_large"
+                    ? t("attach.tooLarge", { size: formatSize(file.size), limit })
+                    : t("attach.quota", { limit })
+            added.push({ ...base, status: "error", error })
+            continue
+          }
+          room -= 1
+          added.push({ ...base, status: "waiting" })
         }
-        if (route.kind === "reject") {
-          const limit = route.limit != null ? formatSize(route.limit) : ""
-          const error =
-            route.reason === "empty"
-              ? t("attach.empty")
-              : route.reason === "drive_disabled"
-                ? t("attach.driveDisabled", { limit })
-                : route.reason === "too_large"
-                  ? t("attach.tooLarge", { size: formatSize(file.size), limit })
-                  : t("attach.quota", { limit })
-          return { ...base, status: "error", error }
+
+        if (rejectedFolders.length === 1) {
+          toast.error(t("attach.folderNotSupported", { name: rejectedFolders[0]! }))
+        } else if (rejectedFolders.length > 1) {
+          toast.error(t("attach.foldersNotSupported", { count: rejectedFolders.length }))
         }
-        return { ...base, status: "waiting" }
-      })
-      setItems((all) => [...all, ...added])
-      itemsRef.current = [...itemsRef.current, ...added]
-      if (sessionId) for (const d of added) if (d.status === "waiting") void uploadOne(d, sessionId)
+
+        if (added.length === 0) return
+        setItems((all) => [...all, ...added])
+        itemsRef.current = [...itemsRef.current, ...added]
+        if (sessionId) for (const d of added) if (d.status === "waiting") void uploadOne(d, sessionId)
+      })()
     },
     [t, uploadOne]
   )
-
-  const addFileRef = useCallback((path: string, name?: string, size = 0) => {
-    const label = name || path.split(/[\\/]/).pop() || path
-    const ref: AttachmentRef = {
-      path,
-      name: label,
-      mime: "text/plain",
-      size,
-      isFileRef: true,
-    }
-    const nextDraft: Draft = {
-      id: Math.random().toString(36).slice(2, 10),
-      file: new File([], label, { type: "text/plain" }),
-      image: false,
-      route: { kind: "rpc" },
-      status: "ready",
-      sent: size,
-      ref,
-    }
-    setItems((all) => [...all, nextDraft])
-    itemsRef.current = [...itemsRef.current, nextDraft]
-  }, [])
 
   const remove = useCallback((id: string) => {
     const d = itemsRef.current.find((x) => x.id === id)
@@ -294,7 +406,7 @@ export function DraftChips({ drafts }: { drafts: DraftAttachments }) {
                 : d.status === "saving"
                   ? t("attach.saving")
                   : d.ref?.isFileRef
-                    ? d.ref.path
+                    ? tildePath(d.ref.path)
                     : d.route.kind === "drive"
                       ? t("attach.viaDrive", { size: formatSize(size) })
                       : formatSize(size)
@@ -319,6 +431,8 @@ export function DraftChips({ drafts }: { drafts: DraftAttachments }) {
                   <CircleAlertIcon className="size-4 text-destructive" />
                 ) : working ? (
                   <LoaderCircleIcon className="size-4 animate-spin" />
+                ) : d.isDirectory || d.ref?.isDirectory ? (
+                  <FolderIcon className="size-4" />
                 ) : (
                   <FileTextIcon className="size-4" />
                 )}
@@ -360,7 +474,7 @@ export function DraftChips({ drafts }: { drafts: DraftAttachments }) {
  * Files dropped anywhere on a page (ChatGPT, Claude.ai): `handlers` go on the area, `over` drives the overlay. A drop
  * the composer already took (it calls preventDefault) is not added twice.
  */
-export function useDropZone(onFiles: (files: File[]) => void, enabled: boolean) {
+export function useDropZone(onFiles: (items: IncomingFileItem[]) => void, enabled: boolean) {
   const [over, setOver] = useState(false)
   const handlers = {
     onDragOver: (e: React.DragEvent<HTMLElement>) => {
@@ -376,9 +490,11 @@ export function useDropZone(onFiles: (files: File[]) => void, enabled: boolean) 
     },
     onDrop: (e: React.DragEvent<HTMLElement>) => {
       setOver(false)
-      if (e.defaultPrevented || !enabled || !e.dataTransfer.files.length) return
+      if (e.defaultPrevented || !enabled) return
+      const incoming = extractIncomingFromDataTransfer(e.dataTransfer)
+      if (!incoming.length) return
       e.preventDefault()
-      onFiles([...e.dataTransfer.files])
+      onFiles(incoming)
     },
   }
   return { over: over && enabled, handlers }

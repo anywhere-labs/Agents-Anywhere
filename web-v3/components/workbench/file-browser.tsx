@@ -140,7 +140,7 @@ export function FilePreview({
   const { t } = useI18n()
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
-  const [state, setState] = useState<{ path: string; result?: ReadFileResult; error?: string } | null>(null)
+  const [state, setState] = useState<{ path: string; result?: ReadFileResult; error?: string; isDirectory?: boolean } | null>(null)
   const [showSource, setShowSource] = useState(false)
   const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -165,7 +165,11 @@ export function FilePreview({
         if (alive) setState({ path, result })
       })
       .catch((err) => {
-        if (alive && !cached) setState({ path, error: err instanceof Error ? err.message : String(err) })
+        if (alive && !cached) {
+          const message = err instanceof Error ? err.message : String(err)
+          const isDirectory = /is_a_directory|is a directory|EISDIR/i.test(message)
+          setState({ path, error: message, isDirectory })
+        }
       })
     return () => {
       alive = false
@@ -245,6 +249,19 @@ export function FilePreview({
     } finally {
       setSaving(false)
     }
+  }
+
+  if (state?.path === path && state.isDirectory) {
+    return (
+      <FileBrowser
+        tunnelManager={tunnelManager}
+        device={device}
+        initialPath={path}
+        onOpenInNewTab={onOpenInNewTab}
+        layout="stack"
+        className={className}
+      />
+    )
   }
 
   return (

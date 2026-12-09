@@ -12,6 +12,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 附件区域禁止上传文件夹（远端设备与 Web 端拖入文件夹会直接提示不支持，云盘拖入同样拦截文件夹）；在桌面端操作本机对话时，拖入或选择的本机文件夹与普通文件会自动转为路径引用（免上传复制），本机图片文件与剪贴板截图仍走上传保留副本，点击对话中引用的文件夹可直接于侧边栏浏览目录。
 - 修复运行中插话（Steer）发送带图片或文件附件的消息时不显示附件、仅发送附件无文字时出现空白气泡的问题，现在插话消息会正常展示附件缩略图与文件卡片。
 - Google Antigravity 的 Agent 设置现已支持选择「对话保存位置」（默认「CLI 数据目录」`~/.gemini/antigravity-cli`，可切换为「桌面版数据目录」`~/.gemini/antigravity` 使新建对话同步出现在 Antigravity 桌面版对话列表中）；切换即时生效无需重启，且两边已有的历史对话仍会同时显示。
 - 修复打开 Google Antigravity 历史对话时经常要等待数秒以及标题丢失的问题，大幅加快超长历史对话的首次打开速度，并修复首次打开时所有子代理记录全部堆在对话末尾的问题，现在子代理会回到实际发起它的那一轮对话中。
@@ -188,7 +189,6 @@
 - 计划执行开始后不再在时间线末尾长期保留「计划执行已开始」，执行状态改由计划卡片显示；以冒号结尾的引导句作为计划标题时不再保留冒号。（[#490](https://github.com/anywhere-labs/Agents-Anywhere/pull/490)）
 
 ### 会话创建与消息交付
-- 修复运行中插话（Steer）发送带图片或文件附件的消息时不显示附件、仅发送附件无文字时出现空白气泡的问题，现在插话消息会正常展示附件缩略图与文件卡片。
 
 - Desktop 准备本机 Connector 时，依赖安装与启动分开进行：安装过程单独显示进度，时间较长不再被误报为连接超时，取消或启动超时会停掉对应进程；同时准备 Pi 适配器及依赖，已有缓存有效时直接启动，不再每次弹出依赖准备窗口，首次创建 Pi 会话不再临时下载适配器。（[#460](https://github.com/anywhere-labs/Agents-Anywhere/pull/460)、[#518](https://github.com/anywhere-labs/Agents-Anywhere/pull/518)、[#527](https://github.com/anywhere-labs/Agents-Anywhere/pull/527)）
 
@@ -377,7 +377,6 @@
 - **手机端**：Android 和 iOS 的 2.0.3 仍然可以使用，但登录续期、按供应商分组模型、「未同步」状态等需要 2.1.0。
 
 ### 会话创建与消息交付
-- 修复运行中插话（Steer）发送带图片或文件附件的消息时不显示附件、仅发送附件无文字时出现空白气泡的问题，现在插话消息会正常展示附件缩略图与文件卡片。
 
 - 新建会话失败后保留草稿、附件和创建请求，可以返回编辑或手动重试；重试前会重新检查模型、权限和 Agent 模式。（[#368](https://github.com/anywhere-labs/Agents-Anywhere/pull/368)）
 - 只有 Runtime 实际收到消息才算创建成功。被明确拒绝时清理空会话、暂存附件和运行标记；结果未知时保留会话入口，避免重复创建。（[#368](https://github.com/anywhere-labs/Agents-Anywhere/pull/368)）

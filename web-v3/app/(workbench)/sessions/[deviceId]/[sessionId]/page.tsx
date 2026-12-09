@@ -474,6 +474,7 @@ export default function SessionWorkspacePage() {
     ports,
     sessionId,
     cwd,
+    isLocalDevice: isLocalDevice(deviceId),
     encrypted,
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,

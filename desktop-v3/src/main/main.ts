@@ -40,6 +40,7 @@ import {
   IPC,
   type ConflictAction,
   type DesktopConflictInfo,
+  type DesktopFileStat,
   type DesktopLocale,
   type DesktopLocalConnection,
   type DesktopSettings,
@@ -1160,6 +1161,21 @@ function installIpc(): void {
       Array.isArray(targets) ? targets.map((t) => String(t)) : undefined,
     ),
   );
+  handleIpc(IPC.filesStatPath, async (rawPath): Promise<DesktopFileStat | null> => {
+    const filePath = typeof rawPath === "string" ? rawPath.trim() : "";
+    if (!filePath || !path.isAbsolute(filePath)) return null;
+    try {
+      const st = await fsPromises.stat(filePath);
+      return {
+        exists: true,
+        isDirectory: st.isDirectory(),
+        isFile: st.isFile(),
+        size: st.isFile() ? st.size : 0,
+      };
+    } catch {
+      return { exists: false, isDirectory: false, isFile: false, size: 0 };
+    }
+  });
 
   // Push events from ConnectorSupervisor to tray & renderer windows
   supervisor.on("state", (state: DesktopStateSnapshot) => {

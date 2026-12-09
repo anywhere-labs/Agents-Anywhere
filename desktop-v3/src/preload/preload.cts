@@ -11,6 +11,7 @@ import type {
   DesktopCliInstallResult,
   DesktopCliSkillInstallResult,
   DesktopCliStatus,
+  DesktopFileStat,
   DesktopLocalConnection,
   DesktopSettings,
   DesktopStateSnapshot,
@@ -43,7 +44,7 @@ import type {
 } from "../shared/bridge.js";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron") as typeof import("electron");
 
 const IPC = {
   secureAvailable: "aa:secure:available",
@@ -123,6 +124,8 @@ const IPC = {
   cliInstall: "aa:cli:install",
   cliUninstall: "aa:cli:uninstall",
   cliInstallSkill: "aa:cli:install-skill",
+
+  filesStatPath: "aa:files:stat-path",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -241,6 +244,17 @@ const bridge: DesktopBridge = {
     uninstall: () => invoke<DesktopCliInstallResult>(IPC.cliUninstall),
     installSkill: (targets?: string[]) =>
       invoke<DesktopCliSkillInstallResult>(IPC.cliInstallSkill, targets),
+  }),
+  files: Object.freeze({
+    getPathForFile: (file: File): string | null => {
+      try {
+        const value = webUtils.getPathForFile(file);
+        return typeof value === "string" && value.length > 0 ? value : null;
+      } catch {
+        return null;
+      }
+    },
+    statPath: (filePath: string) => invoke<DesktopFileStat | null>(IPC.filesStatPath, filePath),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   showContextMenu: (

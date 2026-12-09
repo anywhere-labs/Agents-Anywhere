@@ -25,8 +25,10 @@ export interface AttachmentRef {
   name: string
   mime: string
   size: number
-  /** True when referring directly to an existing file on the device (`file_ref`), not an uploaded copy. */
+  /** True when referring directly to an existing file or folder on the device (`file_ref`), not an uploaded copy. */
   isFileRef?: boolean
+  /** True when this `file_ref` points to a local directory rather than a regular file. */
+  isDirectory?: boolean
 }
 
 export type TransferRoute =

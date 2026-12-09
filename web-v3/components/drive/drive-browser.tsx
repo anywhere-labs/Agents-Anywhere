@@ -36,6 +36,7 @@ import { DriveTransfersPanel } from "@/components/drive/drive-uploads"
 import { DriveUsage } from "@/components/drive/drive-usage"
 import { Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import { classifyIncomingAttachments, extractIncomingFromDataTransfer } from "@/lib/attachments/incoming"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -363,7 +364,22 @@ export function DriveBrowser({
           if (!isFileDrag(event)) return
           event.preventDefault()
           setDragDepth(0)
-          startUploads(Array.from(event.dataTransfer.files))
+          const incoming = extractIncomingFromDataTransfer(event.dataTransfer)
+          if (!incoming.length) return
+          void classifyIncomingAttachments(incoming, { isLocalDevice: false }).then((classified) => {
+            const rejectedFolders: string[] = []
+            const files: File[] = []
+            for (const entry of classified) {
+              if (entry.kind === "reject_folder") rejectedFolders.push(entry.name)
+              else if (entry.kind === "upload") files.push(entry.file)
+            }
+            if (rejectedFolders.length === 1) {
+              toast.error(t("attach.folderNotSupported", { name: rejectedFolders[0]! }))
+            } else if (rejectedFolders.length > 1) {
+              toast.error(t("attach.foldersNotSupported", { count: rejectedFolders.length }))
+            }
+            if (files.length > 0) startUploads(files)
+          })
         },
       }
     : {}
