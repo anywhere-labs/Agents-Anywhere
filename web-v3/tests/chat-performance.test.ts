@@ -1,0 +1,256 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { renderToStaticMarkup } from "react-dom/server"
+import { createElement } from "react"
+import { describe, expect, it, vi } from "vitest"
+
+import { ProgressiveBlur } from "@/components/ui/progressive-blur"
+import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
+import { TurnCache } from "@/components/conversation/turns"
+import { TimelineStore } from "@/lib/timeline/store"
+import type { AssistantMessage, Message, Session, UserMessage } from "@/lib/types/v3"
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+const noop = () => {}
+
+function uiValue(headerBlur: boolean): WorkbenchUi {
+  return {
+    openPalette: noop,
+    openRegisterDevice: noop,
+    openSettings: noop,
+    openSignIn: noop,
+    openOnboarding: noop,
+    requestNormalFallbackConfirm: noop,
+    orchesEnabled: true,
+    orchesAssistantEnabled: false,
+    orchesSheetOpen: false,
+    headerBlur,
+    toggleOrches: noop,
+    closeOrchesSheet: noop,
+  }
+}
+
+function makeSession(id = "s1"): Session {
+  return {
+    id,
+    device: { id: "d1", name: "mac" },
+    agent: "codex",
+    title: "Test",
+    cwd: "/tmp",
+    message_count: 1,
+    created_at: "2026-12-09T00:00:00.000Z",
+    updated_at: "2026-12-09T00:00:00.000Z",
+    config: [],
+  }
+}
+
+function makeAssistant(id: string, seq: number, text: string, done: boolean, turnId = "u1"): AssistantMessage {
+  return {
+    id,
+    seq,
+    done,
+    role: "assistant",
+    turn_id: turnId,
+    created_at: "2026-12-09T00:00:01.000Z",
+    parts: [{ type: "text", text }],
+  }
+}
+
+function makeUser(id: string, seq: number, text: string): UserMessage {
+  return {
+    id,
+    seq,
+    done: true,
+    role: "user",
+    turn_id: id,
+    created_at: "2026-12-09T00:00:00.000Z",
+    parts: [{ type: "text", text }],
+  }
+}
+
+describe("ProgressiveBlur bottom removal and top header toggle", () => {
+  it("renders zero backdrop-filter blur layers on the bottom dock even when top headerBlur is enabled", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        WorkbenchUiContext.Provider,
+        { value: uiValue(true) },
+        createElement(ProgressiveBlur, { direction: "bottom" })
+      )
+    )
+    expect(html).toContain('data-direction="bottom"')
+    expect(html).toContain('data-blur="off"')
+    expect(html).not.toContain("backdrop-filter")
+    expect(html).toContain("linear-gradient(to top,")
+  })
+
+  it("renders top blur layers when headerBlur is on and opacity-only scrim when headerBlur is off", () => {
+    const onHtml = renderToStaticMarkup(
+      createElement(
+        WorkbenchUiContext.Provider,
+        { value: uiValue(true) },
+        createElement(ProgressiveBlur, { direction: "top" })
+      )
+    )
+    expect(onHtml).toContain('data-direction="top"')
+    expect(onHtml).toContain('data-blur="on"')
+    expect(onHtml).toContain("backdrop-filter")
+
+    const offHtml = renderToStaticMarkup(
+      createElement(
+        WorkbenchUiContext.Provider,
+        { value: uiValue(false) },
+        createElement(ProgressiveBlur, { direction: "top" })
+      )
+    )
+    expect(offHtml).toContain('data-direction="top"')
+    expect(offHtml).toContain('data-blur="off"')
+    expect(offHtml).not.toContain("backdrop-filter")
+    expect(offHtml).toContain("linear-gradient(to bottom,")
+  })
+})
+
+describe("TimelineStore.applyBatched streaming coalescing", () => {
+  it("coalesces rapid in-flight assistant chunks into one notification per animation frame while flushing done/control synchronously", () => {
+    const store = new TimelineStore()
+    let notifications = 0
+    store.subscribe(() => {
+      notifications++
+    })
+
+    const queuedFrames: FrameRequestCallback[] = []
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb)
+      return queuedFrames.length
+    })
+    globalThis.cancelAnimationFrame = vi.fn()
+
+    try {
+      // Snapshot flushes synchronously.
+      store.applyBatched({
+        type: "snapshot",
+        session: makeSession(),
+        messages: [makeUser("u1", 1, "hi")],
+        has_more: false,
+        control: { state: "running", steer: "native", queued: [], pending: [], answered: [] },
+      })
+      expect(notifications).toBe(1)
+
+      // 5 rapid streaming chunks update store.get() immediately but schedule only 1 rAF notification.
+      for (let i = 1; i <= 5; i++) {
+        store.applyBatched({
+          type: "message",
+          message: makeAssistant("a1", 2, "chunk ".repeat(i), false),
+        })
+      }
+      expect(store.get().messages).toHaveLength(2)
+      expect((store.get().messages[1] as AssistantMessage).parts[0]).toEqual({
+        type: "text",
+        text: "chunk ".repeat(5),
+      })
+      expect(notifications).toBe(1)
+      expect(queuedFrames).toHaveLength(1)
+
+      // Frame fires -> single notification.
+      queuedFrames.shift()!(16)
+      expect(notifications).toBe(2)
+
+      // Another chunk followed by completion (`done: true`) flushes synchronously and cancels pending rAF.
+      store.applyBatched({
+        type: "message",
+        message: makeAssistant("a1", 2, "almost done", false),
+      })
+      expect(notifications).toBe(2)
+      expect(queuedFrames).toHaveLength(1)
+
+      store.applyBatched({
+        type: "message",
+        message: makeAssistant("a1", 2, "done!", true),
+      })
+      expect(notifications).toBe(3)
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalled()
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
+    }
+  })
+})
+
+describe("TurnCache subagent Map reference stability", () => {
+  it("preserves TurnData.sub reference across streaming updates when subagent steps did not change", () => {
+    const cache = new TurnCache()
+    const u1 = makeUser("u1", 1, "hello")
+    const subCall: AssistantMessage = {
+      id: "sub-call",
+      seq: 2,
+      done: true,
+      role: "assistant",
+      turn_id: "u1",
+      created_at: "2026-12-09T00:00:01.000Z",
+      parts: [{ type: "subagent", id: "sub1", title: "research", status: "completed", tool_count: 1, started_at: "2026-12-09T00:00:01.000Z", parts: [] }],
+    }
+    const subStep: AssistantMessage = {
+      id: "sub-step",
+      seq: 3,
+      done: true,
+      role: "assistant",
+      turn_id: "u1",
+      subagent_id: "sub1",
+      created_at: "2026-12-09T00:00:02.000Z",
+      parts: [{ type: "text", text: "found it" }],
+    }
+
+    const firstMsgs: Message[] = [u1, subCall, subStep, makeAssistant("a1", 4, "par", false)]
+    const secondMsgs: Message[] = [u1, subCall, subStep, makeAssistant("a1", 4, "partial text", false)]
+
+    const t1 = cache.build(firstMsgs, [])
+    const t2 = cache.build(secondMsgs, [])
+    expect(t1).toHaveLength(1)
+    expect(t2).toHaveLength(1)
+    expect(t2[0]).not.toBe(t1[0])
+    expect(t2[0]!.sub).toBe(t1[0]!.sub)
+
+    // Also verify empty sub maps stay identical without allocating new Maps.
+    const cache2 = new TurnCache()
+    const e1 = cache2.build([u1, makeAssistant("a1", 2, "a", false)], [])
+    const e2 = cache2.build([u1, makeAssistant("a1", 2, "ab", false)], [])
+    expect(e2[0]!.sub).toBe(e1[0]!.sub)
+  })
+})
+
+describe("Chat rendering performance regressions", () => {
+  it("avoids unconditional offsetHeight reflows in LazyTurn and applies layout/style containment", () => {
+    const virtual = readFileSync(path.join(root, "components/conversation/virtual.tsx"), "utf8")
+    expect(virtual).toContain("export const LazyTurn = memo(")
+    expect(virtual).toContain("[contain:layout_style]")
+    expect(virtual).not.toContain("ref.current.offsetHeight")
+  })
+
+  it("splits MessageScroller state and actions contexts so ResizeObserver does not restart on scroll state flips", () => {
+    const scroller = readFileSync(path.join(root, "components/ui/message-scroller.tsx"), "utf8")
+    expect(scroller).toContain("MessageScrollerStateContext")
+    expect(scroller).toContain("MessageScrollerActionsContext")
+    expect(scroller).toContain("const mid = (lo + hi) >>> 1")
+  })
+
+  it("isolates 1s timer inside RunningStepGroupTitle and throttles incomplete Shiki code highlighting", () => {
+    const steps = readFileSync(path.join(root, "components/conversation/steps.tsx"), "utf8")
+    expect(steps).toContain("const RunningStepGroupTitle = memo(")
+    expect(steps).not.toMatch(/function StepGroupImpl[\s\S]*?const now = useNow\(live\)/)
+
+    const highlight = readFileSync(path.join(root, "hooks/use-highlighted-code.tsx"), "utf8")
+    expect(highlight).toContain("STREAM_HIGHLIGHT_INTERVAL_MS")
+  })
+
+  it("isolates SessionPage from in-place streaming updates via useTimelineMeta and Connected subcomponents", () => {
+    const page = readFileSync(path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"), "utf8")
+    expect(page).toContain("useTimelineMeta(store)")
+    expect(page).toContain("store.applyBatched(ev)")
+    expect(page).toContain("<ConnectedThread")
+    expect(page).toContain("<ConnectedSidePanel")
+    expect(page).toContain("<ConnectedApprovalDock")
+  })
+})

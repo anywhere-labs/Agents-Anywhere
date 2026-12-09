@@ -8,10 +8,14 @@ import { ansiReady, codeHighlighter, highlightAnsi, loadAnsi } from "@/lib/highl
 type Tokens = NonNullable<ReturnType<typeof codeHighlighter.highlight>>["tokens"]
 type Themes = ReturnType<typeof codeHighlighter.getThemes>
 
+/** Minimum interval (ms) between Shiki re-tokenizations while a code fence is still streaming (`isIncomplete`). */
+const STREAM_HIGHLIGHT_INTERVAL_MS = 120
+
 /**
  * AI Elements' Code Block hook, on Streamdown's Shiki plugin: one React node per line. The plugin answers from its cache
- * at once, or later through the callback; while a block streams, lines that have not changed keep the colours of the
- * last result and only the new ones show plain until it arrives, so nothing flickers.
+ * at once, or later through the callback; while a block streams, tokenization is throttled (~8Hz) while live text keeps
+ * updating immediately — lines that have not changed keep their cached colours and only newly streamed lines show plain
+ * until the next tick, then snap to full highlighting the instant the fence completes.
  */
 export function useHighlightedCode(
   value: string,
@@ -20,6 +24,31 @@ export function useHighlightedCode(
   themes: Themes = codeHighlighter.getThemes()
 ) {
   const code = value.endsWith("\n") ? value.slice(0, -1) : value
+  const [throttledCode, setThrottledCode] = React.useState(code)
+  const lastTokenizedAtRef = React.useRef(0)
+
+  React.useEffect(() => {
+    if (!isIncomplete) {
+      setThrottledCode(code)
+      return
+    }
+    if (code === throttledCode) return
+    const now = Date.now()
+    const remaining = STREAM_HIGHLIGHT_INTERVAL_MS - (now - lastTokenizedAtRef.current)
+    if (remaining <= 0) {
+      lastTokenizedAtRef.current = now
+      setThrottledCode(code)
+      return
+    }
+    const timer = setTimeout(() => {
+      lastTokenizedAtRef.current = Date.now()
+      setThrottledCode(code)
+    }, remaining)
+    return () => clearTimeout(timer)
+  }, [code, isIncomplete, throttledCode])
+
+  const targetCode = isIncomplete ? throttledCode : code
+
   const [asyncResult, setAsyncResult] = React.useState<{
     code: string
     language: string
@@ -28,43 +57,43 @@ export function useHighlightedCode(
 
   const syncTokens = React.useMemo(() => {
     const res = codeHighlighter.highlight({
-      code,
+      code: targetCode,
       language: (language || "text") as Parameters<typeof codeHighlighter.highlight>[0]["language"],
       themes,
       isIncomplete,
     })
     return res?.tokens ?? null
-  }, [code, language, isIncomplete, themes])
+  }, [targetCode, language, isIncomplete, themes])
 
   React.useEffect(() => {
     if (syncTokens) return
     let live = true
     const sync = codeHighlighter.highlight(
       {
-        code,
+        code: targetCode,
         language: (language || "text") as Parameters<typeof codeHighlighter.highlight>[0]["language"],
         themes,
         isIncomplete,
       },
       (r) => {
-        if (live) setAsyncResult({ code, language, tokens: r.tokens })
+        if (live) setAsyncResult({ code: targetCode, language, tokens: r.tokens })
       }
     )
     if (sync) {
       queueMicrotask(() => {
-        if (live) setAsyncResult({ code, language, tokens: sync.tokens })
+        if (live) setAsyncResult({ code: targetCode, language, tokens: sync.tokens })
       })
     }
     return () => {
       live = false
     }
-  }, [code, language, isIncomplete, themes, syncTokens])
+  }, [targetCode, language, isIncomplete, themes, syncTokens])
 
   return React.useMemo(() => {
     const lines = code.split("\n")
     const tokens =
       syncTokens ??
-      (asyncResult?.language === language && asyncResult.code === code ? asyncResult.tokens : [])
+      (asyncResult?.language === language && asyncResult.code === targetCode ? asyncResult.tokens : [])
     return lines.map((line, i) => {
       const row = tokens[i]
       if (!row || row.map((t) => t.content).join("") !== line) return line
@@ -83,7 +112,7 @@ export function useHighlightedCode(
         </span>
       ))
     })
-  }, [code, language, syncTokens, asyncResult])
+  }, [code, targetCode, language, syncTokens, asyncResult])
 }
 
 /**

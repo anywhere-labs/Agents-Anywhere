@@ -410,6 +410,8 @@ export const en = {
   "settings.sendWhileRunningDesc": "Default action for Enter while the agent is working. Use ⌘/Ctrl+Enter anytime for the other.",
   "settings.sendWhileRunning.queue": "Queue",
   "settings.sendWhileRunning.steer": "Steer",
+  "settings.headerBlur": "Top bar blur",
+  "settings.headerBlurDesc": "Apply progressive frosted blur behind the top bar. Turn off to show an opacity gradient only and reduce GPU load while scrolling or streaming.",
   "settings.pinMobileAddressBar": "Pin address bar URL",
   "settings.pinMobileAddressBarDesc": "Keep the browser address bar pinned to / on mobile and PWA while switching views, preventing Home Screen shortcuts or relaunches from sticking to a single session.",
   "settings.orchesEnabled": "Show Orches",

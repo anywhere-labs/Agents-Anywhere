@@ -411,6 +411,8 @@ export const zhCN: Messages = {
   "settings.sendWhileRunningDesc": "Agent 运行时按下 Enter 的默认动作。随时可用 ⌘/Ctrl+Enter 临时切换。",
   "settings.sendWhileRunning.queue": "排队",
   "settings.sendWhileRunning.steer": "引导",
+  "settings.headerBlur": "顶栏模糊效果",
+  "settings.headerBlurDesc": "关闭后顶栏仅保留透明度渐变，可降低滚动与流式输出时的 GPU 开销。",
   "settings.pinMobileAddressBar": "固定地址栏路径",
   "settings.pinMobileAddressBarDesc": "移动端与 PWA 下保持浏览器地址栏固定为根路径 /，切换对话时不改写地址，避免添加到主屏幕或重新打开时固化到单条会话。",
   "settings.orchesEnabled": "显示 Orches",

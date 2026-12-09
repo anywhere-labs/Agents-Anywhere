@@ -214,6 +214,27 @@ function useNow(live: boolean) {
   return now
 }
 
+/** Isolated 1s timer leaf so ticking elapsed duration never re-renders the StepGroup or its StepRow children. */
+const RunningStepGroupTitle = memo(function RunningStepGroupTitle({
+  started,
+  tools,
+  subagents,
+}: {
+  started: number
+  tools: number
+  subagents: number
+}) {
+  const { t, locale } = useI18n()
+  const now = useNow(true)
+  const text = [
+    t('conv.runningNow'),
+    statsText(Number.isFinite(started) ? Math.max(0, now - started) : undefined, tools, subagents, locale),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return <TraceTitle>{text}</TraceTitle>
+})
+
 /**
  * The steps between two things the agent says, under one line, as Effi Cloud draws them: "运行中 · 12 秒 · 3 个工具"
  * (open, shimmering) while they run, "用时 1 分 40 秒 · 想了 2 次，运行了 3 条命令" (folded) once done; opened, a finished
@@ -239,12 +260,12 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
   const detail = useContext(DetailContext)
   const auto = detail === 'verbose' ? true : detail === 'normal' ? live : false
   const shown = asking || (open ?? auto)
-  const now = useNow(live)
   if (!live && steps.length === 1) return <StepRow step={steps[0]} ctx={ctx} />
   const subagents = steps.filter((s) => s.parts[0].type === 'subagent').length
   const started = new Date(steps[0].created_at).getTime()
-  const header = live
-    ? [t('conv.runningNow'), statsText(Number.isFinite(started) ? Math.max(0, now - started) : undefined, toolCount(steps), subagents, locale)].filter(Boolean).join(' · ')
+  const tools = live ? toolCount(steps) : 0
+  const finishedHeader = live
+    ? ''
     : turnMs !== undefined
       ? locale === 'zh-CN'
         ? `用时 ${formatDuration(turnMs, locale)} · ${runSummary(steps, locale)}`
@@ -262,7 +283,11 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
       >
         <TraceCollapsibleTrigger>
           <TraceLine status={live ? 'running' : undefined}>
-            <TraceTitle>{!live && shown ? t('conv.collapse') : header}</TraceTitle>
+            {live ? (
+              <RunningStepGroupTitle started={started} tools={tools} subagents={subagents} />
+            ) : (
+              <TraceTitle>{shown ? t('conv.collapse') : finishedHeader}</TraceTitle>
+            )}
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={cn(FLUSH, 'flex flex-col gap-2')}>

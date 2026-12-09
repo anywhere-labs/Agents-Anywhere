@@ -179,6 +179,9 @@ export function trimTimelineHead(
 export class TimelineStore {
   private state: TimelineState = EMPTY_TIMELINE
   private listeners = new Set<() => void>()
+  private rafId: number | null = null
+  private pendingMicrotask = false
+  private dirty = false
 
   snapshot = (): TimelineState => this.state
   get = (): TimelineState => this.state
@@ -188,14 +191,75 @@ export class TimelineStore {
     return () => this.listeners.delete(listener)
   }
 
+  private cancelScheduledFlush() {
+    if (this.rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.rafId)
+    }
+    this.rafId = null
+    this.pendingMicrotask = false
+  }
+
+  private notify() {
+    this.dirty = false
+    for (const l of this.listeners) l()
+  }
+
   private commit(next: TimelineState) {
     if (next === this.state) return
+    this.cancelScheduledFlush()
     this.state = next
-    for (const l of this.listeners) l()
+    this.notify()
+  }
+
+  /** Flush any pending rAF-coalesced streaming notifications immediately. */
+  flush = () => {
+    this.cancelScheduledFlush()
+    if (!this.dirty) return
+    this.notify()
+  }
+
+  /** Cancel any scheduled frame flush without notifying (e.g. on unmount/session switch). */
+  cancelBatch = () => {
+    this.cancelScheduledFlush()
+    this.dirty = false
   }
 
   apply(event: WatchEvent) {
     this.commit(applyWatchEvent(this.state, event))
+  }
+
+  /**
+   * Like `apply`, but coalesces high-frequency in-flight assistant streaming chunks (`!done`) into at most one
+   * listener notification per animation frame. Snapshots, control/session updates, user messages, and completed
+   * assistant items (`done: true`) flush synchronously with zero added latency.
+   */
+  applyBatched(event: WatchEvent) {
+    const next = applyWatchEvent(this.state, event)
+    if (next === this.state) return
+    this.state = next
+    const isStreamingChunk =
+      (event.type === "message" || event.type === "item") &&
+      event.message.role === "assistant" &&
+      !event.message.done
+    if (!isStreamingChunk) {
+      this.cancelScheduledFlush()
+      this.notify()
+      return
+    }
+    this.dirty = true
+    if (this.rafId !== null || this.pendingMicrotask) return
+    if (typeof requestAnimationFrame === "function") {
+      this.rafId = requestAnimationFrame(() => {
+        this.rafId = null
+        if (this.dirty) this.notify()
+      })
+    } else {
+      this.pendingMicrotask = true
+      queueMicrotask(() => {
+        this.pendingMicrotask = false
+        if (this.dirty) this.notify()
+      })
+    }
   }
 
   addOutgoing(message: UserMessage) {

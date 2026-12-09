@@ -86,6 +86,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId)
   const pinMobileAddressBar = isMobileWeb && localPrefs.pinMobileAddressBar !== false
+  const headerBlur = localPrefs.headerBlur !== false
   const shellRef = useRef<HTMLDivElement | null>(null)
   useMobileViewportLock(shellRef, canRenderWorkbench && isMobileWeb)
 
@@ -325,10 +326,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       orchesEnabled,
       orchesAssistantEnabled,
       orchesSheetOpen: orchesAssistantEnabled && orchesSheetOpen,
+      headerBlur,
       toggleOrches,
       closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
+    [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
   )
 
   if (!canRenderWorkbench) {

@@ -16,6 +16,8 @@ export interface WorkbenchUi {
   orchesEnabled: boolean
   orchesAssistantEnabled: boolean
   orchesSheetOpen: boolean
+  /** Whether top overlay headers apply progressive backdrop blur (false: opacity scrim only). */
+  headerBlur: boolean
   toggleOrches: () => void
   closeOrchesSheet: () => void
 }
@@ -32,6 +34,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   orchesEnabled: true,
   orchesAssistantEnabled: false,
   orchesSheetOpen: false,
+  headerBlur: true,
   toggleOrches: noop,
   closeOrchesSheet: noop,
 })

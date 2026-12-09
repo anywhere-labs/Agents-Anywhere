@@ -61,7 +61,7 @@ export interface SettingsSectionMeta {
 }
 
 export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
-  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon, keywords: "theme language appearance" },
+  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon, keywords: "theme language appearance blur header" },
   {
     id: "local",
     label: "settings.nav.local",
@@ -240,6 +240,7 @@ function SettingsBody({
   const isMobileWeb = useIsMobileWeb()
   const detail = localPrefs.detail ?? "normal"
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
+  const headerBlur = localPrefs.headerBlur !== false
   const pinMobileAddressBar = localPrefs.pinMobileAddressBar !== false
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
@@ -437,6 +438,12 @@ function SettingsBody({
                   </button>
                 ))}
               </div>
+            </Row>
+            <Row label={t("settings.headerBlur")} hint={t("settings.headerBlurDesc")}>
+              <Switch
+                checked={headerBlur}
+                onCheckedChange={(checked) => setLocalPrefs({ headerBlur: Boolean(checked) })}
+              />
             </Row>
             {isMobileWeb && (
               <Row label={t("settings.pinMobileAddressBar")} hint={t("settings.pinMobileAddressBarDesc")}>

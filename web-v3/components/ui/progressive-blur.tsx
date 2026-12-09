@@ -14,6 +14,7 @@
 //    dark surfaces and crisp light surfaces alike.
 import type * as React from "react"
 
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { cn } from "@/lib/utils"
 
 export type ProgressiveBlurDirection = "top" | "bottom"
@@ -130,7 +131,6 @@ export function buildProgressiveBlurLayers({
 }
 
 const TOP_HEIGHT = 128
-const BOTTOM_HEIGHT = 112
 
 // 10 cumulative layers sum in quadrature to ~9.2px right at y=0, melting seamlessly to 0px over 128px.
 const TOP_HEADER_LAYERS = buildProgressiveBlurLayers({
@@ -143,38 +143,47 @@ const TOP_HEADER_LAYERS = buildProgressiveBlurLayers({
   direction: "top",
 })
 
-const BOTTOM_DOCK_LAYERS = buildProgressiveBlurLayers({
-  height: BOTTOM_HEIGHT,
-  layerCount: 8,
-  maxBlur: 4.5,
-  minBlur: 0.25,
-  overlap: 18,
-  gamma: 1.9,
-  direction: "bottom",
-})
+// Bottom dock deliberately uses an opacity-only eased scrim (zero GPU backdrop-filter layers) to avoid heavy
+// compositor overdraw over streaming and scrolling conversation content.
 
 // Ultra-soft 12-stop `oklab` scrim (power=2.65) dissolves invisibly into the canvas without a dark shelf.
 const TOP_SCRIM_STYLE: React.CSSProperties = {
   background: buildEasedScrimGradient("top", 86, 2.65),
 }
 
+// Slightly higher top edge opacity when top blur is turned off so scrolled text stays cleanly separated behind controls.
+const TOP_SCRIM_ONLY_STYLE: React.CSSProperties = {
+  background: buildEasedScrimGradient("top", 94, 2.35),
+}
+
 const BOTTOM_SCRIM_STYLE: React.CSSProperties = {
-  background: buildEasedScrimGradient("bottom", 84, 2.65),
+  background: buildEasedScrimGradient("bottom", 90, 2.45),
 }
 
 /**
- * Feathered progressive blur + subtle semantic background fade placed behind an overlay header (`direction="top"`)
- * or behind a floating bottom composer dock (`direction="bottom"`).
+ * Feathered progressive blur + subtle semantic background fade placed behind an overlay header (`direction="top"`),
+ * or a lightweight opacity-only scrim behind a floating bottom composer dock (`direction="bottom"`).
+ * When the top-bar blur preference is disabled (or `blur={false}`), `direction="top"` renders only the opacity scrim.
  */
 export function ProgressiveBlur({
   direction = "top",
+  blur,
   className,
 }: {
   direction?: ProgressiveBlurDirection
+  /** Optional explicit override for top blur layers; omitted follows the user's Settings › General preference. */
+  blur?: boolean
   className?: string
 }) {
-  const layers = direction === "top" ? TOP_HEADER_LAYERS : BOTTOM_DOCK_LAYERS
-  const scrimStyle = direction === "top" ? TOP_SCRIM_STYLE : BOTTOM_SCRIM_STYLE
+  const { headerBlur } = useWorkbenchUi()
+  const showBlur = direction === "top" && (blur ?? headerBlur)
+  const layers = showBlur ? TOP_HEADER_LAYERS : null
+  const scrimStyle =
+    direction === "top"
+      ? showBlur
+        ? TOP_SCRIM_STYLE
+        : TOP_SCRIM_ONLY_STYLE
+      : BOTTOM_SCRIM_STYLE
   const heightClass = direction === "top" ? "h-[128px]" : "h-[112px]"
 
   return (
@@ -182,6 +191,7 @@ export function ProgressiveBlur({
       aria-hidden="true"
       data-slot="progressive-blur"
       data-direction={direction}
+      data-blur={showBlur ? "on" : "off"}
       className={cn(
         "pointer-events-none absolute inset-x-0 overflow-hidden select-none",
         heightClass,
@@ -189,7 +199,7 @@ export function ProgressiveBlur({
         className
       )}
     >
-      {layers.map((layer) => (
+      {layers?.map((layer) => (
         <div key={layer.key} className="absolute inset-x-0" style={layer.style} />
       ))}
       <div className="absolute inset-0" style={scrimStyle} />

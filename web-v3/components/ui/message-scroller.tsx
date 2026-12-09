@@ -12,9 +12,12 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
-interface ScrollerCtx {
+interface ScrollerState {
   atEnd: boolean
   scrollable: boolean
+}
+
+interface ScrollerActions {
   scrollToEnd: (smooth?: boolean) => void
   scrollToStart: (smooth?: boolean) => void
   onContentMutated: () => void
@@ -22,47 +25,101 @@ interface ScrollerCtx {
   onViewportScroll: (el: HTMLDivElement) => void
 }
 
-const MessageScrollerContext = React.createContext<ScrollerCtx | null>(null)
+const MessageScrollerStateContext = React.createContext<ScrollerState | null>(null)
+const MessageScrollerActionsContext = React.createContext<ScrollerActions | null>(null)
 
 export function useMessageScroller() {
-  const ctx = React.useContext(MessageScrollerContext)
-  if (!ctx) throw new Error("useMessageScroller must be used inside MessageScroller")
+  const state = React.useContext(MessageScrollerStateContext)
+  const actions = React.useContext(MessageScrollerActionsContext)
+  if (!state || !actions) throw new Error("useMessageScroller must be used inside MessageScroller")
   return {
-    atEnd: ctx.atEnd,
-    scrollToEnd: ctx.scrollToEnd,
-    scrollToStart: ctx.scrollToStart,
+    atEnd: state.atEnd,
+    scrollToEnd: actions.scrollToEnd,
+    scrollToStart: actions.scrollToStart,
   }
 }
 
 export function useMessageScrollerScrollable() {
-  return React.useContext(MessageScrollerContext)?.scrollable ?? false
+  return React.useContext(MessageScrollerStateContext)?.scrollable ?? false
 }
 
 export function useMessageScrollerVisibility() {
-  const ctx = React.useContext(MessageScrollerContext)
-  return { atEnd: ctx?.atEnd ?? true }
+  const state = React.useContext(MessageScrollerStateContext)
+  return { atEnd: state?.atEnd ?? true }
 }
 
 function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const viewportRef = React.useRef<HTMLDivElement | null>(null)
   const stickToEndRef = React.useRef(true)
+  const anchorRafRef = React.useRef<number | null>(null)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
   // The first item in view and where it sits; content that changes size above it must not move it (see settle).
   const anchorRef = React.useRef<{ key?: string; node: HTMLElement; top: number } | null>(null)
 
+  const cancelAnchorCapture = React.useCallback(() => {
+    if (anchorRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(anchorRafRef.current)
+    }
+    anchorRafRef.current = null
+  }, [])
+
+  React.useEffect(() => cancelAnchorCapture, [cancelAnchorCapture])
+
+  /**
+   * Locate the first visible item in O(log N) layout reads via binary search (items are strictly ordered vertically
+   * inside the flex-col scroller content).
+   */
   const captureAnchor = React.useCallback(() => {
     const el = viewportRef.current
-    if (!el) return
-    const top = el.getBoundingClientRect().top
-    anchorRef.current = null
-    for (const node of el.querySelectorAll<HTMLElement>('[data-slot="message-scroller-item"]')) {
-      const r = node.getBoundingClientRect()
-      if (r.bottom <= top + 1) continue
-      anchorRef.current = { key: node.dataset.turnId, node, top: r.top - top }
+    if (!el || stickToEndRef.current) {
+      anchorRef.current = null
       return
     }
+    const items = el.querySelectorAll<HTMLElement>('[data-slot="message-scroller-item"]')
+    if (items.length === 0) {
+      anchorRef.current = null
+      return
+    }
+    const top = el.getBoundingClientRect().top
+    let lo = 0
+    let hi = items.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (items[mid]!.getBoundingClientRect().bottom <= top + 1) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    const node = items[lo]
+    if (!node) {
+      anchorRef.current = null
+      return
+    }
+    anchorRef.current = {
+      key: node.dataset.turnId,
+      node,
+      top: node.getBoundingClientRect().top - top,
+    }
   }, [])
+
+  const scheduleAnchorCapture = React.useCallback(() => {
+    if (stickToEndRef.current) {
+      cancelAnchorCapture()
+      anchorRef.current = null
+      return
+    }
+    if (typeof requestAnimationFrame !== "function") {
+      captureAnchor()
+      return
+    }
+    if (anchorRafRef.current !== null) return
+    anchorRafRef.current = requestAnimationFrame(() => {
+      anchorRafRef.current = null
+      captureAnchor()
+    })
+  }, [cancelAnchorCapture, captureAnchor])
 
   /**
    * After the content changed size: stay at the end, or hold the reader's place. The browser anchors on its own, but
@@ -77,15 +134,16 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     if (stickToEndRef.current) {
       el.scrollTop = el.scrollHeight
       setAtEnd(true)
-    } else {
-      const a = anchorRef.current
-      const node = a ? (a.key ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`) : a.node.isConnected ? a.node : null) : null
-      if (a && node) {
-        const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top
-        if (Math.abs(delta) > 0.5) el.scrollTop += delta
-      }
-      setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
+      anchorRef.current = null
+      return
     }
+    const a = anchorRef.current
+    const node = a ? (a.key ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`) : a.node.isConnected ? a.node : null) : null
+    if (a && node) {
+      const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top
+      if (Math.abs(delta) > 0.5) el.scrollTop += delta
+    }
+    setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
     captureAnchor()
   }, [captureAnchor])
 
@@ -99,19 +157,25 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       stickToEndRef.current = nearEnd
       setAtEnd(nearEnd)
       setScrollable(el.scrollHeight - el.clientHeight > 24)
-      captureAnchor()
+      if (nearEnd) {
+        cancelAnchorCapture()
+        anchorRef.current = null
+      } else {
+        scheduleAnchorCapture()
+      }
     },
-    [captureAnchor]
+    [cancelAnchorCapture, scheduleAnchorCapture]
   )
 
   const scrollToEnd = React.useCallback((smooth = true) => {
     const el = viewportRef.current
     if (!el) return
     stickToEndRef.current = true
+    cancelAnchorCapture()
     el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
     setAtEnd(true)
     anchorRef.current = null
-  }, [])
+  }, [cancelAnchorCapture])
 
   const scrollToStart = React.useCallback((smooth = true) => {
     const el = viewportRef.current
@@ -120,23 +184,28 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
   }, [])
 
-  const value = React.useMemo<ScrollerCtx>(
+  const state = React.useMemo<ScrollerState>(
+    () => ({ atEnd, scrollable }),
+    [atEnd, scrollable]
+  )
+
+  const actions = React.useMemo<ScrollerActions>(
     () => ({
-      atEnd,
-      scrollable,
       scrollToEnd,
       scrollToStart,
       onContentMutated: settle,
       registerViewport,
       onViewportScroll,
     }),
-    [atEnd, scrollable, scrollToEnd, scrollToStart, settle, registerViewport, onViewportScroll]
+    [scrollToEnd, scrollToStart, settle, registerViewport, onViewportScroll]
   )
 
   return (
-    <MessageScrollerContext.Provider value={value}>
-      {children}
-    </MessageScrollerContext.Provider>
+    <MessageScrollerActionsContext.Provider value={actions}>
+      <MessageScrollerStateContext.Provider value={state}>
+        {children}
+      </MessageScrollerStateContext.Provider>
+    </MessageScrollerActionsContext.Provider>
   )
 }
 
@@ -145,7 +214,7 @@ function MessageScroller({
   children,
   ...props
 }: React.ComponentProps<"div">) {
-  const existing = React.useContext(MessageScrollerContext)
+  const existing = React.useContext(MessageScrollerActionsContext)
   const inner = (
     <div
       data-slot="message-scroller"
@@ -167,25 +236,25 @@ function MessageScrollerViewport({
   ref,
   ...props
 }: React.ComponentProps<"div">) {
-  const ctx = React.useContext(MessageScrollerContext)
+  const actions = React.useContext(MessageScrollerActionsContext)
 
   const setRef = React.useCallback(
     (node: HTMLDivElement | null) => {
-      ctx?.registerViewport(node)
+      actions?.registerViewport(node)
       if (typeof ref === "function") ref(node)
       else if (ref && "current" in ref) {
         ;(ref as React.MutableRefObject<HTMLDivElement | null>).current = node
       }
     },
-    [ctx, ref]
+    [actions, ref]
   )
 
   const handleScroll = React.useCallback(
     (e: React.UIEvent<HTMLDivElement>) => {
-      ctx?.onViewportScroll(e.currentTarget)
+      actions?.onViewportScroll(e.currentTarget)
       onScroll?.(e)
     },
-    [ctx, onScroll]
+    [actions, onScroll]
   )
 
   return (
@@ -207,19 +276,19 @@ function MessageScrollerContent({
   children,
   ...props
 }: React.ComponentProps<"div">) {
-  const ctx = React.useContext(MessageScrollerContext)
+  const actions = React.useContext(MessageScrollerActionsContext)
   const contentRef = React.useRef<HTMLDivElement | null>(null)
 
   React.useEffect(() => {
     const el = contentRef.current
-    if (!el || !ctx || typeof ResizeObserver === "undefined") return
+    if (!el || !actions || typeof ResizeObserver === "undefined") return
     const ro = new ResizeObserver(() => {
-      ctx.onContentMutated()
+      actions.onContentMutated()
     })
     ro.observe(el)
-    ctx.onContentMutated()
+    actions.onContentMutated()
     return () => ro.disconnect()
-  }, [ctx])
+  }, [actions])
 
   return (
     <div
@@ -260,9 +329,10 @@ function MessageScrollerButton({
   direction?: "start" | "end"
   children?: React.ReactNode
 }) {
-  const ctx = React.useContext(MessageScrollerContext)
+  const state = React.useContext(MessageScrollerStateContext)
+  const actions = React.useContext(MessageScrollerActionsContext)
   const { t } = useI18n()
-  const active = direction === "end" ? Boolean(ctx && ctx.scrollable && !ctx.atEnd) : false
+  const active = direction === "end" ? Boolean(state && state.scrollable && !state.atEnd) : false
 
   return (
     <Button
@@ -285,8 +355,8 @@ function MessageScrollerButton({
         className
       )}
       onClick={(e) => {
-        if (direction === "end") ctx?.scrollToEnd(true)
-        else ctx?.scrollToStart(true)
+        if (direction === "end") actions?.scrollToEnd(true)
+        else actions?.scrollToStart(true)
         onClick?.(e)
       }}
       {...props}
