@@ -22,7 +22,7 @@ function run(cmd, args, options = {}) {
   console.log(`$ ${cmd} ${args.join(" ")}  (in ${options.cwd ?? process.cwd()})`);
   const result = spawnSync(cmd, args, {
     stdio: "inherit",
-    shell: process.platform === "win32",
+    shell: process.platform === "win32" && (cmd === "corepack" || cmd.endsWith(".cmd") || cmd.endsWith(".bat")),
     ...options,
   });
   if (result.status !== 0) {
@@ -270,7 +270,7 @@ if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) 
   if (platform !== "win32") chmodSync(outBin, 0o755);
   stagedOrchesBins.push(path.basename(outBin));
 } else if (orchesTargets.length > 0 && existsSync(path.join(orchesSrc, "go.mod"))) {
-  const goCheck = spawnSync("go", ["version"], { encoding: "utf8", shell: process.platform === "win32" });
+  const goCheck = spawnSync("go", ["version"], { encoding: "utf8" });
   if (goCheck.status === 0) {
     const binDir = path.join(target, "bin");
     mkdirSync(binDir, { recursive: true });
