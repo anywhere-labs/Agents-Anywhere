@@ -27,6 +27,7 @@ import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from 
 import { Composer, type ComposerCommand, type Delivery } from "@/components/conversation/composer"
 import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
+import { ExportContextDialog } from "@/components/conversation/export-context-dialog"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
@@ -80,6 +81,7 @@ import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/networ
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
+import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
 import type { Control, FilePart, ImagePart, Message, QueuedMessage, Session } from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
@@ -226,6 +228,29 @@ function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; se
     () => sessionCount ?? 0
   )
   return <>{String(count)}</>
+}
+
+function ConnectedExportContextDialog({
+  store,
+  open,
+  ...props
+}: Omit<React.ComponentProps<typeof ExportContextDialog>, "messages" | "hasMore" | "loadingOlder"> & {
+  store: TimelineStore
+}) {
+  const snap = useSyncExternalStore(
+    open ? store.subscribe : noopSubscribe,
+    () => (open ? store.snapshot() : null),
+    () => null
+  )
+  return (
+    <ExportContextDialog
+      {...props}
+      open={open}
+      messages={snap?.messages ?? EMPTY_MESSAGES}
+      hasMore={snap?.has_more ?? false}
+      loadingOlder={snap?.loadingOlder ?? false}
+    />
+  )
 }
 
 const RECONNECT_PILL_DEBOUNCE_MS = 350
@@ -509,6 +534,7 @@ export default function SessionWorkspacePage() {
     activeSessionRef.current = sessionId
   }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const [exportContextOpen, setExportContextOpen] = useState(false)
   const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
   // Rewinding drops a message and everything after it (and the agent's context): asked first. With `content`, the
@@ -641,6 +667,30 @@ export default function SessionWorkspacePage() {
       }))
     } catch (err) {
       toast.error(errorText(err))
+    }
+  }, [sessionId, store, tunnelDevice, tunnelManager])
+
+  const loadAllOlder = useCallback(async () => {
+    if (!tunnelManager || !tunnelDevice) return
+    const MAX_PAGES = 30
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const before = store.get()
+      if (!before.has_more) break
+      const prevCount = before.messages.length
+      try {
+        await store.loadOlder((beforeSeq) =>
+          tunnelManager.listMessages(tunnelDevice, {
+            id: sessionId,
+            before_seq: beforeSeq,
+            limit: 40,
+          })
+        )
+      } catch (err) {
+        toast.error(errorText(err))
+        break
+      }
+      const after = store.get()
+      if (!after.has_more || after.messages.length <= prevCount) break
     }
   }, [sessionId, store, tunnelDevice, tunnelManager])
 
@@ -1594,6 +1644,7 @@ export default function SessionWorkspacePage() {
       reload: () => void reload(),
       details: () => setDetailsOpen(true),
       copyId: () => copy(sessionId),
+      exportContext: () => setExportContextOpen(true),
       exportJson,
       remove: () => setDeleteOpen(true),
     }),
@@ -2042,6 +2093,36 @@ export default function SessionWorkspacePage() {
           </dl>
         </DialogContent>
       </Dialog>
+
+      <ConnectedExportContextDialog
+        store={store}
+        open={exportContextOpen}
+        onOpenChange={setExportContextOpen}
+        onLoadAllOlder={!offline ? loadAllOlder : undefined}
+        meta={{
+          title,
+          sessionId,
+          agentName: agentName || agentId || undefined,
+          deviceName: device?.name ?? deviceId,
+          cwd: cwd || undefined,
+          branch: session?.branch ?? null,
+        }}
+        onHandoff={({ file }) => {
+          const handoffId = stashContextHandoff({
+            file,
+            prompt: t("exportContext.handoffPrompt"),
+            sourceTitle: title,
+            sourceAgent: agentName || agentId || undefined,
+            sourceDeviceId: deviceId,
+            sourceCwd: cwd || undefined,
+          })
+          const nextParams = new URLSearchParams()
+          if (deviceId) nextParams.set("device", deviceId)
+          if (cwd) nextParams.set("cwd", cwd)
+          nextParams.set("handoff", handoffId)
+          router.push(`/new?${nextParams.toString()}`)
+        }}
+      />
 
       <ConfirmDialog
         open={deleteOpen}

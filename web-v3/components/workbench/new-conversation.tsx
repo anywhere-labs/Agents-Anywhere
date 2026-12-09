@@ -9,7 +9,7 @@
 // are uploaded into it, the message is sent, and the page moves into the conversation.
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useMemo, useState } from "react"
+import { Suspense, useEffect, useMemo, useRef, useState } from "react"
 import {
   BotIcon,
   ChevronDownIcon,
@@ -62,6 +62,7 @@ import {
   tildePath,
 } from "@/lib/workbench/tree"
 import { titleFromMessage } from "@/lib/workbench/title"
+import { discardContextHandoff, peekContextHandoff } from "@/lib/workbench/context-handoff"
 
 const CHIP =
   "h-9 max-w-full min-w-0 gap-2 rounded-full border-border-strong bg-transparent px-3.5 text-sm font-normal"
@@ -91,6 +92,7 @@ function NewConversationInner() {
   const searchDevice = search.get("device")
   const searchAgent = search.get("agent")
   const searchCwd = search.get("cwd")
+  const searchHandoff = search.get("handoff")
 
   // Device: user pick for current link, else ?device=, else the last one used (if still here and online), else the first online device.
   const [pickedDeviceState, setPickedDeviceState] = useState<{ key: string; value: string } | null>(null)
@@ -174,6 +176,8 @@ function NewConversationInner() {
   const [browseOpen, setBrowseOpen] = useState(false)
   const [deviceFileOpen, setDeviceFileOpen] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
+  const consumedHandoffRef = useRef<Set<string>>(new Set())
 
   const quota = useDriveQuota()
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
@@ -185,6 +189,28 @@ function NewConversationInner() {
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,
   })
+
+  // Apply one-shot context handoff transferred from another conversation's "Export context -> Hand off".
+  useEffect(() => {
+    if (!searchHandoff || consumedHandoffRef.current.has(searchHandoff)) return
+    const payload = peekContextHandoff(searchHandoff)
+    if (!payload) return
+    consumedHandoffRef.current.add(searchHandoff)
+    drafts.add([payload.file])
+    if (payload.prompt) {
+      // Schedule state update asynchronously to satisfy react-hooks/set-state-in-effect.
+      queueMicrotask(() => {
+        setInject((prev) => ({ text: payload.prompt, nonce: (prev?.nonce ?? 0) + 1 }))
+      })
+    }
+    toast.success(t("exportContext.handoffAttached", { name: payload.file.name }))
+    // Clean up URL query param and discard payload shortly after so StrictMode re-runs stay safe while refresh won't duplicate.
+    const nextParams = new URLSearchParams(search.toString())
+    nextParams.delete("handoff")
+    const qs = nextParams.toString()
+    router.replace(qs ? `/new?${qs}` : "/new", { scroll: false })
+    window.setTimeout(() => discardContextHandoff(searchHandoff), 2000)
+  }, [drafts, router, search, searchHandoff, t])
 
   const online = device?.presence === "online"
   const agentName = agent ? agentLabel(agent, runtimes) : "Agent"
@@ -556,6 +582,7 @@ function NewConversationInner() {
           placeholder={starting ? t("newConv.starting") : t("newConv.placeholder", { agent: agentName })}
           drafts={drafts}
           draftKey="new"
+          inject={inject}
           onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
           onSubmit={(text) => start(text)}
         />

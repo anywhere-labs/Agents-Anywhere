@@ -12,6 +12,7 @@ import {
   CopyIcon,
   DownloadIcon,
   EllipsisIcon,
+  FileOutputIcon,
   GitForkIcon,
   InfoIcon,
   LaptopIcon,
@@ -59,6 +60,7 @@ export interface HeaderActions {
   reload?: () => void
   details: () => void
   copyId: () => void
+  exportContext?: () => void
   exportJson: () => void
   remove: () => void
 }
@@ -265,6 +267,14 @@ export const ConversationHeader = memo(function ConversationHeader({
                     icon: "copy",
                     onSelect: actions.copyId,
                   },
+                  actions.exportContext
+                    ? {
+                        id: "export-context",
+                        label: t("conv.exportContext"),
+                        icon: "file",
+                        onSelect: actions.exportContext,
+                      }
+                    : null,
                   {
                     id: "export-json",
                     label: t("conv.exportJson"),
@@ -362,6 +372,12 @@ export const ConversationHeader = memo(function ConversationHeader({
                 <CopyIcon />
                 {t("conv.copyId")}
               </DropdownMenuItem>
+              {actions.exportContext && (
+                <DropdownMenuItem onClick={actions.exportContext}>
+                  <FileOutputIcon />
+                  {t("conv.exportContext")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={actions.exportJson}>
                 <DownloadIcon />
                 {t("conv.exportJson")}
