@@ -275,6 +275,7 @@ test("DefaultFrpcRunner writes 0600 frpc.toml with TLS/ticket/subdomain/localAdd
   );
   assert.ok(toml.includes('serverAddr = "frp.example.com"'));
   assert.ok(toml.includes("serverPort = 7443"));
+  assert.ok(toml.includes("[transport]\npoolCount = 3"));
   assert.ok(toml.includes("[transport.tls]"));
   assert.ok(toml.includes("enable = true"));
   assert.ok(toml.includes('serverName = "frp.example.com"'));
@@ -283,6 +284,21 @@ test("DefaultFrpcRunner writes 0600 frpc.toml with TLS/ticket/subdomain/localAdd
   assert.ok(toml.includes('localIP = "127.0.0.1"'));
   assert.ok(toml.includes("localPort = 4321"));
   assert.ok(toml.includes('subdomain = "demo-sub"'));
+  assert.ok(!toml.includes("hostHeaderRewrite"));
+
+  const rewrittenToml = buildFrpcToml({
+    previewId: "pv_toml_2",
+    localHost: "127.0.0.1",
+    localPort: 5173,
+    subdomain: "vite-sub",
+    frpServerAddr: "frp.example.com:7000",
+    previewTicket: "tk_vite",
+    poolCount: 5,
+    hostHeaderRewrite: "localhost:5173",
+    onExit: () => undefined,
+  });
+  assert.ok(rewrittenToml.includes("poolCount = 5"));
+  assert.ok(rewrittenToml.includes('hostHeaderRewrite = "localhost:5173"'));
 
   // Spawn a real child process via DefaultFrpcRunner using Node as a mock frpc binary.
   const fakeFrpcScript = `

@@ -112,11 +112,15 @@ https:// {
 			}
 		}
 
-		# All other requests must pass server-v3 visibility/cookie check before reaching frps.
+		# All other requests (including WebSocket handshakes) must pass server-v3 visibility/cookie check before reaching frps.
+		# Strip Upgrade/Connection on the forward_auth subrequest so Uvicorn dispatches /internal/previews/check as HTTP
+		# instead of trying to upgrade the auth check itself to WebSocket (which rejects every WS connection with 403).
 		handle {
 			forward_auth control:8080 {
 				uri /internal/previews/check
 				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+				header_up -Upgrade
+				header_up -Connection
 				copy_headers X-Robots-Tag
 			}
 			reverse_proxy frps:8081 {

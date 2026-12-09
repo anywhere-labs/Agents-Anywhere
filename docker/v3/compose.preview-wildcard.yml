@@ -1,0 +1,68 @@
+# Docker Compose overlay: standalone wildcard certificate renewal service for Port Previews.
+#
+# Runs an isolated `preview-cert-renewer` container (`neilpang/acme.sh`) that issues and auto-renews
+# `*.${AA_PREVIEW_DOMAIN}` via DNS-01 (default: Volcengine DNS `dns_volcengine`) into the shared
+# `preview-certs` volume. Caddy mounts `preview-certs` read-only and hot-reloads whenever the cert
+# files change—no Docker socket mount and no custom Caddy image required.
+#
+# Usage:
+#   docker compose -f compose.yml -f compose.preview-wildcard.yml --profile previews up -d
+#
+# Required .env variables (Volcengine DNS default):
+#   AA_PREVIEW_DOMAIN=preview.v3.agents-anywhere.com
+#   AA_PREVIEW_ACME_EMAIL=ops@example.com
+#   Volcengine_ACCESS_KEY_ID=...
+#   Volcengine_SECRET_ACCESS_KEY=...
+
+services:
+  preview-cert-renewer:
+    profiles: [previews]
+    image: neilpang/acme.sh:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/usr/local/bin/preview-cert-renewer.sh"]
+    environment:
+      AA_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:?set AA_PREVIEW_DOMAIN in .env}
+      AA_PREVIEW_ACME_EMAIL: ${AA_PREVIEW_ACME_EMAIL:?set AA_PREVIEW_ACME_EMAIL in .env}
+      AA_PREVIEW_ACME_DNS: ${AA_PREVIEW_ACME_DNS:-dns_volcengine}
+      AA_PREVIEW_ACME_SERVER: ${AA_PREVIEW_ACME_SERVER:-letsencrypt}
+      AA_PREVIEW_ACME_DNSSLEEP: ${AA_PREVIEW_ACME_DNSSLEEP:-30}
+      AA_PREVIEW_CERT_RENEW_INTERVAL: ${AA_PREVIEW_CERT_RENEW_INTERVAL:-43200}
+      # Volcengine (火山引擎) DNS API credentials (minimal IAM policy: DNS record read/write for the zone)
+      Volcengine_ACCESS_KEY_ID: ${Volcengine_ACCESS_KEY_ID:-}
+      Volcengine_SECRET_ACCESS_KEY: ${Volcengine_SECRET_ACCESS_KEY:-}
+      Volcengine_SESSION_TOKEN: ${Volcengine_SESSION_TOKEN:-}
+    volumes:
+      - ./preview-cert-renewer.sh:/usr/local/bin/preview-cert-renewer.sh:ro
+      - preview-acme-state:/acme.sh
+      - preview-certs:/certs
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /certs/preview.crt && test -s /certs/preview.key"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  caddy:
+    entrypoint: ["/bin/sh", "/usr/local/bin/caddy-watch-certs.sh"]
+    environment:
+      CADDY_WATCH_CERT_FILE: /etc/caddy/certs/preview.crt
+      CADDY_WATCH_KEY_FILE: /etc/caddy/certs/preview.key
+      CADDY_WATCH_INTERVAL: ${CADDY_WATCH_INTERVAL:-60}
+    volumes:
+      - ./Caddyfile.preview-wildcard:/etc/caddy/Caddyfile:ro
+      - ./caddy-watch-certs.sh:/usr/local/bin/caddy-watch-certs.sh:ro
+      - preview-certs:/etc/caddy/certs:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_started
+      control:
+        condition: service_started
+      router:
+        condition: service_started
+      preview-cert-renewer:
+        condition: service_healthy
+
+volumes:
+  preview-acme-state:
+  preview-certs:

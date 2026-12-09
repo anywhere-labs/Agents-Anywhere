@@ -88,3 +88,36 @@
 		reverse_proxy web:3000
 	}
 }
+
+# Optional Port Previews gateway (`--profile previews`, spec §5).
+https:// {
+	tls {
+		on_demand
+	}
+
+	@preview host *.{$AA_PREVIEW_DOMAIN:preview.localhost}
+	handle @preview {
+		handle /__aa/auth {
+			reverse_proxy control-1:8080 control-2:8080 control-3:8080 {
+				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+			}
+		}
+
+		handle {
+			forward_auth control-1:8080 control-2:8080 control-3:8080 {
+				uri /internal/previews/check
+				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+				header_up -Upgrade
+				header_up -Connection
+				copy_headers X-Robots-Tag
+			}
+			reverse_proxy frps:8081 {
+				flush_interval -1
+			}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

@@ -68,12 +68,18 @@ export interface FrpcStartParams {
   frpServerAddr: string;
   previewTicket: string;
   tlsConfig?: FrpTlsConfig;
+  /** Number of pre-opened idle work connections to frps (reduces first-request RTT; default 3). */
+  poolCount?: number;
+  /** Optional Host header rewrite target for local dev servers that reject non-localhost Host headers. */
+  hostHeaderRewrite?: string;
   onExit: (code: number | null, signal: NodeJS.Signals | null, error?: Error) => void;
 }
 
 export interface FrpcProcessHandle {
   readonly pid?: number | null;
   readonly configPath?: string;
+  /** Wait until frpc reports the proxy registered on frps (or exits / times out). Returns false if exited early. */
+  waitReady?: (timeoutMs?: number) => Promise<boolean>;
   stop(): Promise<void>;
 }
 
@@ -139,11 +145,15 @@ export interface PreviewManagerOptions {
   frpcBinary?: string;
   killGraceMs?: number;
   maxPreviews?: number;
+  /** Max time (ms) `open()` waits for frpc to report `start proxy success` before proceeding (default 3000). */
+  readyTimeoutMs?: number;
 }
 
 const DEFAULT_LOCAL_HOST = "127.0.0.1";
 const DEFAULT_MAX_PREVIEWS = 16;
 const DEFAULT_KILL_GRACE_MS = 2000;
+const DEFAULT_READY_TIMEOUT_MS = 3000;
+const DEFAULT_FRP_POOL_COUNT = 3;
 const LOCAL_HOST_RE = /^[A-Za-z0-9._:\-[\]]{1,255}$/;
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
@@ -194,12 +204,19 @@ export interface FrpcCertPaths {
 export function buildFrpcToml(params: FrpcStartParams, certPaths: FrpcCertPaths = {}): string {
   const { host, port } = parseHostPort(params.frpServerAddr);
   const tlsEnable = params.tlsConfig?.enable ?? true;
+  const poolCount =
+    typeof params.poolCount === "number" && Number.isInteger(params.poolCount) && params.poolCount >= 0
+      ? params.poolCount
+      : DEFAULT_FRP_POOL_COUNT;
   const proxyName = `preview-${params.previewId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
 
   const lines: string[] = [
     `serverAddr = ${tomlString(host)}`,
     `serverPort = ${port}`,
     `loginFailExit = true`,
+    "",
+    `[transport]`,
+    `poolCount = ${poolCount}`,
     "",
     `[transport.tls]`,
     `enable = ${tlsEnable ? "true" : "false"}`,
@@ -235,14 +252,18 @@ export function buildFrpcToml(params: FrpcStartParams, certPaths: FrpcCertPaths 
     `localIP = ${tomlString(params.localHost)}`,
     `localPort = ${params.localPort}`,
     `subdomain = ${tomlString(params.subdomain)}`,
-    "",
   );
+  if (params.hostHeaderRewrite?.trim()) {
+    lines.push(`hostHeaderRewrite = ${tomlString(params.hostHeaderRewrite.trim())}`);
+  }
+  lines.push("");
 
   return lines.join("\n");
 }
 
 const FATAL_FRPC_REJECTION_RE =
   /preview slot not found or expired|invalid preview ticket|register control error:.*(?:not found|expired|revoked|unauthorized|forbidden)/i;
+const READY_FRPC_RE = /start proxy success/i;
 
 function pipeLinesToLogStore(
   stream: NodeJS.ReadableStream | null,
@@ -250,19 +271,25 @@ function pipeLinesToLogStore(
   level: "info" | "warn",
   previewId: string,
   onFatalRejection?: (line: string) => void,
+  onReady?: () => void,
 ): void {
   if (!stream) return;
-  if (!logStore && !onFatalRejection) {
+  if (!logStore && !onFatalRejection && !onReady) {
     // Always drain child pipes so frpc cannot deadlock on a full OS pipe buffer.
     stream.resume();
     return;
   }
   let remainder = "";
   let fatalFired = false;
+  let readyFired = false;
   const handleLine = (line: string) => {
     const trimmed = line.trim();
     if (trimmed.length === 0) return;
     logStore?.log(level, "frpc", trimmed, { preview_id: previewId });
+    if (!readyFired && onReady && READY_FRPC_RE.test(trimmed)) {
+      readyFired = true;
+      onReady();
+    }
     if (!fatalFired && onFatalRejection && FATAL_FRPC_REJECTION_RE.test(trimmed)) {
       fatalFired = true;
       onFatalRejection(trimmed);
@@ -436,9 +463,20 @@ export class DefaultFrpcRunner implements FrpcRunner {
     let exited = false;
     let stopping = false;
     let fatalReason: string | null = null;
+    let readySettled = false;
+    let readyOk = false;
+    const readyWaiters = new Set<(ok: boolean) => void>();
+    const settleReady = (ok: boolean) => {
+      if (readySettled) return;
+      readySettled = true;
+      readyOk = ok;
+      for (const fn of readyWaiters) fn(ok);
+      readyWaiters.clear();
+    };
     const onFatalRejection = (line: string) => {
       if (exited || stopping) return;
       fatalReason = line;
+      settleReady(false);
       try {
         child.kill("SIGTERM");
       } catch {
@@ -456,8 +494,9 @@ export class DefaultFrpcRunner implements FrpcRunner {
       forceTimer.unref();
     };
 
-    pipeLinesToLogStore(child.stderr, this.logStore, "warn", params.previewId, onFatalRejection);
-    pipeLinesToLogStore(child.stdout, this.logStore, "info", params.previewId, onFatalRejection);
+    const onReady = () => settleReady(true);
+    pipeLinesToLogStore(child.stderr, this.logStore, "warn", params.previewId, onFatalRejection, onReady);
+    pipeLinesToLogStore(child.stdout, this.logStore, "info", params.previewId, onFatalRejection, onReady);
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -496,6 +535,7 @@ export class DefaultFrpcRunner implements FrpcRunner {
 
     child.once("exit", (code, signal) => {
       exited = true;
+      settleReady(false);
       cleanupFiles();
       resolveExit?.();
       if (!stopping) {
@@ -506,6 +546,7 @@ export class DefaultFrpcRunner implements FrpcRunner {
     child.on("error", (err) => {
       if (!exited) {
         exited = true;
+        settleReady(false);
         cleanupFiles();
         resolveExit?.();
         if (!stopping) {
@@ -520,6 +561,24 @@ export class DefaultFrpcRunner implements FrpcRunner {
         return child.pid ?? null;
       },
       configPath,
+      waitReady(timeoutMs = DEFAULT_READY_TIMEOUT_MS): Promise<boolean> {
+        if (exited) return Promise.resolve(false);
+        if (readySettled) return Promise.resolve(readyOk);
+        if (timeoutMs <= 0) return Promise.resolve(!exited);
+        return new Promise<boolean>((resolve) => {
+          const done = (ok: boolean) => {
+            clearTimeout(timer);
+            readyWaiters.delete(done);
+            resolve(ok);
+          };
+          const timer = setTimeout(() => {
+            readyWaiters.delete(done);
+            resolve(!exited && !fatalReason);
+          }, timeoutMs);
+          timer.unref();
+          readyWaiters.add(done);
+        });
+      },
       async stop(): Promise<void> {
         stopping = true;
         if (!exited) {
@@ -575,6 +634,7 @@ export class PreviewManager {
   private readonly frpcRunner: FrpcRunner;
   private readonly logStore?: LogStore;
   private readonly maxPreviews: number;
+  private readonly readyTimeoutMs: number;
   private readonly previews = new Map<string, ActivePreview>();
   private readonly listeners = new Set<(event: PreviewEvent) => void>();
   private disposed = false;
@@ -583,6 +643,7 @@ export class PreviewManager {
     this.controlApi = options.controlApi;
     this.logStore = options.logStore;
     this.maxPreviews = options.maxPreviews ?? DEFAULT_MAX_PREVIEWS;
+    this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
     this.frpcRunner =
       options.frpcRunner ??
       new DefaultFrpcRunner({
@@ -709,7 +770,7 @@ export class PreviewManager {
       local_host: localHost,
       local_port: localPort,
       visibility: grant.visibility,
-      status: "active",
+      status: handle.waitReady ? "starting" : "active",
       title: grant.title ?? options.title ?? null,
       created_at: new Date().toISOString(),
       expires_at: grant.expires_at,
@@ -722,6 +783,31 @@ export class PreviewManager {
     };
 
     this.previews.set(grant.preview_id, entry);
+
+    // Wait briefly for frpc to confirm proxy registration (`start proxy success`) before reporting active so
+    // immediate clicks on the preview URL do not race tunnel cold-start.
+    if (handle.waitReady) {
+      const ready = await handle.waitReady(this.readyTimeoutMs);
+      if (this.disposed || entry.closing || this.previews.get(grant.preview_id) !== entry) {
+        await handle.stop().catch(() => undefined);
+        await this.controlApi.closeSlot(grant.preview_id).catch(() => undefined);
+        throw new PreviewError(
+          "frpc_failed",
+          `frpc exited before preview ${grant.preview_id} became ready`,
+        );
+      }
+      if (!ready) {
+        this.previews.delete(grant.preview_id);
+        await handle.stop().catch(() => undefined);
+        await this.controlApi.closeSlot(grant.preview_id).catch(() => undefined);
+        throw new PreviewError(
+          "frpc_failed",
+          `frpc failed to register preview ${grant.preview_id} with frps`,
+        );
+      }
+      entry.info.status = "active";
+    }
+
     this.armExpiryTimer(entry);
     this.logStore?.info("previews", `opened preview ${grant.preview_id} -> ${localHost}:${localPort}`, {
       preview_id: grant.preview_id,

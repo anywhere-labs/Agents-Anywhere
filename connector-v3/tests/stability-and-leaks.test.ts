@@ -217,6 +217,7 @@ test("PreviewManager emits loginFailExit=true, terminates frpc on fatal slot rej
     onExit: () => undefined,
   });
   assert.ok(toml.includes("loginFailExit = true"));
+  assert.ok(toml.includes("poolCount = 3"));
 
   const closedSlots: string[] = [];
   const controlApi: PreviewControlApi = {
@@ -239,9 +240,12 @@ test("PreviewManager emits loginFailExit=true, terminates frpc on fatal slot rej
     },
   };
 
-  // Real child process that emits the exact frps expired-slot rejection line and stays alive unless killed.
+  // Real child process that first reports proxy ready, then emits the exact frps expired-slot rejection line and stays alive unless killed.
   const fakeFrpc = `
-    process.stderr.write("register control error: preview slot not found or expired\\n");
+    process.stdout.write("2026/12/09 15:00:00 [I] [proxy_wrapper.go:180] [preview-pv_fatal_1] start proxy success\\n");
+    setTimeout(() => {
+      process.stderr.write("register control error: preview slot not found or expired\\n");
+    }, 80);
     setInterval(() => {}, 1000);
   `;
   const runner: FrpcRunner = new DefaultFrpcRunner({
@@ -263,6 +267,37 @@ test("PreviewManager emits loginFailExit=true, terminates frpc on fatal slot rej
   }
   assert.equal(mgr.list().length, 0, "crashed/rejected preview must be evicted from active slots");
   assert.ok(closedSlots.includes("pv_fatal_1"), "server slot must be closed best-effort");
+
+  // Also verify fatal rejection DURING startup fails open() promptly and closes the server slot cleanly.
+  const startupRejectFrpc = `
+    process.stderr.write("register control error: invalid preview ticket\\n");
+    setInterval(() => {}, 1000);
+  `;
+  const closedStartup: string[] = [];
+  const startupMgr = new PreviewManager({
+    controlApi: {
+      ...controlApi,
+      async createSlot(input) {
+        const g = await controlApi.createSlot(input);
+        return { ...g, preview_id: "pv_fatal_startup" };
+      },
+      async closeSlot(id) {
+        closedStartup.push(id);
+      },
+    },
+    frpcRunner: new DefaultFrpcRunner({
+      dataDir: dir,
+      frpcBinary: process.execPath,
+      extraArgs: ["-e", startupRejectFrpc, "--"],
+      killGraceMs: 500,
+    }),
+  });
+  t.after(async () => {
+    await startupMgr.disposeAll();
+  });
+  await assert.rejects(() => startupMgr.open({ local_port: 3000 }), /frpc_failed/);
+  assert.equal(startupMgr.list().length, 0);
+  assert.ok(closedStartup.includes("pv_fatal_startup"));
 });
 
 test("ConnectorHost clears stored auth on HTTP 401 refresh instead of looping forever", async (t) => {
