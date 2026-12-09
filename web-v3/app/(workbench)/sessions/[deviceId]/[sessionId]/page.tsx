@@ -1227,6 +1227,7 @@ export default function SessionWorkspacePage() {
       onTerminal={setPanelTabTerminal}
       onMissingCwd={reportMissingCwd}
       onClose={() => setPanel(false)}
+      clearWinTitlebar={!isMobile}
       className="h-full"
     />
   )
@@ -1333,6 +1334,7 @@ export default function SessionWorkspacePage() {
             pendingCount={blockingPendingCount}
             readOnly={readOnly}
             canReload={!transportReadOnly}
+            clearWinTitlebar={!(panelOpen && panelDocked && !isMobile)}
             actions={{
               rename,
               togglePin: handleTogglePin,

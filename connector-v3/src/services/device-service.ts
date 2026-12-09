@@ -40,6 +40,7 @@ export const DeviceSettingsSchema = z
     sort_mode: SortModeSchema,
     default_cwd: z.string().nullable(),
     device_name: z.string().nullable(),
+    device_color: z.string().nullable(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -47,6 +48,7 @@ export const DeviceInfoSchema = z
   .object({
     device_id: z.string(),
     device_name: z.string(),
+    device_color: z.string().nullable(),
     platform: z.enum(["macos", "linux", "windows"]),
     arch: z.string(),
     hostname: z.string(),
@@ -315,6 +317,7 @@ export class DeviceService {
         bindingDeviceName: binding?.deviceName,
         optionDeviceName: this.deviceName,
       }),
+      device_color: settings.deviceColor,
       platform: devicePlatform(),
       arch: process.arch,
       hostname: os.hostname(),
@@ -331,19 +334,21 @@ export class DeviceService {
         sort_mode: settings.sortMode,
         default_cwd: settings.defaultCwd,
         device_name: settings.deviceName,
+        device_color: settings.deviceColor,
       },
     };
   }
 
   @mutates({
     description:
-      "Update device global settings such as idle sleep duration, list sort mode, default working directory, and local device name.",
+      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.",
     idempotent: true,
     input: {
       idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
       sort_mode: SortModeSchema.optional(),
       default_cwd: z.string().nullable().optional(),
       device_name: z.string().trim().min(1).max(120).nullable().optional(),
+      device_color: z.string().trim().regex(/^[a-z0-9_-]{1,32}$/).nullable().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -352,6 +357,7 @@ export class DeviceService {
     sort_mode: SortMode | undefined,
     default_cwd: string | null | undefined,
     device_name: string | null | undefined,
+    device_color: string | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -367,6 +373,7 @@ export class DeviceService {
         ...(sort_mode !== undefined ? { sortMode: sort_mode } : {}),
         ...(normalizedCwd !== undefined ? { defaultCwd: normalizedCwd } : {}),
         ...(device_name !== undefined ? { deviceName: device_name } : {}),
+        ...(device_color !== undefined ? { deviceColor: device_color } : {}),
       });
       if (this.onSettingsChanged) {
         await this.onSettingsChanged();
@@ -376,6 +383,7 @@ export class DeviceService {
         sort_mode: updated.sortMode,
         default_cwd: updated.defaultCwd,
         device_name: updated.deviceName,
+        device_color: updated.deviceColor,
       };
     } catch (err) {
       throw toDeviceMeshCallError(err);

@@ -62,6 +62,7 @@ export const LocalAdminStatusSchema = z
     user: LocalAdminUserSchema.nullable(),
     device_id: z.string().nullable(),
     device_name: z.string().nullable(),
+    device_color: z.string().nullable(),
     allow_mcp: z.boolean(),
     /** Loopback Streamable HTTP MCP URL (`http://127.0.0.1:<port>/mcp`) while local MCP is active, else `null`. */
     mcp_url: z.string().nullable(),

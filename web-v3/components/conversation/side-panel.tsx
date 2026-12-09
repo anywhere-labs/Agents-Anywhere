@@ -99,6 +99,7 @@ export function SidePanel({
   onTerminal,
   onMissingCwd,
   onClose,
+  clearWinTitlebar = true,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -128,6 +129,8 @@ export function SidePanel({
   /** Fired when a panel view discovers that the conversation's directory/worktree no longer exists on the device. */
   onMissingCwd?: (cwd: string) => void
   onClose: () => void
+  /** Reserve right-side clearance for Windows native titleBarOverlay when docked against the window's right edge. */
+  clearWinTitlebar?: boolean
   className?: string
 }) {
   const { t } = useI18n()
@@ -206,7 +209,12 @@ export function SidePanel({
 
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
-      <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
+      <div
+        className={cn(
+          "desktop-drag flex h-12 shrink-0 items-center gap-1 px-3 md:h-14",
+          clearWinTitlebar && "desktop-win-header-end"
+        )}
+      >
         <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain">
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]

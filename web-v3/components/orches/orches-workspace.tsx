@@ -885,6 +885,7 @@ export function OrchesWorkspace({
       onOpenView={openPanelView}
       onOpenFile={openPanelFile}
       onClose={() => setPanelOpen(false)}
+      clearWinTitlebar={!isMobile}
       className="h-full"
     />
   )
@@ -905,7 +906,8 @@ export function OrchesWorkspace({
             <div
               className={cn(
                 "pointer-events-auto relative flex items-center gap-2 px-3 sm:px-4",
-                isSheet ? "h-12 md:h-14" : "desktop-drag desktop-win-header-end h-14",
+                isSheet ? "h-12 md:h-14" : "desktop-drag h-14",
+                !isSheet && !(panelOpen && panelDocked && !isMobile) && "desktop-win-header-end",
                 !isSheet && (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
               )}
             >

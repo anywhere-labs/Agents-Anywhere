@@ -91,6 +91,7 @@ export function ConversationHeader({
   readOnly,
   canReload = !readOnly,
   overlay = true,
+  clearWinTitlebar = true,
   actions,
 }: {
   title: string
@@ -115,6 +116,8 @@ export function ConversationHeader({
   canReload?: boolean
   /** Float over the conversation scroller with a progressive gradient blur behind the bar. */
   overlay?: boolean
+  /** Reserve right-side clearance for Windows native titleBarOverlay when this header touches the window's right edge. */
+  clearWinTitlebar?: boolean
   actions: HeaderActions
 }) {
   const { t } = useI18n()
@@ -179,7 +182,8 @@ export function ConversationHeader({
       {overlay && <ProgressiveBlur direction="top" />}
       <div
         className={cn(
-          "desktop-drag desktop-win-header-end pointer-events-auto relative flex h-14 items-center gap-2 px-3 sm:px-4",
+          "desktop-drag pointer-events-auto relative flex h-14 items-center gap-2 px-3 sm:px-4",
+          clearWinTitlebar && "desktop-win-header-end",
           (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
         )}
       >

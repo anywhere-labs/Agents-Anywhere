@@ -313,6 +313,7 @@ function DeviceWorkbenchPageInner() {
     deleteDeviceProject,
     reorderDeviceSession,
     removeLocalDeviceTrust,
+    updateDeviceAppearance,
   } = useWorkbench()
   const { requestNormalFallbackConfirm } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
@@ -470,21 +471,7 @@ function DeviceWorkbenchPageInner() {
 
   const renameCurrentDevice = async (next: string) => {
     if (!device) return
-    if (isLocal && tunnelManager && tunnelDevice) {
-      await tunnelManager.updateDeviceSettings(tunnelDevice, { device_name: next })
-      if (controlClient && desktopState?.status?.mode) {
-        await controlClient.renameDevice(device.id, next).catch(() => undefined)
-      }
-      await refreshDesktopState()
-      await refreshDevices()
-      void reload()
-      return
-    }
-    if (!controlClient) {
-      throw new Error(t("devices.offline"))
-    }
-    await controlClient.renameDevice(device.id, next)
-    await refreshDevices()
+    await updateDeviceAppearance(device.id, { name: next })
     void reload()
   }
 
@@ -1787,7 +1774,7 @@ function DeviceWorkbenchPageInner() {
         onSection={setSettingsSection}
         name={device.name}
         tunnelManager={tunnelManager}
-        device={tunnelDevice}
+        device={device}
         encrypted={encrypted}
         isLocal={isLocal}
         trust={trust ?? null}

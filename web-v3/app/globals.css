@@ -572,6 +572,11 @@ html[data-desktop-platform="win32"] .desktop-win-header-end {
   padding-right: 10rem;
 }
 
+/* Bottom drawers never collide with Windows' top-right titleBarOverlay (— □ ×). */
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-header-end {
+  padding-right: 0.75rem;
+}
+
 html[data-desktop-platform="win32"] .desktop-win-floating-end {
   right: 10rem;
 }

@@ -3028,6 +3028,18 @@
       "DeviceRecord": {
         "additionalProperties": false,
         "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
           "connector_version": {
             "maxLength": 64,
             "minLength": 1,
@@ -4707,6 +4719,18 @@
         "additionalProperties": false,
         "description": "Explicit device registration (spec §3): ``mode_hint`` is mandatory with NO default.",
         "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
           "connector_version": {
             "default": "3.0.0",
             "maxLength": 64,
@@ -5069,6 +5093,23 @@
       "UpdateDeviceRequest": {
         "additionalProperties": false,
         "properties": {
+          "clear_color": {
+            "default": false,
+            "title": "Clear Color",
+            "type": "boolean"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
           "connector_version": {
             "anyOf": [
               {

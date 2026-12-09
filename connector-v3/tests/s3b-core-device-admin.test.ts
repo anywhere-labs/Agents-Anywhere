@@ -43,6 +43,7 @@ interface FakeController extends DeviceAdminController {
   calls: string[];
   profile: DeviceAdminProfile | null;
   renamed: string[];
+  colors: Array<string | null>;
   closed: CloseTunnelSessionsInput[];
 }
 
@@ -51,6 +52,7 @@ function makeController(profile: DeviceAdminProfile | null): FakeController {
     calls: [],
     profile,
     renamed: [],
+    colors: [],
     closed: [],
     getActiveProfile() {
       ctl.calls.push("getActiveProfile");
@@ -60,6 +62,10 @@ function makeController(profile: DeviceAdminProfile | null): FakeController {
       ctl.calls.push("renameDevice");
       ctl.renamed.push(name);
       if (ctl.profile) ctl.profile = { ...ctl.profile, deviceName: name };
+    },
+    setDeviceColor(color) {
+      ctl.calls.push("setDeviceColor");
+      ctl.colors.push(color);
     },
     closeTunnelSessions(input) {
       ctl.calls.push("closeTunnelSessions");
@@ -169,6 +175,12 @@ test("DeviceAdmin: strict contract, ping without waking agents, rename, update c
     (err: unknown) => err instanceof MeshCallError && err.code === "invalid_argument",
   );
   assert.equal(controller.renamed.length, 1);
+
+  const colored = await call<object, { device_color: string | null }>("set_color", { device_color: "violet" });
+  assert.equal(colored.device_color, "violet");
+  const clearedColor = await call<object, { device_color: string | null }>("set_color", { device_color: null });
+  assert.equal(clearedColor.device_color, null);
+  assert.deepEqual(controller.colors, ["violet", null]);
 
   // Not enrolled: rename / pairing refuse, ping still answers.
   controller.profile = null;

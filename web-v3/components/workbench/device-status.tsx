@@ -9,9 +9,10 @@
 //                      and it now reports normal mode (it will not be talked to in plaintext)
 // Sized like a 16px icon so it lines up with the other rows' icons.
 import { useSyncExternalStore } from "react"
-import { CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import type { MessageKey } from "@/lib/i18n"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -22,18 +23,19 @@ export type DeviceState = "offline" | "online" | "locked" | "unlocked" | "proble
 export interface DeviceColorSwatch {
   id: string
   dotClass: string
+  labelKey: MessageKey
 }
 
 /** Anywhere UI validated semantic categorical palette (colored dot when online; neutral grey when offline). */
 export const DEVICE_COLOR_PALETTE: readonly DeviceColorSwatch[] = [
-  { id: "emerald", dotClass: "bg-series-3" },
-  { id: "blue", dotClass: "bg-series-1" },
-  { id: "violet", dotClass: "bg-series-7" },
-  { id: "amber", dotClass: "bg-series-4" },
-  { id: "rose", dotClass: "bg-series-5" },
-  { id: "orange", dotClass: "bg-series-2" },
-  { id: "green", dotClass: "bg-series-6" },
-  { id: "crimson", dotClass: "bg-series-8" },
+  { id: "emerald", dotClass: "bg-series-3", labelKey: "device.color.emerald" },
+  { id: "blue", dotClass: "bg-series-1", labelKey: "device.color.blue" },
+  { id: "violet", dotClass: "bg-series-7", labelKey: "device.color.violet" },
+  { id: "amber", dotClass: "bg-series-4", labelKey: "device.color.amber" },
+  { id: "rose", dotClass: "bg-series-5", labelKey: "device.color.rose" },
+  { id: "orange", dotClass: "bg-series-2", labelKey: "device.color.orange" },
+  { id: "green", dotClass: "bg-series-6", labelKey: "device.color.green" },
+  { id: "crimson", dotClass: "bg-series-8", labelKey: "device.color.crimson" },
 ]
 
 export function resolveDeviceColor(deviceId: string, customColorId?: string | null): DeviceColorSwatch {
@@ -46,6 +48,93 @@ export function resolveDeviceColor(deviceId: string, customColorId?: string | nu
     hash = (hash * 31 + deviceId.charCodeAt(i)) >>> 0
   }
   return DEVICE_COLOR_PALETTE[hash % DEVICE_COLOR_PALETTE.length]!
+}
+
+/** Accessible radio-group swatch picker with keyboard arrow support, checkmark cue, and semantic color tokens. */
+export function DeviceColorSwatchGroup({
+  value,
+  onChange,
+  ariaLabel,
+  disabled = false,
+  size = "default",
+  className,
+}: {
+  value: string
+  onChange: (colorId: string) => void
+  ariaLabel: string
+  disabled?: boolean
+  size?: "compact" | "default" | "lg"
+  className?: string
+}) {
+  const { t } = useI18n()
+  const activeIdx = Math.max(0, DEVICE_COLOR_PALETTE.findIndex((c) => c.id === value))
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (disabled) return
+    let nextIdx: number | null = null
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIdx = (index + 1) % DEVICE_COLOR_PALETTE.length
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIdx = (index - 1 + DEVICE_COLOR_PALETTE.length) % DEVICE_COLOR_PALETTE.length
+    }
+    if (nextIdx === null) return
+    event.preventDefault()
+    const nextSwatch = DEVICE_COLOR_PALETTE[nextIdx]
+    if (!nextSwatch) return
+    onChange(nextSwatch.id)
+    const group = event.currentTarget.closest('[role="radiogroup"]')
+    const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+    buttons?.[nextIdx]?.focus()
+  }
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn("flex flex-wrap items-center", size === "lg" ? "gap-2.5" : "gap-1.5", className)}
+    >
+      {DEVICE_COLOR_PALETTE.map((swatch, index) => {
+        const selected = swatch.id === value
+        const label = t(swatch.labelKey)
+        return (
+          <button
+            key={swatch.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={label}
+            title={label}
+            disabled={disabled}
+            tabIndex={index === activeIdx ? 0 : -1}
+            onClick={() => onChange(swatch.id)}
+            onKeyDown={(e) => handleKeyDown(e, index)}
+            className={cn(
+              "group/swatch relative flex items-center justify-center rounded-full transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
+              size === "lg" ? "size-9 pointer-coarse:size-11" : size === "compact" ? "size-7 pointer-coarse:size-10" : "size-7 pointer-coarse:size-10",
+              !selected && "hover:scale-110",
+              selected && "ring-2 ring-foreground/75 ring-offset-2 ring-offset-card"
+            )}
+          >
+            <span
+              className={cn(
+                "flex items-center justify-center rounded-full transition-transform",
+                size === "lg" ? "size-7" : size === "compact" ? "size-4.5" : "size-5",
+                swatch.dotClass
+              )}
+            >
+              {selected && (
+                <CheckIcon
+                  className={cn("text-background drop-shadow-xs", size === "lg" ? "size-3.5" : "size-3")}
+                  strokeWidth={2.8}
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 /**
@@ -71,22 +160,26 @@ export function deviceState(
 }
 
 /** The device's state, with the last status read's error (from the shared device cache; nothing is fetched here). */
-export function useDeviceState(device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local">): {
+export function useDeviceState(
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+): {
   state: DeviceState
   label: string
   color: DeviceColorSwatch
 } {
   const { t } = useI18n()
   const { tunnelManager, deviceTrusts, isLocalDevice, preferences } = useWorkbench()
-  const error = useSyncExternalStore(
+  const cachedInfo = useSyncExternalStore(
     deviceInfoCache.subscribe,
-    () => deviceInfoCache.get(tunnelManager, device.id).error,
+    () => deviceInfoCache.get(tunnelManager, device.id),
     () => null
   )
+  const error = cachedInfo?.error ?? null
   const local = Boolean(device.is_local || isLocalDevice(device.id))
   const paired = Boolean(deviceTrusts[device.id]) || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
-  const color = resolveDeviceColor(device.id, preferences.deviceColors?.[device.id])
+  const persistedColor = device.color ?? cachedInfo?.settings?.device_color ?? preferences.deviceColors?.[device.id]
+  const color = resolveDeviceColor(device.id, persistedColor)
   const label =
     state === "offline"
       ? t("devices.offline")
@@ -106,7 +199,7 @@ export function DeviceStatusIcon({
   device,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
   className?: string
 }) {
   const { state, label, color } = useDeviceState(device)

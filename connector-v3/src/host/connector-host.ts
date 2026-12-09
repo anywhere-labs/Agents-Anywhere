@@ -595,6 +595,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       },
       onSettingsChanged: () => {
         this.#localMcp?.refreshDiscovery();
+        this.#presence?.reportNow();
         this.#emitStatus();
       },
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
@@ -883,6 +884,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       user: profile?.auth ? { id: profile.userId, ...(profile.auth.user.email ? { email: profile.auth.user.email } : {}), ...(profile.auth.user.name ? { name: profile.auth.user.name } : {}) } : null,
       device_id: binding?.deviceId ?? null,
       device_name: this.#stateDb.getSettings().deviceName ?? binding?.deviceName ?? this.options.deviceName ?? null,
+      device_color: this.#stateDb.getSettings().deviceColor,
       allow_mcp: this.#effectiveAllowMcp(),
       mcp_url: this.#localMcp?.url ?? null,
       e2e_public_key: binding?.e2ePublicKey ?? null,
@@ -1193,6 +1195,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   ): Promise<void> {
     const keys = await generateE2EKey();
     const platform = devicePlatform();
+    const settingsColor = this.#stateDb.getSettings().deviceColor;
     const deviceName = resolveOnlineDeviceName({
       localDeviceName: settingsDeviceName,
       optionDeviceName: this.options.deviceName,
@@ -1205,6 +1208,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         registered = await this.#cloud.registerDevice(profile.serverUrl, accessToken, {
           deviceId,
           name: deviceName,
+          ...(settingsColor ? { color: settingsColor } : {}),
           platform,
           modeHint: mode,
           connectorVersion: this.connectorVersion,
@@ -1269,8 +1273,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         }
 
         let bindingMissingOnServer = false;
+        const settingsColor = this.#stateDb.getSettings().deviceColor;
         try {
-          await this.#cloud.updateDevice(profile.serverUrl, auth.accessToken, existingBinding.deviceId, { name: deviceName });
+          await this.#cloud.updateDevice(profile.serverUrl, auth.accessToken, existingBinding.deviceId, {
+            name: deviceName,
+            ...(settingsColor ? { color: settingsColor } : {}),
+          });
         } catch (error) {
           if (error instanceof CloudHttpError && error.status === 404) {
             bindingMissingOnServer = true;
@@ -1604,6 +1612,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       platform: devicePlatform(),
       connectorVersion: this.connectorVersion,
       getMode: () => this.#activeProfile()?.binding?.mode ?? binding.mode,
+      getColor: () => this.#stateDb.getSettings().deviceColor,
       e2ePublicKey: binding.e2ePublicKey,
       getSnapshot: (): PresenceSnapshot => {
         const sessions = this.#stateDb.listSessionsMeta({
@@ -1752,12 +1761,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await this.#exclusive(async () => {
       const trimmed = deviceName.trim();
       if (!trimmed) return;
-      if (this.#stateDb.getSettings().deviceName !== null) {
-        this.#stateDb.updateSettings({ deviceName: trimmed });
-      }
+      this.#stateDb.updateSettings({ deviceName: trimmed });
       const profile = this.#activeProfile();
       if (!profile?.binding) {
-        this.#stateDb.updateSettings({ deviceName: trimmed });
         this.#emitStatus();
         return;
       }
@@ -1766,6 +1772,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         const fresh = await this.#freshAuth(profile).catch(() => profile);
         await this.#cloud.updateDevice(profile.serverUrl, fresh.auth!.accessToken, profile.binding.deviceId, { name: trimmed }).catch(() => undefined);
       }
+      this.#presence?.reportNow();
+      this.#emitStatus();
+    });
+  }
+
+  async setDeviceColor(deviceColor: string | null): Promise<void> {
+    await this.#exclusive(async () => {
+      this.#stateDb.updateSettings({ deviceColor });
       this.#presence?.reportNow();
       this.#emitStatus();
     });

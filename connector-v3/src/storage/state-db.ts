@@ -39,8 +39,18 @@ export interface GlobalSettings {
   sortMode: SortMode;
   defaultCwd: string | null;
   deviceName: string | null;
+  /** Semantic device indicator color id (e.g. "emerald", "blue"), or `null` for default hash color. */
+  deviceColor: string | null;
   /** Local/default MCP access preference (default `true`; forced `false` in `encrypted` mode). */
   allowMcp: boolean;
+}
+
+const DEVICE_COLOR_RE = /^[a-z0-9_-]{1,32}$/;
+
+export function normalizeDeviceColor(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  return DEVICE_COLOR_RE.test(trimmed) ? trimmed : null;
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity";
@@ -497,6 +507,7 @@ export class StateDb {
       sortMode: saved.sortMode === "manual" ? "manual" : "recent",
       defaultCwd: saved.defaultCwd ?? null,
       deviceName: typeof saved.deviceName === "string" && saved.deviceName.trim().length > 0 ? saved.deviceName.trim() : null,
+      deviceColor: normalizeDeviceColor(saved.deviceColor),
       allowMcp: typeof saved.allowMcp === "boolean" ? saved.allowMcp : true,
     };
   }
@@ -532,12 +543,19 @@ export class StateDb {
         : patch.deviceName === null || patch.deviceName.trim().length === 0
           ? null
           : patch.deviceName.trim();
+    const normalizedColor =
+      patch.deviceColor === undefined
+        ? current.deviceColor
+        : patch.deviceColor === null
+          ? null
+          : normalizeDeviceColor(patch.deviceColor);
     const next: GlobalSettings = {
       idleSleepSeconds:
         patch.idleSleepSeconds === undefined ? current.idleSleepSeconds : patch.idleSleepSeconds,
       sortMode: patch.sortMode ?? current.sortMode,
       defaultCwd: patch.defaultCwd === undefined ? current.defaultCwd : patch.defaultCwd,
       deviceName: normalizedName,
+      deviceColor: normalizedColor,
       allowMcp: typeof patch.allowMcp === "boolean" ? patch.allowMcp : current.allowMcp,
     };
     this.setKv("settings", next);

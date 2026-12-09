@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
@@ -36,6 +37,8 @@ from aa_control.infra.db.repositories import ControlRepository, DeviceRow
 from aa_control.infra.redis_store import PresenceSnapshot, RedisControlStore
 from aa_control.infra.router_pool import RouterPoolPort
 
+_DEVICE_COLOR_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+
 
 def _merge_device(row: DeviceRow, presence: PresenceSnapshot | None) -> DeviceRecord:
     mode_hint = presence.mode_hint if presence is not None else row.mode_hint
@@ -49,6 +52,7 @@ def _merge_device(row: DeviceRow, presence: PresenceSnapshot | None) -> DeviceRe
     return DeviceRecord(
         id=row.id,
         name=row.name,
+        color=row.color,
         platform=(presence.platform if presence is not None else row.platform),  # type: ignore[arg-type]
         connector_version=presence.connector_version if presence is not None else row.connector_version,
         mode_hint=mode_hint,  # type: ignore[arg-type]
@@ -128,6 +132,7 @@ class DeviceService:
             device_id=req.device_id,
             user_id=user_id,
             name=req.name.strip(),
+            color=req.color,
             platform=req.platform,
             connector_version=req.connector_version,
             mode_hint=req.mode_hint,
@@ -166,6 +171,8 @@ class DeviceService:
         updated = await self._repo.update_device(
             device_id=row.id,
             name=cleaned_name,
+            color=req.color,
+            clear_color=req.clear_color,
             mode_hint=req.mode_hint,
             connector_version=req.connector_version,
             e2e_public_key_hint=next_e2e_key if next_mode == "encrypted" else None,
@@ -267,6 +274,7 @@ class DeviceService:
             mode_hint=report.mode_hint,
             e2e_public_key_hint=sanitized_e2e_hint,
             last_seen_at=last_seen,
+            color=report.color,
         )
         row = updated_row or existing
         record = _merge_device(row, snapshot)
@@ -326,6 +334,47 @@ class DeviceService:
             actor=actor,
             action="device.rename",
             device_id=row.id,
+        )
+        return record
+
+    async def set_device_color(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        color: str | None,
+        actor: str,
+    ) -> DeviceRecord:
+        cleaned = color.strip().lower() if isinstance(color, str) else None
+        if cleaned == "":
+            cleaned = None
+        if cleaned is not None and not _DEVICE_COLOR_RE.match(cleaned):
+            raise ValidationError("device color must match ^[a-z0-9_-]{1,32}$")
+        row = await self._require_owned_device(user_id=user_id, device_id=device_id)
+        updated = await self._repo.update_device(
+            device_id=row.id,
+            color=cleaned,
+            clear_color=cleaned is None,
+        )
+        assert updated is not None
+        presence = await self._redis.get_presence(row.id)
+        if presence is not None:
+            try:
+                await self._routers.call_device_admin(
+                    device_id=row.id,
+                    method="set_color",
+                    payload={"device_color": cleaned},
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("DeviceAdmin/set_color failed for device={} err={}", row.id, exc)
+        record = _merge_device(updated, presence)
+        await self._redis.publish_device_event(user_id, WatchDevicesEvent(type="upsert", device=record))
+        await self._repo.record_audit(
+            user_id=user_id,
+            actor=actor,
+            action="device.set_color",
+            device_id=row.id,
+            metadata={"color": cleaned},
         )
         return record
 

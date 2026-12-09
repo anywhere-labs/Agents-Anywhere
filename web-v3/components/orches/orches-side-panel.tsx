@@ -96,6 +96,7 @@ export function OrchesSidePanel({
   onOpenView,
   onOpenFile,
   onClose,
+  clearWinTitlebar = true,
   className,
 }: {
   conversationId: string | null
@@ -109,6 +110,8 @@ export function OrchesSidePanel({
   onOpenView: (kind: "connections" | "files") => void
   onOpenFile: (path: string) => void
   onClose: () => void
+  /** Reserve right-side clearance for Windows native titleBarOverlay when docked against the window's right edge. */
+  clearWinTitlebar?: boolean
   className?: string
 }) {
   const { t } = useI18n()
@@ -208,7 +211,12 @@ export function OrchesSidePanel({
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
       {/* Chrome-style tab strip matching `SidePanel` */}
-      <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
+      <div
+        className={cn(
+          "desktop-drag flex h-12 shrink-0 items-center gap-1 px-3 md:h-14",
+          clearWinTitlebar && "desktop-win-header-end"
+        )}
+      >
         <div role="tablist" aria-label={t("assistant.title")} className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain">
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]

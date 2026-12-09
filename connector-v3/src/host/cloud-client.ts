@@ -99,6 +99,7 @@ export interface DeviceRouterTokens {
 export interface CloudDeviceRecord {
   id: string;
   name: string;
+  color?: string | null;
   platform: DevicePlatform;
   connector_version: string;
   mode_hint: DeviceMode;
@@ -118,6 +119,7 @@ export interface RegisterDeviceInput {
   /** Connector-generated UUID (per `(server_url, user_id)` profile). */
   deviceId: string;
   name: string;
+  color?: string;
   platform: DevicePlatform;
   /** Mandatory, no default. */
   modeHint: DeviceMode;
@@ -128,6 +130,8 @@ export interface RegisterDeviceInput {
 
 export interface UpdateDeviceInput {
   name?: string;
+  color?: string;
+  clearColor?: boolean;
   modeHint?: DeviceMode;
   connectorVersion?: string;
   e2ePublicKeyHint?: string;
@@ -434,6 +438,7 @@ export class CloudClient {
       body: {
         device_id: input.deviceId,
         name: input.name,
+        ...(input.color !== undefined ? { color: input.color } : {}),
         platform: input.platform,
         mode_hint: input.modeHint,
         connector_version: input.connectorVersion,
@@ -461,6 +466,8 @@ export class CloudClient {
         headers: this.#bearer(accessToken),
         body: {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.color !== undefined ? { color: patch.color } : {}),
+          ...(patch.clearColor ? { clear_color: true } : {}),
           ...(patch.modeHint !== undefined ? { mode_hint: patch.modeHint } : {}),
           ...(patch.connectorVersion !== undefined ? { connector_version: patch.connectorVersion } : {}),
           ...(patch.e2ePublicKeyHint !== undefined ? { e2e_public_key_hint: patch.e2ePublicKeyHint } : {}),
@@ -617,6 +624,7 @@ export interface PresenceReport extends PresenceSnapshot {
   connector_version: string;
   mode_hint: DeviceMode;
   sent_at: string;
+  color?: string;
   e2e_public_key_hint?: string;
 }
 
@@ -626,6 +634,8 @@ export interface PresenceLoopOptions {
   connectorVersion: string;
   /** Read at every report: a mode switch shows up in the next one (call `reportNow()`). */
   getMode: () => DeviceMode;
+  /** Read at every report: device indicator color (UI chrome metadata, safe in both modes). */
+  getColor?: () => string | null;
   /** Normal mode only. Never called in encrypted mode. */
   getSnapshot?: () => PresenceSnapshot;
   /** Sent as a hint in encrypted mode only. */
@@ -725,12 +735,14 @@ export class PresenceLoop {
   /** The report as it would be sent now (encrypted mode: content-free). */
   buildReport(): PresenceReport {
     const mode = this.#options.getMode();
+    const color = this.#options.getColor?.() ?? null;
     const report: PresenceReport = {
       device_id: this.#options.deviceId,
       platform: this.#options.platform,
       connector_version: this.#options.connectorVersion,
       mode_hint: mode,
       sent_at: new Date().toISOString(),
+      ...(color ? { color } : {}),
     };
     if (mode === "encrypted") {
       if (this.#options.e2ePublicKey) report.e2e_public_key_hint = this.#options.e2ePublicKey;

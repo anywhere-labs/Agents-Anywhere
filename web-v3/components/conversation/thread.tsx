@@ -486,17 +486,49 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               return <TextBlock key={s.key} message={s.message} text={s.text} />
             case 'compaction':
               return <Compaction key={s.key} part={s.message.parts[0] as CompactPart} />
-            case 'steer':
+            case 'steer': {
+              const steerText = userText(s.message)
+              const steerFiles = s.message.parts.filter(
+                (p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file',
+              )
               return (
                 <Message key={s.key} align="end">
                   <MessageContent>
                     <MessageHeader className="justify-end">{t('conv.steerLabel')}</MessageHeader>
-                    <Bubble align="end" variant="muted">
-                      <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{userText(s.message)}</BubbleContent>
-                    </Bubble>
+                    {steerFiles.length > 0 && (
+                      <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
+                        {steerFiles.map((f, i) => (
+                          <UserAttachment key={i} part={f} />
+                        ))}
+                      </div>
+                    )}
+                    {steerText && (
+                      <Bubble
+                        align="end"
+                        variant="muted"
+                        onContextMenu={(e) => {
+                          const hasSelection = selectedPageText().length > 0
+                          openDesktopContextMenu(e, [
+                            hasSelection
+                              ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
+                              : null,
+                            hasSelection ? { type: 'separator' } : null,
+                            {
+                              id: 'copy-message',
+                              label: t('contextMenu.copyMessage'),
+                              icon: 'copy',
+                              onSelect: () => env.copy(steerText),
+                            },
+                          ])
+                        }}
+                      >
+                        <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{steerText}</BubbleContent>
+                      </Bubble>
+                    )}
                   </MessageContent>
                 </Message>
               )
+            }
           }
         })}
         {idleWhileRunning && (

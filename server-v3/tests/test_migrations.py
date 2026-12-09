@@ -71,4 +71,19 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         user_cols_head = {col["name"] for col in inspect(conn).get_columns("users")}
         assert {"plan", "entitlements_json", "entitlements_synced_at"} <= user_cols_head
 
+        # Incremental v3_4 -> v3_5 -> v3_4 -> head check (device indicator color persistence).
+        command.downgrade(cfg, "v3_4")
+        dev_cols_v3_4 = {col["name"] for col in inspect(conn).get_columns("devices")}
+        assert "color" not in dev_cols_v3_4
+
+        command.upgrade(cfg, "v3_5")
+        dev_cols_v3_5 = {col["name"] for col in inspect(conn).get_columns("devices")}
+        assert "color" in dev_cols_v3_5
+
+        command.downgrade(cfg, "v3_4")
+        assert "color" not in {col["name"] for col in inspect(conn).get_columns("devices")}
+
+        command.upgrade(cfg, "head")
+        assert "color" in {col["name"] for col in inspect(conn).get_columns("devices")}
+
     sync_engine.dispose()
