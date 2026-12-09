@@ -246,7 +246,7 @@ export function SubagentPanelView({
 
       <ScrollRootContext.Provider value={getScrollRoot}>
         <ThreadEnvContext.Provider value={subagentEnv}>
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-6">
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-6">
             {!loaded && displayedMessages.length === 0 ? (
               <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                 <LoaderCircleIcon className="size-3.5 animate-spin" />

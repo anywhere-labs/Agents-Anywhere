@@ -2505,7 +2505,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             data-sidebar-pane="home"
             inert={detailOpen}
             aria-hidden={detailOpen || undefined}
-            className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto"
+            className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain"
           >
             {homePaneContent}
           </div>
@@ -2514,7 +2514,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             data-sidebar-pane="detail"
             inert={!detailOpen}
             aria-hidden={!detailOpen || undefined}
-            className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto"
+            className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain"
           >
             {detailPaneContent}
           </div>

@@ -207,7 +207,7 @@ export function SidePanel({
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
       <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
-        <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
+        <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain">
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]
             const active = tab.id === activeId
@@ -991,7 +991,7 @@ function ChangesTab({
   const totalCount = (git?.staged.length ?? 0) + (git?.unstaged.length ?? 0) + (git?.untracked.length ?? 0)
 
   return (
-    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
+    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain">
       {edits.length > 0 && (
         <section className="space-y-2">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>

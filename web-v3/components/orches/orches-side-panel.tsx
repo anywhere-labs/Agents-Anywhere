@@ -209,7 +209,7 @@ export function OrchesSidePanel({
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
       {/* Chrome-style tab strip matching `SidePanel` */}
       <div className="desktop-drag desktop-win-header-end flex h-12 shrink-0 items-center gap-1 px-3 md:h-14">
-        <div role="tablist" aria-label={t("assistant.title")} className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">
+        <div role="tablist" aria-label={t("assistant.title")} className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain">
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]
             const active = tab.id === activeId
@@ -350,7 +350,7 @@ export function OrchesSidePanel({
           <span className="text-sm">{t("panel.noTabs")}</span>
         </button>
       ) : activeTab.kind === "blank" ? (
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pt-2 pb-6">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 pt-2 pb-6">
           {/* Quick-open tiles matching `PanelNewTab` */}
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -555,7 +555,7 @@ export function OrchesSidePanel({
               </DropdownMenu>
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
             {connections.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <Link2Icon className="size-7 stroke-[1.5] text-muted-foreground" />
@@ -750,7 +750,7 @@ function WorkspaceFilesTab({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
         {files.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <FilesIcon className="size-7 stroke-[1.5] text-muted-foreground" />
@@ -964,7 +964,7 @@ function WorkspaceFileEditorTab({
           </Button>
         </div>
       ) : mode === "preview" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 text-reading">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 text-reading">
           <Markdown>{content || `_${t("assistant.vfsEmpty")}_`}</Markdown>
         </div>
       ) : (

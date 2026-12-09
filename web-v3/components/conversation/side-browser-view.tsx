@@ -1042,7 +1042,7 @@ export function SideBrowserView({
                   "relative flex min-h-0 flex-1",
                   viewportPreset === "responsive"
                     ? "flex-col"
-                    : "items-start justify-center overflow-auto bg-background/60 p-3"
+                    : "items-start justify-center overflow-auto overscroll-contain bg-background/60 p-3"
                 )}
               >
                 <iframe
@@ -1104,7 +1104,7 @@ export function SideBrowserView({
           )
         ) : (
           // Clean Start Page aligned with PanelNewTab: hairline-divided flat lists, zero nested cards.
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pt-2 pb-1">
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain pt-2 pb-1">
             {/* Section 1: Real Running Local Ports within configurable range */}
             <section className="space-y-1">
               <div className="flex items-center justify-between gap-2 px-1">
@@ -1600,7 +1600,7 @@ function BrowserErrorPage({
       : []
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto overscroll-contain px-6 py-8">
       <div className="w-full max-w-sm space-y-5">
         <div className="space-y-3">
           <div className="flex size-11 items-center justify-center rounded-2xl bg-background text-muted-foreground">

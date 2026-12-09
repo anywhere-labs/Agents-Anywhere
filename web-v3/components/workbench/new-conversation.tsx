@@ -360,7 +360,7 @@ function NewConversationInner() {
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" {...drop.handlers}>
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain" {...drop.handlers}>
       <DropOverlay show={drop.over} />
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-20 pb-10 sm:px-6">
         <div className="space-y-1.5 text-center">
