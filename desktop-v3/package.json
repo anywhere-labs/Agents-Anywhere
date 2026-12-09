@@ -35,6 +35,14 @@
     "electron-updater": "6.8.11",
     "meshcall": "^0.5.1"
   },
+  "optionalDependencies": {
+    "@corsair-dev/frpc-darwin-arm64": "0.1.117",
+    "@corsair-dev/frpc-darwin-x64": "0.1.117",
+    "@corsair-dev/frpc-linux-arm64": "0.1.117",
+    "@corsair-dev/frpc-linux-x64": "0.1.117",
+    "@corsair-dev/frpc-win32-arm64": "0.1.117",
+    "@corsair-dev/frpc-win32-x64": "0.1.117"
+  },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "electron": "^45.5.0",
@@ -55,6 +63,7 @@
       "dist/generated/**",
       "!dist/**/*.map",
       "!node_modules/meshcall-router-*/**",
+      "!node_modules/@corsair-dev/frpc-*/**",
       "build/web/**",
       "build/build-info.json",
       "resources/icon.png",
@@ -105,7 +114,7 @@
       "entitlementsInherit": "resources/entitlements.mac.plist",
       "gatekeeperAssess": false,
       "notarize": false,
-      "x64ArchFiles": "Contents/Resources/{connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,connector/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
+      "x64ArchFiles": "Contents/Resources/{connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,connector/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
       "signIgnore": [
         "\\.(?:pak|dat|bin|nib|icns|ico|png|asar|wasm|pyc|pickle|whl)$"
       ],

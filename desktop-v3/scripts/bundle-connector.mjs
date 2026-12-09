@@ -7,7 +7,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -162,14 +162,30 @@ for (const dir of [...externalPackages].sort()) {
 // (meshcall-router-darwin-*, @lydell/node-pty-darwin-*, @anthropic-ai/claude-agent-sdk-darwin-*)
 // are staged into build/connector/node_modules so Intel Macs run natively without missing binaries.
 const universalMac = process.platform === "darwin" && process.env.AA_DESKTOP_MAC_UNIVERSAL === "1";
-if (universalMac) {
-  const registry = (
-    process.env.npm_config_registry ||
-    process.env.YARN_NPM_REGISTRY_SERVER ||
-    "https://registry.npmjs.org"
-  ).replace(/\/+$/, "");
-  const cacheDir = path.join(root, "build", ".universal-cache");
+const registry = (
+  process.env.npm_config_registry ||
+  process.env.YARN_NPM_REGISTRY_SERVER ||
+  "https://registry.npmjs.org"
+).replace(/\/+$/, "");
+const cacheDir = path.join(root, "build", ".universal-cache");
+
+function fetchRegistryPackage(pkgName, version, destDir) {
   mkdirSync(cacheDir, { recursive: true });
+  const tarballBase = pkgName.includes("/") ? pkgName.split("/")[1] : pkgName;
+  const tarballUrl = `${registry}/${pkgName}/-/${tarballBase}-${version}.tgz`;
+  const cacheFile = path.join(cacheDir, `${pkgName.replace("/", "__")}@${version}.tgz`);
+  if (!existsSync(cacheFile)) {
+    const tmpFile = `${cacheFile}.${process.pid}.tmp`;
+    console.log(`[bundle-connector] fetching ${pkgName}@${version}`);
+    run("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", tmpFile, tarballUrl]);
+    cpSync(tmpFile, cacheFile);
+    rmSync(tmpFile, { force: true });
+  }
+  mkdirSync(destDir, { recursive: true });
+  run("tar", ["-xzf", cacheFile, "--strip-components=1", "-C", destDir]);
+}
+
+if (universalMac) {
   const stagedPackages = [...externalPackages].map((dir) => readJson(path.join(dir, "package.json")));
   for (const pkg of stagedPackages) {
     const match = /^(.*-darwin-)(arm64|x64)$/.exec(pkg.name ?? "");
@@ -178,18 +194,7 @@ if (universalMac) {
     const destDir = path.join(target, "node_modules", ...siblingName.split("/"));
     if (existsSync(path.join(destDir, "package.json"))) continue;
 
-    const tarballBase = siblingName.includes("/") ? siblingName.split("/")[1] : siblingName;
-    const tarballUrl = `${registry}/${siblingName}/-/${tarballBase}-${pkg.version}.tgz`;
-    const cacheFile = path.join(cacheDir, `${siblingName.replace("/", "__")}@${pkg.version}.tgz`);
-    if (!existsSync(cacheFile)) {
-      const tmpFile = `${cacheFile}.${process.pid}.tmp`;
-      console.log(`[bundle-connector] fetching macOS universal sibling ${siblingName}@${pkg.version}`);
-      run("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", tmpFile, tarballUrl]);
-      cpSync(tmpFile, cacheFile);
-      rmSync(tmpFile, { force: true });
-    }
-    mkdirSync(destDir, { recursive: true });
-    run("tar", ["-xzf", cacheFile, "--strip-components=1", "-C", destDir]);
+    fetchRegistryPackage(siblingName, pkg.version, destDir);
     externalPackages.add(destDir);
   }
   for (const requiredArch of ["arm64", "x64"]) {
@@ -199,6 +204,47 @@ if (universalMac) {
       process.exit(1);
     }
   }
+}
+
+// Stage prebuilt `frpc` binary package(s) (`@corsair-dev/frpc-<platform>-<arch>`) for Desktop port previews.
+// Note: upstream npm tarballs ship Unix `frpc` with mode 0644, so we explicitly chmod 0755 after staging.
+const desktopManifest = readJson(path.join(root, "package.json"));
+const targetArch = (process.env.AA_DESKTOP_TARGET_ARCH || process.arch).trim();
+const requiredFrpcPackages = universalMac
+  ? ["@corsair-dev/frpc-darwin-arm64", "@corsair-dev/frpc-darwin-x64"]
+  : ["darwin", "linux", "win32"].includes(process.platform) && ["arm64", "x64"].includes(targetArch)
+    ? [`@corsair-dev/frpc-${process.platform}-${targetArch}`]
+    : [];
+
+const stagedFrpcPackages = [];
+for (const pkgName of requiredFrpcPackages) {
+  const destDir = path.join(target, "node_modules", ...pkgName.split("/"));
+  const localDir = path.join(root, "node_modules", ...pkgName.split("/"));
+  if (existsSync(path.join(localDir, "package.json"))) {
+    mkdirSync(path.dirname(destDir), { recursive: true });
+    cpSync(localDir, destDir, {
+      recursive: true,
+      filter: (file) => keepRuntimeFiles(file, localDir),
+    });
+  } else {
+    const pinnedVersion = desktopManifest.optionalDependencies?.[pkgName];
+    if (!pinnedVersion) {
+      console.error(`desktop-v3/package.json optionalDependencies missing version for ${pkgName}`);
+      process.exit(1);
+    }
+    fetchRegistryPackage(pkgName, pinnedVersion, destDir);
+  }
+  const binName = pkgName.includes("-win32-") ? "frpc.exe" : "frpc";
+  const binPath = path.join(destDir, binName);
+  if (!existsSync(binPath)) {
+    console.error(`staged ${pkgName} is missing expected binary at ${binPath}`);
+    process.exit(1);
+  }
+  if (!pkgName.includes("-win32-")) {
+    chmodSync(binPath, 0o755);
+  }
+  externalPackages.add(destDir);
+  stagedFrpcPackages.push(pkgName);
 }
 
 writeFileSync(
@@ -220,11 +266,27 @@ const meshcallVersionLine = meshcallManifest?.version
   ? `if (!process.env.MESHCALL_ROUTER_VERSION) process.env.MESHCALL_ROUTER_VERSION = ${JSON.stringify(meshcallManifest.version)};\n`
   : "";
 
+const frpcResolveSnippet = `import { existsSync as __aaExistsSync } from "node:fs";
+import * as __aaPath from "node:path";
+import { fileURLToPath as __aaFileURLToPath } from "node:url";
+
+if (!process.env.AA_FRPC_BIN?.trim()) {
+  const __aaFrpcBin = __aaPath.join(
+    __aaPath.dirname(__aaFileURLToPath(import.meta.url)),
+    "node_modules",
+    "@corsair-dev",
+    \`frpc-\${process.platform}-\${process.arch}\`,
+    process.platform === "win32" ? "frpc.exe" : "frpc",
+  );
+  if (__aaExistsSync(__aaFrpcBin)) process.env.AA_FRPC_BIN = __aaFrpcBin;
+}
+`;
+
 writeFileSync(
   path.join(target, "desktop-entry.mjs"),
   `// Desktop entry for bundled connector-v3, executed with Electron's Node (ELECTRON_RUN_AS_NODE=1).
 // Strip ELECTRON_RUN_AS_NODE immediately so spawned ACP/AAP agent CLIs never inherit it.
-delete process.env.ELECTRON_RUN_AS_NODE;
+${frpcResolveSnippet}delete process.env.ELECTRON_RUN_AS_NODE;
 ${meshcallVersionLine}
 // Backup watchdog in case Desktop dies abruptly without closing stdin.
 const parent = process.ppid;
@@ -248,7 +310,7 @@ writeFileSync(
   path.join(target, "cli-entry.mjs"),
   `// Standalone CLI entry for PATH-installed 'aa-connector' & 'orches', executed via Electron (ELECTRON_RUN_AS_NODE=1).
 // Strip ELECTRON_RUN_AS_NODE immediately so spawned ACP/AAP agent CLIs never inherit it.
-delete process.env.ELECTRON_RUN_AS_NODE;
+${frpcResolveSnippet}delete process.env.ELECTRON_RUN_AS_NODE;
 ${meshcallVersionLine}
 const { runCli } = await import("./dist/src/cli-bundle.mjs");
 const code = await runCli(process.argv.slice(2));
@@ -272,7 +334,7 @@ const routers = existsSync(path.join(target, "node_modules"))
 const bundleMiB = (statSync(bundlePath).size / (1024 * 1024)).toFixed(2);
 const totalFiles = countFiles(target);
 console.log(
-  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"})`,
+  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"})`,
 );
 if (routers.length === 0) {
   console.warn("warning: no meshcall-router binary package found; local Router may fail to start");

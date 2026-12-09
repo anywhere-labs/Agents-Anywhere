@@ -65,6 +65,34 @@ export function resolveConnectorCliEntry(options: {
   return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
 }
 
+/**
+ * Resolves the bundled `frpc` binary shipped with Desktop (`@corsair-dev/frpc-<platform>-<arch>`).
+ * Returns `null` when no bundled binary exists for the current platform/architecture so the
+ * Connector falls back to `AA_FRPC_BIN` or `frpc` on `$PATH`.
+ */
+export function resolveBundledFrpcPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+}): string | null {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const pkgSegment = `frpc-${platform}-${arch}`;
+  const binName = platform === "win32" ? "frpc.exe" : "frpc";
+  const candidates = options.isPackaged
+    ? [path.join(options.resourcesPath, "connector", "node_modules", "@corsair-dev", pkgSegment, binName)]
+    : [
+        path.join(options.appRoot, "build", "connector", "node_modules", "@corsair-dev", pkgSegment, binName),
+        path.join(options.appRoot, "node_modules", "@corsair-dev", pkgSegment, binName),
+      ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 export function resolveIconPath(
   appRoot: string,
   options?: {

@@ -177,7 +177,7 @@ function findMachOBinaries(rootDir) {
   return results.sort();
 }
 
-function verifyMac({ signed, notarized, universal, dmgArtifact }) {
+function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
   const macDirs = readdirSync(OUTPUT_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac") && !entry.name.endsWith("-temp"))
     .map((entry) => entry.name)
@@ -204,6 +204,17 @@ function verifyMac({ signed, notarized, universal, dmgArtifact }) {
   }
 
   const connectorDir = join(app, "Contents", "Resources", "connector");
+  const expectedFrpcArches = universal ? ["arm64", "x64"] : [targetArch ?? process.arch];
+  for (const arch of expectedFrpcArches) {
+    const frpcBin = join(connectorDir, "node_modules", "@corsair-dev", `frpc-darwin-${arch}`, "frpc");
+    if (!existsSync(frpcBin)) {
+      fail(`Packaged app is missing bundled frpc binary: ${relative(app, frpcBin)}`);
+    }
+    const mode = statSync(frpcBin).mode;
+    if ((mode & 0o111) === 0) {
+      fail(`Bundled frpc binary is not executable (mode=${(mode & 0o777).toString(8)}): ${relative(app, frpcBin)}`);
+    }
+  }
   const connectorBinaries = findMachOBinaries(connectorDir);
   log(`Discovered ${connectorBinaries.length} native Mach-O binaries inside bundled connector`);
 
@@ -266,9 +277,16 @@ async function main() {
   }
 
   const universalMac = platform === "mac" && builderFlags.includes("--universal");
-  const buildEnvironment = universalMac
-    ? { ...cleanEnvironment, AA_DESKTOP_MAC_UNIVERSAL: "1" }
-    : cleanEnvironment;
+  const targetArch = builderFlags.includes("--arm64")
+    ? "arm64"
+    : builderFlags.includes("--x64")
+      ? "x64"
+      : undefined;
+  const buildEnvironment = {
+    ...cleanEnvironment,
+    ...(universalMac ? { AA_DESKTOP_MAC_UNIVERSAL: "1" } : {}),
+    ...(targetArch ? { AA_DESKTOP_TARGET_ARCH: targetArch } : {}),
+  };
 
   if (skipBuild) {
     const required = [
@@ -340,7 +358,7 @@ async function main() {
       // Stapling modifies DMG bytes, invalidating the pre-staple blockmap.
       rmSync(`${dmgArtifact}.blockmap`, { force: true });
     }
-    verifyMac({ signed, notarized, universal: universalMac, dmgArtifact });
+    verifyMac({ signed, notarized, universal: universalMac, targetArch, dmgArtifact });
   }
 }
 

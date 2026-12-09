@@ -15,6 +15,7 @@ import {
 import {
   buildFrpcToml,
   DefaultFrpcRunner,
+  PreviewError,
   PreviewManager,
   type FrpcProcessHandle,
   type FrpcRunner,
@@ -344,4 +345,38 @@ test("DefaultFrpcRunner writes 0600 frpc.toml with TLS/ticket/subdomain/localAdd
 
   assert.equal(existsSync(cfgPath), false);
   assert.equal(existsSync(cfgDir), false);
+});
+
+test("DefaultFrpcRunner reports actionable ENOENT message and logs spawn failures to LogStore", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-preview-enoent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const logStore = new LogStore(dir, { stderrEcho: false, asyncWrite: false });
+  const missingBin = path.join(dir, "definitely-missing-frpc");
+  const runner = new DefaultFrpcRunner({
+    dataDir: dir,
+    logStore,
+    frpcBinary: missingBin,
+  });
+
+  await assert.rejects(
+    () =>
+      runner.start({
+        previewId: "pv_enoent",
+        localHost: "127.0.0.1",
+        localPort: 3001,
+        subdomain: "enoent-sub",
+        frpServerAddr: "127.0.0.1:7000",
+        previewTicket: "ticket_enoent",
+        onExit: () => undefined,
+      }),
+    (err: unknown) =>
+      err instanceof PreviewError &&
+      err.code === "frpc_failed" &&
+      err.message.includes("frpc binary not found") &&
+      err.message.includes("AA_FRPC_BIN"),
+  );
+
+  const frpcLogs = logStore.list({ source: "frpc" }).entries;
+  assert.ok(frpcLogs.some((e) => e.message.includes("frpc binary not found")));
 });
