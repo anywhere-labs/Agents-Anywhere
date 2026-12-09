@@ -384,7 +384,7 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
 
 /** The hub as the Connector host mounts it: every call runs with the identity of the caller. */
 function withCaller(hub: MultiAgentAapHub, caller: { current: CallerIdentity }): AapHandler {
-  const streams = new Set(["watchAgents", "watchSessions", "watchSession", "watchSlot"]);
+  const streams = new Set(["watchAgents", "watchSessions", "watchSession", "watchSlots", "watchSlot"]);
   const fnOf = (prop: string) => (hub as unknown as Record<string, unknown>)[prop];
   return new Proxy({} as AapHandler, {
     get(_target, prop: string) {

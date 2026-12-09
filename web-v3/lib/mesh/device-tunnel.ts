@@ -21,11 +21,15 @@ import {
   connectAapWeb,
   type AapSession,
   type AgentDescriptor,
+  type CommandDescriptor,
   type CommandInvocation,
   type ContentPart,
   type SelectionValue,
   type SessionsWatchEvent,
+  type SlotKind,
   type SlotSnapshot,
+  type SlotSummary,
+  type SlotsWatchEvent,
   type SlotWatchEvent,
 } from "@/lib/aap/web-client"
 import {
@@ -1084,7 +1088,7 @@ export class DeviceTunnelManager {
       const aap = connectAapWeb(mesh, { instance: device.id })
       const devClient = new DeviceClient(mesh, device.id)
       const [sessionsRes, projectsRes] = await Promise.all([
-        aap.getSessions(limit != null ? { limit } : {}),
+        aap.getSessions({ ...(limit != null ? { limit } : {}), summary_only: true }),
         devClient.list_projects(false).catch(() => ({ projects: [] })),
       ])
       const sessions = sessionsRes.sessions.map((s) => mapAapSessionSummary(s, device.id))
@@ -1101,7 +1105,7 @@ export class DeviceTunnelManager {
   ): AsyncGenerator<SessionsWatchEvent, void, void> {
     const stream = this.streamWithRefresh(
       device,
-      (mesh) => connectAapWeb(mesh, { instance: device.id }).watchSessions({}, { signal }),
+      (mesh) => connectAapWeb(mesh, { instance: device.id }).watchSessions({ summary_only: true }, { signal }),
       signal
     )
     for await (const ev of stream) {
@@ -1220,7 +1224,12 @@ export class DeviceTunnelManager {
       device,
       (mesh) =>
         connectAapWeb(mesh, { instance: device.id }).watchSession(
-          { session_id: sessionId, max_turns: INITIAL_WATCH_MAX_TURNS },
+          {
+            session_id: sessionId,
+            max_turns: INITIAL_WATCH_MAX_TURNS,
+            include_commands: false,
+            slot_kinds: ["timeline"],
+          },
           { signal }
         ),
       signal
@@ -1484,6 +1493,87 @@ export class DeviceTunnelManager {
       })
     )
     return { delivered: "steered" }
+  }
+
+  async getSessionCommands(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    signal?: AbortSignal
+  ): Promise<CommandDescriptor[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const aap = connectAapWeb(mesh, { instance: device.id })
+      try {
+        const res = await aap.getCommands(sessionId, { signal })
+        return res.commands
+      } catch (err) {
+        if (
+          err instanceof AapClientError &&
+          (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
+        ) {
+          const { session } = await aap.getSession(sessionId, { signal })
+          return session.commands ?? []
+        }
+        throw err
+      }
+    })
+  }
+
+  async getSessionSlots(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    kinds?: SlotKind[],
+    signal?: AbortSignal
+  ): Promise<SlotSummary[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const aap = connectAapWeb(mesh, { instance: device.id })
+      try {
+        const res = await aap.getSlots(
+          { session_id: sessionId, ...(kinds ? { kinds } : {}) },
+          { signal }
+        )
+        return res.slots
+      } catch (err) {
+        if (
+          err instanceof AapClientError &&
+          (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
+        ) {
+          return []
+        }
+        throw err
+      }
+    })
+  }
+
+  async *watchSessionSlots(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    kinds?: SlotKind[],
+    signal?: AbortSignal
+  ): AsyncGenerator<SlotsWatchEvent, void, void> {
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) =>
+        connectAapWeb(mesh, { instance: device.id }).watchSlots(
+          { session_id: sessionId, ...(kinds ? { kinds } : {}) },
+          { signal }
+        ),
+      signal
+    )
+    try {
+      for await (const ev of stream) {
+        if (signal?.aborted) break
+        yield ev
+      }
+    } catch (err) {
+      if (
+        err instanceof AapClientError &&
+        (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
+      ) {
+        // Older Connector without `watch_slots` already delivered all slots on `watchSession`.
+        return
+      }
+      throw err
+    }
   }
 
   getSlot(

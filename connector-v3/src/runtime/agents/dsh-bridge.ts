@@ -903,6 +903,60 @@ export class DshAgentAdapter implements AapHandler {
   setSelections: AapHandler["setSelections"] = (p, ctx) => this.conn.client.setSelections(p.session_id, p.values, ctx);
   runCommand: AapHandler["runCommand"] = (p, ctx) => this.conn.client.runCommand(p, ctx);
   interact: AapHandler["interact"] = (p, ctx) => this.conn.client.interact(p, ctx);
+  getCommands: AapHandler["getCommands"] = async (p, ctx) => {
+    try {
+      return await this.conn.client.getCommands(p.session_id, ctx);
+    } catch (err) {
+      if (
+        !(
+          err instanceof AapError &&
+          (err.code === "unsupported_capability" ||
+            (err.code === "invalid_argument" && /unknown unary method/i.test(err.message)))
+        )
+      ) {
+        throw err;
+      }
+      const { session } = await this.conn.client.getSession(p.session_id, ctx);
+      return { commands: session.commands };
+    }
+  };
+  getSlots: AapHandler["getSlots"] = async (p, ctx) => {
+    try {
+      return await this.conn.client.getSlots(p, ctx);
+    } catch (err) {
+      if (
+        !(
+          err instanceof AapError &&
+          (err.code === "unsupported_capability" ||
+            (err.code === "invalid_argument" && /unknown unary method/i.test(err.message)))
+        )
+      ) {
+        throw err;
+      }
+      const snap = await this.conn.client.getSnapshot({ session_id: p.session_id, max_turns: 1 }, ctx);
+      const kindSet = p.kinds ? new Set(p.kinds) : null;
+      return { slots: kindSet ? snap.slots.filter((s) => kindSet.has(s.kind)) : snap.slots };
+    }
+  };
+  watchSlots: AapHandler["watchSlots"] = async function* (this: DshAgentAdapter, p, ctx) {
+    try {
+      for await (const ev of this.conn.client.watchSlots(p, ctx)) {
+        yield ev;
+      }
+    } catch (err) {
+      if (
+        !(
+          err instanceof AapError &&
+          (err.code === "unsupported_capability" ||
+            (err.code === "invalid_argument" && /unknown stream method/i.test(err.message)))
+        )
+      ) {
+        throw err;
+      }
+      const { slots } = await this.getSlots(p, ctx);
+      yield { type: "slots_snapshot", slots };
+    }
+  };
   getSlot: AapHandler["getSlot"] = (p, ctx) => this.conn.client.getSlot(p, ctx);
   watchSlot: AapHandler["watchSlot"] = (p, ctx) => this.conn.client.watchSlot(p, ctx);
 }

@@ -124,6 +124,8 @@ export const Composer = memo(function Composer({
   className,
   draftKey,
   commands = [],
+  commandsLoading = false,
+  onRequestCommands,
   inject,
   canAttachImage = true,
   canAttachFile = true,
@@ -161,6 +163,10 @@ export const Composer = memo(function Composer({
   inject?: { text: string; nonce: number } | null
   /** The "/" menu. */
   commands?: ComposerCommand[]
+  /** True while slash commands are being fetched on demand. */
+  commandsLoading?: boolean
+  /** Triggered when the user opens "/" or submits a "/..." line so commands can load lazily on demand. */
+  onRequestCommands?: () => Promise<readonly ComposerCommand[] | void> | void
   canAttachImage?: boolean
   canAttachFile?: boolean
   canQueue?: boolean
@@ -282,8 +288,15 @@ export const Composer = memo(function Composer({
     }
     return [...prefix, ...contains]
   }, [commands, menuForced, token])
-  const menuOpen = !menuClosed && matches.length > 0
+  const menuOpen = !menuClosed && (matches.length > 0 || (commandsLoading && (token !== null || menuForced)))
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
+
+  useEffect(() => {
+    if (!onRequestCommands) return
+    if (token !== null || menuForced) {
+      void onRequestCommands()
+    }
+  }, [menuForced, onRequestCommands, token])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -296,7 +309,16 @@ export const Composer = memo(function Composer({
       form.current?.querySelector("textarea")?.focus()
       return
     }
-    const matched = findMatchingCommand(commands, text)
+    let resolvedCommands: readonly ComposerCommand[] = commands
+    if (text.trimStart().startsWith("/") && onRequestCommands) {
+      try {
+        const loaded = await onRequestCommands()
+        if (loaded) resolvedCommands = loaded
+      } catch {
+        // Keep current commands list; submit falls back cleanly.
+      }
+    }
+    const matched = findMatchingCommand(resolvedCommands, text)
     const isCommand = matched !== null && (!hasFiles || Boolean(matched.command.allowAttachments))
     const submittedText = text
     const restoreCommandDraft = () => {
@@ -436,9 +458,14 @@ export const Composer = memo(function Composer({
             <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-foreground-secondary">{t("composer.commands")}</span>
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1.5 text-xs font-medium text-foreground tabular-nums">
-                  {matches.length}
-                </span>
+                {matches.length > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1.5 text-xs font-medium text-foreground tabular-nums">
+                    {matches.length}
+                  </span>
+                )}
+                {commandsLoading && matches.length > 0 && (
+                  <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" aria-hidden />
+                )}
               </div>
               <span className="text-xs text-muted-foreground max-sm:hidden">↑↓ · Tab / Enter · Esc</span>
             </div>
@@ -446,29 +473,36 @@ export const Composer = memo(function Composer({
               ref={commandListRef}
               className="max-h-[min(17rem,42dvh)] divide-y divide-border/50 overflow-y-auto overscroll-contain"
             >
-              {matches.map((c, i) => (
-                <button
-                  key={c.name}
-                  type="button"
-                  role="option"
-                  data-cmd-index={i}
-                  aria-selected={i === active}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setMenuIndex(i)}
-                  onClick={() => pickCommand(c)}
-                  className={cn(
-                    "flex w-full items-center gap-3 px-3.5 py-2 text-left transition-colors",
-                    i === active ? "bg-surface-hover/85 text-foreground" : "text-foreground hover:bg-surface-hover/55"
-                  )}
-                >
-                  <span className="max-w-[50%] shrink-0 truncate whitespace-nowrap font-mono text-sm font-medium text-foreground">
-                    /{c.name}
-                  </span>
-                  {c.description && (
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.description}</span>
-                  )}
-                </button>
-              ))}
+              {matches.length === 0 && commandsLoading ? (
+                <div className="flex items-center gap-2 px-3.5 py-2.5 text-xs text-muted-foreground">
+                  <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
+                  <span>{t("common.loading")}</span>
+                </div>
+              ) : (
+                matches.map((c, i) => (
+                  <button
+                    key={c.name}
+                    type="button"
+                    role="option"
+                    data-cmd-index={i}
+                    aria-selected={i === active}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setMenuIndex(i)}
+                    onClick={() => pickCommand(c)}
+                    className={cn(
+                      "flex w-full items-center gap-3 px-3.5 py-2 text-left transition-colors",
+                      i === active ? "bg-surface-hover/85 text-foreground" : "text-foreground hover:bg-surface-hover/55"
+                    )}
+                  >
+                    <span className="max-w-[50%] shrink-0 truncate whitespace-nowrap font-mono text-sm font-medium text-foreground">
+                      /{c.name}
+                    </span>
+                    {c.description && (
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.description}</span>
+                    )}
+                  </button>
+                ))
+              )}
             </div>
           </div>
         )}
@@ -604,9 +638,10 @@ export const Composer = memo(function Composer({
                           {t("composer.attachDeviceFile")}
                         </DropdownMenuItem>
                       )}
-                      {commands.length > 0 && (
+                      {(commands.length > 0 || Boolean(onRequestCommands)) && (
                         <DropdownMenuItem
                           onClick={() => {
+                            void onRequestCommands?.()
                             if (!text) setText("/")
                             else setMenuForced(true)
                             setMenuClosed(false)

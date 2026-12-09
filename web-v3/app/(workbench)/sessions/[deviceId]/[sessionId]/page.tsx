@@ -69,7 +69,12 @@ import {
   isSessionLockedByOtherWriter,
   LOCKED_SESSION_POLL_INTERVAL_MS,
 } from "@/lib/aap/session-lock"
-import { AapClientError, type CommandInvocation, type SelectionValue } from "@/lib/aap/web-client"
+import {
+  AapClientError,
+  type CommandDescriptor,
+  type CommandInvocation,
+  type SelectionValue,
+} from "@/lib/aap/web-client"
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
@@ -83,7 +88,15 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
-import type { Control, FilePart, ImagePart, Message, QueuedMessage, Session } from "@/lib/types/v3"
+import type {
+  CommandDescriptorView,
+  Control,
+  FilePart,
+  ImagePart,
+  Message,
+  QueuedMessage,
+  Session,
+} from "@/lib/types/v3"
 import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
@@ -1543,54 +1556,125 @@ export default function SessionWorkspacePage() {
     [call, canFork, canRewind, clientIdentity?.clientId, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
   )
 
-  const commands = useMemo<ComposerCommand[]>(() => {
-    const list: ComposerCommand[] = []
-    const seen = new Set<string>()
-    for (const cmd of session?.commands ?? []) {
-      if (cmd.disabled) continue
-      const cmdName = cmd.name.replace(/^\//, "")
-      if (!cmdName || seen.has(cmdName.toLowerCase())) continue
-      seen.add(cmdName.toLowerCase())
-      list.push({
-        name: cmdName,
-        description: cmd.description ?? "",
-        ...(cmd.execution !== "action" ? { allowAttachments: true } : {}),
-        run: async (arg, delivery) => {
-          if (!tunnelManager || !tunnelDevice) return false
-          if (cmd.execution === "action") {
-            const res = await call(() =>
-              tunnelManager.runSessionCommand(tunnelDevice, sessionId, cmd.id, arg || undefined)
-            )
-            if (res) {
-              toast.success(res.notice || t("composer.commandDone"))
-              return true
+  // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
+  // session open stays lean; commands load once when the user opens "/" or submits a "/..." invocation.
+  const commandsCacheKey = `${deviceId}:${sessionId}`
+  const [lazyCommandsState, setLazyCommandsState] = useState<{
+    key: string
+    status: "idle" | "loading" | "loaded" | "error"
+    commands: CommandDescriptor[]
+  }>({ key: "", status: "idle", commands: [] })
+  const commandsInflightRef = useRef<{ key: string; promise: Promise<CommandDescriptor[]> } | null>(null)
+
+  const buildComposerCommands = useCallback(
+    (rawCommands: readonly CommandDescriptorView[]): ComposerCommand[] => {
+      const list: ComposerCommand[] = []
+      const seen = new Set<string>()
+      for (const cmd of rawCommands) {
+        if (cmd.disabled) continue
+        const cmdName = cmd.name.replace(/^\//, "")
+        if (!cmdName || seen.has(cmdName.toLowerCase())) continue
+        seen.add(cmdName.toLowerCase())
+        list.push({
+          name: cmdName,
+          description: cmd.description ?? "",
+          ...(cmd.execution !== "action" ? { allowAttachments: true } : {}),
+          run: async (arg, delivery) => {
+            if (!tunnelManager || !tunnelDevice) return false
+            if (cmd.execution === "action") {
+              const res = await call(() =>
+                tunnelManager.runSessionCommand(tunnelDevice, sessionId, cmd.id, arg || undefined)
+              )
+              if (res) {
+                toast.success(res.notice || t("composer.commandDone"))
+                return true
+              }
+              return false
             }
-            return false
-          }
-          return handleSubmit("", delivery, { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) })
-        },
+            return handleSubmit("", delivery, { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) })
+          },
+        })
+      }
+      if (canCompact && !seen.has("compact")) {
+        list.push({ name: "compact", description: t("composer.cmdCompact"), run: (arg) => compact(arg || undefined) })
+      }
+      if (canRename && !seen.has("rename")) {
+        list.push({
+          name: "rename",
+          description: t("composer.cmdRename"),
+          run: async (arg) => {
+            if (arg) await rename(arg)
+          },
+        })
+      }
+      if (canFork && lastAssistantId && !seen.has("fork")) {
+        list.push({ name: "fork", description: t("composer.cmdFork"), run: () => forkAt(lastAssistantId) })
+      }
+      if (running && canInterrupt && !seen.has("stop")) {
+        list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
+      }
+      return list
+    },
+    [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, sessionId, t, tunnelDevice, tunnelManager]
+  )
+
+  const activeLazyCommands = lazyCommandsState.key === commandsCacheKey ? lazyCommandsState : null
+  const effectiveRawCommands = useMemo<readonly CommandDescriptorView[]>(() => {
+    if (session?.commands?.length) return session.commands
+    if (activeLazyCommands?.commands.length) return activeLazyCommands.commands
+    return []
+  }, [activeLazyCommands?.commands, session?.commands])
+
+  const commands = useMemo<ComposerCommand[]>(
+    () => buildComposerCommands(effectiveRawCommands),
+    [buildComposerCommands, effectiveRawCommands]
+  )
+
+  const commandsLoading = activeLazyCommands?.status === "loading"
+
+  const requestCommands = useCallback(async (): Promise<ComposerCommand[]> => {
+    if (session?.commands?.length) {
+      return buildComposerCommands(session.commands)
+    }
+    if (activeLazyCommands?.status === "loaded" && activeLazyCommands.commands.length > 0) {
+      return buildComposerCommands(activeLazyCommands.commands)
+    }
+    if (!tunnelManager || !tunnelDevice) {
+      return buildComposerCommands([])
+    }
+    const inflight = commandsInflightRef.current
+    if (inflight && inflight.key === commandsCacheKey) {
+      const raw = await inflight.promise
+      return buildComposerCommands(raw)
+    }
+    setLazyCommandsState((prev) => ({
+      key: commandsCacheKey,
+      status: "loading",
+      commands: prev.key === commandsCacheKey ? prev.commands : [],
+    }))
+    const promise = tunnelManager
+      .getSessionCommands(tunnelDevice, sessionId)
+      .then((loaded) => {
+        setLazyCommandsState({ key: commandsCacheKey, status: "loaded", commands: loaded })
+        return loaded
       })
-    }
-    if (canCompact && !seen.has("compact")) {
-      list.push({ name: "compact", description: t("composer.cmdCompact"), run: (arg) => compact(arg || undefined) })
-    }
-    if (canRename && !seen.has("rename")) {
-      list.push({
-        name: "rename",
-        description: t("composer.cmdRename"),
-        run: async (arg) => {
-          if (arg) await rename(arg)
-        },
+      .catch(() => {
+        setLazyCommandsState((prev) => ({
+          key: commandsCacheKey,
+          status: "error",
+          commands: prev.key === commandsCacheKey ? prev.commands : [],
+        }))
+        return [] as CommandDescriptor[]
       })
-    }
-    if (canFork && lastAssistantId && !seen.has("fork")) {
-      list.push({ name: "fork", description: t("composer.cmdFork"), run: () => forkAt(lastAssistantId) })
-    }
-    if (running && canInterrupt && !seen.has("stop")) {
-      list.push({ name: "stop", description: t("composer.cmdStop"), run: handleStop })
-    }
-    return list
-  }, [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, session?.commands, sessionId, t, tunnelDevice, tunnelManager])
+      .finally(() => {
+        if (commandsInflightRef.current?.promise === promise) {
+          commandsInflightRef.current = null
+        }
+      })
+    commandsInflightRef.current = { key: commandsCacheKey, promise }
+    const raw = await promise
+    return buildComposerCommands(raw)
+  }, [activeLazyCommands, buildComposerCommands, commandsCacheKey, session?.commands, sessionId, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -2013,6 +2097,8 @@ export default function SessionWorkspacePage() {
                           draftKey={`${deviceId}:${sessionId}`}
                           inject={inject}
                           commands={commands}
+                          commandsLoading={commandsLoading}
+                          onRequestCommands={!readOnly ? requestCommands : undefined}
                           canAttachImage={canAttachImage}
                           canAttachFile={canAttachFile}
                           canQueue={canQueue}

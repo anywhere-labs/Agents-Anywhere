@@ -29,7 +29,7 @@ import {
 import { useHighlightedCode, useTerminalOutput } from '@/hooks/use-highlighted-code'
 import { TERMINAL_THEMES } from '@/lib/highlighter'
 import { cn } from '@/lib/utils'
-import { computeToolDiffRows, diffCounts } from './diff'
+import { computeToolDiffRows, diffCounts, isCreatedDiff } from './diff'
 import { useThreadEnv } from './env'
 import { threadMemory } from './virtual'
 import { Markdown } from './markdown'
@@ -354,7 +354,7 @@ function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiti
         mono: !!file,
       }
     case 'edit': {
-      const created = !!part.diffs?.length && part.diffs.every((d) => !d.old_text)
+      const created = !!part.diffs?.length && part.diffs.every((d) => isCreatedDiff(d.old_text, d.new_text))
       const extraCount = (part.diffs?.length ?? 0) > 1
       const subject = file
         ? basename(file) + (extraCount ? (en ? ` and ${part.diffs!.length - 1} more` : ` 等 ${part.diffs!.length} 个文件`) : '')
