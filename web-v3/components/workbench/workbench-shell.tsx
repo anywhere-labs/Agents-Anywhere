@@ -333,6 +333,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       <SidebarProvider
         open={sidebarOpen}
         onOpenChange={setSidebarOpen}
+        data-workbench-shell=""
         data-resizing={sidebarResizing ? "true" : undefined}
         style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
         className="relative h-dvh overflow-hidden"

@@ -102,4 +102,25 @@ describe("Anywhere UI design discipline", () => {
       .map(([key, fns]) => `${key}: ${[...fns].join(" VS ")}`)
     expect(mismatches).toEqual([])
   })
+
+  it("isolates workbench pane overscroll without disabling per-pane macOS scrollBounce", () => {
+    const css = readFileSync(path.join(root, "app/globals.css"), "utf8")
+    const rootBlockMatch = css.match(/html:has\(\[data-workbench-shell\]\)[\s\S]*?\}/)
+    expect(rootBlockMatch).not.toBeNull()
+    expect(rootBlockMatch![0]).toContain("overflow: hidden;")
+    expect(rootBlockMatch![0]).toContain("overscroll-behavior: contain;")
+    // Chromium forwards root overscroll-behavior: none into ElasticOverscrollController for all subscrollers.
+    expect(rootBlockMatch![0]).not.toContain("overscroll-behavior: none;")
+
+    const shell = readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
+    expect(shell).toContain('data-workbench-shell=""')
+    expect(shell).not.toContain("overscroll-none")
+
+    const sidebar = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    expect(sidebar).toContain('data-sidebar-pane="home"')
+    expect(sidebar).toContain("overflow-y-auto overscroll-contain")
+
+    const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
+    expect(sidePanel).toContain("overflow-y-auto overscroll-contain")
+  })
 })

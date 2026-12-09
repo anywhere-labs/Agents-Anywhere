@@ -322,7 +322,7 @@ export function FilePreview({
           </>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
         {editing ? (
           <textarea
             aria-label={name}
@@ -928,7 +928,7 @@ export function FileBrowser({
           )}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {!listing && loading && !error && !missingPath && (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />

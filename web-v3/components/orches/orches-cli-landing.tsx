@@ -379,7 +379,7 @@ export function OrchesCliLanding({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-pt-18">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-18">
         <div className="mx-auto w-full max-w-4xl px-5 pt-20 pb-16 sm:px-8 md:px-10 md:pt-24">
           {assistantDisabledNotice && (
             <div
