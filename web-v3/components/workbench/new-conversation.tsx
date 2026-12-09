@@ -81,6 +81,7 @@ function NewConversationInner() {
     meshConnected,
     meshError,
     retryMesh,
+    isLocalDevice,
   } = useWorkbench()
   const { openRegisterDevice } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
@@ -179,6 +180,7 @@ function NewConversationInner() {
   const drafts = useDraftAttachments({
     ports,
     cwd: cwd ?? undefined,
+    isLocalDevice: Boolean(deviceId && isLocalDevice(deviceId)),
     encrypted,
     rpcMaxBytes: info.settings?.max_rpc_file_bytes,
     quota,

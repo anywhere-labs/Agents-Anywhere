@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 
 import { DraftChips, type DraftAttachments } from "@/components/conversation/attachments"
+import { extractIncomingFromDataTransfer, extractIncomingFromFiles } from "@/lib/attachments/incoming"
 import {
   ConfigPickerProbes,
   ConfigPickers,
@@ -485,9 +486,11 @@ export const Composer = memo(function Composer({
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           setDragging(false)
-          if (!drafts || disabled || !e.dataTransfer.files.length) return
+          if (!drafts || disabled) return
+          const incoming = extractIncomingFromDataTransfer(e.dataTransfer)
+          if (!incoming.length) return
           e.preventDefault()
-          drafts.add([...e.dataTransfer.files])
+          drafts.add(incoming)
         }}
       >
         <InputGroup
@@ -508,10 +511,11 @@ export const Composer = memo(function Composer({
               setMenuIndex(0)
             }}
             onPaste={(e) => {
-              const files = [...e.clipboardData.files]
-              if (!drafts || !files.length) return
+              if (!drafts) return
+              const incoming = extractIncomingFromDataTransfer(e.clipboardData)
+              if (!incoming.length) return
               e.preventDefault()
-              drafts.add(files)
+              drafts.add(incoming)
             }}
             placeholder={dragging ? t("composer.dropHere") : shownPlaceholder}
             aria-label={shownPlaceholder ?? t("composer.send")}
@@ -736,7 +740,7 @@ export const Composer = memo(function Composer({
             multiple
             hidden
             onChange={(e) => {
-              if (e.target.files?.length) drafts.add([...e.target.files])
+              if (e.target.files?.length) drafts.add(extractIncomingFromFiles(e.target.files))
               e.target.value = ""
             }}
           />
@@ -746,7 +750,7 @@ export const Composer = memo(function Composer({
             multiple
             hidden
             onChange={(e) => {
-              if (e.target.files?.length) drafts.add([...e.target.files])
+              if (e.target.files?.length) drafts.add(extractIncomingFromFiles(e.target.files))
               e.target.value = ""
             }}
           />

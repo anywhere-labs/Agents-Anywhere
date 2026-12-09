@@ -189,6 +189,8 @@ export const enWorkbench = {
   "attach.waiting": "Sent with the message",
   "attach.viaDrive": "Via cloud drive · {size}",
   "attach.tooMany": "At most {count} attachments per message",
+  "attach.folderNotSupported": "Folders cannot be uploaded ({name})",
+  "attach.foldersNotSupported": "Folders cannot be uploaded ({count} skipped)",
   "attach.empty": "Empty file",
   "attach.driveDisabled": "Over {limit}: the device takes files up to that size, and the cloud drive is not available for larger ones",
   "attach.tooLarge": "Too large ({size}); the cloud drive takes files up to {limit}",

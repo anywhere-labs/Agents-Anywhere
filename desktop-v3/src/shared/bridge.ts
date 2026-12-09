@@ -127,6 +127,9 @@ export const IPC = {
   cliInstall: "aa:cli:install",
   cliUninstall: "aa:cli:uninstall",
   cliInstallSkill: "aa:cli:install-skill",
+
+  // Local file path inspection for drag-drop / local path references
+  filesStatPath: "aa:files:stat-path",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -394,6 +397,13 @@ export interface DesktopCliSkillInstallResult {
   status: DesktopCliStatus;
 }
 
+export interface DesktopFileStat {
+  exists: boolean;
+  isDirectory: boolean;
+  isFile: boolean;
+  size: number;
+}
+
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
@@ -487,6 +497,10 @@ export interface DesktopBridge {
     install(): Promise<DesktopCliInstallResult>;
     uninstall(): Promise<DesktopCliInstallResult>;
     installSkill(targets?: string[]): Promise<DesktopCliSkillInstallResult>;
+  };
+  readonly files: {
+    getPathForFile(file: File): string | null;
+    statPath(filePath: string): Promise<DesktopFileStat | null>;
   };
   openExternal(url: string): Promise<void>;
   showContextMenu(

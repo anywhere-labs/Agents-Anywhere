@@ -19,6 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
 import { openContextMenu, openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { cn } from '@/lib/utils'
+import { tildePath } from '@/lib/workbench/tree'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
 import { Markdown } from './markdown'
@@ -408,7 +409,9 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
       <AttachmentContent>
         <AttachmentTitle>{part.name}</AttachmentTitle>
         <AttachmentDescription>
-          {(part.name.split('.').pop() ?? '').toUpperCase()} · {formatBytes(part.size)}
+          {part.isFileRef && part.size === 0
+            ? tildePath(part.path)
+            : `${(part.name.split('.').pop() ?? '').toUpperCase()} · ${formatBytes(part.size)}`}
         </AttachmentDescription>
       </AttachmentContent>
       <AttachmentTrigger aria-label={t('conv.openAttachment', { name: part.name })} onClick={open} />
