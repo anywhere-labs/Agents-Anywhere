@@ -316,7 +316,6 @@ function UsableAgent({  agent: a,
     ...(a.running ? [t("device.agentRunning")] : []),
     ...(!a.enabled && status !== "starting" ? [t("device.agentOff")] : []),
     ...(entry?.custom ? [t("agent.custom")] : []),
-    ...(entry?.gateway?.base_url ? [t("gateway.title")] : []),
     ...(!entry?.custom && entry?.customized ? [t("agent.customized")] : []),
   ].join(" · ")
 

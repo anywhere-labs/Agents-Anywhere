@@ -21,7 +21,6 @@ import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
 import { resolveScratchDir } from "../../common/paths.js";
-import { ccSwitchAppOf, type CcSwitchStore } from "./cc-switch.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
@@ -57,6 +56,10 @@ export interface CatalogAgent {
   env?: Readonly<Record<string, string>>;
   /** What its own program is given to sign in, in a terminal. */
   login?: readonly string[];
+  /** Non-interactive CLI arguments to sign out of the agent on this device. */
+  logout?: readonly string[];
+  /** Whether extra CLI arguments can be appended when launching this agent (defaults to true; false for Claude SDK). */
+  supportsArgs?: boolean;
   /**
    * Subdirectories under the user's home folder where this agent stores temporary / no-project conversations
    * (`~` expands to `os.homedir()`). Sessions whose `cwd` falls inside these directories are shown under Recent
@@ -97,12 +100,14 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     id: "claude",
     name: "Claude Code",
     website: "https://code.claude.com/docs/en/setup",
-    protocol: "acp",
+    protocol: "aap",
     programs: ["claude"],
     folders: ["~/.local/bin"],
-    adapter: "@agentclientprotocol/claude-agent-acp",
     programEnv: "CLAUDE_CODE_EXECUTABLE",
     native: "claude",
+    supportsArgs: false,
+    login: ["auth", "login"],
+    logout: ["auth", "logout"],
     scratchDirs: ["~/Documents/Claude", "~/.claude"],
     install: [
       script("curl -fsSL https://claude.ai/install.sh | bash"),
@@ -116,12 +121,13 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     id: "codex",
     name: "Codex",
     website: "https://learn.chatgpt.com/docs/codex/cli",
-    protocol: "acp",
+    protocol: "aap",
     programs: ["codex"],
-    adapter: "@agentclientprotocol/codex-acp",
+    args: ["app-server"],
     programEnv: "CODEX_PATH",
     native: "codex",
     login: ["login"],
+    logout: ["logout"],
     scratchDirs: ["~/Documents/Codex", "~/.codex"],
     install: [script("curl -fsSL https://chatgpt.com/codex/install.sh | sh"), npm("@openai/codex"), brew("--cask codex")],
   },
@@ -134,6 +140,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%LOCALAPPDATA%/agy/bin"],
     args: ["acp"],
     native: "agy",
+    login: ["acp", "--login"],
     scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
@@ -215,6 +222,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%LOCALAPPDATA%/cursor-agent"],
     args: ["acp"],
     login: ["login"],
+    logout: ["logout"],
     scratchDirs: ["~/.cursor"],
     install: [script("curl -fsSL https://cursor.com/install | bash"), powershell("irm 'https://cursor.com/install?win32=true' | iex")],
   },
@@ -226,6 +234,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["opencode"],
     folders: ["~/.opencode/bin"],
     args: ["acp"],
+    login: ["auth", "login"],
     scratchDirs: ["~/.opencode"],
     install: [
       script("curl -fsSL https://opencode.ai/v2/install | bash"),
@@ -256,6 +265,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["kimi"],
     folders: ["~/.kimi-code/bin"],
     args: ["acp"],
+    login: ["login"],
     scratchDirs: ["~/.kimi-code"],
     install: [
       script("curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"),
@@ -272,6 +282,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%MCODE_INSTALL_DIR%/bin", "~/.minimax-code/bin", "~/.local/bin"],
     args: ["acp"],
     login: ["login"],
+    logout: ["logout"],
     scratchDirs: ["~/.minimax"],
     install: [
       script("curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash"),
@@ -334,6 +345,46 @@ export function installMethods(agent: CatalogAgent, platform: AgentPlatform): Ag
   return agent.install.filter((method) => method.platforms.includes(platform));
 }
 
+/** Whether an agent accepts extra CLI launch arguments (false for Claude Code SDK). */
+export function agentSupportsArgs(
+  catalog: readonly CatalogAgent[],
+  agentId: string,
+  custom: CustomAgentRecord | null = null,
+): boolean {
+  if (custom) return true;
+  return findCatalogAgent(catalog, agentId)?.supportsArgs ?? true;
+}
+
+/** Built-in base arguments automatically passed before any user extra args (`[]` for custom agents and Claude). */
+export function baseArgsForAgent(
+  catalog: readonly CatalogAgent[],
+  agentId: string,
+  custom: CustomAgentRecord | null = null,
+): string[] {
+  if (custom) return [];
+  const agent = findCatalogAgent(catalog, agentId);
+  if (!agent) return [];
+  const base = [...(agent.args ?? [])];
+  if (agent.adapter !== undefined) return ["-y", agent.adapter, ...base];
+  return base;
+}
+
+/** Appends user extra args after built-in base args without duplicating a legacy leading base-args prefix. */
+export function mergeBuiltInArgs(baseArgs: readonly string[], extraArgs: readonly string[] | null | undefined): string[] {
+  if (!extraArgs || extraArgs.length === 0) return [...baseArgs];
+  if (baseArgs.length > 0 && extraArgs.length >= baseArgs.length && baseArgs.every((arg, i) => extraArgs[i] === arg)) {
+    return [...extraArgs];
+  }
+  return [...baseArgs, ...extraArgs];
+}
+
+/** Whether a built-in agent can sign out non-interactively via CLI logout or ACP logout. */
+export function agentCanSignOut(catalog: readonly CatalogAgent[], agentId: string): boolean {
+  if (agentId === "antigravity") return true;
+  const agent = findCatalogAgent(catalog, agentId);
+  return Boolean(agent?.logout && agent.logout.length > 0);
+}
+
 /** Agent ids go into composite session ids (`<agent_id>:<native_session_id>`): no `:` and nothing exotic. */
 export const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
 
@@ -347,10 +398,12 @@ export interface AgentScanEntry {
   installed: boolean;
   /** Where its own program was found. */
   program: string | null;
+  /** Required launcher missing on PATH even though the agent binary itself is installed (e.g. `npx`). */
+  missing: string | null;
   version: string | null;
   website: string | null;
   login: string[] | null;
-  install_methods: Array<{ id: AgentInstallMethod["id"]; command: string; needs: string | null }>;
+  install_methods: Array<{ id: AgentInstallMethod["id"]; command: string; needs: string | null; available: boolean }>;
 }
 
 export interface ProbeResult {
@@ -363,6 +416,8 @@ export type ProbeBinary = (
   options: { folders: readonly string[]; env: NodeJS.ProcessEnv },
 ) => Promise<ProbeResult>;
 
+export type ProbeTool = (tool: string, options: { env: NodeJS.ProcessEnv }) => Promise<boolean>;
+
 /** How long a scan is served from `cache.db` before it is made again. */
 export const AGENTS_SCAN_TTL_MS = 30_000;
 
@@ -373,6 +428,7 @@ export interface ScanAgentsOptions {
   forceRefresh?: boolean;
   env?: NodeJS.ProcessEnv;
   probeBinary?: ProbeBinary;
+  probeTool?: ProbeTool;
   platform?: AgentPlatform;
   now?: () => number;
 }
@@ -435,18 +491,31 @@ function createCachedDefaultProbe(dirCache: AsyncDirEntriesCache): ProbeBinary {
   };
 }
 
-function scanEntryOfCatalog(agent: CatalogAgent, probe: ProbeResult, platform: AgentPlatform): AgentScanEntry {
+function scanEntryOfCatalog(
+  agent: CatalogAgent,
+  probe: ProbeResult,
+  platform: AgentPlatform,
+  toolAvail: ReadonlyMap<string, boolean>,
+): AgentScanEntry {
+  const installed = probe.path !== undefined;
+  const missing = installed && agent.adapter !== undefined && toolAvail.get("npx") === false ? "npx" : null;
   return {
     agent_id: agent.id,
     name: agent.name,
     kind: "builtin",
     protocol: agent.protocol,
-    installed: probe.path !== undefined,
+    installed,
     program: probe.path ?? null,
+    missing,
     version: probe.version ?? null,
     website: agent.website,
     login: agent.login ? [...agent.login] : null,
-    install_methods: installMethods(agent, platform).map((m) => ({ id: m.id, command: m.command, needs: m.needs ?? null })),
+    install_methods: installMethods(agent, platform).map((m) => ({
+      id: m.id,
+      command: m.command,
+      needs: m.needs ?? null,
+      available: m.needs ? (toolAvail.get(m.needs) ?? false) : true,
+    })),
   };
 }
 
@@ -458,11 +527,17 @@ function scanEntryOfCustom(agent: CustomAgentRecord, probe: ProbeResult): AgentS
     protocol: agent.protocol,
     installed: probe.path !== undefined,
     program: probe.path ?? null,
+    missing: null,
     version: probe.version ?? null,
     website: null,
     login: null,
     install_methods: [],
   };
+}
+
+function isFreshScanSchema(entry: AgentScanEntry): boolean {
+  if (!("missing" in entry)) return false;
+  return entry.install_methods.every((m) => typeof m.available === "boolean");
 }
 
 /**
@@ -474,12 +549,21 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
   const env = inheritedEnv(options.env ?? process.env);
   const dirCache: AsyncDirEntriesCache = new Map();
   const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache);
+  const probeTool: ProbeTool =
+    options.probeTool ??
+    (async (tool, { env: e }) => (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined);
   const platform = options.platform ?? platformOf();
   const expectedIds = [...options.catalog.map((a) => a.id), ...options.customAgents.map((a) => a.agentId)];
 
   if (!options.forceRefresh) {
     const cached = options.cacheDb.getAgentsScan<AgentScanEntry>();
-    if (cached.size > 0 && expectedIds.every((id) => cached.has(id))) {
+    if (
+      cached.size > 0 &&
+      expectedIds.every((id) => {
+        const row = cached.get(id);
+        return row !== undefined && isFreshScanSchema(row.data);
+      })
+    ) {
       const oldest = Math.min(...[...cached.values()].map((e) => Date.parse(e.updatedAt)));
       if (Number.isFinite(oldest) && now() - oldest < AGENTS_SCAN_TTL_MS) {
         return expectedIds.map((id) => cached.get(id)!.data);
@@ -487,9 +571,26 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
     }
   }
 
+  const toolsToProbe = new Set<string>();
+  for (const agent of options.catalog) {
+    if (agent.adapter !== undefined) toolsToProbe.add("npx");
+    for (const m of installMethods(agent, platform)) {
+      if (m.needs) toolsToProbe.add(m.needs);
+    }
+  }
+  const toolEntries = await Promise.all(
+    [...toolsToProbe].map(async (tool) => [tool, await probeTool(tool, { env }).catch(() => false)] as const),
+  );
+  const toolAvail = new Map<string, boolean>(toolEntries);
+
   const entries = await Promise.all([
     ...options.catalog.map(async (agent) =>
-      scanEntryOfCatalog(agent, await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined })), platform),
+      scanEntryOfCatalog(
+        agent,
+        await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined })),
+        platform,
+        toolAvail,
+      ),
     ),
     ...options.customAgents.map(async (agent) =>
       scanEntryOfCustom(agent, await probe([agent.command], { folders: [], env }).catch(() => ({ path: undefined }))),
@@ -511,7 +612,6 @@ export interface AgentLaunchSpec {
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
   env: Record<string, string>;
-  providerId: string | null;
   /** Antigravity only: directory for newly created sessions (live-updatable, excluded from restart fingerprint). */
   agyAppDataDir?: AgyAppDataDir | null;
   /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
@@ -531,7 +631,6 @@ export interface ResolveAgentLaunchOptions {
   installed?: boolean;
   platform?: AgentPlatform;
   env?: NodeJS.ProcessEnv;
-  ccSwitch?: CcSwitchStore | undefined;
 }
 
 const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
@@ -691,9 +790,9 @@ function windowsNpxLaunch(env: NodeJS.ProcessEnv): { command: string; entry: str
   return command ? { command, entry } : undefined;
 }
 
-/** catalog → `agent_configs` / `custom_agents` → CC Switch provider env. */
+/** catalog → `agent_configs` / `custom_agents`. Global providers live in native config via CC Switch. */
 export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): AgentLaunchResolution {
-  const { agentId, config, custom, ccSwitch } = options;
+  const { agentId, config, custom } = options;
   const catalogAgent = findCatalogAgent(options.catalog, agentId);
 
   let name: string;
@@ -702,7 +801,6 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   let command: string;
   let args: string[];
   let env: Record<string, string> = {};
-  let providerId: string | null;
 
   if (custom) {
     name = custom.name;
@@ -710,7 +808,6 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     command = custom.command;
     args = [...custom.args];
     env = { ...custom.env };
-    providerId = custom.providerId;
   } else if (catalogAgent) {
     name = catalogAgent.name;
     protocol = catalogAgent.protocol;
@@ -720,17 +817,26 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     }
     const own = options.program ?? catalogAgent.programs[0]!;
     const baseArgs = [...(catalogAgent.args ?? [])];
+    const supportsArgs = catalogAgent.supportsArgs ?? true;
     if (catalogAgent.adapter !== undefined) {
-      command = "npx";
-      args = ["-y", catalogAgent.adapter, ...baseArgs];
-      if (catalogAgent.programEnv !== undefined && options.program) env[catalogAgent.programEnv] = options.program;
+      if (config?.command) {
+        // Explicit command override on an npm-adapter agent replaces the adapter launcher directly.
+        command = config.command;
+        args = config.args ? [...config.args] : [];
+      } else {
+        command = "npx";
+        args = mergeBuiltInArgs(["-y", catalogAgent.adapter, ...baseArgs], config?.args);
+        if (catalogAgent.programEnv !== undefined && options.program) env[catalogAgent.programEnv] = options.program;
+      }
     } else {
-      command = own;
-      args = baseArgs;
+      command = config?.command ?? own;
+      args = supportsArgs ? mergeBuiltInArgs(baseArgs, config?.args) : [];
+      const effectiveProgram = config?.command ?? options.program ?? undefined;
+      if (catalogAgent.programEnv !== undefined && effectiveProgram) {
+        env[catalogAgent.programEnv] = effectiveProgram;
+      }
     }
     env = { ...(catalogAgent.env ?? {}), ...env };
-    if (config?.command) command = config.command;
-    if (config?.args) args = [...config.args];
     if (config?.env) env = { ...env, ...config.env };
     if (catalogAgent.adapter === "@openma/pi-acp" && !config?.command) {
       const platform = options.platform ?? platformOf();
@@ -755,7 +861,6 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         if (packageDir) env[envKey] = packageDir;
       }
     }
-    providerId = config?.providerId ?? null;
   } else {
     return { ok: false, error: `unknown agent: ${agentId}` };
   }
@@ -769,18 +874,9 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
 
   if (!command || command.trim() === "") return { ok: false, error: `${name} has no command to start` };
 
-  if (providerId) {
-    const app = ccSwitchAppOf(agentId);
-    if (app === undefined) return { ok: false, error: `${name} cannot use a CC Switch provider` };
-    if (ccSwitch === undefined) return { ok: false, error: "CC Switch is not available on this device" };
-    const launch = ccSwitch.resolveLaunchEnv(app, providerId);
-    if (launch.error !== undefined) return { ok: false, error: launch.error };
-    env = { ...env, ...(launch.env ?? {}) };
-  }
-
   const agyAppDataDir = native === "agy" ? (config?.agyAppDataDir ?? null) : null;
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol, providerId }))
+    .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol }))
     .digest("hex");
   return {
     ok: true,
@@ -792,7 +888,6 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       command,
       args,
       env,
-      providerId,
       ...(agyAppDataDir ? { agyAppDataDir } : {}),
       fingerprint,
     },

@@ -38,8 +38,12 @@ export function mergeAuthMethods(
   baseMethods: readonly SignInMethod[],
   aapMethods?: readonly AuthMethod[]
 ): SignInMethod[] {
+  const hasCatalogTerminal = baseMethods.some((m) => m.id === "aa:program" && m.kind === "terminal")
   const byId = new Map<string, SignInMethod>()
   for (const m of aapMethods ?? []) {
+    // When the catalog already provides a direct embedded-terminal login command (`aa:program`),
+    // drop redundant ACP `external_cli` / `terminal-login` entries that would only show manual CLI text hints.
+    if (hasCatalogTerminal && (m.kind === "external_cli" || m.id === "terminal-login")) continue
     byId.set(m.id, {
       id: m.id,
       name: m.label,

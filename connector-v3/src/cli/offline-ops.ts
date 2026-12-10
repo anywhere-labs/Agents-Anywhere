@@ -30,12 +30,15 @@ import {
 } from "../host/connector-host.js";
 import {
   AGENT_CATALOG,
+  agentCanSignOut,
+  agentSupportsArgs,
+  baseArgsForAgent,
   defaultScratchDirsForAgent,
   findCatalogAgent,
   scanAgents,
   type ProbeBinary,
 } from "../runtime/agents/agent-catalog.js";
-import { ccSwitchAppOf } from "../runtime/agents/cc-switch.js";
+import { ccSwitchAppOf, CcSwitchStore } from "../runtime/agents/cc-switch.js";
 import type {
   LocalAdminAccessLevel,
   LocalAdminAuthStatus,
@@ -93,8 +96,6 @@ export interface OfflineAgentSettingsPatch {
   args?: string[] | null;
   env_set?: Record<string, string>;
   env_remove?: string[];
-  gateway?: string | null;
-  provider_id?: string | null;
   scratch_dirs?: string[] | null;
   agy_app_data_dir?: AgyAppDataDir | null;
 }
@@ -551,9 +552,9 @@ function agentSettingsView(db: StateDb, agentId: string) {
       enabled: custom.enabled,
       command: custom.command,
       args: custom.args,
+      supports_args: true,
+      base_args: [] as string[],
       env_keys: Object.keys(custom.env).sort(),
-      gateway: custom.gateway,
-      provider_id: custom.providerId,
       scratch_dirs: [...custom.scratchDirs],
       default_scratch_dirs: [] as string[],
       agy_app_data_dir: null as AgyAppDataDir | null,
@@ -569,6 +570,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
   }
   const config = db.getAgentConfig(agentId);
   const defaults = defaultScratchDirsForAgent(AGENT_CATALOG, agentId);
+  const supportsArgs = agentSupportsArgs(AGENT_CATALOG, agentId, null);
   return {
     agent_id: agentId,
     kind: "builtin" as const,
@@ -576,10 +578,10 @@ function agentSettingsView(db: StateDb, agentId: string) {
     protocol: catalogAgent.protocol,
     enabled: config?.enabled ?? false,
     command: config?.command ?? null,
-    args: config?.args ?? null,
+    args: supportsArgs ? (config?.args ?? null) : null,
+    supports_args: supportsArgs,
+    base_args: baseArgsForAgent(AGENT_CATALOG, agentId, null),
     env_keys: Object.keys(config?.env ?? {}).sort(),
-    gateway: config?.gateway ?? null,
-    provider_id: config?.providerId ?? null,
     scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
     default_scratch_dirs: defaults,
     agy_app_data_dir: agentId === "antigravity" ? (config?.agyAppDataDir ?? "antigravity-cli") : null,
@@ -590,6 +592,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
 export async function offlineListAgents(ctx: OfflineContext, forceRefresh = false) {
   const db = new StateDb(ctx.dataDir);
   const cacheDb = new CacheDb(ctx.dataDir);
+  const ccSwitch = new CcSwitchStore();
   try {
     const customAgents = db.listCustomAgents();
     const scan = await scanAgents({
@@ -607,6 +610,23 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
       const catalog = findCatalogAgent(AGENT_CATALOG, id);
       const cfg = db.getAgentConfig(id);
       const entry = scanMap.get(id);
+      const ccApp = ccSwitchAppOf(id);
+      let providerId: string | null = null;
+      if (ccApp) {
+        try {
+          providerId = ccSwitch.currentId(ccApp) ?? null;
+        } catch {
+          providerId = null;
+        }
+      }
+      const installed = entry?.installed ?? false;
+      const customized = Boolean(
+        !custom &&
+          cfg &&
+          (cfg.command !== null ||
+            (agentSupportsArgs(AGENT_CATALOG, id, null) && cfg.args !== null && cfg.args.length > 0) ||
+            (cfg.env !== null && Object.keys(cfg.env).length > 0)),
+      );
       return {
         agent_id: id,
         name: custom?.name ?? catalog?.name ?? id,
@@ -618,13 +638,16 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
         restart_required: false,
         protocol_version: null,
         last_error: null,
-        provider_id: custom?.providerId ?? cfg?.providerId ?? null,
-        installed: entry?.installed ?? false,
+        provider_id: providerId,
+        installed,
         program: entry?.program ?? null,
+        missing: entry?.missing ?? null,
         version: entry?.version ?? null,
         website: entry?.website ?? null,
         login: entry?.login ?? null,
         install_methods: entry?.install_methods ?? [],
+        customized,
+        can_sign_out: installed && agentCanSignOut(AGENT_CATALOG, id),
         agy_app_data_dir: !custom && id === "antigravity" ? (cfg?.agyAppDataDir ?? "antigravity-cli") : null,
       };
     });
@@ -632,6 +655,34 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
   } finally {
     cacheDb.close();
     db.close();
+  }
+}
+
+export async function offlineSwitchProvider(
+  ctx: OfflineContext,
+  agentId: string,
+  providerId: string | null,
+) {
+  await assertNotWedged(ctx);
+  const app = ccSwitchAppOf(agentId);
+  if (!app) {
+    throw new InvalidArgumentError(`${agentId} cannot use CC Switch providers`, {
+      details: { reason: "provider_unsupported" },
+    });
+  }
+  const cacheDb = new CacheDb(ctx.dataDir);
+  try {
+    const switched = new CcSwitchStore().switch(app, providerId);
+    cacheDb.invalidateSubscriptionUsage(agentId);
+    cacheDb.invalidateAgentCaps(agentId);
+    return {
+      agent_id: agentId,
+      provider_id: switched.providerId,
+      restart_required: false,
+      restarted: false,
+    };
+  } finally {
+    cacheDb.close();
   }
 }
 
@@ -657,9 +708,9 @@ export async function offlineAgentSettings(
         details: { reason: "agent_not_found", agent_id: agentId },
       });
     }
-    if (patch.provider_id && ccSwitchAppOf(agentId) === undefined) {
-      throw new InvalidArgumentError(`${agentId} cannot use a CC Switch provider`, {
-        details: { reason: "provider_unsupported" },
+    if (!agentSupportsArgs(AGENT_CATALOG, agentId, custom) && patch.args !== undefined && patch.args !== null && patch.args.length > 0) {
+      throw new InvalidArgumentError(`${agentId} does not support custom CLI arguments`, {
+        details: { reason: "args_unsupported" },
       });
     }
     if (patch.agy_app_data_dir !== undefined && patch.agy_app_data_dir !== null && agentId !== "antigravity") {
@@ -708,8 +759,6 @@ export async function offlineAgentSettings(
         command: patch.command ?? custom.command,
         args: patch.args === undefined ? custom.args : (patch.args ?? []),
         env: touchesEnv ? mergeEnv(custom.env) : custom.env,
-        gateway: patch.gateway === undefined ? custom.gateway : patch.gateway,
-        providerId: patch.provider_id === undefined ? custom.providerId : patch.provider_id,
         scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
         enabled: custom.enabled,
       });
@@ -719,8 +768,6 @@ export async function offlineAgentSettings(
         ...(patch.command !== undefined ? { command: patch.command } : {}),
         ...(patch.args !== undefined ? { args: patch.args } : {}),
         ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
-        ...(patch.gateway !== undefined ? { gateway: patch.gateway } : {}),
-        ...(patch.provider_id !== undefined ? { providerId: patch.provider_id } : {}),
         ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
         ...(patch.agy_app_data_dir !== undefined ? { agyAppDataDir: patch.agy_app_data_dir } : {}),
       });
@@ -745,13 +792,8 @@ export async function offlineAgentSettings(
           dirs.some((dir) => isPathWithinDir(cwd, dir)),
       );
     }
-    const launchChanged =
-      patch.command !== undefined ||
-      patch.args !== undefined ||
-      touchesEnv ||
-      patch.gateway !== undefined ||
-      patch.provider_id !== undefined;
-    if (patch.provider_id !== undefined) cacheDb.invalidateSubscriptionUsage(agentId);
+    const launchChanged = patch.command !== undefined || patch.args !== undefined || touchesEnv;
+    if (touchesEnv) cacheDb.invalidateSubscriptionUsage(agentId);
     if (launchChanged) {
       cacheDb.invalidateAgentCaps(agentId);
       cacheDb.invalidateAgentsScan();

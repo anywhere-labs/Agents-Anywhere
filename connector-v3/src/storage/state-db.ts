@@ -704,14 +704,18 @@ export class StateDb {
   }
 
   upsertCustomAgent(
-    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs"> & {
+    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs" | "gateway" | "providerId"> & {
       protocol?: CustomAgentProtocol;
       scratchDirs?: string[];
+      gateway?: string | null;
+      providerId?: string | null;
     },
   ): CustomAgentRecord {
     const existing = this.getCustomAgent(input.agentId);
     const protocol: CustomAgentProtocol = input.protocol ?? existing?.protocol ?? "acp";
     const scratchDirs = input.scratchDirs ?? existing?.scratchDirs ?? [];
+    const gateway = input.gateway === undefined ? (existing?.gateway ?? null) : input.gateway;
+    const providerId = input.providerId === undefined ? (existing?.providerId ?? null) : input.providerId;
     const now = nowIso();
     const createdAt = existing?.createdAt ?? now;
     this.db
@@ -737,14 +741,14 @@ export class StateDb {
         input.command,
         JSON.stringify(input.args),
         JSON.stringify(input.env),
-        input.gateway,
-        input.providerId,
+        gateway,
+        providerId,
         JSON.stringify(scratchDirs),
         input.enabled ? 1 : 0,
         createdAt,
         now,
       );
-    return { ...input, protocol, scratchDirs, createdAt, updatedAt: now };
+    return { ...input, protocol, scratchDirs, gateway, providerId, createdAt, updatedAt: now };
   }
 
   removeCustomAgent(agentId: string): boolean {

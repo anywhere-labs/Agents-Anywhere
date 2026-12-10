@@ -90,6 +90,7 @@ import {
   type AgentScanEntry,
   type CatalogAgent,
   type ProbeBinary,
+  type ProbeTool,
 } from "./agent-catalog.js";
 import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
 import type { CcSwitchStore } from "./cc-switch.js";
@@ -329,6 +330,7 @@ export interface MultiAgentAapHubOptions {
   /** How agents are started (tests inject an adapter over in-memory streams). */
   handlerFactory?: AgentHandlerFactory;
   probeBinary?: ProbeBinary;
+  probeTool?: ProbeTool;
   env?: NodeJS.ProcessEnv;
   /** Who is calling (for sidecar attribution and "does this wake the agents"). Default: the caller ALS. */
   resolveCaller?: () => CallerIdentity | undefined;
@@ -393,6 +395,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly factory: AgentHandlerFactory;
   private readonly probeBinary: ProbeBinary | undefined;
+  private readonly probeTool: ProbeTool | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly resolveCaller: () => CallerIdentity | undefined;
   private readonly onSessionNotification: ((event: SessionNotificationEvent) => void) | undefined;
@@ -435,6 +438,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.ccSwitch = options.ccSwitch;
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory();
     this.probeBinary = options.probeBinary;
+    this.probeTool = options.probeTool;
     this.env = options.env;
     this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
     this.onSessionNotification = options.onSessionNotification;
@@ -677,6 +681,11 @@ export class MultiAgentAapHub implements AapHandler {
     return canonicalizePath(expanded);
   }
 
+  /** Returns the latest live AAP descriptor cached for a running agent (never spawns). */
+  lastDescriptor(agentId: string): AgentDescriptor | undefined {
+    return this.runtimes.get(agentId)?.lastDescriptor ?? undefined;
+  }
+
   /** Enabled agents' runtime information (for `aa.v3.Agents/list`). */
   listRuntimeInfo(): AgentRuntimeInfo[] {
     return this.knownAgentIds().map((id) => this.runtimeInfo(id));
@@ -684,7 +693,6 @@ export class MultiAgentAapHub implements AapHandler {
 
   runtimeInfo(agentId: string): AgentRuntimeInfo {
     const custom = this.stateDb.getCustomAgent(agentId);
-    const config = this.stateDb.getAgentConfig(agentId);
     const enabled = this.isEnabled(agentId);
     const rt = this.runtimes.get(agentId);
     const processStatus = rt?.process.status ?? "disabled";
@@ -702,7 +710,7 @@ export class MultiAgentAapHub implements AapHandler {
       last_error: rt?.process.lastError ?? null,
       protocol_version: rt?.process.protocolVersion ?? null,
       started_at: rt?.process.startedAt ? new Date(rt.process.startedAt).toISOString() : null,
-      provider_id: custom?.providerId ?? config?.providerId ?? null,
+      provider_id: null,
       session_count: enabled ? this.stateDb.listSessionsMeta({ agentId }).length : 0,
     };
   }
@@ -720,6 +728,7 @@ export class MultiAgentAapHub implements AapHandler {
       forceRefresh,
       ...(this.env ? { env: this.env } : {}),
       ...(this.probeBinary ? { probeBinary: this.probeBinary } : {}),
+      ...(this.probeTool ? { probeTool: this.probeTool } : {}),
       now: this.now,
     }).then((entries) => {
       this.lastScan = entries;
@@ -746,7 +755,6 @@ export class MultiAgentAapHub implements AapHandler {
       custom: this.stateDb.getCustomAgent(agentId),
       program: scanEntry?.program ?? null,
       ...(scanEntry ? { installed: scanEntry.installed } : {}),
-      ccSwitch: this.ccSwitch,
     });
   }
 

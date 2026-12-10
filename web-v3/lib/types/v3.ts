@@ -446,15 +446,15 @@ export interface AgentEntry {
   missing?: string
   website?: string
   install?: AgentInstall
-  /** Only for agents that can be pointed at a model gateway; `base_url`: the one they use (its key stays on the device). */
-  gateway?: AgentGateway
   /**
-   * Agents CC Switch keeps model providers for (Claude Code, Codex): whether it does on the device, and the provider
-   * the agent answers through there (its name absent when it is gone).
+   * Agents CC Switch keeps model providers for (Claude Code, Codex, Antigravity): whether it does on the device, and
+   * the provider the agent answers through there (its name absent when it is gone).
    */
   cc_switch?: { available: boolean; provider?: { id: string; name?: string } }
   /** Its subscription's usage can be read (`subscription_usage`). */
   usage?: boolean
+  /** True when the agent supports non-interactive sign-out on this device. */
+  can_sign_out?: boolean
   /** v3 lifecycle state from `aa.v3.Agents/list`. */
   status?: "disabled" | "starting" | "running" | "error"
   sleeping?: boolean
@@ -521,12 +521,14 @@ export interface SubscriptionUsage {
   queried_at: number
 }
 
-export interface AgentGateway {
-  /** What the gateway must speak. */
-  api: "anthropic" | "openai-chat" | "openai-responses"
-  model_required: boolean
-  base_url?: string
-  model?: string
+export interface AgentAuthStatus {
+  agent_id: string
+  status: "authenticated" | "unauthenticated" | "unknown"
+  account_label: string | null
+  auth_method: string | null
+  can_sign_in: boolean
+  can_sign_out: boolean
+  error: string | null
 }
 
 /** An agent of the user's own: a command that speaks ACP. */
@@ -579,10 +581,6 @@ export interface AgentUpdate {
   idle_close_minutes?: number
   /** Where its program is, when it is not found by itself; empty: look for it again. */
   program?: string
-  /** Absent fields stay (the key only on the same host); an empty `base_url` removes the gateway. */
-  gateway?: { base_url?: string; api_key?: string; model?: string }
-  /** Answer through this CC Switch provider (its id); empty: the agent's own configuration. */
-  provider?: string
   /** Temporary conversation subdirectories (`null`: reset built-in agent to catalog defaults). */
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */

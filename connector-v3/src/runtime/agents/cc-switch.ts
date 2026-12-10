@@ -1277,13 +1277,34 @@ function changedSettings(
   if (app === "agy") {
     const env: Record<string, unknown> = { ...((config.env as Record<string, unknown> | undefined) ?? {}), GOOGLE_GEMINI_BASE_URL: baseUrl };
     if (apiKey !== undefined) env.GEMINI_API_KEY = apiKey;
-    const gateway = asRecord(config.gateway) ? { ...(config.gateway as Record<string, unknown>) } : undefined;
+    const prevGateway = asRecord(config.gateway) ? { ...(config.gateway as Record<string, unknown>) } : undefined;
+    const prevDefault =
+      (typeof prevGateway?.defaultModel === "string" && prevGateway.defaultModel.trim()) ||
+      (typeof (config.env as Record<string, unknown> | undefined)?.GEMINI_MODEL === "string"
+        ? String((config.env as Record<string, unknown>).GEMINI_MODEL).trim()
+        : undefined);
+    let gateway = prevGateway;
     if (model === "") {
       delete env.GEMINI_MODEL;
-      if (gateway) delete gateway.defaultModel;
+      if (gateway) {
+        delete gateway.defaultModel;
+        if (Array.isArray(gateway.models) && gateway.models.length === 1 && prevDefault && gateway.models[0] === prevDefault) {
+          delete gateway.models;
+        }
+      }
     } else if (model !== undefined) {
       env.GEMINI_MODEL = model;
-      if (gateway) gateway.defaultModel = model;
+      gateway = { wireProtocol: "genai", ...(gateway ?? {}), defaultModel: model };
+      const existingModels = Array.isArray(gateway.models)
+        ? gateway.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+        : [];
+      if (existingModels.length === 0) {
+        gateway.models = [model];
+      } else if (existingModels.length === 1 && prevDefault && existingModels[0] === prevDefault) {
+        gateway.models = [model];
+      } else if (!existingModels.includes(model)) {
+        gateway.models = [model, ...existingModels];
+      }
     }
     return { ...config, env, ...(gateway ? { gateway } : {}) };
   }

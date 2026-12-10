@@ -65,6 +65,7 @@ import { clearOrchesMcpCache } from "./orches-client.js";
 import { runOrchesCli } from "./orches-cli.js";
 import {
   offlineAgentSettings,
+  offlineSwitchProvider,
   offlineClearCache,
   offlineListAgents,
   offlineListClients,
@@ -144,7 +145,6 @@ const VALUE_FLAGS = new Set([
   "arg",
   "env",
   "unset-env",
-  "gateway",
   "provider",
   "name",
   "lines",
@@ -183,7 +183,6 @@ const BOOLEAN_FLAGS = new Set([
   "rotate",
   "clear-command",
   "clear-args",
-  "clear-gateway",
   "clear-provider",
 ]);
 
@@ -428,6 +427,7 @@ async function stopRunningInstance(
 
 function buildAgentSettingsPatch(parsed: ParsedArgs): {
   patch: OfflineAgentSettingsPatch;
+  providerId: string | null | undefined;
   restartIfRunning: boolean;
 } {
   const patch: OfflineAgentSettingsPatch = {};
@@ -465,19 +465,14 @@ function buildAgentSettingsPatch(parsed: ParsedArgs): {
   const unsetEnv = allVals(parsed, "unset-env");
   if (unsetEnv.length > 0) patch.env_remove = unsetEnv;
 
-  if (parsed.booleans.has("clear-gateway")) patch.gateway = null;
-  else {
-    const gw = lastVal(parsed, "gateway");
-    if (gw !== undefined) patch.gateway = gw;
-  }
-
-  if (parsed.booleans.has("clear-provider")) patch.provider_id = null;
+  let providerId: string | null | undefined = undefined;
+  if (parsed.booleans.has("clear-provider")) providerId = null;
   else {
     const prov = lastVal(parsed, "provider");
-    if (prov !== undefined) patch.provider_id = prov;
+    if (prov !== undefined) providerId = prov;
   }
 
-  return { patch, restartIfRunning: parsed.booleans.has("restart") };
+  return { patch, providerId, restartIfRunning: parsed.booleans.has("restart") };
 }
 
 function formatTextOutput(command: string, data: unknown): string {
@@ -1305,30 +1300,43 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         if (sub === "settings") {
           const agentId = rest[1];
           if (!agentId) throw new CliUsageError("agents settings requires <agent_id>");
-          const { patch, restartIfRunning } = buildAgentSettingsPatch(parsed);
+          const { patch, providerId, restartIfRunning } = buildAgentSettingsPatch(parsed);
           const hasPatch = Object.keys(patch).length > 0;
+          const hasProvider = providerId !== undefined;
           if (live) {
             const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
             const client = new AgentsClient(live.mesh, instanceId);
-            if (!hasPatch) {
+            if (!hasPatch && !hasProvider) {
               emitResult(await client.get_settings(agentId));
             } else {
-              emitResult(
-                await client.update_settings(
+              let result: unknown = null;
+              if (hasProvider) {
+                result = await client.switch_provider(agentId, providerId, restartIfRunning || undefined);
+              }
+              if (hasPatch) {
+                result = await client.update_settings(
                   agentId,
                   patch.name,
                   patch.command,
                   patch.args,
                   patch.env_set,
                   patch.env_remove,
-                  patch.gateway,
-                  patch.provider_id,
                   restartIfRunning || undefined,
-                ),
-              );
+                  patch.scratch_dirs,
+                  patch.agy_app_data_dir,
+                );
+              }
+              emitResult(result);
             }
           } else {
-            emitResult(await offlineAgentSettings(offlineCtx, agentId, hasPatch ? patch : undefined));
+            let result: unknown = null;
+            if (hasProvider) {
+              result = await offlineSwitchProvider(offlineCtx, agentId, providerId);
+            }
+            if (hasPatch || !hasProvider) {
+              result = await offlineAgentSettings(offlineCtx, agentId, hasPatch ? patch : undefined);
+            }
+            emitResult(result);
           }
           return EXIT_OK;
         }
