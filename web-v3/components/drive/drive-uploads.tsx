@@ -36,7 +36,7 @@ const TERMINAL_STATUS_LABEL: Record<Exclude<DriveTransferStatus, "reading" | "up
   failed: "drive.uploadFailed",
 }
 
-function TransferRow({
+export function TransferRow({
   task,
   onCancel,
   onRetry,
@@ -52,14 +52,19 @@ function TransferRow({
   const { t } = useI18n()
   const active = isActiveTransferStatus(task.status)
   const inProgress = task.status === "reading" || task.status === "uploading"
+  const indeterminate = inProgress && Boolean(task.directStream)
   const percent = task.size > 0 ? Math.min(100, Math.round((task.transferred / task.size) * 100)) : 0
   const destLabel = driveFolderLabel(task.folder, driveBasename(task.folder), t)
 
   const phaseText =
     task.status === "reading"
-      ? t("drive.uploadReading")
+      ? task.directStream
+        ? t("drive.uploadHashing")
+        : t("drive.uploadReading")
       : task.status === "uploading"
-        ? t("drive.uploadUploading")
+        ? task.directStream
+          ? t("drive.uploadDirectStreaming")
+          : t("drive.uploadUploading")
         : t(TERMINAL_STATUS_LABEL[task.status])
 
   return (
@@ -81,14 +86,14 @@ function TransferRow({
           <span className="min-w-0 truncate text-sm font-medium text-foreground" title={task.name}>
             {task.name}
           </span>
-          {inProgress && task.size > 0 ? (
+          {inProgress && task.size > 0 && !indeterminate ? (
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {formatSize(task.transferred)} / {formatSize(task.size)} · {percent}%
             </span>
           ) : (
-            <span className="shrink-0 text-xs text-muted-foreground">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {phaseText}
-              {task.size > 0 && task.status === "done" ? ` · ${formatSize(task.size)}` : ""}
+              {task.size > 0 && (task.status === "done" || indeterminate) ? ` · ${formatSize(task.size)}` : ""}
             </span>
           )}
         </div>
@@ -114,10 +119,23 @@ function TransferRow({
             <FolderOpenIcon className="size-3 shrink-0" aria-hidden />
             <span>{t("drive.transferDest", { folder: destLabel })}</span>
           </span>
-          {inProgress && <span className="shrink-0">{phaseText}</span>}
+          {inProgress && !indeterminate && <span className="shrink-0">{phaseText}</span>}
         </div>
 
-        {inProgress && <Progress value={percent} className="pt-0.5" />}
+        {inProgress &&
+          (indeterminate ? (
+            <div className="pt-0.5">
+              <div
+                role="progressbar"
+                aria-label={phaseText}
+                className="h-1 w-full overflow-hidden rounded-full bg-foreground/15"
+              >
+                <div className="h-full w-2/5 animate-pulse rounded-full bg-primary/80 motion-reduce:animate-none" />
+              </div>
+            </div>
+          ) : (
+            <Progress value={percent} className="pt-0.5" />
+          ))}
 
         {task.status === "failed" && task.error && (
           <p className="text-xs leading-relaxed text-destructive" title={task.error}>

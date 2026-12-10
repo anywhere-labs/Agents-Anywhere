@@ -42,6 +42,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { driveUploadRejection } from "@/components/drive/drive-labels"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -63,7 +64,8 @@ import {
 } from "@/components/workbench/media-file-viewers"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
-import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
+import { planDriveUpload } from "@/lib/drive/entries"
+import { isActiveTransferStatus, useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
@@ -84,6 +86,7 @@ import {
   concatBytes,
   decodeContinuationText,
   DOWNLOAD_MAX_BYTES,
+  exceedsDirectDownload,
   IMAGE_PDF_PREVIEW_MAX_BYTES,
   MEDIA_PREVIEW_MAX_BYTES,
   RPC_READ_CHUNK_BYTES,
@@ -174,14 +177,20 @@ function mediaLimitForKind(kind: PreviewFileKind): number {
   return kind === "audio" || kind === "video" ? MEDIA_PREVIEW_MAX_BYTES : IMAGE_PDF_PREVIEW_MAX_BYTES
 }
 
+type ChunkedBinaryRead =
+  | { ok: true; result: ReadFileResult; bytes: Uint8Array }
+  | { ok: false; size: number; mtime: string }
+
 async function readChunkedBinary(
   tunnelManager: DeviceTunnelManager,
   device: TunnelDevice,
   path: string,
   maxTotalBytes: number
-): Promise<{ result: ReadFileResult; bytes: Uint8Array } | null> {
+): Promise<ChunkedBinaryRead> {
   const first = await tunnelManager.readFile(device, path, { maxBytes: RPC_READ_CHUNK_BYTES })
-  if (first.size > maxTotalBytes) return null
+  if (first.size > maxTotalBytes) {
+    return { ok: false, size: first.size, mtime: first.mtime }
+  }
   const chunks: Uint8Array[] = [bytesOfReadResult(first)]
   let offset = first.offset + first.bytes_read
   let lastEof = first.eof
@@ -195,9 +204,10 @@ async function readChunkedBinary(
     offset += next.bytes_read
     lastEof = next.eof
   }
-  if (!lastEof) return null
+  if (!lastEof) return { ok: false, size: first.size, mtime: first.mtime }
   const bytes = concatBytes(chunks)
   return {
+    ok: true,
     result: {
       ...first,
       bytes_read: bytes.byteLength,
@@ -205,6 +215,103 @@ async function readChunkedBinary(
     },
     bytes,
   }
+}
+
+export interface FileFallbackActionCardProps {
+  path: string
+  name: string
+  size: number | null
+  reason: "binary" | "too_large" | "truncated"
+  previewLimit?: number
+  loadedBytes?: number
+  driveEnabled: boolean
+  driveLimitHint?: string | null
+  downloading?: boolean
+  savingToDrive?: boolean
+  onDownload: () => void
+  onSaveToDrive?: () => void
+}
+
+/**
+ * Fallback preview surface for non-previewable binaries and oversized files.
+ * Files larger than `DOWNLOAD_MAX_BYTES` (10 MiB) replace the direct RPC download button
+ * with a direct-to-Cloud-Drive transfer CTA (or a clear explanation when Drive is off).
+ */
+export function FileFallbackActionCard({
+  path,
+  name,
+  size,
+  reason,
+  previewLimit,
+  loadedBytes,
+  driveEnabled,
+  driveLimitHint,
+  downloading = false,
+  savingToDrive = false,
+  onDownload,
+  onSaveToDrive,
+}: FileFallbackActionCardProps) {
+  const { t } = useI18n()
+  const tooLargeForDirect = exceedsDirectDownload(size)
+
+  const description = tooLargeForDirect
+    ? t(driveEnabled ? "preview.tooLargeForDirectDownloadDrive" : "preview.tooLargeForDirectDownloadNoDrive", {
+        size: formatSize(size!),
+        limit: formatSize(DOWNLOAD_MAX_BYTES),
+      })
+    : reason === "too_large" && previewLimit && size !== null
+      ? t("preview.mediaTooLarge", {
+          size: formatSize(size),
+          limit: formatSize(previewLimit),
+        })
+      : reason === "truncated" && loadedBytes !== undefined
+        ? t("panel.truncated", { size: formatSize(loadedBytes) })
+        : t("panel.binary")
+
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-2xl bg-background p-8 text-center">
+      <FileTypeIcon path={path} className="size-8 stroke-[1.5] text-muted-foreground" />
+      <div className="space-y-1">
+        <p className="break-all text-sm font-medium text-foreground">{name}</p>
+        <p className="max-w-sm text-balance text-xs leading-relaxed text-muted-foreground">{description}</p>
+      </div>
+
+      {tooLargeForDirect ? (
+        driveEnabled && onSaveToDrive ? (
+          <div className="flex flex-col items-center gap-2">
+            <Button variant="outline" size="sm" disabled={savingToDrive} onClick={onSaveToDrive}>
+              {savingToDrive ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <CloudUploadIcon className="size-3.5" />
+              )}
+              {savingToDrive ? t("preview.savingToDrive") : t("preview.saveToDrive")}
+            </Button>
+            {driveLimitHint && (
+              <p className="max-w-sm text-[11px] leading-relaxed text-muted-foreground">{driveLimitHint}</p>
+            )}
+          </div>
+        ) : null
+      ) : (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button variant="outline" size="sm" disabled={downloading} onClick={onDownload}>
+            {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+            {t("attach.download")}
+          </Button>
+          {driveEnabled && onSaveToDrive && (
+            <Button variant="ghost" size="sm" disabled={savingToDrive} onClick={onSaveToDrive}>
+              {savingToDrive ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <CloudUploadIcon className="size-3.5" />
+              )}
+              {savingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 type ViewMode = "rendered" | "source" | "table" | "tree" | "formatted"
@@ -351,13 +458,13 @@ export function FilePreview({
           const limit = mediaLimitForKind(fileKind)
           const assembled = await readChunkedBinary(tunnelManager, device, path, limit)
           if (!alive) return
-          if (!assembled) {
+          if (!assembled.ok) {
             setState({
               path,
               payload: {
                 kind: "binary_meta",
-                size: stat?.size ?? 0,
-                mtime: stat?.mtime ?? "",
+                size: stat?.size ?? assembled.size,
+                mtime: stat?.mtime ?? assembled.mtime,
                 reason: "too_large",
                 limit,
               },
@@ -618,6 +725,40 @@ export function FilePreview({
   }, [active, error, path, t])
   const hasStatusScope = useStatusCapsuleNotice(`file-preview:${path}`, previewErrorItems, 55)
 
+  const displaySize =
+    payload?.kind === "ready"
+      ? payload.result.size
+      : payload?.kind === "binary_meta"
+        ? payload.size
+        : null
+  const tooLargeForDirectDownload = exceedsDirectDownload(displaySize)
+  const isSavingToDrive = Boolean(
+    device &&
+      driveTransfers?.tasks.some(
+        (task) =>
+          task.sourceKind === "device" &&
+          task.sourceDeviceId === device.id &&
+          task.sourcePath === path &&
+          isActiveTransferStatus(task.status)
+      )
+  )
+  const saveCurrentFileToDrive = useCallback(() => {
+    if (!driveTransfers || !device) return
+    driveTransfers.enqueueDeviceFile({
+      device,
+      path,
+      name,
+      ...(displaySize !== null ? { size: displaySize } : {}),
+    })
+  }, [device, displaySize, driveTransfers, name, path])
+  const driveQuota = driveTransfers?.quota ?? null
+  const drivePendingBytes = driveTransfers?.pendingBytes ?? 0
+  const driveLimitHint = useMemo(() => {
+    if (!driveEnabled || isSavingToDrive || displaySize === null || !driveQuota) return null
+    const plan = planDriveUpload(displaySize, driveQuota, drivePendingBytes)
+    return plan.ok ? null : driveUploadRejection(plan, name, t)
+  }, [displaySize, driveEnabled, drivePendingBytes, driveQuota, isSavingToDrive, name, t])
+
   if (payload?.kind === "directory") {
     return (
       <FileBrowser
@@ -630,13 +771,6 @@ export function FilePreview({
       />
     )
   }
-
-  const displaySize =
-    payload?.kind === "ready"
-      ? payload.result.size
-      : payload?.kind === "binary_meta"
-        ? payload.size
-        : null
 
   return (
     <div className={cn("flex min-h-0 flex-col gap-2.5", className)}>
@@ -778,22 +912,20 @@ export function FilePreview({
               </Button>
             )}
 
-            {driveEnabled && payload && device && (
+            {!tooLargeForDirectDownload && driveEnabled && payload && device && (
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label={t("drive.uploadToDrive")}
-                title={t("drive.uploadToDrive")}
-                onClick={() =>
-                  driveTransfers?.enqueueDeviceFile({
-                    device,
-                    path,
-                    name,
-                    ...(displaySize !== null ? { size: displaySize } : {}),
-                  })
-                }
+                disabled={isSavingToDrive}
+                aria-label={isSavingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
+                title={isSavingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
+                onClick={saveCurrentFileToDrive}
               >
-                <CloudUploadIcon className="size-3.5" />
+                {isSavingToDrive ? (
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                ) : (
+                  <CloudUploadIcon className="size-3.5" />
+                )}
               </Button>
             )}
 
@@ -810,18 +942,52 @@ export function FilePreview({
               <RefreshCwIcon className="size-3.5" />
             </Button>
 
-            {payload && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("attach.download")}
-                title={t("attach.download")}
-                disabled={downloading}
-                onClick={() => void download()}
-              >
-                {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-              </Button>
-            )}
+            {payload &&
+              (tooLargeForDirectDownload ? (
+                driveEnabled && device ? (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={isSavingToDrive}
+                    title={t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) })}
+                    onClick={saveCurrentFileToDrive}
+                  >
+                    {isSavingToDrive ? (
+                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    ) : (
+                      <CloudUploadIcon className="size-3.5" />
+                    )}
+                    {isSavingToDrive ? t("preview.savingToDrive") : t("preview.saveToDrive")}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled
+                    aria-label={t("preview.tooLargeForDirectDownloadNoDrive", {
+                      size: formatSize(displaySize!),
+                      limit: formatSize(DOWNLOAD_MAX_BYTES),
+                    })}
+                    title={t("preview.tooLargeForDirectDownloadNoDrive", {
+                      size: formatSize(displaySize!),
+                      limit: formatSize(DOWNLOAD_MAX_BYTES),
+                    })}
+                  >
+                    <DownloadIcon className="size-3.5" />
+                  </Button>
+                )
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("attach.download")}
+                  title={t("attach.download")}
+                  disabled={downloading}
+                  onClick={() => void download()}
+                >
+                  {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+                </Button>
+              ))}
           </div>
         )}
       </div>
@@ -880,24 +1046,19 @@ export function FilePreview({
             {t("common.loading")}
           </div>
         ) : payload.kind === "binary_meta" ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
-            <FileTypeIcon path={path} className="size-8 stroke-[1.5] text-muted-foreground" />
-            <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">{name}</p>
-              <p className="max-w-sm text-xs text-muted-foreground">
-                {payload.reason === "too_large" && payload.limit
-                  ? t("preview.mediaTooLarge", {
-                      size: formatSize(payload.size),
-                      limit: formatSize(payload.limit),
-                    })
-                  : t("panel.binary")}
-              </p>
-            </div>
-            <Button variant="outline" size="sm" disabled={downloading} onClick={() => void download()}>
-              {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-              {t("attach.download")}
-            </Button>
-          </div>
+          <FileFallbackActionCard
+            path={path}
+            name={name}
+            size={payload.size}
+            reason={payload.reason}
+            previewLimit={payload.limit}
+            driveEnabled={driveEnabled}
+            driveLimitHint={driveLimitHint}
+            downloading={downloading}
+            savingToDrive={isSavingToDrive}
+            onDownload={() => void download()}
+            onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
+          />
         ) : (fileKind === "image" || (fileKind === "svg" && viewMode === "rendered")) && blobUrl ? (
           <ImageFileViewer blobUrl={blobUrl} name={name} path={path} />
         ) : fileKind === "audio" && blobUrl ? (
@@ -912,18 +1073,19 @@ export function FilePreview({
             onDownload={() => void download()}
           />
         ) : payload.result.encoding === "base64" ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
-            <FileTypeIcon path={path} className="size-8 stroke-[1.5] text-muted-foreground" />
-            <p className="text-xs text-muted-foreground">
-              {isMediaKind(fileKind)
-                ? t("panel.truncated", { size: formatSize(payload.result.bytes_read) })
-                : t("panel.binary")}
-            </p>
-            <Button variant="outline" size="sm" disabled={downloading} onClick={() => void download()}>
-              {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-              {t("attach.download")}
-            </Button>
-          </div>
+          <FileFallbackActionCard
+            path={path}
+            name={name}
+            size={payload.result.size}
+            reason={isMediaKind(fileKind) ? "truncated" : "binary"}
+            loadedBytes={payload.result.bytes_read}
+            driveEnabled={driveEnabled}
+            driveLimitHint={driveLimitHint}
+            downloading={downloading}
+            savingToDrive={isSavingToDrive}
+            onDownload={() => void download()}
+            onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
+          />
         ) : fileKind === "markdown" && viewMode === "rendered" ? (
           <DeviceMarkdownPreview
             content={payload.result.content}
@@ -1211,6 +1373,22 @@ export function FileBrowser({
 
   const hasStatusScope = useStatusCapsuleNotice("file-browser", fileBrowserErrorItems, 60)
 
+  const savingPaths = useMemo(() => {
+    const out = new Set<string>()
+    if (!device || !driveTransfers) return out
+    for (const task of driveTransfers.tasks) {
+      if (
+        task.sourceKind === "device" &&
+        task.sourceDeviceId === device.id &&
+        task.sourcePath &&
+        isActiveTransferStatus(task.status)
+      ) {
+        out.add(task.sourcePath)
+      }
+    }
+    return out
+  }, [device, driveTransfers])
+
   if (!device || device.presence !== "online") {
     return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
   }
@@ -1237,6 +1415,8 @@ export function FileBrowser({
       const kids = children[entry.path]
       const active = !onOpenFile && file === entry.path
       const isDownloading = downloadingPath === entry.path
+      const isSavingRow = !entry.is_dir && savingPaths.has(entry.path)
+      const rowTooLargeForDirect = !entry.is_dir && exceedsDirectDownload(entry.size)
       const canOpenNewTab = !entry.is_dir && Boolean(onOpenFile || onOpenInNewTab)
       const handleOpenNewTab = () => {
         if (onOpenFile) onOpenFile(entry.path)
@@ -1288,18 +1468,34 @@ export function FileBrowser({
                       icon: "folder-open",
                       onSelect: () => void load(entry.path),
                     }
-                  : {
-                      id: "download-file",
-                      label: t("attach.download"),
-                      icon: "download",
-                      disabled: isDownloading,
-                      onSelect: () => void downloadEntry(entry),
-                    },
-                !entry.is_dir && driveEnabled
+                  : rowTooLargeForDirect
+                    ? driveEnabled
+                      ? {
+                          id: "save-to-drive",
+                          label: isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive"),
+                          icon: "arrow-up",
+                          disabled: isSavingRow,
+                          onSelect: () => uploadEntryToDrive(entry),
+                        }
+                      : {
+                          id: "download-file",
+                          label: t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) }),
+                          icon: "download",
+                          disabled: true,
+                        }
+                    : {
+                        id: "download-file",
+                        label: t("attach.download"),
+                        icon: "download",
+                        disabled: isDownloading,
+                        onSelect: () => void downloadEntry(entry),
+                      },
+                !entry.is_dir && !rowTooLargeForDirect && driveEnabled
                   ? {
                       id: "upload-to-drive",
-                      label: t("drive.uploadToDrive"),
+                      label: isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive"),
                       icon: "arrow-up",
+                      disabled: isSavingRow,
                       onSelect: () => uploadEntryToDrive(entry),
                     }
                   : null,
@@ -1351,7 +1547,7 @@ export function FileBrowser({
               <span className="min-w-0 flex-1 truncate">{entry.name}</span>
               {!entry.is_dir && (
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {isDownloading ? (
+                  {isDownloading || isSavingRow ? (
                     <LoaderCircleIcon className="size-3.5 animate-spin" />
                   ) : (
                     formatSize(entry.size)
@@ -1399,15 +1595,37 @@ export function FileBrowser({
                         {t("panel.openInTab")}
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem disabled={isDownloading} onClick={() => void downloadEntry(entry)}>
-                      <DownloadIcon />
-                      {t("attach.download")}
-                    </DropdownMenuItem>
-                    {driveEnabled && (
-                      <DropdownMenuItem onClick={() => uploadEntryToDrive(entry)}>
-                        <CloudUploadIcon />
-                        {t("drive.uploadToDrive")}
-                      </DropdownMenuItem>
+                    {rowTooLargeForDirect ? (
+                      driveEnabled ? (
+                        <DropdownMenuItem disabled={isSavingRow} onClick={() => uploadEntryToDrive(entry)}>
+                          {isSavingRow ? <LoaderCircleIcon className="animate-spin" /> : <CloudUploadIcon />}
+                          {isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive")}
+                        </DropdownMenuItem>
+                      ) : (
+                        <DropdownMenuItem
+                          disabled
+                          title={t("preview.tooLargeForDirectDownloadNoDrive", {
+                            size: formatSize(entry.size),
+                            limit: formatSize(DOWNLOAD_MAX_BYTES),
+                          })}
+                        >
+                          <DownloadIcon />
+                          {t("attach.download")}
+                        </DropdownMenuItem>
+                      )
+                    ) : (
+                      <>
+                        <DropdownMenuItem disabled={isDownloading} onClick={() => void downloadEntry(entry)}>
+                          <DownloadIcon />
+                          {t("attach.download")}
+                        </DropdownMenuItem>
+                        {driveEnabled && (
+                          <DropdownMenuItem disabled={isSavingRow} onClick={() => uploadEntryToDrive(entry)}>
+                            {isSavingRow ? <LoaderCircleIcon className="animate-spin" /> : <CloudUploadIcon />}
+                            {isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
+                          </DropdownMenuItem>
+                        )}
+                      </>
                     )}
                   </>
                 )}

@@ -1,12 +1,18 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
+import { TransferRow } from "@/components/drive/drive-uploads"
 import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
+import { FileFallbackActionCard } from "@/components/workbench/file-browser"
 import { CsvTableViewer, ImageFileViewer, JsonTreeViewer } from "@/components/workbench/media-file-viewers"
 import { classifyPreviewFile, languageForPath, mimeOfPath } from "@/lib/workbench/file-lang"
 import {
+  DOWNLOAD_MAX_BYTES,
+  exceedsDirectDownload,
   FilePreviewCache,
   findLineMatches,
+  IMAGE_PDF_PREVIEW_MAX_BYTES,
+  MEDIA_PREVIEW_MAX_BYTES,
   parseDelimitedTable,
   resolveRelativeDevicePath,
   shouldHighlightCode,
@@ -176,5 +182,138 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
 
     const plainHtml = renderToStaticMarkup(<HighlightedText text={"x".repeat(3000)} path="/a/min.js" />)
     expect(plainHtml).toContain("data-slot=\"code-block\"")
+  })
+
+  it("enforces 10 MiB direct RPC download & inline media caps via exceedsDirectDownload", () => {
+    expect(DOWNLOAD_MAX_BYTES).toBe(10 * 1024 * 1024)
+    expect(IMAGE_PDF_PREVIEW_MAX_BYTES).toBe(DOWNLOAD_MAX_BYTES)
+    expect(MEDIA_PREVIEW_MAX_BYTES).toBe(DOWNLOAD_MAX_BYTES)
+    expect(exceedsDirectDownload(null)).toBe(false)
+    expect(exceedsDirectDownload(undefined)).toBe(false)
+    expect(exceedsDirectDownload(Number.NaN)).toBe(false)
+    expect(exceedsDirectDownload(0)).toBe(false)
+    expect(exceedsDirectDownload(10 * 1024 * 1024)).toBe(false)
+    expect(exceedsDirectDownload(10 * 1024 * 1024 + 1)).toBe(true)
+  })
+
+  it("replaces Download with Save to Cloud Drive in FileFallbackActionCard when file exceeds 10 MiB", () => {
+    const oversizedDriveOn = renderToStaticMarkup(
+      <FileFallbackActionCard
+        path="/Users/demo/Agents-Anywhere.dmg"
+        name="Agents-Anywhere.dmg"
+        size={627 * 1024 * 1024}
+        reason="binary"
+        driveEnabled
+        onDownload={() => undefined}
+        onSaveToDrive={() => undefined}
+      />
+    )
+    expect(oversizedDriveOn).toContain("Agents-Anywhere.dmg")
+    expect(oversizedDriveOn).toContain("627 MB")
+    expect(oversizedDriveOn).toContain("10 MB")
+    expect(oversizedDriveOn).toMatch(/转存到云盘|Save to Cloud Drive/)
+    expect(oversizedDriveOn).not.toMatch(/>\s*(下载|Download)\s*</)
+
+    const oversizedSaving = renderToStaticMarkup(
+      <FileFallbackActionCard
+        path="/Users/demo/Agents-Anywhere.dmg"
+        name="Agents-Anywhere.dmg"
+        size={627 * 1024 * 1024}
+        reason="binary"
+        driveEnabled
+        savingToDrive
+        onDownload={() => undefined}
+        onSaveToDrive={() => undefined}
+      />
+    )
+    expect(oversizedSaving).toContain("animate-spin")
+    expect(oversizedSaving).toMatch(/正在转存|Saving…/)
+
+    const oversizedDriveOff = renderToStaticMarkup(
+      <FileFallbackActionCard
+        path="/Users/demo/Agents-Anywhere.dmg"
+        name="Agents-Anywhere.dmg"
+        size={627 * 1024 * 1024}
+        reason="too_large"
+        previewLimit={10 * 1024 * 1024}
+        driveEnabled={false}
+        onDownload={() => undefined}
+      />
+    )
+    expect(oversizedDriveOff).toContain("10 MB")
+    expect(oversizedDriveOff).not.toContain("<button")
+
+    const smallBinary = renderToStaticMarkup(
+      <FileFallbackActionCard
+        path="/Users/demo/archive.zip"
+        name="archive.zip"
+        size={3 * 1024 * 1024}
+        reason="binary"
+        driveEnabled
+        onDownload={() => undefined}
+        onSaveToDrive={() => undefined}
+      />
+    )
+    expect(smallBinary).toMatch(/下载|Download/)
+    expect(smallBinary).toMatch(/上传到云盘|Upload to Cloud Drive/)
+  })
+
+  it("renders direct-stream device uploads in TransferRow with indeterminate progress and real file size", () => {
+    const uploadingHtml = renderToStaticMarkup(
+      <ul>
+        <TransferRow
+          task={{
+            id: "drv_tx_1",
+            name: "Agents-Anywhere.dmg",
+            folder: "/",
+            size: 627 * 1024 * 1024,
+            transferred: 0,
+            status: "uploading",
+            sourceKind: "device",
+            sourceDeviceId: "dev_1",
+            sourceDeviceName: "MacBook Pro",
+            sourcePath: "/Users/demo/Agents-Anywhere.dmg",
+            directStream: true,
+            createdAt: Date.now(),
+          }}
+          onCancel={() => undefined}
+          onRetry={() => undefined}
+          onDismiss={() => undefined}
+          onOpenFile={() => undefined}
+        />
+      </ul>
+    )
+    expect(uploadingHtml).toContain('role="progressbar"')
+    expect(uploadingHtml).toContain("627 MB")
+    expect(uploadingHtml).toMatch(/正在从设备直传云盘|Streaming from device/)
+    expect(uploadingHtml).not.toContain("0 B /")
+    expect(uploadingHtml).not.toContain("0%")
+
+    const hashingHtml = renderToStaticMarkup(
+      <ul>
+        <TransferRow
+          task={{
+            id: "drv_tx_2",
+            name: "video.mp4",
+            folder: "/",
+            size: 120 * 1024 * 1024,
+            transferred: 0,
+            status: "reading",
+            sourceKind: "device",
+            sourceDeviceId: "dev_1",
+            sourceDeviceName: "MacBook Pro",
+            sourcePath: "/Users/demo/video.mp4",
+            directStream: true,
+            createdAt: Date.now(),
+          }}
+          onCancel={() => undefined}
+          onRetry={() => undefined}
+          onDismiss={() => undefined}
+          onOpenFile={() => undefined}
+        />
+      </ul>
+    )
+    expect(hashingHtml).toContain('role="progressbar"')
+    expect(hashingHtml).toMatch(/正在设备上计算校验|Preparing file on device/)
   })
 })

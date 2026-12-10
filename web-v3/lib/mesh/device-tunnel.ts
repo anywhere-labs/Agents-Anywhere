@@ -2182,7 +2182,8 @@ export class DeviceTunnelManager {
   async statFile(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     filePath: string,
-    includeSha256 = false
+    includeSha256 = false,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<{
     path: string
     name: string
@@ -2194,7 +2195,7 @@ export class DeviceTunnelManager {
     sha256: string | null
   }> {
     return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_stat(filePath, includeSha256)
+      const res = await new DeviceClient(mesh, device.id).fs_stat(filePath, includeSha256, options)
       return {
         path: res.path,
         name: res.name,
@@ -2330,6 +2331,31 @@ export class DeviceTunnelManager {
         name: payload.name,
         mime: payload.mime ?? "application/octet-stream",
         size: res.size_bytes,
+      }
+    })
+  }
+
+  async pushDriveFile(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    payload: {
+      filePath: string
+      uploadUrl: string
+      headers?: Record<string, string>
+    },
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<{ path: string; size_bytes: number; sha256: string; etag: string | null }> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).push_drive_file(
+        payload.filePath,
+        payload.uploadUrl,
+        payload.headers,
+        options
+      )
+      return {
+        path: res.path,
+        size_bytes: res.size_bytes,
+        sha256: res.sha256,
+        etag: res.etag,
       }
     })
   }
