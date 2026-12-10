@@ -12,13 +12,17 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  Code2Icon,
   DownloadIcon,
   ExternalLinkIcon,
+  GlobeIcon,
   Grid2x2Icon,
   ImageOffIcon,
   LoaderCircleIcon,
   Maximize2Icon,
   MusicIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from "lucide-react"
@@ -27,7 +31,10 @@ import { toast } from "sonner"
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { getDesktopBridge, isDesktopApp, openDesktopTempPreview } from "@/lib/platform/desktop"
+import { isUsableLocalPath, runOpenLocalPath } from "@/lib/platform/local-file-actions"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { mimeOfPath, SVG_EXT } from "@/lib/workbench/file-lang"
@@ -246,30 +253,75 @@ export function VideoFileViewer({
 
 export function PdfFileViewer({
   blobUrl,
+  blob,
   name,
+  localPath,
+  isLocalDesktop,
   onDownload,
   downloading,
 }: {
   blobUrl: string
+  blob?: Blob | null
   name: string
+  localPath?: string
+  isLocalDesktop?: boolean
   onDownload: () => void
   downloading?: boolean
 }) {
   const { t } = useI18n()
+  const [openingExternal, setOpeningExternal] = useState(false)
+
+  const desktop = isDesktopApp()
+  const canOpenDesktopLocal = Boolean(desktop && isLocalDesktop && isUsableLocalPath(localPath))
+  const canOpenDesktopTemp = Boolean(
+    desktop && !canOpenDesktopLocal && blob && getDesktopBridge()?.files?.openTempPreview
+  )
+  const showExternalOpen = !desktop || canOpenDesktopLocal || canOpenDesktopTemp
+
+  const handleOpenExternal = useCallback(async () => {
+    if (canOpenDesktopLocal && localPath) {
+      await runOpenLocalPath(localPath, t)
+      return
+    }
+    if (canOpenDesktopTemp && blob) {
+      setOpeningExternal(true)
+      try {
+        const res = await openDesktopTempPreview(name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`, blob)
+        if (!res.ok) {
+          toast.error(t("localFile.openFailed", { error: res.error || "unknown" }))
+        }
+      } finally {
+        setOpeningExternal(false)
+      }
+      return
+    }
+    window.open(blobUrl, "_blank", "noopener,noreferrer")
+  }, [blob, blobUrl, canOpenDesktopLocal, canOpenDesktopTemp, localPath, name, t])
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background">
+    <div
+      data-slot="pdf-file-viewer"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background"
+    >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-card/40 px-3 py-1.5">
         <span className="text-[11px] font-medium text-muted-foreground">{t("panel.pdf")}</span>
         <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => window.open(blobUrl, "_blank", "noopener,noreferrer")}
-          >
-            <ExternalLinkIcon className="size-3" />
-            {t("preview.pdfOpenNewTab")}
-          </Button>
+          {showExternalOpen && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={openingExternal}
+              onClick={() => void handleOpenExternal()}
+            >
+              {openingExternal ? (
+                <LoaderCircleIcon className="size-3 animate-spin" />
+              ) : (
+                <ExternalLinkIcon className="size-3" />
+              )}
+              {desktop ? t("localFile.openDefault") : t("preview.pdfOpenNewTab")}
+            </Button>
+          )}
           <Button type="button" variant="ghost" size="xs" disabled={downloading} onClick={onDownload}>
             <DownloadIcon className="size-3" />
             {t("attach.download")}
@@ -284,6 +336,162 @@ export function PdfFileViewer({
     </div>
   )
 }
+
+// ── Sandboxed HTML Viewer ─────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Isolated opaque-origin sandbox policy for HTML previews.
+ * Strictly omits `allow-same-origin`, `allow-top-navigation`, and `allow-modals` so previewed HTML can never
+ * read parent DOM, `window.aaDesktop`, `localStorage`, IndexedDB vaults, or cookies on either Desktop or Web.
+ */
+export const HTML_PREVIEW_SANDBOX_SCRIPTS =
+  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+export const HTML_PREVIEW_SANDBOX_STATIC = ""
+
+export const HtmlFileViewer = memo(function HtmlFileViewer({
+  content,
+  name,
+  localPath,
+  isLocalDesktop,
+  eof = true,
+  loadedBytes,
+  totalBytes,
+  loadingMore,
+  onLoadMore,
+  className,
+}: {
+  content: string
+  name: string
+  localPath?: string
+  isLocalDesktop?: boolean
+  eof?: boolean
+  loadedBytes?: number
+  totalBytes?: number
+  loadingMore?: boolean
+  onLoadMore?: () => void
+  className?: string
+}) {
+  const { t } = useI18n()
+  const [allowScripts, setAllowScripts] = useState(true)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [expanded, setExpanded] = useState(false)
+
+  const sandboxAttr = allowScripts ? HTML_PREVIEW_SANDBOX_SCRIPTS : HTML_PREVIEW_SANDBOX_STATIC
+  const canOpenLocalBrowser = Boolean(isLocalDesktop && isUsableLocalPath(localPath))
+  const frameKey = `${allowScripts ? "js" : "static"}:${reloadNonce}`
+
+  return (
+    <div
+      data-slot="html-file-viewer"
+      className={cn("flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background", className)}
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-card/40 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          <ShieldCheckIcon className="size-3.5 shrink-0 text-success/80" aria-hidden />
+          <span className="truncate font-medium">
+            {allowScripts ? t("preview.htmlSandboxed") : t("preview.htmlStatic")}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant={allowScripts ? "secondary" : "ghost"}
+            size="xs"
+            aria-pressed={allowScripts}
+            aria-label={allowScripts ? t("preview.htmlScriptsOn") : t("preview.htmlScriptsOff")}
+            title={t("preview.htmlToggleScripts")}
+            onClick={() => {
+              setAllowScripts((v) => !v)
+              setReloadNonce((n) => n + 1)
+            }}
+          >
+            <Code2Icon className="size-3" />
+            JS
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("preview.reloadFile")}
+            title={t("preview.reloadFile")}
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            <RefreshCwIcon className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("preview.htmlFullscreen")}
+            title={t("preview.htmlFullscreen")}
+            onClick={() => setExpanded(true)}
+          >
+            <Maximize2Icon className="size-3.5" />
+          </Button>
+          {canOpenLocalBrowser && localPath && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              title={t("preview.htmlOpenBrowser")}
+              onClick={() => void runOpenLocalPath(localPath, t)}
+            >
+              <ExternalLinkIcon className="size-3" />
+              {t("preview.htmlOpenBrowser")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <iframe
+        key={frameKey}
+        srcDoc={content}
+        sandbox={sandboxAttr}
+        referrerPolicy="no-referrer"
+        title={name}
+        className="min-h-[60vh] w-full flex-1 bg-white"
+      />
+
+      {!eof && onLoadMore && loadedBytes !== undefined && totalBytes !== undefined && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-card/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+          <span className="tabular-nums">
+            {t("preview.loadedPartial", { loaded: formatSize(loadedBytes), total: formatSize(totalBytes) })}
+          </span>
+          <Button type="button" variant="outline" size="xs" disabled={loadingMore} onClick={onLoadMore}>
+            {loadingMore && <LoaderCircleIcon className="size-3 animate-spin" />}
+            {loadingMore ? t("preview.loadingMore") : t("preview.loadMore")}
+          </Button>
+        </div>
+      )}
+
+      {expanded && (
+        <Dialog open onOpenChange={setExpanded}>
+          <DialogContent className="flex h-[86dvh] max-w-[92vw] flex-col gap-3 p-4 sm:max-w-[92vw]">
+            <DialogHeader className="shrink-0 pr-8">
+              <DialogTitle className="flex items-center gap-2 truncate text-sm font-medium">
+                <GlobeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate font-mono">{name}</span>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+                  <ShieldCheckIcon className="size-3 text-success/80" aria-hidden />
+                  {allowScripts ? t("preview.htmlSandboxed") : t("preview.htmlStatic")}
+                </span>
+              </DialogTitle>
+            </DialogHeader>
+            <iframe
+              key={`expanded:${frameKey}`}
+              srcDoc={content}
+              sandbox={sandboxAttr}
+              referrerPolicy="no-referrer"
+              title={name}
+              className="min-h-0 w-full flex-1 rounded-xl border border-border/60 bg-white"
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
+  )
+})
 
 // ── CSV / TSV Table Viewer ────────────────────────────────────────────────────────────────────────────────────────
 

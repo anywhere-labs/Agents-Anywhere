@@ -13,7 +13,8 @@ import { driveErrorMessage } from "@/components/drive/drive-labels"
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
-import { HighlightedText, IMAGE_EXT, MD_EXT, PDF_EXT, languageForPath } from "@/components/workbench/file-browser"
+import { HighlightedText, HTML_EXT, IMAGE_EXT, MD_EXT, PDF_EXT, languageForPath } from "@/components/workbench/file-browser"
+import { HtmlFileViewer, PdfFileViewer } from "@/components/workbench/media-file-viewers"
 import { fetchDriveDownloadUrl } from "@/lib/api/control-http"
 import { driveExpiry, formatDriveTime, type DriveRow } from "@/lib/drive/entries"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -21,7 +22,7 @@ import { formatSize } from "@/lib/workbench/time"
 import { cn } from "@/lib/utils"
 
 type FileRow = Extract<DriveRow, { kind: "file" }>
-type PreviewKind = "image" | "pdf" | "markdown" | "text"
+type PreviewKind = "image" | "pdf" | "markdown" | "html" | "text"
 
 const BINARY_MAX = 20 * 1024 * 1024
 const TEXT_MAX = 1024 * 1024
@@ -37,9 +38,11 @@ function previewKindOf(row: FileRow): PreviewKind | null {
         ? "pdf"
         : MD_EXT.test(name)
           ? "markdown"
-          : TEXT_MIME.test(mime) || languageForPath(name) !== "text" || /\.(txt|log|csv|tsv)$/i.test(name)
-            ? "text"
-            : null
+          : mime === "text/html" || HTML_EXT.test(name)
+            ? "html"
+            : TEXT_MIME.test(mime) || languageForPath(name) !== "text" || /\.(txt|log|csv|tsv)$/i.test(name)
+              ? "text"
+              : null
 }
 
 const previewLimit = (kind: PreviewKind) => (kind === "image" || kind === "pdf" ? BINARY_MAX : TEXT_MAX)
@@ -83,10 +86,12 @@ export function DrivePreview({
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const serverUrl = activeAccount?.serverUrl ?? null
   const kind = drivePreviewKind(row)
-  const fetchable = kind === "image" || kind === "pdf" || kind === "markdown" || kind === "text"
+  const fetchable = kind === "image" || kind === "pdf" || kind === "markdown" || kind === "html" || kind === "text"
   const key = `${row.id}:${row.modifiedAt}`
   const [loaded, setLoaded] = useState<Loaded | null>(null)
-  const [showSource, setShowSource] = useState(false)
+  const [sourceToggle, setSourceToggle] = useState<{ key: string; show: boolean }>({ key, show: false })
+  const showSource = sourceToggle.key === key ? sourceToggle.show : false
+  const toggleSource = () => setSourceToggle({ key, show: !showSource })
 
   useEffect(() => {
     if (!fetchable || !serverUrl) return
@@ -168,13 +173,22 @@ export function DrivePreview({
     // eslint-disable-next-line @next/next/no-img-element
     body = <img src={blobUrl} alt={label} className="mx-auto max-h-full max-w-full rounded-2xl object-contain" />
   else if (kind === "pdf" && blobUrl)
-    body = <iframe src={blobUrl} title={label} className="h-full min-h-[60vh] w-full rounded-2xl bg-background" />
+    body = (
+      <PdfFileViewer
+        blobUrl={blobUrl}
+        blob={shown.blob}
+        name={label}
+        onDownload={() => handlers.onDownload(row)}
+      />
+    )
   else if (kind === "markdown" && !showSource)
     body = (
       <div className="rounded-2xl bg-background px-5 py-4 text-sm">
         <Markdown>{shown.text ?? ""}</Markdown>
       </div>
     )
+  else if (kind === "html" && !showSource)
+    body = <HtmlFileViewer content={shown.text ?? ""} name={label} />
   else if (languageForPath(row.name) === "text")
     // Plain text (notes, transcripts, logs) wraps; code keeps its lines.
     body = (
@@ -197,8 +211,8 @@ export function DrivePreview({
         <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={row.path}>
           {label}
         </h2>
-        {kind === "markdown" && shown?.text !== undefined && (
-          <Button variant="ghost" size="xs" onClick={() => setShowSource((v) => !v)}>
+        {(kind === "markdown" || kind === "html") && shown?.text !== undefined && (
+          <Button variant="ghost" size="xs" onClick={toggleSource}>
             {showSource ? t("panel.rendered") : t("panel.source")}
           </Button>
         )}
@@ -230,7 +244,7 @@ export function DrivePreview({
         )}
       </p>
       {row.nameHidden && <p className="truncate font-mono text-xs text-muted-foreground">{row.name}</p>}
-      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">{body}</div>
     </div>
   )
 }

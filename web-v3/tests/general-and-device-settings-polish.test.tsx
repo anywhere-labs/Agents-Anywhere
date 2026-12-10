@@ -32,6 +32,18 @@ describe("General & Device settings polish contracts", () => {
     expect(src).toContain('aria-label={t("settings.autoReorderSessionOnSend")}')
     expect(src).toContain('aria-label={t("settings.autoReorderProjectOnSend")}')
     expect(src).toContain("pending={confirmBusy}")
+    // Regression guard: SEND_WHILE_RUNNING_OPTIONS labels are MessageKeys and must be translated via t(label).
+    expect(src).toMatch(/SEND_WHILE_RUNNING_OPTIONS\.map[\s\S]*?\{t\(label\)\}/)
+
+    const parts = fs.readFileSync(path.join(ROOT, "components/workbench/settings-parts.tsx"), "utf8")
+    expect(parts).toContain("min-w-[min(12rem,100%)]")
+
+    const onboarding = fs.readFileSync(path.join(ROOT, "components/workbench/onboarding-dialog.tsx"), "utf8")
+    expect(onboarding).not.toContain("{activeAccount.serverUrl}")
+
+    const enroll = fs.readFileSync(path.join(ROOT, "components/desktop/device-enrollment-dialog.tsx"), "utf8")
+    expect(enroll).not.toContain("DeviceColorSwatchGroup")
+    expect(enroll).not.toContain("desktop.enrollIdentityLabel")
   })
 
   it("keeps DeviceSettingsDialog offline/loading states explicit and shows formatted key fingerprints", () => {

@@ -489,7 +489,7 @@ function SettingsBody({
                       )}
                     >
                       <Icon className="size-3.5 shrink-0" />
-                      {label}
+                      {t(label)}
                     </button>
                   ))}
                 </div>

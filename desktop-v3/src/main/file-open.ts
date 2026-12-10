@@ -9,7 +9,9 @@
  */
 
 import { execFile, spawn } from "node:child_process";
-import { existsSync, promises as fsPromises } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, promises as fsPromises, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -536,4 +538,82 @@ export async function openLocalPathWithApp(
   }
 
   return spawnDetachedApp(resolvedApp, [target], env);
+}
+
+// ── Temporary preview export for remote / Cloud Drive PDFs ───────────────────────────────────────────────────────
+
+/** Hard size cap for opening remote/Drive PDF blobs via the OS default PDF reader (matches Drive 20 MiB preview cap). */
+export const TEMP_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+const TEMP_PREVIEW_ALLOWED_EXTS = new Set([".pdf"]);
+
+/**
+ * Sanitize a remote/Drive filename for safe temporary preview on disk.
+ * Allows ONLY `.pdf` files and strips path traversal, control chars, and Windows-illegal characters.
+ */
+export function sanitizeTempPreviewFileName(rawName: unknown): string | null {
+  if (typeof rawName !== "string") return null;
+  const trimmed = rawName.trim();
+  if (!trimmed || trimmed.includes("\0")) return null;
+  const base = trimmed.split(/[\\/]/u).pop() ?? "";
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/gu, "_")
+    .replace(/^\.+/u, "")
+    .trim();
+  const ext = path.extname(cleaned).toLowerCase();
+  if (!TEMP_PREVIEW_ALLOWED_EXTS.has(ext)) return null;
+  const stem = cleaned.slice(0, cleaned.length - ext.length).trim() || "document";
+  const maxStemLen = Math.max(1, 120 - ext.length);
+  return `${stem.slice(0, maxStemLen)}${ext}`;
+}
+
+function sessionTempPreviewRoot(tempBaseDir = os.tmpdir()): string {
+  return path.join(tempBaseDir, `aa-desktop-preview-${process.pid}`);
+}
+
+function normalizePreviewBytes(raw: unknown): Uint8Array | null {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  return null;
+}
+
+/**
+ * Write a validated remote/Drive `.pdf` byte payload into an isolated per-process temp folder (`0o700`/`0o600`)
+ * and hand it to `shell.openPath` so Desktop users can open remote PDFs in macOS Preview / Windows PDF viewer.
+ */
+export async function openTempPreviewBytes(
+  rawName: unknown,
+  rawData: unknown,
+  deps: {
+    shellOpenPath: (targetPath: string) => Promise<string>;
+    tempBaseDir?: string;
+  },
+): Promise<DesktopFileActionResult> {
+  const safeName = sanitizeTempPreviewFileName(rawName);
+  if (!safeName) return { ok: false, error: "unsupported_preview_type" };
+  const bytes = normalizePreviewBytes(rawData);
+  if (!bytes || bytes.byteLength === 0) return { ok: false, error: "empty_preview" };
+  if (bytes.byteLength > TEMP_PREVIEW_MAX_BYTES) return { ok: false, error: "preview_too_large" };
+
+  const root = sessionTempPreviewRoot(deps.tempBaseDir);
+  const slotDir = path.join(root, randomUUID());
+  const filePath = path.join(slotDir, safeName);
+  try {
+    await fsPromises.mkdir(slotDir, { recursive: true, mode: 0o700 });
+    await fsPromises.writeFile(filePath, bytes, { mode: 0o600 });
+    const err = await deps.shellOpenPath(filePath);
+    if (err) return { ok: false, error: err };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Synchronously remove this Desktop process's temporary preview directory during app shutdown. */
+export function cleanupTempPreviewDir(tempBaseDir = os.tmpdir()): void {
+  try {
+    rmSync(sessionTempPreviewRoot(tempBaseDir), { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup on exit; OS temp cleaner handles locked files on Windows.
+  }
 }

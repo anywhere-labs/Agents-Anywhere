@@ -490,6 +490,7 @@ export interface DesktopBridge {
     showInFolder?: (filePath: string) => Promise<DesktopFileActionResult>
     listOpenWithApps?: (filePath: string) => Promise<DesktopOpenWithApp[]>
     openWith?: (filePath: string, appPath?: string | null) => Promise<DesktopFileActionResult>
+    openTempPreview?: (name: string, data: Uint8Array) => Promise<DesktopFileActionResult>
   }
   readonly notifications?: {
     show(payload: DesktopNotificationPayload): Promise<boolean>
@@ -768,6 +769,24 @@ export async function openDesktopPathWith(
   if (!fn) return { ok: false, error: "unavailable" }
   try {
     return await fn(filePath, appPath ?? null)
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * Hand a remote/Cloud Drive PDF Blob to Desktop's main process so it writes into an isolated
+ * session temp directory and opens in the OS default PDF reader (e.g. macOS Preview / Windows Edge).
+ */
+export async function openDesktopTempPreview(
+  name: string,
+  blob: Blob,
+): Promise<DesktopFileActionResult> {
+  const fn = getDesktopBridge()?.files?.openTempPreview
+  if (!fn) return { ok: false, error: "unavailable" }
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    return await fn(name, bytes)
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }

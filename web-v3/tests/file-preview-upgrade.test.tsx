@@ -1,11 +1,20 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
+import { drivePreviewKind } from "@/components/drive/drive-preview"
 import { TransferRow } from "@/components/drive/drive-uploads"
 import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
 import { FileFallbackActionCard } from "@/components/workbench/file-browser"
-import { CsvTableViewer, ImageFileViewer, JsonTreeViewer } from "@/components/workbench/media-file-viewers"
-import { classifyPreviewFile, languageForPath, mimeOfPath } from "@/lib/workbench/file-lang"
+import {
+  CsvTableViewer,
+  HTML_PREVIEW_SANDBOX_SCRIPTS,
+  HTML_PREVIEW_SANDBOX_STATIC,
+  HtmlFileViewer,
+  ImageFileViewer,
+  JsonTreeViewer,
+  PdfFileViewer,
+} from "@/components/workbench/media-file-viewers"
+import { classifyPreviewFile, HTML_EXT, languageForPath, mimeOfPath } from "@/lib/workbench/file-lang"
 import {
   DOWNLOAD_MAX_BYTES,
   exceedsDirectDownload,
@@ -46,6 +55,11 @@ describe("file-lang classification & languages", () => {
     expect(classifyPreviewFile("/a/data.tsv")).toBe("csv")
     expect(classifyPreviewFile("/a/config.json")).toBe("json")
     expect(classifyPreviewFile("/a/README.md")).toBe("markdown")
+    expect(classifyPreviewFile("/a/index.html")).toBe("html")
+    expect(classifyPreviewFile("/a/report.HTM")).toBe("html")
+    expect(HTML_EXT.test("/a/demo.html")).toBe(true)
+    expect(languageForPath("/a/index.html")).toBe("html")
+    expect(mimeOfPath("/a/index.htm")).toBe("text/html")
     expect(classifyPreviewFile("/a/archive.zip")).toBe("binary")
     expect(classifyPreviewFile("/a/app.tsx")).toBe("code")
   })
@@ -315,5 +329,96 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
     )
     expect(hashingHtml).toContain('role="progressbar"')
     expect(hashingHtml).toMatch(/正在设备上计算校验|Preparing file on device/)
+  })
+
+  it("renders HtmlFileViewer inside an isolated opaque-origin sandbox without allow-same-origin", () => {
+    expect(HTML_PREVIEW_SANDBOX_SCRIPTS).toContain("allow-scripts")
+    expect(HTML_PREVIEW_SANDBOX_SCRIPTS).not.toContain("allow-same-origin")
+    expect(HTML_PREVIEW_SANDBOX_SCRIPTS).not.toContain("allow-top-navigation")
+    expect(HTML_PREVIEW_SANDBOX_SCRIPTS).not.toContain("allow-modals")
+    expect(HTML_PREVIEW_SANDBOX_STATIC).toBe("")
+
+    const html = renderToStaticMarkup(
+      <HtmlFileViewer
+        content="<h1>Hello</h1><script>window.__ran=1</script>"
+        name="demo.html"
+        localPath="/Users/demo/demo.html"
+        isLocalDesktop={false}
+        eof={false}
+        loadedBytes={1024 * 1024}
+        totalBytes={2 * 1024 * 1024}
+        onLoadMore={() => undefined}
+      />
+    )
+    expect(html).toContain('data-slot="html-file-viewer"')
+    expect(html).toContain(`sandbox="${HTML_PREVIEW_SANDBOX_SCRIPTS}"`)
+    expect(html).toContain('referrerPolicy="no-referrer"')
+    expect(html).toContain("bg-white")
+    expect(html).toContain("srcDoc=")
+    expect(html).not.toMatch(/在浏览器中打开|Open in browser/)
+    expect(html).toMatch(/继续加载|Load more/)
+
+    const localHtml = renderToStaticMarkup(
+      <HtmlFileViewer
+        content="<h1>Local</h1>"
+        name="local.html"
+        localPath="/Users/demo/local.html"
+        isLocalDesktop
+      />
+    )
+    expect(localHtml).toMatch(/在浏览器中打开|Open in browser/)
+  })
+
+  it("renders PdfFileViewer with inline blob iframe and classifies Drive HTML & PDF rows cleanly", () => {
+    const pdfHtml = renderToStaticMarkup(
+      <PdfFileViewer blobUrl="blob:test-pdf" name="spec.pdf" onDownload={() => undefined} />
+    )
+    expect(pdfHtml).toContain('data-slot="pdf-file-viewer"')
+    expect(pdfHtml).toContain('src="blob:test-pdf"')
+    expect(pdfHtml).toMatch(/新标签页打开 PDF|Open PDF in new tab/)
+
+    const makeDriveRow = (name: string, mime: string, size = 4096, encrypted = false) => ({
+      kind: "file" as const,
+      id: "drv_1",
+      name,
+      path: `/${name}`,
+      ref: `drive:/${name}`,
+      managed: false,
+      size,
+      modifiedAt: "2026-12-10T00:00:00Z",
+      expiresAt: "2026-12-17T00:00:00Z",
+      encrypted,
+      nameHidden: false,
+      file: {
+        id: "drv_1",
+        purpose: "transfer" as const,
+        status: "ready" as const,
+        size_bytes: size,
+        sha256: "0".repeat(64),
+        etag: null,
+        filename: name,
+        mime_type: mime,
+        vfs_path: null,
+        path: `/${name}`,
+        name,
+        parent_path: "/",
+        ref: `drive:/${name}`,
+        managed: false,
+        encryption_mode: encrypted ? ("account_dek" as const) : ("none" as const),
+        encryption_nonce: null,
+        encryption_key_version: null,
+        encrypted_meta: null,
+        source_device_id: null,
+        ttl_seconds: 604800,
+        created_at: "2026-12-10T00:00:00Z",
+        completed_at: "2026-12-10T00:00:00Z",
+        expires_at: "2026-12-17T00:00:00Z",
+      },
+    })
+    expect(drivePreviewKind(makeDriveRow("page.html", "text/html"))).toBe("html")
+    expect(drivePreviewKind(makeDriveRow("page.htm", "application/octet-stream"))).toBe("html")
+    expect(drivePreviewKind(makeDriveRow("big.html", "text/html", 2 * 1024 * 1024))).toBe("tooLarge")
+    expect(drivePreviewKind(makeDriveRow("secret.html", "text/html", 1024, true))).toBe("encrypted")
+    expect(drivePreviewKind(makeDriveRow("spec.pdf", "application/pdf", 5 * 1024 * 1024))).toBe("pdf")
   })
 })
