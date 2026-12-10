@@ -421,8 +421,6 @@ export const zhCN: Messages = {
   "settings.autoReorderSessionOnSendDesc": "手动排序模式下，向某个对话发送消息时自动将其移至所属项目的第一位（不跨越置顶分组）。",
   "settings.autoReorderProjectOnSend": "发消息时自动调整项目顺序",
   "settings.autoReorderProjectOnSendDesc": "手动排序模式下，在某个项目下发送消息时自动将该项目移至项目列表的第一位（不跨越置顶分组）。",
-  "settings.pinMobileAddressBar": "固定地址栏路径",
-  "settings.pinMobileAddressBarDesc": "移动端与 PWA 下保持浏览器地址栏固定为根路径 /，切换对话时不改写地址，避免添加到主屏幕或重新打开时固化到单条会话。",
   "settings.orchesEnabled": "显示 Orches",
   "settings.orchesEnabledDesc": "在侧栏与命令面板中显示 Orches 入口（默认展示 Orches CLI 页面）。关闭后仅隐藏入口，已有配置与对话会保留。",
   "settings.orchesAssistantEnabled": "启用 Orches 助手",

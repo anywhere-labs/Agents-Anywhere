@@ -36,11 +36,6 @@ export interface WorkbenchLocalPrefs {
   autoReorderSessionOnSend?: boolean
   /** In manual sort mode, move a project to the first slot of the project list when sending a message (defaults to true). */
   autoReorderProjectOnSend?: boolean
-  /**
-   * Mobile Web / PWA only (defaults to true when omitted): keep the browser address bar pinned to `/`
-   * while navigating between views so Home Screen shortcuts and PWA reloads always start cleanly at `/`.
-   */
-  pinMobileAddressBar?: boolean
   /** Master toggle for desktop/browser live notifications and unread badge updates (defaults to true). */
   notificationsEnabled?: boolean
   /** Notify when an Agent session or Orches run awaits approval / confirmation (defaults to true). */
@@ -91,13 +86,15 @@ function read(accountId: string): WorkbenchLocalPrefs {
   try {
     const raw = window.localStorage.getItem(storageKey(accountId))
     if (raw) {
-      // `configByAgent` (options for new conversations, now remembered by the device) is dropped, not written back.
+      // Legacy keys (`configByAgent`, `pinMobileAddressBar`) are dropped on read and not written back.
       const saved = JSON.parse(raw) as Partial<WorkbenchLocalPrefs> & {
         configByAgent?: unknown
+        pinMobileAddressBar?: unknown
         // Before tabs, the panel stored one `tab` id ("files", "plan", …).
         panel?: { open?: unknown; tabs?: unknown; active?: unknown; tab?: unknown }
       }
       delete saved.configByAgent
+      delete saved.pinMobileAddressBar
       value = { ...DEFAULTS, ...saved }
       if (saved.panel) {
         const panel = normalizePanelTabs(saved.panel.tabs, saved.panel.tab, saved.panel.active)

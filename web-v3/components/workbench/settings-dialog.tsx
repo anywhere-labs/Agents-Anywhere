@@ -34,7 +34,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { fetchAuthConfig, fetchDriveQuota, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
 import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
@@ -264,13 +263,11 @@ function SettingsBody({
     resetBrowserVault,
   } = useWorkbench()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
-  const isMobileWeb = useIsMobileWeb()
   const detail = localPrefs.detail ?? "normal"
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
   const headerBlur = localPrefs.headerBlur !== false
   const autoReorderSessionOnSend = localPrefs.autoReorderSessionOnSend !== false
   const autoReorderProjectOnSend = localPrefs.autoReorderProjectOnSend !== false
-  const pinMobileAddressBar = localPrefs.pinMobileAddressBar !== false
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
   const [freshDriveQuotaState, setFreshDriveQuotaState] = useState<{
@@ -517,33 +514,22 @@ function SettingsBody({
             </Card>
           </Group>
 
-          {(isMobileWeb || isDesktopApp()) && (
+          {isDesktopApp() && (
             <Group title={t("settings.group.system")}>
               <Card>
-                {isMobileWeb && (
-                  <Row label={t("settings.pinMobileAddressBar")} hint={t("settings.pinMobileAddressBarDesc")}>
-                    <Switch
-                      checked={pinMobileAddressBar}
-                      aria-label={t("settings.pinMobileAddressBar")}
-                      onCheckedChange={(checked) => setLocalPrefs({ pinMobileAddressBar: Boolean(checked) })}
-                    />
-                  </Row>
-                )}
-                {isDesktopApp() && (
-                  <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        onClose()
-                        openOnboarding()
-                      }}
-                    >
-                      {t("onboarding.replayAction")}
-                    </Button>
-                  </Row>
-                )}
+                <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      onClose()
+                      openOnboarding()
+                    }}
+                  >
+                    {t("onboarding.replayAction")}
+                  </Button>
+                </Row>
               </Card>
             </Group>
           )}

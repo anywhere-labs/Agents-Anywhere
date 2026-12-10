@@ -35,7 +35,7 @@ import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
-import { MobileAddressBarPinner, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
+import { MobileSingleHistoryGuard, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { NotificationMonitor } from "@/components/workbench/notification-monitor"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
@@ -91,7 +91,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const isMobileWeb = useIsMobileWeb()
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId)
-  const pinMobileAddressBar = isMobileWeb && localPrefs.pinMobileAddressBar !== false
   const [desktopWindowFocused, setDesktopWindowFocused] = useState(true)
   useEffect(() => {
     if (!desktopMode || typeof window === "undefined" || typeof document === "undefined") return
@@ -390,12 +389,13 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
   )
 
-  if (!canRenderWorkbench) {
-    return <FullPageSpinner label={t("common.loading")} />
-  }
-
   return (
-    <WorkbenchUiContext.Provider value={ui}>
+    <>
+      {!desktopMode && <MobileSingleHistoryGuard enabled={isMobileWeb} />}
+      {!canRenderWorkbench ? (
+        <FullPageSpinner label={t("common.loading")} />
+      ) : (
+        <WorkbenchUiContext.Provider value={ui}>
       <DesktopUpdateProvider>
       <SidebarProvider
         ref={shellRef}
@@ -619,9 +619,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           getAccessToken={activeAccount ? getFreshAccessToken : undefined}
         />
         <NotificationMonitor />
-        {!desktopMode && <MobileAddressBarPinner enabled={pinMobileAddressBar} />}
       </SidebarProvider>
       </DesktopUpdateProvider>
     </WorkbenchUiContext.Provider>
+      )}
+    </>
   )
 }
