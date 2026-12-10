@@ -52,7 +52,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
-import { rememberStart, useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
 import type { SignInMethod } from "@/lib/types/v3"
 import { signInText } from "@/lib/workbench/sign-in"
@@ -70,6 +70,7 @@ import { discardContextHandoff, peekContextHandoff } from "@/lib/workbench/conte
 
 const CHIP =
   "h-9 max-w-full min-w-0 gap-2 rounded-full border-border-strong bg-transparent px-3.5 text-sm font-normal"
+const EMPTY_PICKS: Record<string, SelectionValue> = {}
 
 function NewConversationInner() {
   const { t } = useI18n()
@@ -104,7 +105,12 @@ function NewConversationInner() {
   // Device: user pick for current link, else ?device=, else the last one used (if still here and online), else the first online device.
   const [pickedDeviceState, setPickedDeviceState] = useState<{ key: string; value: string } | null>(null)
   const pickedDevice = pickedDeviceState?.key === searchKey ? pickedDeviceState.value : searchDevice
-  const setPickedDevice = (value: string) => setPickedDeviceState({ key: searchKey, value })
+  const setPickedDevice = (value: string) => {
+    setPickedDeviceState({ key: searchKey, value })
+    if (value) {
+      setPrefs((p) => ({ lastStart: rememberStartSelection(p.lastStart, { deviceId: value }) }))
+    }
+  }
   const deviceId = useMemo(() => {
     const lastOnline = devices.some((d) => d.id === last?.deviceId && d.presence === "online") ? last?.deviceId : null
     const candidates = [pickedDevice, lastOnline, devices.find((d) => d.presence === "online")?.id, devices[0]?.id]
@@ -124,8 +130,14 @@ function NewConversationInner() {
           : null,
     [pickedAgentState, searchAgent, searchDevice, searchKey]
   )
-  const setPickedAgent = (next: { device: string | null; agent: string }) =>
+  const setPickedAgent = (next: { device: string | null; agent: string }) => {
     setPickedAgentState({ key: searchKey, ...next })
+    if (next.device && next.agent) {
+      setPrefs((p) => ({
+        lastStart: rememberStartSelection(p.lastStart, { deviceId: next.device!, agent: next.agent }),
+      }))
+    }
+  }
   const agent = useMemo(() => {
     const ids = runtimes.map((r) => r.id)
     const candidates = [
@@ -144,8 +156,14 @@ function NewConversationInner() {
       : searchCwd
         ? { device: searchDevice, cwd: searchCwd }
         : null
-  const setPickedCwd = (next: { device: string | null; cwd: string | null }) =>
+  const setPickedCwd = (next: { device: string | null; cwd: string | null }) => {
     setPickedCwdState({ key: searchKey, ...next })
+    if (next.device) {
+      setPrefs((p) => ({
+        lastStart: rememberStartSelection(p.lastStart, { deviceId: next.device!, cwd: next.cwd }),
+      }))
+    }
+  }
   const cwd =
     pickedCwd && (pickedCwd.device === null || pickedCwd.device === deviceId)
       ? pickedCwd.cwd
@@ -229,8 +247,10 @@ function NewConversationInner() {
   // model-specific thinking/effort levels) whenever the user picks a different model or option.
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
-  const [picked, setPicked] = useState<{ key: string | null; values: Record<string, SelectionValue> }>({ key: null, values: {} })
-  const ownPicks = useMemo(() => (picked.key === agentKey ? picked.values : {}), [agentKey, picked])
+  const ownPicks = useMemo(
+    () => (agentKey ? (last?.configByDeviceAgent?.[agentKey] ?? EMPTY_PICKS) : EMPTY_PICKS),
+    [agentKey, last?.configByDeviceAgent]
+  )
   const { state: prep, baselineConfig, retry: retryPrepare } = usePreparedAgent({
     tunnelManager,
     device: tunnelDevice,
@@ -707,7 +727,16 @@ function NewConversationInner() {
           agent={agentName}
           config={shownConfig}
           configLoading={prep.status === "starting"}
-          onConfig={(id, value) => setPicked({ key: agentKey, values: { ...ownPicks, [id]: value } })}
+          onConfig={(id, value) => {
+            if (!deviceId || !agent) return
+            setPrefs((p) => ({
+              lastStart: rememberStartSelection(p.lastStart, {
+                deviceId,
+                agent,
+                configPatch: { [id]: value },
+              }),
+            }))
+          }}
           usageContext={{
             tunnelManager,
             device: tunnelDevice,

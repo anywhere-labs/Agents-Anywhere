@@ -7,6 +7,7 @@
 
 import { useCallback, useSyncExternalStore } from "react"
 
+import type { SelectionValue } from "@/lib/aap/web-client"
 import { DEFAULT_PANEL_TABS, normalizePanelTabs, type PanelTabSpec } from "./panel-tabs"
 
 export interface LastStart {
@@ -16,6 +17,8 @@ export interface LastStart {
   cwdByDevice?: Record<string, string>
   /** Per device: the last agent used there. */
   agentByDevice?: Record<string, string>
+  /** Per `${deviceId}:${agent}`: the last config selections picked on `/new` (model, effort, permission, toggles). */
+  configByDeviceAgent?: Record<string, Record<string, SelectionValue>>
 }
 
 export interface WorkbenchLocalPrefs {
@@ -165,16 +168,53 @@ export function toggleIn(list: string[], value: string, on?: boolean): string[] 
   return want ? [...list, value] : list.filter((v) => v !== value)
 }
 
-/** Remember a started conversation's device, agent and directory for the next one. */
-/** `cwd`: the directory used (null: the home directory, which is then the default again; undefined: unchanged). */
-export function rememberStart(prev: LastStart | null, deviceId: string, agent: string, cwd?: string | null): LastStart {
+/**
+ * Immediately persist any selection made on `/new` (device, agent, directory, or model/effort/permission config)
+ * so the next visit defaults to the most recently picked options even if no conversation was created yet.
+ * - `cwd`: `string` sets the directory for `deviceId`; `null` clears it (temporary / no project); `undefined` leaves it unchanged.
+ * - `configPatch`: merges picked config options into `configByDeviceAgent[`${deviceId}:${agent}`]`.
+ */
+export function rememberStartSelection(
+  prev: LastStart | null,
+  patch: {
+    deviceId: string
+    agent?: string | null
+    cwd?: string | null
+    configPatch?: Record<string, SelectionValue>
+  }
+): LastStart {
+  const { deviceId, agent, cwd, configPatch } = patch
   const dirs = { ...(prev?.cwdByDevice ?? {}) }
-  if (cwd) dirs[deviceId] = cwd
+  if (typeof cwd === "string" && cwd.length > 0) dirs[deviceId] = cwd
   else if (cwd === null) delete dirs[deviceId]
+
+  const agentByDevice = { ...(prev?.agentByDevice ?? {}) }
+  if (agent) agentByDevice[deviceId] = agent
+
+  const resolvedAgent = agent ?? agentByDevice[deviceId] ?? prev?.agent
+  let configByDeviceAgent = prev?.configByDeviceAgent
+  if (configPatch && Object.keys(configPatch).length > 0 && agent) {
+    const key = `${deviceId}:${agent}`
+    configByDeviceAgent = {
+      ...(prev?.configByDeviceAgent ?? {}),
+      [key]: {
+        ...(prev?.configByDeviceAgent?.[key] ?? {}),
+        ...configPatch,
+      },
+    }
+  }
+
   return {
     deviceId,
-    agent,
-    agentByDevice: { ...(prev?.agentByDevice ?? {}), [deviceId]: agent },
+    ...(resolvedAgent ? { agent: resolvedAgent } : {}),
+    agentByDevice,
     cwdByDevice: dirs,
+    ...(configByDeviceAgent ? { configByDeviceAgent } : {}),
   }
+}
+
+/** Remember a started conversation's device, agent and directory for the next one. */
+/** `cwd`: the directory used (null: no project / temporary chat; undefined: unchanged). */
+export function rememberStart(prev: LastStart | null, deviceId: string, agent: string, cwd?: string | null): LastStart {
+  return rememberStartSelection(prev, { deviceId, agent, cwd })
 }
