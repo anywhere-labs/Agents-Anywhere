@@ -5,14 +5,17 @@ import secrets
 
 from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
+    MobilePushPlatform,
     PushNotificationAck,
     PushNotificationRequest,
+    PutMobilePushTokenRequest,
     PutWebPushSubscriptionRequest,
 )
 from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
+    validate_mobile_push_token,
     validate_web_push_subscription,
 )
 from aa_control.core.utc import utc_now_iso
@@ -77,6 +80,51 @@ class PushService:
         return cleaned_client_id
 
     async def unregister_web_push_subscription(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+    ) -> bool:
+        cleaned_client_id = client_id.strip()
+        if not cleaned_client_id:
+            raise ValidationError("client_id must be non-empty")
+        existing = await self._repo.get_client(cleaned_client_id)
+        if existing is not None and existing.user_id != user_id:
+            raise ForbiddenError("client_id belongs to another account")
+        return await self._repo.clear_client_push_token_for_user(
+            user_id=user_id,
+            client_id=cleaned_client_id,
+        )
+
+    async def register_mobile_push_token(
+        self,
+        *,
+        user_id: str,
+        req: PutMobilePushTokenRequest,
+    ) -> tuple[str, MobilePushPlatform]:
+        cleaned_client_id = req.client_id.strip()
+        if not cleaned_client_id:
+            raise ValidationError("client_id must be non-empty")
+        try:
+            cleaned_token = validate_mobile_push_token(req.push_token)
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="invalid_push_token") from None
+
+        existing = await self._repo.get_client(cleaned_client_id)
+        if existing is not None and existing.user_id != user_id:
+            raise ForbiddenError("client_id belongs to another account")
+
+        await self._repo.upsert_client(
+            client_id=cleaned_client_id,
+            user_id=user_id,
+            platform=req.platform,
+            label=(req.label or "").strip(),
+            push_token=cleaned_token,
+            update_push_token=True,
+        )
+        return cleaned_client_id, req.platform
+
+    async def unregister_mobile_push_token(
         self,
         *,
         user_id: str,

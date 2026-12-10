@@ -11,6 +11,7 @@ from aa_control.core.entitlements import EntitlementValue
 DeviceMode = Literal["normal", "encrypted"]
 DevicePlatform = Literal["macos", "linux", "windows"]
 ClientPlatform = Literal["ios", "android", "desktop", "web"]
+MobilePushPlatform = Literal["ios", "android"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
@@ -390,6 +391,26 @@ class PutWebPushSubscriptionResponse(BaseModel):
 
 
 class DeleteWebPushSubscriptionResponse(BaseModel):
+    ok: Literal[True] = True
+    removed: bool
+
+
+class PutMobilePushTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    platform: MobilePushPlatform
+    push_token: str = Field(min_length=1, max_length=512)
+    label: str | None = Field(default=None, max_length=128)
+
+
+class PutMobilePushTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    client_id: str
+    platform: MobilePushPlatform
+
+
+class DeleteMobilePushTokenResponse(BaseModel):
     ok: Literal[True] = True
     removed: bool
 

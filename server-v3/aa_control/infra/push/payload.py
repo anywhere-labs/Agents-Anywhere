@@ -1,4 +1,4 @@
-"""Platform payload builders for APNs and FCM.
+"""Platform payload builders for APNs, JPush (Android & iOS), and Web Push.
 
 Privacy invariant: for encrypted devices the payload is rebuilt from fixed,
 content-free constants (title, generic alert text, event type, device id) and
@@ -116,29 +116,71 @@ def build_apns_payload(notice: PushNotice) -> dict[str, Any]:
     return {"aps": aps, "aa": _custom_data(notice)}
 
 
-def build_fcm_message(notice: PushNotice, *, token: str) -> dict[str, Any]:
-    notification: dict[str, str] = {"title": notice.title}
-    if notice.body is not None:
-        notification["body"] = notice.body
-    # FCM data values must be strings.
-    data = {f"aa_{key}": _fcm_data_value(value) for key, value in _custom_data(notice).items()}
-    android: dict[str, Any] = {
-        "priority": "HIGH" if notice.high_priority else "NORMAL",
-        "ttl": f"{notice.ttl_seconds}s",
+JPUSH_MAX_TTL_SECONDS = 864_000
+
+
+def _jpush_sendno(job_id: str) -> int:
+    """Deterministic positive 31-bit integer sendno derived from job_id for JPush log correlation."""
+    digest = hashlib.sha256(f"aa-jpush:{job_id}".encode()).digest()
+    return (int.from_bytes(digest[:4], "big") & 0x7FFFFFFF) or 1
+
+
+def build_jpush_payload(
+    notice: PushNotice,
+    *,
+    platform: str,
+    registration_id: str,
+    job_id: str,
+    apns_production: bool = True,
+    android_channel_high: str = "aa_alerts",
+    android_channel_default: str = "aa_activity",
+    third_party_channel: dict[str, Any] | None = None,
+    classification: int | None = None,
+) -> dict[str, Any]:
+    """Build a JPush REST API v3 push payload targeting one Android or iOS registration_id."""
+    if platform not in ("android", "ios"):
+        raise ValueError(f"JPush supports 'android' and 'ios' platforms, got {platform!r}")
+
+    extras = {f"aa_{key}": value for key, value in _custom_data(notice).items()}
+    ttl = max(0, min(JPUSH_MAX_TTL_SECONDS, notice.ttl_seconds))
+    options: dict[str, Any] = {
+        "time_to_live": ttl,
+        "sendno": _jpush_sendno(job_id),
     }
-    android_notification: dict[str, str] = {}
-    if notice.collapse_key is not None:
-        android["collapse_key"] = notice.collapse_key
-        android_notification["tag"] = notice.collapse_key
-    if android_notification:
-        android["notification"] = android_notification
-    return {
-        "message": {
-            "token": token,
-            "notification": notification,
-            "data": data,
-            "android": android,
+
+    if platform == "android":
+        android_notification: dict[str, Any] = {
+            "alert": notice.body or notice.title,
+            "title": notice.title,
+            "channel_id": android_channel_high if notice.high_priority else android_channel_default,
+            "priority": 1 if notice.high_priority else 0,
+            "extras": extras,
         }
+        if classification is not None:
+            options["classification"] = classification
+        if third_party_channel:
+            options["third_party_channel"] = third_party_channel
+        notification: dict[str, Any] = {"android": android_notification}
+    else:
+        ios_alert: dict[str, str] = {"title": notice.title}
+        if notice.body is not None:
+            ios_alert["body"] = notice.body
+        ios_notification: dict[str, Any] = {
+            "alert": ios_alert,
+            "sound": "default",
+            "badge": "+1",
+            "thread-id": notice.thread_id,
+            "interruption-level": "time-sensitive" if notice.high_priority else "active",
+            "extras": extras,
+        }
+        options["apns_production"] = apns_production
+        notification = {"ios": ios_notification}
+
+    return {
+        "platform": [platform],
+        "audience": {"registration_id": [registration_id]},
+        "notification": notification,
+        "options": options,
     }
 
 
@@ -166,9 +208,3 @@ def build_web_push_payload(notice: PushNotice) -> dict[str, Any]:
     if notice.session_id is not None:
         payload["session_id"] = notice.session_id
     return payload
-
-
-def _fcm_data_value(value: Any) -> str:
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    return str(value)

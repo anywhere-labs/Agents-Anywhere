@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- v3 服务端推送渠道升级：移除 Google FCM，接入极光推送（JPush REST API v3，支持 Android 与 iOS 双端 `registration_id` 及厂商通道透传），同时保留 iOS 直连苹果 APNs 作为可选项（可通过 `AA_IOS_PUSH_PROVIDER` 切换），并新增原生移动端 HTTP Token 注册/注销接口 `PUT/DELETE /push/token`。
 - 账户级模型供应商库同步需要 Server v3 执行 `v3_7` 数据库迁移（新增 `user_model_providers` 表，不改写已有数据）。
 - 公告跨设备已读同步需要 Server v3 执行 `v3_6` 数据库迁移（仅在 `users` 表新增可空 `announcement_read_at` 列，不改写已有数据）。
 - v3 设备标识色持久化与跨端同步需要 Server v3 执行 `v3_5` 数据库迁移（仅在 `devices` 表新增可空 `color` 列，不改写已有数据）。

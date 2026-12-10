@@ -2825,6 +2825,25 @@
         "title": "DeleteAssistantTokensResponse",
         "type": "object"
       },
+      "DeleteMobilePushTokenResponse": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "DeleteMobilePushTokenResponse",
+        "type": "object"
+      },
       "DeleteWebPushSubscriptionResponse": {
         "properties": {
           "ok": {
@@ -4779,6 +4798,78 @@
           "key"
         ],
         "title": "PutAssistantTokensRequest",
+        "type": "object"
+      },
+      "PutMobilePushTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "push_token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Push Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "platform",
+          "push_token"
+        ],
+        "title": "PutMobilePushTokenRequest",
+        "type": "object"
+      },
+      "PutMobilePushTokenResponse": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "platform"
+        ],
+        "title": "PutMobilePushTokenResponse",
         "type": "object"
       },
       "PutUserProviderRequest": {
@@ -12023,6 +12114,125 @@
           }
         },
         "summary": "Put Web Push Subscription",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/token": {
+      "delete": {
+        "description": "Remove a native Android / iOS push token for this client (e.g. on sign-out or opt-out).",
+        "operationId": "delete_mobile_push_token_push_token_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteMobilePushTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Mobile Push Token",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Register or update a native Android / iOS push token (JPush registration_id or APNs token).",
+        "operationId": "put_mobile_push_token_push_token_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutMobilePushTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutMobilePushTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Mobile Push Token",
         "tags": [
           "push"
         ]
