@@ -19,6 +19,7 @@ import type {
 } from "@/lib/aap/web-client"
 import { applyAapWatchEvent } from "@/lib/aap/web-client"
 import type { SessionLayout, SessionLayoutTab } from "@/lib/generated/device"
+import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import type {
   AssistantMessage,
   AssistantPart,
@@ -148,22 +149,24 @@ export function mapAapSession(
 /** `aa/layout` as the device saved it; unknown or malformed individual tabs are skipped instead of dropping the whole layout. */
 function readSessionLayout(raw: unknown): SessionLayout | null {
   if (!raw || typeof raw !== "object") return null
-  const { tabs, active, open: rawOpen, width: rawWidth } = raw as {
+  const { tabs, active, open: rawOpen, width: rawWidth, revision: rawRevision } = raw as {
     tabs?: unknown
     active?: unknown
     open?: unknown
     width?: unknown
+    revision?: unknown
   }
   if (!Array.isArray(tabs)) return null
   const parsed: SessionLayoutTab[] = []
   for (const tab of tabs) {
     if (!tab || typeof tab !== "object") continue
-    const { id, kind, terminal_id, path, subagent_id, title } = tab as {
+    const { id, kind, terminal_id, path, subagent_id, url, title } = tab as {
       id?: unknown
       kind?: unknown
       terminal_id?: unknown
       path?: unknown
       subagent_id?: unknown
+      url?: unknown
       title?: unknown
     }
     if (typeof id !== "string" || id === "") continue
@@ -181,6 +184,17 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
       )
       continue
     }
+    if (kind === "browser") {
+      const cleanUrl = stripEphemeralPreviewAuth(typeof url === "string" ? url : undefined)
+      const cleanTitle = typeof title === "string" && title.trim() !== "" ? title.trim() : undefined
+      parsed.push({
+        id,
+        kind,
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+      })
+      continue
+    }
     if (kind !== "blank" && kind !== "files" && kind !== "diff" && kind !== "terminal") continue
     parsed.push(typeof terminal_id === "string" && terminal_id !== "" ? { id, kind, terminal_id } : { id, kind })
   }
@@ -189,11 +203,16 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
     typeof rawWidth === "number" && Number.isFinite(rawWidth) && rawWidth >= 200 && rawWidth <= 2000
       ? Math.round(rawWidth)
       : undefined
+  const revision =
+    typeof rawRevision === "number" && Number.isInteger(rawRevision) && rawRevision >= 0
+      ? rawRevision
+      : undefined
   return {
     tabs: parsed,
-    active: typeof active === "string" ? active : null,
+    ...(typeof active === "string" || active === null ? { active } : {}),
     ...(open !== undefined ? { open } : {}),
     ...(width !== undefined ? { width } : {}),
+    ...(revision !== undefined ? { revision } : {}),
   }
 }
 
@@ -338,6 +357,38 @@ export function mapSlotStatus(
   }
 }
 
+function readResolvedByExt(raw: unknown): {
+  label?: string
+  platform?: string
+  actionId?: string
+  at?: string
+} | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim()
+    return trimmed ? { label: trimmed } : null
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  const label =
+    typeof obj.label === "string" && obj.label.trim()
+      ? obj.label.trim()
+      : typeof obj.device_id === "string" && obj.device_id.trim()
+        ? obj.device_id.trim()
+        : undefined
+  const platform =
+    typeof obj.platform === "string" && obj.platform.trim() ? obj.platform.trim() : undefined
+  const actionId =
+    typeof obj.action_id === "string" && obj.action_id.trim() ? obj.action_id.trim() : undefined
+  const at = typeof obj.at === "string" && obj.at.trim() ? obj.at.trim() : undefined
+  if (!label && !platform) return null
+  return {
+    ...(label ? { label } : {}),
+    ...(platform ? { platform } : {}),
+    ...(actionId ? { actionId } : {}),
+    ...(at ? { at } : {}),
+  }
+}
+
 export function mapAapItemToMessage(
   item: TimelineItem,
   turn: AapTurn,
@@ -352,6 +403,8 @@ export function mapAapItemToMessage(
     const ext = item.ext ?? {}
     const author =
       typeof ext["aa/author_label"] === "string" ? ext["aa/author_label"] : undefined
+    const authorPlatform =
+      typeof ext["aa/author_platform"] === "string" ? ext["aa/author_platform"] : undefined
     const firstUser = turn.items.find((entry) => entry.type === "user")
     const steered = firstUser != null && firstUser.id !== item.id
     const msg: UserMessage = {
@@ -362,6 +415,7 @@ export function mapAapItemToMessage(
       turn_id: turn.id,
       created_at: turn.started_at,
       ...(author ? { author } : {}),
+      ...(authorPlatform ? { author_platform: authorPlatform } : {}),
       ...(item.client_msg_id ? { client_msg_id: item.client_msg_id } : {}),
       ...(steered ? { steered: true } : {}),
       ...(turn.checkpoint?.files_restorable || snapshot.session.capabilities?.rewind?.available
@@ -412,7 +466,7 @@ export function mapAapItemToMessage(
         parts: [],
       }
     } else {
-      const resolvedBy = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : undefined
+      const resolvedMeta = readResolvedByExt(item.ext?.["aa/resolved_by"])
       part = {
         type: "tool",
         id: item.id,
@@ -430,7 +484,8 @@ export function mapAapItemToMessage(
               })),
             }
           : {}),
-        ...(resolvedBy ? { resolved_by: resolvedBy } : {}),
+        ...(resolvedMeta?.label ? { resolved_by: resolvedMeta.label } : {}),
+        ...(resolvedMeta?.platform ? { resolved_by_platform: resolvedMeta.platform } : {}),
       }
     }
   } else if (item.type === "slot_ref") {
@@ -593,20 +648,22 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
   const answered = snapshot.turns.flatMap((turn) =>
     turn.items.flatMap((item) => {
       if (item.type !== "tool") return []
-      const by = typeof item.ext?.["aa/resolved_by"] === "string" ? item.ext["aa/resolved_by"] : null
-      if (!by) return []
+      const resolvedMeta = readResolvedByExt(item.ext?.["aa/resolved_by"])
+      if (!resolvedMeta?.label && !resolvedMeta?.platform) return []
       const optionId =
-        typeof item.ext?.["aa/resolved_action"] === "string"
+        resolvedMeta.actionId ??
+        (typeof item.ext?.["aa/resolved_action"] === "string"
           ? item.ext["aa/resolved_action"]
           : item.status === "failed"
             ? "reject"
-            : "allow"
+            : "allow")
       return [
         {
           request_id: item.id,
-          by,
+          by: resolvedMeta.label ?? "",
+          ...(resolvedMeta.platform ? { by_platform: resolvedMeta.platform } : {}),
           option_id: optionId,
-          at: turn.ended_at ?? turn.started_at,
+          at: resolvedMeta.at ?? turn.ended_at ?? turn.started_at,
         },
       ]
     })

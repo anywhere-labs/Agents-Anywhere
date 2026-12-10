@@ -422,18 +422,20 @@ export interface DeviceServiceSetSessionPinnedRequest {
 
 export interface SessionLayout {
   tabs: Array<SessionLayoutTab>;
-  active: string | null;
+  revision?: number;
+  active?: string | null;
   open?: boolean;
   width?: number;
 }
 
 export interface SessionLayoutTab {
   id: string;
-  kind: "blank" | "files" | "diff" | "terminal" | "file" | "subagent";
+  kind: "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser";
   terminal_id?: string;
   path?: string;
   subagent_id?: string;
   title?: string;
+  url?: string;
 }
 
 export interface WorkbenchSessionMeta {
@@ -540,6 +542,10 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
             "$ref": "#/$defs/SessionLayoutTab"
           }
         },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "active": {
           "type": [
             "string",
@@ -556,8 +562,7 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
         }
       },
       "required": [
-        "tabs",
-        "active"
+        "tabs"
       ]
     },
     "SessionLayoutTab": {
@@ -575,7 +580,8 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
             "diff",
             "terminal",
             "file",
-            "subagent"
+            "subagent",
+            "browser"
           ]
         },
         "terminal_id": {
@@ -591,6 +597,10 @@ export const WorkbenchSessionMetaSchema: JsonSchema = {
           "minLength": 1
         },
         "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
           "type": "string",
           "minLength": 1
         }
@@ -617,6 +627,39 @@ export interface DeviceServiceMarkSessionReadRequest {
 export interface DeviceServiceSetSessionLayoutRequest {
   session_id: string;
   layout: SessionLayout;
+}
+
+export interface DeviceServiceOpenSessionTabRequest {
+  session_id: string;
+  tab: SessionLayoutTab;
+  insert_after_id?: string;
+  index?: number;
+  replace_tab_id?: string;
+}
+
+export interface SessionLayoutTabPatch {
+  kind?: "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser";
+  terminal_id?: string | null;
+  path?: string | null;
+  subagent_id?: string | null;
+  title?: string | null;
+  url?: string | null;
+}
+
+export interface DeviceServiceUpdateSessionTabRequest {
+  session_id: string;
+  tab_id: string;
+  patch: SessionLayoutTabPatch;
+}
+
+export interface DeviceServiceCloseSessionTabsRequest {
+  session_id: string;
+  tab_ids: Array<string>;
+}
+
+export interface DeviceServiceReorderSessionTabsRequest {
+  session_id: string;
+  ordered_tab_ids: Array<string>;
 }
 
 export interface DeviceServiceRenameSessionRequest {
@@ -1571,7 +1614,7 @@ export class DeviceClient {
   }
 
   /**
-   * Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.
+   * Replace the conversation side panel's synced tab list in local device state (legacy whole-layout fallback; active focus stays client-local).
    */
   public set_session_layout(
     session_id: string,
@@ -1584,6 +1627,90 @@ export class DeviceClient {
       {
         session_id: session_id,
         layout: layout,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Atomically open (or deduplicate / replace in place) a conversation side-panel tab on the device and broadcast the updated tab list to all watching clients.
+   */
+  public open_session_tab(
+    session_id: string,
+    tab: SessionLayoutTab,
+    insert_after_id?: string,
+    index?: number,
+    replace_tab_id?: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceOpenSessionTabRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "open_session_tab",
+      {
+        session_id: session_id,
+        tab: tab,
+        insert_after_id: insert_after_id,
+        index: index,
+        replace_tab_id: replace_tab_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Atomically update one side-panel tab's reconstruction metadata (kind, terminal_id, path, subagent_id, url, title) and broadcast to all watching clients.
+   */
+  public update_session_tab(
+    session_id: string,
+    tab_id: string,
+    patch: SessionLayoutTabPatch,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceUpdateSessionTabRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "update_session_tab",
+      {
+        session_id: session_id,
+        tab_id: tab_id,
+        patch: patch,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Atomically close one or more conversation side-panel tabs on the device and broadcast the updated tab list to all watching clients.
+   */
+  public close_session_tabs(
+    session_id: string,
+    tab_ids: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceCloseSessionTabsRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "close_session_tabs",
+      {
+        session_id: session_id,
+        tab_ids: tab_ids,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
+    );
+  }
+
+  /**
+   * Atomically reorder conversation side-panel tabs on the device while preserving any concurrently opened tabs, and broadcast to all watching clients.
+   */
+  public reorder_session_tabs(
+    session_id: string,
+    ordered_tab_ids: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<WorkbenchSessionMeta> {
+    return this.rpc.unary<DeviceServiceReorderSessionTabsRequest, WorkbenchSessionMeta>(
+      "aa.v3.Device",
+      "reorder_session_tabs",
+      {
+        session_id: session_id,
+        ordered_tab_ids: ordered_tab_ids,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
     );

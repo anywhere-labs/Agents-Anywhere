@@ -7,13 +7,21 @@ import { resolveOnlineDeviceName } from "../common/device-name.js";
 import { canonicalizePath, resolveScratchWorkspacesDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import {
+  applyCloseSessionTabs,
+  applyOpenSessionTab,
+  applyReorderSessionTabs,
+  applyUpdateSessionTab,
   DeviceModeSchema,
   ProjectRecordSchema,
   sanitizeSessionLayout,
   SessionLayoutSchema,
+  SessionLayoutTabPatchSchema,
+  SessionLayoutTabSchema,
   SortModeSchema,
   WorkbenchSessionMetaSchema,
   type SessionLayout,
+  type SessionLayoutTab,
+  type SessionLayoutTabPatch,
   type SortMode,
 } from "../contracts/timeline-types.js";
 import {
@@ -602,7 +610,7 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.",
+      "Replace the conversation side panel's synced tab list in local device state (legacy whole-layout fallback; active focus stays client-local).",
     idempotent: true,
     input: {
       session_id: z.string().min(1),
@@ -612,7 +620,165 @@ export class DeviceService {
   })
   async set_session_layout(session_id: string, layout: SessionLayout, ctx: RpcContext) {
     this.assertWriteAllowed(ctx);
-    const updated = this.stateDb.updateSessionMeta(session_id, { layout: sanitizeSessionLayout(layout) });
+    const existing = this.stateDb.getSessionMeta(session_id);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    const nextRevision = (existing.layout?.revision ?? 0) + 1;
+    const updated = this.stateDb.updateSessionMeta(session_id, {
+      layout: sanitizeSessionLayout(layout, nextRevision),
+    });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Atomically open (or deduplicate / replace in place) a conversation side-panel tab on the device and broadcast the updated tab list to all watching clients.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      tab: SessionLayoutTabSchema,
+      insert_after_id: z.string().min(1).optional(),
+      index: z.number().int().min(0).optional(),
+      replace_tab_id: z.string().min(1).optional(),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async open_session_tab(
+    session_id: string,
+    tab: SessionLayoutTab,
+    insert_after_id: string | undefined,
+    index: number | undefined,
+    replace_tab_id: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertWriteAllowed(ctx);
+    const existing = this.stateDb.getSessionMeta(session_id);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    const nextLayout = applyOpenSessionTab(existing.layout, {
+      tab,
+      ...(insert_after_id !== undefined ? { insertAfterId: insert_after_id } : {}),
+      ...(index !== undefined ? { index } : {}),
+      ...(replace_tab_id !== undefined ? { replaceTabId: replace_tab_id } : {}),
+    });
+    const updated = this.stateDb.updateSessionMeta(session_id, { layout: nextLayout });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Atomically update one side-panel tab's reconstruction metadata (kind, terminal_id, path, subagent_id, url, title) and broadcast to all watching clients.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      tab_id: z.string().min(1),
+      patch: SessionLayoutTabPatchSchema,
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async update_session_tab(session_id: string, tab_id: string, patch: SessionLayoutTabPatch, ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const existing = this.stateDb.getSessionMeta(session_id);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    const nextLayout = applyUpdateSessionTab(existing.layout, tab_id, patch);
+    const updated = this.stateDb.updateSessionMeta(session_id, { layout: nextLayout });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Atomically close one or more conversation side-panel tabs on the device and broadcast the updated tab list to all watching clients.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      tab_ids: z.array(z.string().min(1)).min(1),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async close_session_tabs(session_id: string, tab_ids: string[], ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const existing = this.stateDb.getSessionMeta(session_id);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    const nextLayout = applyCloseSessionTabs(existing.layout, tab_ids);
+    const updated = this.stateDb.updateSessionMeta(session_id, { layout: nextLayout });
+    if (!updated) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    if (this.onSessionMetaChanged) {
+      await this.onSessionMetaChanged(session_id);
+    }
+    return updated;
+  }
+
+  @mutates({
+    description:
+      "Atomically reorder conversation side-panel tabs on the device while preserving any concurrently opened tabs, and broadcast to all watching clients.",
+    idempotent: true,
+    input: {
+      session_id: z.string().min(1),
+      ordered_tab_ids: z.array(z.string().min(1)),
+    },
+    output: WorkbenchSessionMetaSchema,
+  })
+  async reorder_session_tabs(session_id: string, ordered_tab_ids: string[], ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    const existing = this.stateDb.getSessionMeta(session_id);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
+        retryable: false,
+        details: { reason: "session_not_found", session_id },
+      });
+    }
+    const nextLayout = applyReorderSessionTabs(existing.layout, ordered_tab_ids);
+    const updated = this.stateDb.updateSessionMeta(session_id, { layout: nextLayout });
     if (!updated) {
       throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
         retryable: false,

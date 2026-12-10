@@ -8,9 +8,12 @@ import {
 } from "meshcall";
 
 import {
+  CLIENT_PLATFORM_METADATA_KEY,
   mcpForbiddenError,
+  parseClientAuthorPlatform,
   runWithCaller,
   type CallerIdentity,
+  type ClientAuthorPlatform,
   type MeshSurface,
 } from "../common/caller.js";
 import {
@@ -237,6 +240,7 @@ export class DeviceGate {
    * and router-verified context (`tunnel`, `e2e`, `tokenPrincipal`).
    */
   resolveCaller(surface: MeshSurface, ctx: RpcContext): CallerIdentity {
+    const declaredPlatform = parseClientAuthorPlatform(ctx.metadata[CLIENT_PLATFORM_METADATA_KEY]);
     if (surface === "local") {
       const machineId = this.stateDb.getMachineId();
       const clientId = `local:${machineId}`;
@@ -247,6 +251,15 @@ export class DeviceGate {
           (isLocalAdminPrincipal(ctx.tokenPrincipal) ||
             ctx.service === LOCAL_ADMIN_SERVICE ||
             ctx.tokenPrincipal === null);
+      const localPrincipal = ctx.tunnel?.principal || ctx.tokenPrincipal || "";
+      const inferredLocalPlatform: ClientAuthorPlatform | undefined = isAdmin || localPrincipal === "local_client:desktop"
+        ? "desktop"
+        : localPrincipal === "local_client:web"
+          ? "web"
+          : localPrincipal === "local_client:cli" || localPrincipal === "local_client"
+            ? "cli"
+            : undefined;
+      const clientPlatform = declaredPlatform ?? inferredLocalPlatform;
 
       return {
         surface: "local",
@@ -255,6 +268,7 @@ export class DeviceGate {
         label: isAdmin
           ? "Local Admin"
           : (ctx.tunnel?.principal || ctx.tokenPrincipal || "Local Client"),
+        ...(clientPlatform ? { clientPlatform } : {}),
         ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
         ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
       };
@@ -266,11 +280,13 @@ export class DeviceGate {
       const paired = profile
         ? this.stateDb.getPairedClient(profile.profileId, ctx.e2e.peerKey)
         : null;
+      const clientPlatform = declaredPlatform ?? parseClientAuthorPlatform(paired?.platform);
       return {
         surface: "remote",
         kind: "remote_e2e_client",
         clientId: `e2e:${ctx.e2e.peerKey}`,
         ...(paired ? { label: paired.clientLabel } : {}),
+        ...(clientPlatform ? { clientPlatform } : {}),
         e2ePeerKey: ctx.e2e.peerKey,
         tunnelId: ctx.tunnel.id,
         tunnelSealed: true,
@@ -286,6 +302,7 @@ export class DeviceGate {
         kind: "remote_plain_client",
         clientId,
         label: principal,
+        ...(declaredPlatform ? { clientPlatform: declaredPlatform } : {}),
         tunnelId: ctx.tunnel.id,
         tunnelSealed: ctx.tunnel.sealed,
         ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
@@ -294,11 +311,13 @@ export class DeviceGate {
 
     if (ctx.tokenPrincipal?.startsWith("mcp:") || ctx.metadata["aa-caller"] === "mcp") {
       const principal = ctx.tokenPrincipal ?? "mcp";
+      const clientPlatform = declaredPlatform ?? "mcp";
       return {
         surface: "remote",
         kind: "mcp",
         clientId: `principal:${principal}`,
         label: principal,
+        clientPlatform,
         ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
       };
     }
@@ -309,6 +328,7 @@ export class DeviceGate {
       kind: "control_plane",
       clientId: `principal:${principal}`,
       label: principal,
+      ...(declaredPlatform ? { clientPlatform: declaredPlatform } : {}),
       ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
     };
   }

@@ -78,3 +78,83 @@ export function displayBrowserHost(url: string): string {
     return url
   }
 }
+
+const EPHEMERAL_PREVIEW_AUTH_PARAMS = ["aa_preview_code", "aa_preview_token", "_aa_auth"]
+
+/**
+ * Sanitize a browser URL before persisting or syncing it across devices:
+ * - Only `http:` / `https:` URLs are synced (`about:blank` or invalid strings return `undefined`).
+ * - Strips single-use preview auth query parameters (`aa_preview_code`, `aa_preview_token`, `_aa_auth`).
+ * - Unwraps transient `/__aa/auth?code=...&next=...` gateway redirects back to the clean destination path.
+ */
+export function stripEphemeralPreviewAuth(raw: string | undefined | null): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === "about:blank") return undefined
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
+    if (parsed.pathname === "/__aa/auth") {
+      const nextParam = parsed.searchParams.get("next")
+      const cleanNext = nextParam && nextParam.startsWith("/") ? nextParam : "/"
+      return new URL(cleanNext, parsed.origin).toString()
+    }
+    for (const key of EPHEMERAL_PREVIEW_AUTH_PARAMS) {
+      parsed.searchParams.delete(key)
+    }
+    return parsed.toString()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Combine an active FRP preview origin (`https://<sub.preview...>`) with the pathname, query,
+ * and hash from a synced loopback (or preview) URL so remote clients land on the exact route.
+ */
+export function buildPreviewUrlWithPath(
+  previewBaseUrl: string,
+  sourceUrl?: string | null
+): { displayUrl: string; nextPath: string } {
+  let nextPath = "/"
+  if (sourceUrl) {
+    try {
+      const parsed = new URL(sourceUrl)
+      const combined = `${parsed.pathname || "/"}${parsed.search}${parsed.hash}`
+      if (combined.startsWith("/") && !combined.startsWith("/__aa/auth")) {
+        nextPath = combined
+      }
+    } catch {
+      // Fall back to "/"
+    }
+  }
+  try {
+    const displayUrl = new URL(nextPath, previewBaseUrl).toString()
+    return { displayUrl, nextPath }
+  } catch {
+    return { displayUrl: previewBaseUrl, nextPath: "/" }
+  }
+}
+
+/** Find an active (non-closed) FRP preview whose origin matches `url`, preserving its `nextPath`. */
+export function findMatchingPreviewForUrl<
+  T extends { url: string; status?: string },
+>(url: string, previews: readonly T[]): { preview: T; nextPath: string } | null {
+  try {
+    const target = new URL(url)
+    for (const preview of previews) {
+      if (preview.status === "closed") continue
+      try {
+        if (new URL(preview.url).origin === target.origin) {
+          const { nextPath } = buildPreviewUrlWithPath(preview.url, url)
+          return { preview, nextPath }
+        }
+      } catch {
+        // Ignore malformed preview entry
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}

@@ -2,7 +2,8 @@
 // close tabs the way a browser does ("+" opens a blank tab whose new-tab page lists what can be opened); a terminal
 // tab carries the device terminal it is bound to, so the binding can be saved with the conversation on the device.
 
-import type { SessionLayout } from "@/lib/generated/device"
+import type { SessionLayout, SessionLayoutTab } from "@/lib/generated/device"
+import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import { canonicalFileTabPathKey, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
 
 export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser"
@@ -342,6 +343,59 @@ export function browserTabOrdinal(tabs: readonly PanelTabSpec[], id: string): nu
   return tabs.filter((t) => t.kind === "browser").findIndex((t) => t.id === id) + 1
 }
 
+/**
+ * Move tab `fromId` before or after `toId`. Returns the original array reference when unchanged.
+ */
+export function reorderPanelTabs(
+  tabs: readonly PanelTabSpec[],
+  fromId: string,
+  toId: string,
+  position: "before" | "after"
+): PanelTabSpec[] {
+  if (fromId === toId) return tabs as PanelTabSpec[]
+  const fromIdx = tabs.findIndex((t) => t.id === fromId)
+  const toIdx = tabs.findIndex((t) => t.id === toId)
+  if (fromIdx < 0 || toIdx < 0) return tabs as PanelTabSpec[]
+  const moved = tabs[fromIdx]!
+  const without = tabs.filter((_, idx) => idx !== fromIdx)
+  const targetIdx = without.findIndex((t) => t.id === toId)
+  if (targetIdx < 0) return tabs as PanelTabSpec[]
+  const insertIdx = position === "before" ? targetIdx : targetIdx + 1
+  const next = [...without.slice(0, insertIdx), moved, ...without.slice(insertIdx)]
+  if (next.length === tabs.length && next.every((t, idx) => t.id === tabs[idx]?.id)) {
+    return tabs as PanelTabSpec[]
+  }
+  return next
+}
+
+/**
+ * Pick the client-local active tab after the authoritative tab list changes remotely:
+ * - If the viewer's current active tab still exists, keep focus strictly unchanged.
+ * - If it was closed remotely, move to the nearest surviving neighbour (right, else left).
+ */
+export function resolveActiveAfterRemoteTabs(
+  prevTabs: readonly PanelTabSpec[],
+  prevActive: string | null,
+  nextTabs: readonly PanelTabSpec[]
+): string | null {
+  if (nextTabs.length === 0) return null
+  if (prevActive && nextTabs.some((t) => t.id === prevActive)) return prevActive
+  if (prevActive) {
+    const oldIdx = prevTabs.findIndex((t) => t.id === prevActive)
+    if (oldIdx >= 0) {
+      for (let i = oldIdx + 1; i < prevTabs.length; i++) {
+        const candidate = prevTabs[i]!
+        if (nextTabs.some((t) => t.id === candidate.id)) return candidate.id
+      }
+      for (let i = oldIdx - 1; i >= 0; i--) {
+        const candidate = prevTabs[i]!
+        if (nextTabs.some((t) => t.id === candidate.id)) return candidate.id
+      }
+    }
+  }
+  return nextTabs[0]?.id ?? null
+}
+
 /** The tabs saved with a conversation on the device as panel tabs (preserves an explicitly empty tab strip). */
 export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
   const tabs: PanelTabSpec[] = []
@@ -367,40 +421,60 @@ export function fromSessionLayout(layout: SessionLayout): PanelTabSpec[] {
       }
       continue
     }
+    if (tab.kind === "browser") {
+      const cleanUrl = stripEphemeralPreviewAuth(tab.url)
+      const cleanTitle = tab.title?.trim() || undefined
+      tabs.push({
+        id: tab.id,
+        kind: "browser",
+        ...(cleanUrl ? { url: cleanUrl } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+      })
+      continue
+    }
     if (tab.kind !== "blank" && tab.kind !== "files" && tab.kind !== "diff" && tab.kind !== "terminal") continue
     tabs.push(tab.terminal_id ? { id: tab.id, kind: tab.kind, terminalId: tab.terminal_id } : { id: tab.id, kind: tab.kind })
   }
   return tabs
 }
 
+/** Convert one panel tab into the wire `SessionLayoutTab` shape (stripping ephemeral browser auth params). */
+export function toSessionLayoutTab(tab: PanelTabSpec): SessionLayoutTab {
+  if (tab.kind === "file" && tab.path) {
+    return { id: tab.id, kind: "file", path: tab.path }
+  }
+  if (tab.kind === "subagent" && tab.subagentId) {
+    return {
+      id: tab.id,
+      kind: "subagent",
+      subagent_id: tab.subagentId,
+      ...(tab.title ? { title: tab.title } : {}),
+    }
+  }
+  if (tab.kind === "browser") {
+    const cleanUrl = stripEphemeralPreviewAuth(tab.url)
+    const cleanTitle = tab.title?.trim() || undefined
+    return {
+      id: tab.id,
+      kind: "browser",
+      ...(cleanUrl ? { url: cleanUrl } : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+    }
+  }
+  if (tab.kind === "terminal" && tab.terminalId) {
+    return { id: tab.id, kind: "terminal", terminal_id: tab.terminalId }
+  }
+  return { id: tab.id, kind: tab.kind }
+}
+
 /**
- * A panel tab set as the layout saved with the conversation on the device.
- * Desktop-only `"browser"` tabs stay local in client preferences and are excluded from the cross-device contract.
+ * A panel tab set as the cross-device synced layout saved on the device.
+ * Only tab reconstruction data and order are synced — active tab focus, panel open/closed state,
+ * and panel width remain strictly client-local.
  */
-export function toSessionLayout(
-  tabs: readonly PanelTabSpec[],
-  active: string | null,
-  width?: number | null,
-  open?: boolean | null
-): SessionLayout {
-  const synced = tabs.filter((tab) => tab.kind !== "browser")
-  const normalizedWidth =
-    typeof width === "number" && Number.isFinite(width) && width >= 200 && width <= 2000
-      ? Math.round(width)
-      : undefined
+export function toSessionLayout(tabs: readonly PanelTabSpec[]): SessionLayout {
   return {
-    tabs: synced.map((tab) =>
-      tab.kind === "file" && tab.path
-        ? { id: tab.id, kind: "file" as const, path: tab.path }
-        : tab.kind === "subagent" && tab.subagentId
-          ? { id: tab.id, kind: "subagent" as const, subagent_id: tab.subagentId, ...(tab.title ? { title: tab.title } : {}) }
-          : tab.terminalId && tab.kind === "terminal"
-            ? { id: tab.id, kind: "terminal" as const, terminal_id: tab.terminalId }
-            : { id: tab.id, kind: tab.kind as "blank" | "files" | "diff" | "terminal" }
-    ),
-    active: active && synced.some((t) => t.id === active) ? active : (synced[0]?.id ?? null),
-    ...(typeof open === "boolean" ? { open } : {}),
-    ...(normalizedWidth !== undefined ? { width: normalizedWidth } : {}),
+    tabs: tabs.map(toSessionLayoutTab),
   }
 }
 
@@ -411,7 +485,7 @@ export interface CachedSessionPanel {
   active: string | null
 }
 
-/** Reads the per-session cached side panel tab strip (including local-only Desktop browser tabs). */
+/** Reads the per-session cached side panel tab strip and client-local active focus. */
 export function readCachedSessionPanel(sessionKey: string): CachedSessionPanel | null {
   if (typeof window === "undefined") return null
   try {
@@ -425,7 +499,7 @@ export function readCachedSessionPanel(sessionKey: string): CachedSessionPanel |
   }
 }
 
-/** Saves a session's side panel tab strip locally for instant zero-flash restore across route switches. */
+/** Saves a session's side panel tab strip and local active tab focus locally for zero-flash restore. */
 export function writeCachedSessionPanel(sessionKey: string, panel: CachedSessionPanel): void {
   if (typeof window === "undefined") return
   try {
@@ -436,7 +510,9 @@ export function writeCachedSessionPanel(sessionKey: string, panel: CachedSession
 }
 
 /**
- * Merges the authoritative device `SessionLayout` with any Desktop-only local `browser` tabs cached for the same session.
+ * Combines the authoritative synced device `SessionLayout` (all tab kinds, including browser)
+ * with client-local focus (`localCached.active`) and transient local file jump lines.
+ * Focus never follows `remoteLayout.active` across devices.
  */
 export function mergeSessionPanelTabs(
   remoteLayout: SessionLayout | null | undefined,
@@ -444,15 +520,15 @@ export function mergeSessionPanelTabs(
 ): { tabs: PanelTabSpec[]; active: string | null } {
   if (remoteLayout) {
     const remoteTabs = fromSessionLayout(remoteLayout)
-    const localBrowsers = (localCached?.tabs ?? []).filter(
-      (t) => t.kind === "browser" && !remoteTabs.some((r) => r.id === t.id)
-    )
-    const tabs = [...remoteTabs, ...localBrowsers]
-    const preferredActive =
-      localCached?.active && localBrowsers.some((b) => b.id === localCached.active)
-        ? localCached.active
-        : (remoteLayout.active ?? null)
-    const active = preferredActive && tabs.some((t) => t.id === preferredActive) ? preferredActive : (tabs[0]?.id ?? null)
+    const tabs = remoteTabs.map((tab) => {
+      if (tab.kind !== "file") return tab
+      const prev = localCached?.tabs.find((t) => t.id === tab.id && t.kind === "file")
+      if (prev && prev.line !== undefined) {
+        return { ...tab, line: prev.line, ...(prev.lineNonce !== undefined ? { lineNonce: prev.lineNonce } : {}) }
+      }
+      return tab
+    })
+    const active = resolveActiveAfterRemoteTabs(localCached?.tabs ?? [], localCached?.active ?? null, tabs)
     return { tabs, active }
   }
   if (localCached) {

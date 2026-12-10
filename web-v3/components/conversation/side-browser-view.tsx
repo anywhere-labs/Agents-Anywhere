@@ -68,9 +68,12 @@ import {
 } from "@/lib/workbench/port-range"
 import { resolvePreviewOpenUrl } from "@/lib/workbench/preview-auth"
 import {
+  buildPreviewUrlWithPath,
   displayBrowserHost,
   extractLoopbackPort,
+  findMatchingPreviewForUrl,
   normalizeSideBrowserUrl,
+  stripEphemeralPreviewAuth,
 } from "@/lib/workbench/side-browser-url"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -79,6 +82,8 @@ interface WebHistoryEntry {
   displayUrl: string
   loadUrl: string
   title?: string
+  /** False when this navigation was applied from a remote sync or automatic loopback->FRP projection. */
+  emitSync?: boolean
 }
 
 const OVERLAY_SELECTOR = [
@@ -134,6 +139,7 @@ export function SideBrowserView({
   reloadNonce = 0,
   tunnelManager,
   device,
+  deviceName,
   onMetaChange,
   onOpenNewTab,
   className,
@@ -144,6 +150,8 @@ export function SideBrowserView({
   reloadNonce?: number
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
+  /** Optional display name of the target device (shown in remote loopback port-forward guidance). */
+  deviceName?: string
   onMetaChange?: (patch: { url?: string; title?: string }) => void
   onOpenNewTab?: (url: string) => void
   className?: string
@@ -162,20 +170,35 @@ export function SideBrowserView({
       activeAccount &&
       (!isLocal || !isDesktopApp() || desktopState?.status?.online)
   )
+  const initialSanitizedUrl = stripEphemeralPreviewAuth(initialUrl) ?? ""
+  const initialIsRemoteLoopback =
+    !canOpenDirectLocal && Boolean(initialSanitizedUrl && extractLoopbackPort(initialSanitizedUrl))
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const onMetaRef = useRef(onMetaChange)
   const onOpenNewTabRef = useRef(onOpenNewTab)
+  const lastSyncedUrlRef = useRef<string>(initialSanitizedUrl)
+  const suppressNativeSyncRef = useRef<boolean>(false)
+  const autoOpenedLoopbackKeyRef = useRef<string>("")
+  const authedPreviewOriginKeyRef = useRef<string>("")
   useEffect(() => {
     onMetaRef.current = onMetaChange
     onOpenNewTabRef.current = onOpenNewTab
   }, [onMetaChange, onOpenNewTab])
 
+  // When a non-local viewer receives a synced loopback URL (`localhost` / `127.0.0.1` / `[::1]`),
+  // hold it here instead of blindly hitting the viewer's own localhost: auto-open via an existing
+  // active FRP preview on the target device, or guide the user to enable port forwarding in 1 click.
+  const [remoteLoopbackUrl, setRemoteLoopbackUrl] = useState<string | null>(() =>
+    initialIsRemoteLoopback ? initialSanitizedUrl : null
+  )
+  const [autoForwardError, setAutoForwardError] = useState<string | null>(null)
+
   // ── Desktop Native State ──
   const [nativeState, setNativeState] = useState<SideBrowserTabState>({
     tabId,
-    url: initialUrl ?? "",
+    url: initialIsRemoteLoopback ? "" : initialSanitizedUrl,
     title: "",
     faviconUrl: null,
     loading: false,
@@ -192,14 +215,14 @@ export function SideBrowserView({
     entries: WebHistoryEntry[]
     index: number
   }>(() => {
-    if (isNativeDesktop || !initialUrl?.trim()) {
+    if (isNativeDesktop || !initialSanitizedUrl || initialIsRemoteLoopback) {
       return { entries: [], index: -1 }
     }
     try {
-      const normalized = normalizeSideBrowserUrl(initialUrl)
+      const normalized = normalizeSideBrowserUrl(initialSanitizedUrl)
       if (normalized === "about:blank") return { entries: [], index: -1 }
       return {
-        entries: [{ displayUrl: normalized, loadUrl: normalized }],
+        entries: [{ displayUrl: normalized, loadUrl: normalized, emitSync: false }],
         index: 0,
       }
     } catch {
@@ -207,28 +230,38 @@ export function SideBrowserView({
     }
   })
   const [iframeKey, setIframeKey] = useState(0)
-  const [webLoading, setWebLoading] = useState(() => !isNativeDesktop && Boolean(initialUrl?.trim()))
+  const [webLoading, setWebLoading] = useState(
+    () => !isNativeDesktop && Boolean(initialSanitizedUrl) && !initialIsRemoteLoopback
+  )
   const prevReloadNonceRef = useRef(reloadNonce)
 
   // ── Shared Chrome State ──
+  const remoteLoopbackTarget = useMemo(
+    () => (remoteLoopbackUrl ? extractLoopbackPort(remoteLoopbackUrl) : null),
+    [remoteLoopbackUrl]
+  )
+  const showingLoopbackGuidance = Boolean(remoteLoopbackUrl && remoteLoopbackTarget)
   const currentWebEntry =
     webHistory.index >= 0 ? (webHistory.entries[webHistory.index] ?? null) : null
-  const activeDisplayUrl = isNativeDesktop
-    ? nativeState.url === "about:blank"
-      ? ""
-      : nativeState.url
-    : (currentWebEntry?.displayUrl ?? "")
+  const activeDisplayUrl = showingLoopbackGuidance
+    ? (remoteLoopbackUrl ?? "")
+    : isNativeDesktop
+      ? nativeState.url === "about:blank"
+        ? ""
+        : nativeState.url
+      : (currentWebEntry?.displayUrl ?? "")
   const activeLoading = isNativeDesktop ? nativeState.loading : webLoading
   const canGoBack = isNativeDesktop ? nativeState.canGoBack : webHistory.index > 0
   const canGoForward = isNativeDesktop
     ? nativeState.canGoForward
     : webHistory.index >= 0 && webHistory.index < webHistory.entries.length - 1
-  const hasLoadedPage = Boolean(activeDisplayUrl && activeDisplayUrl !== "about:blank")
+  const hasLoadedPage =
+    !showingLoopbackGuidance && Boolean(activeDisplayUrl && activeDisplayUrl !== "about:blank")
   const hasLoadError = Boolean(
     isNativeDesktop && hasLoadedPage && nativeState.lastError && !nativeState.loading
   )
 
-  const [addressInput, setAddressInput] = useState(initialUrl ?? "")
+  const [addressInput, setAddressInput] = useState(initialSanitizedUrl)
   const [inputError, setInputError] = useState<string | null>(null)
   const [viewportPreset, setViewportPreset] = useState<SideBrowserViewportPreset>("responsive")
 
@@ -264,21 +297,36 @@ export function SideBrowserView({
     return map
   }, [activePreviews])
 
-  // Sync Web tab metadata when history index changes.
+  // Sync Web tab metadata when history index changes (skipping remote-applied or auto-FRP entries to avoid echo loops).
+  const webHistoryMountedRef = useRef(false)
   useEffect(() => {
     if (isNativeDesktop) return
+    if (showingLoopbackGuidance) {
+      if (document.activeElement !== inputRef.current) {
+        setAddressInput(remoteLoopbackUrl ?? "")
+      }
+      return
+    }
     if (document.activeElement !== inputRef.current) {
       setAddressInput(currentWebEntry?.displayUrl ?? "")
     }
+    if (!webHistoryMountedRef.current) {
+      webHistoryMountedRef.current = true
+      return
+    }
+    if (currentWebEntry?.emitSync === false) return
+    const cleanUrl = stripEphemeralPreviewAuth(currentWebEntry?.displayUrl) ?? ""
+    if (cleanUrl === lastSyncedUrlRef.current) return
+    lastSyncedUrlRef.current = cleanUrl
     onMetaRef.current?.(
-      currentWebEntry
+      cleanUrl
         ? {
-            url: currentWebEntry.displayUrl,
-            title: currentWebEntry.title || displayBrowserHost(currentWebEntry.displayUrl),
+            url: cleanUrl,
+            title: currentWebEntry?.title || displayBrowserHost(cleanUrl),
           }
         : { url: "", title: "" }
     )
-  }, [currentWebEntry, isNativeDesktop])
+  }, [currentWebEntry, isNativeDesktop, remoteLoopbackUrl, showingLoopbackGuidance])
 
   // Safety timeout for iframe loading spinner (in case target refuses framing and never fires onLoad cleanly).
   useEffect(() => {
@@ -407,14 +455,19 @@ export function SideBrowserView({
     if (!browserApi) return
     let alive = true
 
-    const applyState = (next: SideBrowserTabState) => {
+    const applyState = (next: SideBrowserTabState, opts?: { emitSync?: boolean }) => {
       setNativeState(next)
-      if (document.activeElement !== inputRef.current) {
+      if (document.activeElement !== inputRef.current && !remoteLoopbackUrl) {
         setAddressInput(next.url === "about:blank" ? "" : next.url)
       }
-      if (next.url && next.url !== "about:blank") {
+      if (opts?.emitSync === false || suppressNativeSyncRef.current) {
+        return
+      }
+      const cleanUrl = stripEphemeralPreviewAuth(next.url) ?? ""
+      if (cleanUrl) {
+        lastSyncedUrlRef.current = cleanUrl
         onMetaRef.current?.({
-          url: next.url,
+          url: cleanUrl,
           ...(next.title ? { title: next.title } : {}),
         })
       }
@@ -434,10 +487,15 @@ export function SideBrowserView({
         const existing = await browserApi.getState(tabId)
         if (!alive) return
         if (existing) {
-          applyState(existing)
-        } else if (initialUrl && initialUrl.trim() !== "") {
-          const opened = await browserApi.open(tabId, initialUrl)
-          if (alive) applyState(opened)
+          applyState(existing, { emitSync: false })
+        } else if (initialSanitizedUrl && !initialIsRemoteLoopback) {
+          suppressNativeSyncRef.current = true
+          try {
+            const opened = await browserApi.open(tabId, initialSanitizedUrl)
+            if (alive) applyState(opened, { emitSync: false })
+          } finally {
+            suppressNativeSyncRef.current = false
+          }
         }
       } catch (err) {
         if (alive) setInputError(err instanceof Error ? err.message : String(err))
@@ -497,7 +555,7 @@ export function SideBrowserView({
     if (!browserApi) return
     const el = viewportRef.current
 
-    if (!active || !hasLoadedPage || occluded || hasLoadError) {
+    if (!active || !hasLoadedPage || showingLoopbackGuidance || occluded || hasLoadError) {
       if (!occluded && active) {
         void browserApi.syncLayout({ activeTabId: null, bounds: null, visible: false })
       }
@@ -533,31 +591,82 @@ export function SideBrowserView({
       window.removeEventListener("scroll", schedule, true)
       void browserApi.syncLayout({ activeTabId: null, bounds: null, visible: false })
     }
-  }, [active, browserApi, hasLoadError, hasLoadedPage, occluded, tabId, viewportPreset])
+  }, [active, browserApi, hasLoadError, hasLoadedPage, occluded, showingLoopbackGuidance, tabId, viewportPreset])
 
   const navigateTo = useCallback(
-    async (raw: string, options?: { displayUrl?: string; title?: string }) => {
+    async (
+      raw: string,
+      options?: { displayUrl?: string; title?: string; emitSync?: boolean; allowRemoteLoopback?: boolean }
+    ) => {
       const trimmed = raw.trim()
       if (!trimmed) return
+      const shouldEmit = options?.emitSync !== false
       setInputError(null)
+      setAutoForwardError(null)
+
+      // Intercept loopback URLs on non-local clients: never blindly hit the viewer's own localhost;
+      // enter remote loopback resolution (auto-open active FRP preview or show port-forward guidance).
+      if (trimmed !== "about:blank" && !canOpenDirectLocal && !options?.allowRemoteLoopback) {
+        let normalizedCandidate: string | null = null
+        try {
+          normalizedCandidate = normalizeSideBrowserUrl(trimmed)
+        } catch {
+          normalizedCandidate = null
+        }
+        if (normalizedCandidate && extractLoopbackPort(normalizedCandidate)) {
+          autoOpenedLoopbackKeyRef.current = ""
+          setRemoteLoopbackUrl(normalizedCandidate)
+          setAddressInput(normalizedCandidate)
+          if (browserApi) {
+            suppressNativeSyncRef.current = true
+            void browserApi
+              .open(tabId, "about:blank")
+              .then((next) => setNativeState(next))
+              .catch(() => undefined)
+              .finally(() => {
+                suppressNativeSyncRef.current = false
+              })
+          } else {
+            setWebHistory({ entries: [], index: -1 })
+            setWebLoading(false)
+          }
+          if (shouldEmit) {
+            lastSyncedUrlRef.current = normalizedCandidate
+            onMetaRef.current?.({
+              url: normalizedCandidate,
+              title: options?.title || displayBrowserHost(normalizedCandidate),
+            })
+          }
+          return
+        }
+      }
+
+      setRemoteLoopbackUrl(null)
 
       if (browserApi) {
+        suppressNativeSyncRef.current = !shouldEmit
         try {
           const next = await browserApi.open(tabId, trimmed)
           setNativeState(next)
           const isBlank = next.url === "about:blank"
           const shownUrl = isBlank ? "" : (options?.displayUrl ?? next.url)
           setAddressInput(shownUrl)
-          onMetaRef.current?.(
-            isBlank
-              ? { url: "", title: "" }
-              : {
-                  url: shownUrl,
-                  ...(options?.title || next.title ? { title: options?.title || next.title } : {}),
-                }
-          )
+          if (shouldEmit) {
+            const syncedUrl = isBlank ? "" : (stripEphemeralPreviewAuth(shownUrl) ?? "")
+            lastSyncedUrlRef.current = syncedUrl
+            onMetaRef.current?.(
+              isBlank
+                ? { url: "", title: "" }
+                : {
+                    url: syncedUrl,
+                    ...(options?.title || next.title ? { title: options?.title || next.title } : {}),
+                  }
+            )
+          }
         } catch (err) {
           setInputError(err instanceof Error ? err.message : String(err))
+        } finally {
+          suppressNativeSyncRef.current = false
         }
         return
       }
@@ -567,6 +676,10 @@ export function SideBrowserView({
         setWebHistory({ entries: [], index: -1 })
         setWebLoading(false)
         setAddressInput("")
+        if (shouldEmit) {
+          lastSyncedUrlRef.current = ""
+          onMetaRef.current?.({ url: "", title: "" })
+        }
         return
       }
       try {
@@ -578,7 +691,7 @@ export function SideBrowserView({
         setWebHistory((prev) => {
           const sliced = prev.index >= 0 ? prev.entries.slice(0, prev.index + 1) : []
           return {
-            entries: [...sliced, { displayUrl, loadUrl, title }],
+            entries: [...sliced, { displayUrl, loadUrl, title, emitSync: shouldEmit }],
             index: sliced.length,
           }
         })
@@ -589,34 +702,111 @@ export function SideBrowserView({
         setInputError(err instanceof Error ? err.message : String(err))
       }
     },
-    [browserApi, tabId]
+    [browserApi, canOpenDirectLocal, tabId]
   )
 
   const openPreviewInBrowser = useCallback(
-    async (preview: PreviewInfo) => {
+    async (
+      preview: PreviewInfo,
+      opts?: { sourceUrl?: string | null; emitSync?: boolean }
+    ) => {
       setOpeningPreviewId(preview.preview_id)
+      setAutoForwardError(null)
       try {
+        const { displayUrl, nextPath } = buildPreviewUrlWithPath(preview.url, opts?.sourceUrl)
         const targetUrl = await resolvePreviewOpenUrl({
           preview,
           serverUrl: activeAccount?.serverUrl,
           getFreshAccessToken,
+          nextPath,
         })
+        authedPreviewOriginKeyRef.current = `${preview.preview_id}:${displayUrl}`
         await navigateTo(targetUrl, {
-          displayUrl: preview.url,
+          displayUrl,
           title: preview.title || `:${preview.local_port}`,
+          emitSync: opts?.emitSync ?? true,
+          allowRemoteLoopback: true,
         })
       } catch (err) {
-        toast.error(
-          t("previews.openInBrowserFailed", {
-            error: err instanceof Error ? err.message : String(err),
-          })
-        )
+        const msg = err instanceof Error ? err.message : String(err)
+        setAutoForwardError(msg)
+        toast.error(t("previews.openInBrowserFailed", { error: msg }))
       } finally {
         setOpeningPreviewId(null)
       }
     },
     [activeAccount?.serverUrl, getFreshAccessToken, navigateTo, t]
   )
+
+  // Apply live URL updates synced from another device on an already-mounted browser tab (without echo loops).
+  useEffect(() => {
+    const nextSynced = stripEphemeralPreviewAuth(initialUrl) ?? ""
+    if (nextSynced === lastSyncedUrlRef.current) return
+    lastSyncedUrlRef.current = nextSynced
+    autoOpenedLoopbackKeyRef.current = ""
+    setAutoForwardError(null)
+
+    if (!nextSynced) {
+      setRemoteLoopbackUrl(null)
+      void navigateTo("about:blank", { emitSync: false })
+      return
+    }
+    if (!canOpenDirectLocal && extractLoopbackPort(nextSynced)) {
+      setRemoteLoopbackUrl(nextSynced)
+      setAddressInput(nextSynced)
+      if (browserApi) {
+        suppressNativeSyncRef.current = true
+        void browserApi
+          .open(tabId, "about:blank")
+          .then((next) => setNativeState(next))
+          .catch(() => undefined)
+          .finally(() => {
+            suppressNativeSyncRef.current = false
+          })
+      } else {
+        setWebHistory({ entries: [], index: -1 })
+        setWebLoading(false)
+      }
+      return
+    }
+    const matched = findMatchingPreviewForUrl(nextSynced, activePreviews)
+    if (matched && matched.preview.visibility === "private") {
+      void openPreviewInBrowser(matched.preview, { sourceUrl: nextSynced, emitSync: false })
+      return
+    }
+    void navigateTo(nextSynced, { emitSync: false })
+  }, [activePreviews, browserApi, canOpenDirectLocal, initialUrl, navigateTo, openPreviewInBrowser, tabId])
+
+  // Remote loopback auto-resolution: if the target device already has an active FRP preview for the synced
+  // loopback port, automatically open it (preserving path/query/hash) without clobbering the synced URL.
+  const matchedLoopbackPreview = remoteLoopbackTarget
+    ? (previewByPort.get(remoteLoopbackTarget.port) ?? null)
+    : null
+  useEffect(() => {
+    if (!active || !remoteLoopbackUrl || !matchedLoopbackPreview) return
+    if (matchedLoopbackPreview.status === "error") return
+    const key = `${remoteLoopbackUrl}::${matchedLoopbackPreview.preview_id}::${matchedLoopbackPreview.url}`
+    if (autoOpenedLoopbackKeyRef.current === key) return
+    autoOpenedLoopbackKeyRef.current = key
+    void openPreviewInBrowser(matchedLoopbackPreview, {
+      sourceUrl: remoteLoopbackUrl,
+      emitSync: false,
+    })
+  }, [active, matchedLoopbackPreview, openPreviewInBrowser, remoteLoopbackUrl])
+
+  // If a synced private FRP preview URL loaded before `activePreviews` hydrated, authenticate it once automatically.
+  useEffect(() => {
+    if (!active || !hasLoadedPage || showingLoopbackGuidance || !activeDisplayUrl) return
+    const matched = findMatchingPreviewForUrl(activeDisplayUrl, activePreviews)
+    if (!matched || matched.preview.visibility !== "private") return
+    const key = `${matched.preview.preview_id}:${activeDisplayUrl}`
+    if (authedPreviewOriginKeyRef.current === key) return
+    authedPreviewOriginKeyRef.current = key
+    void openPreviewInBrowser(matched.preview, {
+      sourceUrl: activeDisplayUrl,
+      emitSync: false,
+    })
+  }, [active, activeDisplayUrl, activePreviews, hasLoadedPage, openPreviewInBrowser, showingLoopbackGuidance])
 
   const openPreviewExternal = useCallback(
     async (preview: PreviewInfo) => {
@@ -657,10 +847,15 @@ export function SideBrowserView({
   }, [activeDisplayUrl, activePreviews, bridge, openPreviewExternal])
 
   const connectPortViaFrp = useCallback(
-    async (port: number, host: string, processName?: string | null) => {
+    async (
+      port: number,
+      host: string,
+      processName?: string | null,
+      opts?: { sourceUrl?: string | null; emitSync?: boolean }
+    ) => {
       const existing = previewByPort.get(port)
       if (existing) {
-        await openPreviewInBrowser(existing)
+        await openPreviewInBrowser(existing, opts)
         return
       }
       if (!tunnelManager || !device || !frpAvailable) {
@@ -668,6 +863,7 @@ export function SideBrowserView({
         return
       }
       setConnectingPort(port)
+      setAutoForwardError(null)
       try {
         const created = await tunnelManager.openPreview(device, {
           local_port: port,
@@ -675,13 +871,18 @@ export function SideBrowserView({
           visibility: "private",
           ...(processName ? { title: `${processName} :${port}` } : {}),
         })
+        if (opts?.sourceUrl) {
+          autoOpenedLoopbackKeyRef.current = `${opts.sourceUrl}::${created.preview_id}::${created.url}`
+        }
         setActivePreviews((prev) => [
           created,
           ...prev.filter((p) => p.preview_id !== created.preview_id),
         ])
-        await openPreviewInBrowser(created)
+        await openPreviewInBrowser(created, opts)
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err))
+        const msg = err instanceof Error ? err.message : String(err)
+        setAutoForwardError(msg)
+        toast.error(msg)
       } finally {
         setConnectingPort(null)
       }
@@ -902,7 +1103,7 @@ export function SideBrowserView({
             <RotateCwIcon className={cn("size-3.5", activeLoading && !isNativeDesktop && "animate-spin")} />
           )}
         </Button>
-        {hasLoadedPage && (
+        {(hasLoadedPage || showingLoopbackGuidance) && (
           <Button
             type="button"
             variant="ghost"
@@ -1028,7 +1229,84 @@ export function SideBrowserView({
           />
         )}
 
-        {hasLoadedPage ? (
+        {showingLoopbackGuidance && remoteLoopbackTarget && remoteLoopbackUrl ? (
+          <div
+            data-slot="remote-loopback-guidance"
+            className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 text-center"
+          >
+            <div className="flex w-full max-w-sm flex-col items-center gap-4">
+              <div className="flex size-11 items-center justify-center rounded-2xl bg-secondary/70 text-foreground">
+                {previewsLoading && frpAvailable ? (
+                  <LoaderCircleIcon className="size-5 animate-spin text-muted-foreground" />
+                ) : (
+                  <PlugZapIcon className="size-5" />
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <p className="text-sm font-medium text-foreground">
+                  {t("panel.browserRemoteLoopbackTitle")}
+                </p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {previewsLoading && frpAvailable
+                    ? t("panel.browserRemoteLoopbackResolving")
+                    : t("panel.browserRemoteLoopbackDesc", {
+                        device: deviceName || device?.id || "",
+                        port: String(remoteLoopbackTarget.port),
+                      })}
+                </p>
+              </div>
+              <div className="max-w-full rounded-full bg-secondary/50 px-3 py-1 font-mono text-xs text-muted-foreground break-all">
+                {remoteLoopbackUrl}
+              </div>
+              {autoForwardError && (
+                <p className="text-xs text-destructive">{autoForwardError}</p>
+              )}
+              {!previewsLoading && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {frpAvailable ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        connectingPort === remoteLoopbackTarget.port || openingPreviewId !== null
+                      }
+                      onClick={() =>
+                        void connectPortViaFrp(
+                          remoteLoopbackTarget.port,
+                          remoteLoopbackTarget.host,
+                          null,
+                          { sourceUrl: remoteLoopbackUrl, emitSync: false }
+                        )
+                      }
+                    >
+                      {connectingPort === remoteLoopbackTarget.port || openingPreviewId !== null ? (
+                        <LoaderCircleIcon className="size-3.5 animate-spin" />
+                      ) : (
+                        <RadioIcon className="size-3.5" />
+                      )}
+                      {connectingPort === remoteLoopbackTarget.port || openingPreviewId !== null
+                        ? t("panel.browserRemoteLoopbackForwarding")
+                        : t("panel.browserRemoteLoopbackForward")}
+                    </Button>
+                  ) : (
+                    <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                      {t("panel.browserRemoteLoopbackUnavailable")}
+                    </p>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void navigateTo("about:blank")}
+                  >
+                    <HomeIcon className="size-3.5" />
+                    {t("panel.browserHome")}
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : hasLoadedPage ? (
           isNativeDesktop ? (
             hasLoadError && nativeState.lastError ? (
               <BrowserErrorPage

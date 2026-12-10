@@ -653,6 +653,9 @@
             "$ref": "#/definitions/SessionLayoutTab"
           }
         },
+        "revision": {
+          "type": "number"
+        },
         "active": {
           "type": [
             "string",
@@ -667,8 +670,7 @@
         }
       },
       "required": [
-        "tabs",
-        "active"
+        "tabs"
       ]
     },
     "SessionLayoutTab": {
@@ -685,7 +687,8 @@
             "diff",
             "terminal",
             "file",
-            "subagent"
+            "subagent",
+            "browser"
           ]
         },
         "terminal_id": {
@@ -698,6 +701,9 @@
           "type": "string"
         },
         "title": {
+          "type": "string"
+        },
+        "url": {
           "type": "string"
         }
       },
@@ -739,6 +745,9 @@
           "$ref": "#/definitions/Instant"
         },
         "author": {
+          "type": "string"
+        },
+        "author_platform": {
           "type": "string"
         },
         "client_msg_id": {
@@ -1009,6 +1018,9 @@
           }
         },
         "resolved_by": {
+          "type": "string"
+        },
+        "resolved_by_platform": {
           "type": "string"
         }
       },
@@ -1667,6 +1679,9 @@
           "$ref": "#/definitions/ID"
         },
         "by": {
+          "type": "string"
+        },
+        "by_platform": {
           "type": "string"
         },
         "device": {

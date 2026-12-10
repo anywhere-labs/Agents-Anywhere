@@ -276,6 +276,7 @@ export const AA_EXT = {
   hidden: "aa/hidden",
   authorDeviceId: "aa/author_device_id",
   authorLabel: "aa/author_label",
+  authorPlatform: "aa/author_platform",
   resolvedBy: "aa/resolved_by",
   sleeping: "aa/sleeping",
   processStatus: "aa/process_status",
@@ -378,8 +379,8 @@ interface MetaBusEvent {
 }
 
 interface SidecarOverlay {
-  byClientMsg: Map<string, { deviceId: string | null; label: string | null }>;
-  byItem: Map<string, { device_id: string | null; label: string | null; at: string; action_id?: string }>;
+  byClientMsg: Map<string, { deviceId: string | null; label: string | null; platform: string | null }>;
+  byItem: Map<string, { device_id: string | null; label: string | null; platform?: string; at: string; action_id?: string }>;
 }
 
 const SLOW_REFRESH_PAGE_LIMIT = 50;
@@ -1723,12 +1724,20 @@ export class MultiAgentAapHub implements AapHandler {
     if (overlay) return overlay;
     overlay = { byClientMsg: new Map(), byItem: new Map() };
     for (const item of this.stateDb.listSidecarItems(composite)) {
-      if (item.clientMsgId) overlay.byClientMsg.set(item.clientMsgId, { deviceId: item.authorDeviceId, label: item.authorLabel });
+      const platform = typeof item.extra.author_platform === "string" ? item.extra.author_platform : null;
+      if (item.clientMsgId) {
+        overlay.byClientMsg.set(item.clientMsgId, {
+          deviceId: item.authorDeviceId,
+          label: item.authorLabel,
+          platform,
+        });
+      }
       const itemId = item.extra.item_id;
       if (item.kind === "interaction" && typeof itemId === "string") {
         overlay.byItem.set(itemId, {
           device_id: item.authorDeviceId,
           label: item.authorLabel,
+          ...(platform ? { platform } : {}),
           at: item.createdAt,
           ...(typeof item.extra.action_id === "string" ? { action_id: item.extra.action_id } : {}),
         });
@@ -1753,6 +1762,7 @@ export class MultiAgentAapHub implements AapHandler {
             ...(item.ext ?? {}),
             ...(author.deviceId ? { [AA_EXT.authorDeviceId]: author.deviceId } : {}),
             ...(author.label ? { [AA_EXT.authorLabel]: author.label } : {}),
+            ...(author.platform ? { [AA_EXT.authorPlatform]: author.platform } : {}),
           },
         };
       }
@@ -1882,6 +1892,10 @@ export class MultiAgentAapHub implements AapHandler {
     const caller = this.resolveCaller();
     if (!this.stateDb.getSessionMeta(composite)) return;
     if (input.clientMsgId && this.stateDb.findSidecarByClientMsgId(composite, input.clientMsgId)) return;
+    const mergedExtra: Record<string, unknown> = {
+      ...(input.extra ?? {}),
+      ...(caller?.clientPlatform ? { author_platform: caller.clientPlatform } : {}),
+    };
     this.stateDb.upsertSidecarItem({
       sessionId: composite,
       itemKey: input.itemKey,
@@ -1889,7 +1903,7 @@ export class MultiAgentAapHub implements AapHandler {
       authorDeviceId: caller?.clientId ?? null,
       authorLabel: caller?.label ?? null,
       ...(input.clientMsgId ? { clientMsgId: input.clientMsgId } : {}),
-      ...(input.extra ? { extra: input.extra } : {}),
+      ...(Object.keys(mergedExtra).length > 0 ? { extra: mergedExtra } : {}),
     });
     this.overlays.delete(composite);
   }
@@ -2456,6 +2470,14 @@ export class MultiAgentAapHub implements AapHandler {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       this.recentlyInterrupted.delete(params.session_id);
       const sentNow = new Date(this.now()).toISOString();
+      this.ensureMeta(rt, params.session_id, childId);
+      // Record caller identity & source platform BEFORE `handler.send` so live `turn_upsert`/`item_upsert`
+      // events emitted during send already carry `aa/author_platform` & `aa/author_label` for every watcher.
+      this.recordSidecar(params.session_id, {
+        itemKey: `msg:${params.client_msg_id}`,
+        kind: "user_message",
+        clientMsgId: params.client_msg_id,
+      });
       const result = await handler.send({ ...params, session_id: childId }, ctx);
       this.ensureMeta(rt, params.session_id, childId);
       // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
@@ -2475,13 +2497,6 @@ export class MultiAgentAapHub implements AapHandler {
           this.broadcastSession(rt.id, bumped);
         }
       }
-      // who sent it: ids and labels only, never the message
-      this.recordSidecar(params.session_id, {
-        itemKey: `msg:${params.client_msg_id}`,
-        kind: "user_message",
-        clientMsgId: params.client_msg_id,
-        extra: { outcome: result.outcome },
-      });
       return result;
     });
   }

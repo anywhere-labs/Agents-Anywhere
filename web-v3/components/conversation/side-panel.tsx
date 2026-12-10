@@ -64,7 +64,7 @@ import { getDesktopBridge } from "@/lib/platform/desktop"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
-import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
+import { browserTabOrdinal, reorderPanelTabs, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { devicePathBaseName, isWorktreePath, projectCwdOf, projectName, resolveDevicePath, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 import { languageForPath } from "@/lib/workbench/file-lang"
@@ -99,6 +99,7 @@ export const SidePanel = memo(function SidePanel({
   onActivate,
   onCloseTab,
   onCloseTabs,
+  onReorderTabs,
   onNewTab,
   onOpenView,
   onOpenPath,
@@ -108,12 +109,15 @@ export const SidePanel = memo(function SidePanel({
   onTerminal,
   onMissingCwd,
   onClose,
+  deviceName,
   activeFileEditVersion = 0,
   clearWinTitlebar = true,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
+  /** Optional display name of the target device (used by remote browser port-forward guidance). */
+  deviceName?: string
   sessionId: string
   cwd?: string
   messages: Message[]
@@ -126,6 +130,8 @@ export const SidePanel = memo(function SidePanel({
   onActivate: (id: string) => void
   onCloseTab: (id: string) => void
   onCloseTabs?: (ids: readonly string[]) => void
+  /** Persist a new tab ordering across devices after dragging a tab in the tab bar. */
+  onReorderTabs?: (orderedIds: string[]) => void
   onNewTab: () => void
   /** Open a view from the new-tab page: navigate the active blank tab, or focus/open that view's tab. */
   onOpenView: (kind: PanelViewKind) => void
@@ -178,6 +184,18 @@ export const SidePanel = memo(function SidePanel({
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
   const [browserReloadNonces, setBrowserReloadNonces] = useState<Record<string, number>>({})
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
+  const [tabDropTarget, setTabDropTarget] = useState<{
+    tabId: string
+    position: "before" | "after"
+  } | null>(null)
+  const resolvedDeviceName =
+    deviceName ?? workbench?.devices.find((d) => d.id === device?.id)?.name ?? device?.id
+  const canReorderTabs = Boolean(onReorderTabs && tabs.length > 1)
+  const clearTabDrag = useCallback(() => {
+    setDraggingTabId(null)
+    setTabDropTarget(null)
+  }, [])
   const closeMany = useCallback(
     (ids: readonly string[]) => {
       if (ids.length === 0) return
@@ -258,6 +276,61 @@ export const SidePanel = memo(function SidePanel({
                   />
                 )}
                 <div
+                data-tab-id={tab.id}
+                draggable={canReorderTabs}
+                onDragStart={(e) => {
+                  if (!canReorderTabs) return
+                  // Avoid starting a drag when pressing the close button directly.
+                  const target = e.target as HTMLElement | null
+                  if (target?.closest('[data-tab-close="true"]')) {
+                    e.preventDefault()
+                    return
+                  }
+                  setDraggingTabId(tab.id)
+                  setTabDropTarget(null)
+                  e.dataTransfer.effectAllowed = "move"
+                  try {
+                    e.dataTransfer.setData("application/x-aa-panel-tab", tab.id)
+                    e.dataTransfer.setData("text/plain", tab.id)
+                  } catch {
+                    // ignore restricted drag payloads
+                  }
+                }}
+                onDragOver={(e) => {
+                  if (!canReorderTabs || !draggingTabId || draggingTabId === tab.id) return
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = "move"
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  const position: "before" | "after" =
+                    e.clientX < rect.left + rect.width / 2 ? "before" : "after"
+                  setTabDropTarget((prev) =>
+                    prev?.tabId === tab.id && prev.position === position
+                      ? prev
+                      : { tabId: tab.id, position }
+                  )
+                }}
+                onDrop={(e) => {
+                  if (!canReorderTabs || !onReorderTabs) return
+                  e.preventDefault()
+                  const fromId =
+                    draggingTabId ||
+                    e.dataTransfer.getData("application/x-aa-panel-tab") ||
+                    e.dataTransfer.getData("text/plain")
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  const position: "before" | "after" =
+                    tabDropTarget?.tabId === tab.id
+                      ? tabDropTarget.position
+                      : e.clientX < rect.left + rect.width / 2
+                        ? "before"
+                        : "after"
+                  clearTabDrag()
+                  if (!fromId || fromId === tab.id) return
+                  const next = reorderPanelTabs(tabs, fromId, tab.id, position)
+                  if (next !== tabs) {
+                    onReorderTabs(next.map((t) => t.id))
+                  }
+                }}
+                onDragEnd={clearTabDrag}
                 onAuxClick={(e) => {
                   if (e.button === 1) {
                     e.preventDefault()
@@ -391,12 +464,24 @@ export const SidePanel = memo(function SidePanel({
                   })
                 }}
                 className={cn(
-                  "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
+                  "desktop-no-drag group/tab relative flex h-8 shrink-0 items-center rounded-full transition-colors",
                   active
                     ? "bg-secondary text-foreground"
-                    : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                    : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
+                  draggingTabId === tab.id && "opacity-45"
                 )}
               >
+                {tabDropTarget?.tabId === tab.id && draggingTabId && draggingTabId !== tab.id && (
+                  <span
+                    aria-hidden="true"
+                    data-slot="tab-drop-indicator"
+                    data-position={tabDropTarget.position}
+                    className={cn(
+                      "pointer-events-none absolute top-1 bottom-1 z-20 w-0.5 rounded-full bg-foreground/80",
+                      tabDropTarget.position === "before" ? "-left-1" : "-right-1"
+                    )}
+                  />
+                )}
                 <button
                   type="button"
                   role="tab"
@@ -416,6 +501,7 @@ export const SidePanel = memo(function SidePanel({
                 </button>
                 <button
                   type="button"
+                  data-tab-close="true"
                   aria-label={t("panel.closeTab")}
                   onClick={() => onCloseTab(tab.id)}
                   className={cn(
@@ -491,6 +577,7 @@ export const SidePanel = memo(function SidePanel({
                   reloadNonce={browserReloadNonces[tab.id] ?? 0}
                   tunnelManager={tunnelManager}
                   device={device}
+                  deviceName={resolvedDeviceName}
                   onMetaChange={(patch) => onBrowserMeta?.(tab.id, patch)}
                   onOpenNewTab={(url) => onOpenBrowserUrl?.(url)}
                   className="min-h-0 flex-1"

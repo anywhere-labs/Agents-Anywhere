@@ -16,6 +16,8 @@ import {
   mergeSessionPanelTabs,
   navigatePanelTab,
   normalizePanelTabs,
+  reorderPanelTabs,
+  resolveActiveAfterRemoteTabs,
   setPanelTabBrowserMeta,
   setPanelTabTerminalId,
   terminalTabOrdinal,
@@ -253,35 +255,36 @@ describe("terminalTabOrdinal", () => {
 })
 
 describe("the layout saved with the conversation", () => {
-  it("round-trips tabs and the active tab, terminal binding included", () => {
+  it("round-trips tabs and terminal bindings without syncing client-local focus/open/width", () => {
     const tabs: PanelTabSpec[] = [
       { id: "blank:home", kind: "blank" },
       { id: "tab:a", kind: "terminal", terminalId: "term-1" },
     ]
-    const saved = toSessionLayout(tabs, "tab:a")
+    const saved = toSessionLayout(tabs)
     expect(saved).toEqual({
       tabs: [
         { id: "blank:home", kind: "blank" },
         { id: "tab:a", kind: "terminal", terminal_id: "term-1" },
       ],
-      active: "tab:a",
     })
+    expect("active" in saved).toBe(false)
+    expect("open" in saved).toBe(false)
+    expect("width" in saved).toBe(false)
     expect(fromSessionLayout(saved)).toEqual(tabs)
   })
 
   it("round-trips a file tab with its path", () => {
     const tabs: PanelTabSpec[] = [{ id: "tab:f", kind: "file", path: "/a/one.ts" }]
-    const saved = toSessionLayout(tabs, "tab:f")
-    expect(saved).toEqual({ tabs: [{ id: "tab:f", kind: "file", path: "/a/one.ts" }], active: "tab:f" })
+    const saved = toSessionLayout(tabs)
+    expect(saved).toEqual({ tabs: [{ id: "tab:f", kind: "file", path: "/a/one.ts" }] })
     expect(fromSessionLayout(saved)).toEqual(tabs)
   })
 
   it("round-trips a subagent tab with its id and title", () => {
     const tabs: PanelTabSpec[] = [{ id: "tab:s", kind: "subagent", subagentId: "slot-1", title: "Browser Game Verifier" }]
-    const saved = toSessionLayout(tabs, "tab:s")
+    const saved = toSessionLayout(tabs)
     expect(saved).toEqual({
       tabs: [{ id: "tab:s", kind: "subagent", subagent_id: "slot-1", title: "Browser Game Verifier" }],
-      active: "tab:s",
     })
     expect(fromSessionLayout(saved)).toEqual(tabs)
   })
@@ -290,48 +293,69 @@ describe("the layout saved with the conversation", () => {
     expect(fromSessionLayout({ tabs: [], active: null })).toEqual([])
   })
 
-  it("falls back to the first tab as active and ignores a binding on a non-terminal tab", () => {
-    expect(toSessionLayout([{ id: "files", kind: "files", terminalId: "stray" }], "gone")).toEqual({
+  it("ignores a stray terminal binding on a non-terminal tab", () => {
+    expect(toSessionLayout([{ id: "files", kind: "files", terminalId: "stray" }])).toEqual({
       tabs: [{ id: "files", kind: "files" }],
-      active: "files",
     })
   })
 
-  it("keeps Desktop-only browser tabs locally while excluding them from cross-device SessionLayout", () => {
+  it("syncs browser tabs across devices while stripping ephemeral preview auth params", () => {
     let seq = 0
     const nextId = () => `tab:b${++seq}`
     // Reuses active blank tab when opening a URL from the new-tab page.
-    const opened = addBrowserTab([{ id: "blank:home", kind: "blank" }], "blank:home", ":3000", undefined, nextId)
+    const opened = addBrowserTab([{ id: "blank:home", kind: "blank" }], "blank:home", "http://127.0.0.1:3000/app", undefined, nextId)
     expect(opened).toEqual({
-      tabs: [{ id: "blank:home", kind: "browser", url: ":3000" }],
+      tabs: [{ id: "blank:home", kind: "browser", url: "http://127.0.0.1:3000/app" }],
       active: "blank:home",
     })
 
     // Adds a second browser tab when active tab is not blank.
-    const second = addBrowserTab(opened.tabs, opened.active, "https://example.com", "Example", nextId)
-    expect(second.tabs).toEqual([
-      { id: "blank:home", kind: "browser", url: ":3000" },
-      { id: "tab:b1", kind: "browser", url: "https://example.com", title: "Example" },
-    ])
+    const second = addBrowserTab(
+      opened.tabs,
+      opened.active,
+      "https://abc.preview.agents-anywhere.com/dash?aa_preview_code=secret&tab=2",
+      "Dashboard",
+      nextId
+    )
     expect(browserTabOrdinal(second.tabs, "blank:home")).toBe(1)
     expect(browserTabOrdinal(second.tabs, "tab:b1")).toBe(2)
 
     // Metadata updates preserve reference when unchanged and update cleanly when changed.
-    const same = setPanelTabBrowserMeta(second.tabs, "tab:b1", { url: "https://example.com", title: "Example" })
+    const same = setPanelTabBrowserMeta(second.tabs, "tab:b1", {
+      url: "https://abc.preview.agents-anywhere.com/dash?aa_preview_code=secret&tab=2",
+      title: "Dashboard",
+    })
     expect(same).toBe(second.tabs)
     const updated = setPanelTabBrowserMeta(second.tabs, "blank:home", {
       url: "http://127.0.0.1:3000/",
       title: "Local Dev",
     })
-    expect(updated[0]).toEqual({ id: "blank:home", kind: "browser", url: "http://127.0.0.1:3000/", title: "Local Dev" })
 
-    // Local normalize keeps browser tabs, while cross-device toSessionLayout excludes them cleanly.
-    expect(normalizePanelTabs(updated, undefined, "tab:b1")).toEqual({ tabs: updated, active: "tab:b1" })
+    // Cross-device toSessionLayout syncs browser tabs and strips single-use auth params.
     const mixed: PanelTabSpec[] = [{ id: "files", kind: "files" }, ...updated]
-    expect(toSessionLayout(mixed, "tab:b1")).toEqual({
-      tabs: [{ id: "files", kind: "files" }],
-      active: "files",
+    const wire = toSessionLayout(mixed)
+    expect(wire).toEqual({
+      tabs: [
+        { id: "files", kind: "files" },
+        { id: "blank:home", kind: "browser", url: "http://127.0.0.1:3000/", title: "Local Dev" },
+        {
+          id: "tab:b1",
+          kind: "browser",
+          url: "https://abc.preview.agents-anywhere.com/dash?tab=2",
+          title: "Dashboard",
+        },
+      ],
     })
+    expect(fromSessionLayout(wire)).toEqual([
+      { id: "files", kind: "files" },
+      { id: "blank:home", kind: "browser", url: "http://127.0.0.1:3000/", title: "Local Dev" },
+      {
+        id: "tab:b1",
+        kind: "browser",
+        url: "https://abc.preview.agents-anywhere.com/dash?tab=2",
+        title: "Dashboard",
+      },
+    ])
 
     // URL shorthand detection for new-tab omnibox.
     expect(isUrlLikeQuery(":3000")).toBe(true)
@@ -341,29 +365,48 @@ describe("the layout saved with the conversation", () => {
     expect(isUrlLikeQuery("search term")).toBe(false)
   })
 
-  it("persists and parses per-session panel open state and width in SessionLayout", () => {
+  it("reorders tabs cleanly and preserves client-local focus across remote tab changes", () => {
     const tabs: PanelTabSpec[] = [
       { id: "blank:home", kind: "blank" },
-      { id: "tab:s", kind: "subagent", subagentId: "slot-1", title: "Worker" },
+      { id: "files", kind: "files" },
+      { id: "diff", kind: "diff" },
+      { id: "tab:b1", kind: "browser", url: "https://example.com/" },
     ]
-    const withState = toSessionLayout(tabs, "tab:s", 640.4, true)
-    expect(withState).toEqual({
-      tabs: [
-        { id: "blank:home", kind: "blank" },
-        { id: "tab:s", kind: "subagent", subagent_id: "slot-1", title: "Worker" },
-      ],
-      active: "tab:s",
-      open: true,
-      width: 640,
-    })
+    expect(reorderPanelTabs(tabs, "tab:b1", "files", "before").map((t) => t.id)).toEqual([
+      "blank:home",
+      "tab:b1",
+      "files",
+      "diff",
+    ])
+    expect(reorderPanelTabs(tabs, "blank:home", "diff", "after").map((t) => t.id)).toEqual([
+      "files",
+      "diff",
+      "blank:home",
+      "tab:b1",
+    ])
+    // No-op reorder returns original reference.
+    expect(reorderPanelTabs(tabs, "files", "blank:home", "after")).toBe(tabs)
 
-    // Clearing width omits width while preserving open state.
-    const cleared = toSessionLayout(tabs, "tab:s", null, false)
-    expect("width" in cleared).toBe(false)
-    expect(cleared.open).toBe(false)
+    // Remote layout changes NEVER steal focus from a tab that still exists locally.
+    const nextRemote = [tabs[0]!, tabs[3]!, tabs[1]!]
+    expect(resolveActiveAfterRemoteTabs(tabs, "files", nextRemote)).toBe("files")
+    // When the locally focused tab was closed remotely, focus falls to its nearest surviving neighbour (right, else left).
+    expect(resolveActiveAfterRemoteTabs(tabs, "diff", [tabs[0]!, tabs[1]!, tabs[3]!])).toBe("tab:b1")
+    expect(resolveActiveAfterRemoteTabs(tabs, "tab:b1", [tabs[0]!, tabs[1]!])).toBe("files")
+    expect(resolveActiveAfterRemoteTabs(tabs, "files", [])).toBeNull()
+  })
 
-    // mapAapSessionSummary parses subagent tabs, open state, and width from aa/layout.
+  it("parses browser tabs and revision from aa/layout and keeps local focus independent of remote active", () => {
     const cap = { supported: true, available: true }
+    const rawLayout = {
+      tabs: [
+        { id: "tab:term1", kind: "terminal", terminal_id: "term-abc" },
+        { id: "tab:web1", kind: "browser", url: "http://127.0.0.1:4096/app", title: "OpenCode" },
+        { id: "tab:future", kind: "unknown_future_kind" },
+      ],
+      active: "tab:web1",
+      revision: 7,
+    }
     const summary = mapAapSessionSummary(
       {
         id: "ses-1",
@@ -390,38 +433,19 @@ describe("the layout saved with the conversation", () => {
         selections: [],
         commands: [],
         actions: [],
-        ext: { "aa/layout": withState },
+        ext: { "aa/layout": rawLayout },
       },
       "dev-1"
     )
-    expect(summary.layout).toEqual(withState)
-
-    // Width resolution priority: local stored > session layout fallback > default initial.
-    const spec: PanelWidthSpec = { key: "aa.conversation.panel.width:dev-1:ses-1", initial: 480, min: 320, max: () => 900 }
-    expect(resolvePanelWidth(spec, 710, 640)).toBe(710)
-    expect(resolvePanelWidth(spec, null, 640)).toBe(640)
-    expect(resolvePanelWidth(spec, null, null)).toBe(480)
-    expect(resolvePanelWidth(spec, 120, null)).toBe(320)
-    expect(resolvePanelWidth(spec, 1200, null)).toBe(900)
-
-    // Open-state resolution priority: local stored > session layout fallback > default false.
-    expect(resolvePanelOpen(false, true)).toBe(false)
-    expect(resolvePanelOpen(true, false)).toBe(true)
-    expect(resolvePanelOpen(null, true)).toBe(true)
-    expect(resolvePanelOpen(null, false)).toBe(false)
-    expect(resolvePanelOpen(null, null)).toBe(false)
-  })
-
-  it("extracts layout onto Session detail, skips unknown future tab kinds, and merges local Desktop browser tabs without cross-session leakage", () => {
-    const cap = { supported: true, available: true }
-    const rawLayout = {
+    expect(summary.layout).toEqual({
       tabs: [
         { id: "tab:term1", kind: "terminal", terminal_id: "term-abc" },
-        { id: "tab:future", kind: "unknown_future_kind" },
+        { id: "tab:web1", kind: "browser", url: "http://127.0.0.1:4096/app", title: "OpenCode" },
       ],
-      active: "tab:term1",
-      open: true,
-    }
+      active: "tab:web1",
+      revision: 7,
+    })
+
     const detail = mapAapSession(
       {
         id: "ses-term",
@@ -453,23 +477,28 @@ describe("the layout saved with the conversation", () => {
       { id: "dev-1", name: "Mac" }
     )
 
-    expect(detail.layout).toEqual({
-      tabs: [{ id: "tab:term1", kind: "terminal", terminal_id: "term-abc" }],
-      active: "tab:term1",
-      open: true,
-    })
-
+    // Client-local focus (`tab:term1`) stays intact even though `rawLayout.active` was `tab:web1`.
     const merged = mergeSessionPanelTabs(detail.layout, {
-      tabs: [{ id: "tab:web1", kind: "browser", url: "http://localhost:3000" }],
+      tabs: [
+        { id: "tab:term1", kind: "terminal", terminalId: "term-abc" },
+        { id: "tab:stale-local", kind: "browser", url: "https://old.example" },
+      ],
       active: "tab:term1",
     })
     expect(merged).toEqual({
       tabs: [
         { id: "tab:term1", kind: "terminal", terminalId: "term-abc" },
-        { id: "tab:web1", kind: "browser", url: "http://localhost:3000" },
+        { id: "tab:web1", kind: "browser", url: "http://127.0.0.1:4096/app", title: "OpenCode" },
       ],
       active: "tab:term1",
     })
+
+    // Local panel width & open helpers continue working independently on the client.
+    const spec: PanelWidthSpec = { key: "aa.conversation.panel.width:dev-1:ses-1", initial: 480, min: 320, max: () => 900 }
+    expect(resolvePanelWidth(spec, 710, 640)).toBe(710)
+    expect(resolvePanelWidth(spec, null, null)).toBe(480)
+    expect(resolvePanelOpen(false, true)).toBe(false)
+    expect(resolvePanelOpen(true, false)).toBe(true)
 
     // Fresh session with neither remote layout nor per-session cache starts clean from DEFAULT_PANEL_TABS.
     expect(mergeSessionPanelTabs(null, null)).toEqual({

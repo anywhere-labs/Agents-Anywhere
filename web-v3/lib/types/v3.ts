@@ -674,6 +674,7 @@ export interface ToolPart {
   diffs?: { path: string; old_text?: string; new_text: string }[]
   locations?: { path: string; line?: number }[]
   resolved_by?: string
+  resolved_by_platform?: string
 }
 
 export interface PlanEntry {
@@ -755,6 +756,7 @@ export interface UserMessage {
   turn_id?: ID
   created_at: Instant
   author?: string
+  author_platform?: string
   client_msg_id?: string
   steered?: true
   rewindable?: boolean
@@ -801,6 +803,7 @@ export interface PendingRequest {
 export interface AnsweredRequest {
   request_id: ID
   by: string
+  by_platform?: string
   device?: string
   option_id: ID
   at: Instant
