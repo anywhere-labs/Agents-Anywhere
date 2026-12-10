@@ -7,10 +7,12 @@
 // cannot go.
 import { useCallback, useEffect, useRef, useState } from "react"
 import type * as React from "react"
-import { CircleAlertIcon, FileTextIcon, FolderIcon, LoaderCircleIcon, UploadIcon, XIcon } from "lucide-react"
+import { CircleAlertIcon, CopyIcon, FileTextIcon, FolderIcon, LoaderCircleIcon, Trash2Icon, UploadIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { completeDriveUpload, createDriveUpload, deleteDriveFile, fetchDriveDownloadUrl } from "@/lib/api/control-http"
 import {
@@ -410,87 +412,340 @@ export function useDraftAttachments(opts: {
   }
 }
 
+const MAX_TEXT_PREVIEW_BYTES = 512 * 1024
+const TEXT_PREVIEW_EXTENSIONS = new Set([
+  "md",
+  "markdown",
+  "txt",
+  "json",
+  "jsonl",
+  "yaml",
+  "yml",
+  "toml",
+  "xml",
+  "csv",
+  "tsv",
+  "log",
+  "html",
+  "htm",
+  "css",
+  "scss",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "ts",
+  "tsx",
+  "mts",
+  "py",
+  "go",
+  "rs",
+  "java",
+  "kt",
+  "swift",
+  "c",
+  "h",
+  "cpp",
+  "hpp",
+  "cs",
+  "rb",
+  "php",
+  "sh",
+  "bash",
+  "zsh",
+  "sql",
+  "env",
+  "ini",
+  "cfg",
+  "conf",
+  "diff",
+  "patch",
+])
+
+const TEXT_PREVIEW_MIMES = new Set([
+  "application/json",
+  "application/xml",
+  "application/javascript",
+  "application/typescript",
+  "application/yaml",
+  "application/x-yaml",
+  "application/toml",
+])
+
+/** Classifies whether a queued draft chip supports inline lightbox preview (image or bounded local text/code). */
+export function classifyDraftPreview(
+  draft: Pick<Draft, "preview" | "file" | "isDirectory" | "ref">
+): "image" | "text" | null {
+  if (draft.preview) return "image"
+  if (draft.isDirectory || draft.ref?.isDirectory || draft.ref?.isFileRef) return null
+  if (!draft.file || draft.file.size <= 0 || draft.file.size > MAX_TEXT_PREVIEW_BYTES) return null
+  const mime = (draft.file.type || "").toLowerCase().split(";")[0]?.trim() ?? ""
+  if (mime.startsWith("text/") || TEXT_PREVIEW_MIMES.has(mime)) return "text"
+  const ext = draft.file.name.split(".").pop()?.toLowerCase() ?? ""
+  if (ext && ext !== draft.file.name.toLowerCase() && TEXT_PREVIEW_EXTENSIONS.has(ext)) return "text"
+  return null
+}
+
 /** The chips above the input. */
 export function DraftChips({ drafts }: { drafts: DraftAttachments }) {
   const { t } = useI18n()
+  const [previewId, setPreviewId] = useState<string | null>(null)
+  const [textState, setTextState] = useState<{
+    id: string
+    content: string | null
+    loading: boolean
+    error: string | null
+  } | null>(null)
+  const textReqRef = useRef(0)
+
+  const activeDraft = previewId ? drafts.items.find((x) => x.id === previewId) ?? null : null
+  const activeKind = activeDraft ? classifyDraftPreview(activeDraft) : null
+
+  const openPreview = (draft: Draft, kind: "image" | "text") => {
+    setPreviewId(draft.id)
+    if (kind !== "text") {
+      setTextState(null)
+      return
+    }
+    const reqId = ++textReqRef.current
+    setTextState({ id: draft.id, content: null, loading: true, error: null })
+    void draft.file
+      .text()
+      .then((content) => {
+        if (textReqRef.current !== reqId) return
+        setTextState({ id: draft.id, content, loading: false, error: null })
+      })
+      .catch(() => {
+        if (textReqRef.current !== reqId) return
+        setTextState({ id: draft.id, content: null, loading: false, error: t("attach.previewFailed") })
+      })
+  }
+
   if (!drafts.items.length) return null
+  const activeSize = activeDraft ? (activeDraft.ref?.size ?? activeDraft.file.size) : 0
+  const activeTextState = activeDraft && textState?.id === activeDraft.id ? textState : null
+
   return (
-    <div className="flex flex-wrap gap-1.5 px-1 pb-2">
-      {drafts.items.map((d) => {
-        const size = d.ref?.size ?? d.file.size
-        const pct = size ? Math.min(100, Math.round((d.sent / size) * 100)) : 100
-        const working = d.status === "reading" || d.status === "uploading" || d.status === "saving"
-        const sub =
-          d.status === "error"
-            ? d.error
-            : d.status === "reading"
-              ? t("attach.reading")
-              : d.status === "uploading"
-                ? t("attach.uploading", { percent: pct })
-                : d.status === "saving"
-                  ? t("attach.saving")
-                  : d.ref?.isFileRef
-                    ? tildePath(d.ref.path)
-                    : d.route.kind === "drive"
-                      ? t("attach.viaDrive", { size: formatSize(size) })
-                      : formatSize(size)
-        return (
-          <div
-            key={d.id}
-            title={d.status === "error" ? d.error : d.ref?.isFileRef ? d.ref.path : d.file.name}
-            data-state={d.status}
-            className={cn(
-              "relative flex h-11 max-w-72 min-w-0 items-center gap-2 overflow-hidden rounded-xl bg-card py-1.5 pr-1 pl-2",
-              d.status === "error" && "bg-destructive/10"
-            )}
-          >
-            {d.preview ? (
-              <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={d.preview} alt="" className="size-full object-cover" />
+    <>
+      <div className="flex flex-wrap gap-1.5 px-1 pb-2">
+        {drafts.items.map((d) => {
+          const size = d.ref?.size ?? d.file.size
+          const pct = size ? Math.min(100, Math.round((d.sent / size) * 100)) : 100
+          const working = d.status === "reading" || d.status === "uploading" || d.status === "saving"
+          const previewKind = classifyDraftPreview(d)
+          const sub =
+            d.status === "error"
+              ? d.error
+              : d.status === "reading"
+                ? t("attach.reading")
+                : d.status === "uploading"
+                  ? t("attach.uploading", { percent: pct })
+                  : d.status === "saving"
+                    ? t("attach.saving")
+                    : d.ref?.isFileRef
+                      ? tildePath(d.ref.path)
+                      : d.route.kind === "drive"
+                        ? t("attach.viaDrive", { size: formatSize(size) })
+                        : formatSize(size)
+          const content = (
+            <>
+              {d.preview ? (
+                <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={d.preview}
+                    alt=""
+                    className="size-full object-cover transition-transform duration-150 group-hover/preview:scale-[1.04]"
+                  />
+                </span>
+              ) : (
+                <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
+                  {d.status === "error" ? (
+                    <CircleAlertIcon className="size-4 text-destructive" />
+                  ) : working ? (
+                    <LoaderCircleIcon className="size-4 animate-spin" />
+                  ) : d.isDirectory || d.ref?.isDirectory ? (
+                    <FolderIcon className="size-4" />
+                  ) : (
+                    <FileTextIcon className="size-4" />
+                  )}
+                </span>
+              )}
+              <span className="flex min-w-0 flex-col leading-tight">
+                <span className="truncate text-xs text-foreground">{d.file.name}</span>
+                <span
+                  className={cn(
+                    "truncate text-xs tabular-nums",
+                    d.status === "error" ? "text-destructive" : "text-muted-foreground"
+                  )}
+                >
+                  {sub}
+                </span>
               </span>
-            ) : (
-              <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
-                {d.status === "error" ? (
-                  <CircleAlertIcon className="size-4 text-destructive" />
-                ) : working ? (
-                  <LoaderCircleIcon className="size-4 animate-spin" />
-                ) : d.isDirectory || d.ref?.isDirectory ? (
-                  <FolderIcon className="size-4" />
-                ) : (
-                  <FileTextIcon className="size-4" />
-                )}
-              </span>
-            )}
-            <span className="flex min-w-0 flex-col leading-tight">
-              <span className="truncate text-xs text-foreground">{d.file.name}</span>
-              <span
-                className={cn(
-                  "truncate text-xs tabular-nums",
-                  d.status === "error" ? "text-destructive" : "text-muted-foreground"
-                )}
-              >
-                {sub}
-              </span>
-            </span>
-            <button
-              type="button"
-              aria-label={t("attach.remove", { name: d.file.name })}
-              className="ml-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-              onClick={() => drafts.remove(d.id)}
+            </>
+          )
+          return (
+            <div
+              key={d.id}
+              title={d.status === "error" ? d.error : d.ref?.isFileRef ? d.ref.path : d.file.name}
+              data-state={d.status}
+              className={cn(
+                "relative flex h-11 max-w-72 min-w-0 items-center gap-1 overflow-hidden rounded-xl bg-card py-1.5 pr-1 pl-2 transition-colors",
+                previewKind !== null && "hover:bg-surface-hover/80",
+                d.status === "error" && "bg-destructive/10"
+              )}
             >
-              <XIcon className="size-3.5" />
-            </button>
-            {d.status === "uploading" && (
-              <span
-                className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground/60 transition-[width]"
-                style={{ width: `${pct}%` }}
+              {previewKind !== null ? (
+                <button
+                  type="button"
+                  data-slot="draft-chip-preview"
+                  aria-label={t("attach.preview", { name: d.file.name })}
+                  onClick={() => openPreview(d, previewKind)}
+                  className="group/preview flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                >
+                  {content}
+                </button>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-2">{content}</div>
+              )}
+              <button
+                type="button"
+                aria-label={t("attach.remove", { name: d.file.name })}
+                className="ml-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                onClick={() => {
+                  if (previewId === d.id) setPreviewId(null)
+                  drafts.remove(d.id)
+                }}
+              >
+                <XIcon className="size-3.5" />
+              </button>
+              {d.status === "uploading" && (
+                <span
+                  className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground/60 transition-[width]"
+                  style={{ width: `${pct}%` }}
+                />
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      <Dialog
+        open={Boolean(activeDraft && activeKind)}
+        onOpenChange={(open) => {
+          if (!open) setPreviewId(null)
+        }}
+      >
+        {activeDraft && activeKind === "image" && activeDraft.preview && (
+          <DialogContent
+            showCloseButton={false}
+            className="flex max-h-[calc(100dvh-2rem)] w-[min(92vw,64rem)] max-w-[min(92vw,64rem)] flex-col gap-2 overflow-hidden p-2 sm:max-w-[min(92vw,64rem)]"
+          >
+            <DialogTitle className="sr-only">{activeDraft.file.name}</DialogTitle>
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[calc(var(--radius-card)-0.5rem)] bg-background/40">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={activeDraft.preview}
+                alt={activeDraft.file.name}
+                className="block h-auto max-h-[calc(80dvh-3.5rem)] w-auto max-w-full object-contain"
               />
-            )}
-          </div>
-        )
-      })}
-    </div>
+              <DialogClose
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("common.close")}
+                    className="absolute top-2 right-2 z-10 rounded-full bg-popover/85 text-foreground shadow-sm ring-1 ring-border/60 backdrop-blur-md hover:bg-popover pointer-coarse:size-10"
+                  />
+                }
+              >
+                <XIcon />
+              </DialogClose>
+            </div>
+            <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 pb-1 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate tabular-nums">
+                {activeDraft.file.name} · {formatSize(activeSize)}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  const id = activeDraft.id
+                  setPreviewId(null)
+                  drafts.remove(id)
+                }}
+                className="shrink-0 text-muted-foreground hover:text-destructive"
+              >
+                <Trash2Icon className="size-3.5" />
+                {t("common.delete")}
+              </Button>
+            </div>
+          </DialogContent>
+        )}
+
+        {activeDraft && activeKind === "text" && (
+          <DialogContent
+            showCloseButton={false}
+            className="flex max-h-[calc(100dvh-2rem)] w-[min(92vw,52rem)] max-w-[min(92vw,52rem)] flex-col gap-2 overflow-hidden p-3 sm:max-w-[min(92vw,52rem)]"
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2 px-1">
+              <DialogTitle className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {activeDraft.file.name}
+              </DialogTitle>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {formatSize(activeSize)}
+              </span>
+              {activeTextState?.content !== null && activeTextState?.content !== undefined && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("common.copy")}
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(activeTextState.content ?? "")
+                      .then(() => toast.success(t("common.copied")))
+                      .catch(() => toast.error(t("common.copyFailed")))
+                  }}
+                >
+                  <CopyIcon className="size-3.5" />
+                </Button>
+              )}
+              <DialogClose
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("common.close")}
+                    className="rounded-full"
+                  />
+                }
+              >
+                <XIcon className="size-4" />
+              </DialogClose>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto rounded-[calc(var(--radius-card)-0.75rem)] border border-border/60 bg-background/60 p-3.5">
+              {activeTextState?.loading ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-4 animate-spin" />
+                  <span>{t("common.loading")}</span>
+                </div>
+              ) : activeTextState?.error ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-destructive">
+                  <CircleAlertIcon className="size-4" />
+                  <span>{activeTextState.error}</span>
+                </div>
+              ) : (
+                <pre className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                  {activeTextState?.content ?? ""}
+                </pre>
+              )}
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
+    </>
   )
 }
 

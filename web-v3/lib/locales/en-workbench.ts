@@ -200,6 +200,8 @@ export const enWorkbench = {
   "attach.blocked": "Remove the attachments that cannot be sent first",
   "attach.busy": "Wait for the attachments to finish uploading",
   "attach.open": "Open {name}",
+  "attach.preview": "Preview {name}",
+  "attach.previewFailed": "Could not read file content",
   "attach.download": "Download",
   "attach.imageUnavailable": "Image not available",
 
