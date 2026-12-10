@@ -200,6 +200,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "attach.blocked": "先去掉不能发送的附件",
   "attach.busy": "等附件上传完再发送",
   "attach.open": "打开 {name}",
+  "attach.preview": "预览 {name}",
+  "attach.previewFailed": "无法读取文件内容",
   "attach.download": "下载",
   "attach.imageUnavailable": "图片暂时无法显示",
 
