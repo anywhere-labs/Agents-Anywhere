@@ -363,12 +363,10 @@ func SessionTranscript(data any, st Style) string {
 		fmt.Fprintf(&b, "%s Still %s after waiting %ds.\n", st.Yellow("Timed out:"), state, waited)
 	}
 
-	if boolVal(sess, "read_only") {
-		reason := strVal(sess, "read_only_reason")
-		if reason == "" {
-			reason = "read_only"
-		}
-		fmt.Fprintf(&b, "%s Read-only (%s) — do not send new messages to this session.\n", st.Red("Constraint:"), reason)
+	readOnly, readOnlyReason := sessionReadOnlyConstraint(sess)
+	availableDeliveries := sessionAvailableDeliveries(sess)
+	if readOnly {
+		fmt.Fprintf(&b, "%s Read-only (%s) — do not send new messages to this session.\n", st.Red("Constraint:"), readOnlyReason)
 	}
 
 	turns := asSlice(m["turns"])
@@ -484,14 +482,54 @@ func SessionTranscript(data any, st Style) string {
 		}
 	}
 	if boolVal(m, "timed_out") {
-		hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, or `orches sessions stop %s` to interrupt", sid, sid))
-	} else if !boolVal(sess, "read_only") && len(pending) == 0 && state == "idle" {
+		if len(availableDeliveries) > 0 {
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, `orches sessions send %s \"<message>\" --delivery %s`, or `orches sessions stop %s` to interrupt", sid, sid, availableDeliveries[0], sid))
+		} else {
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, or `orches sessions stop %s` to interrupt", sid, sid))
+		}
+	} else if !readOnly && len(pending) == 0 && state == "idle" {
 		hints = append(hints, fmt.Sprintf("`orches sessions send %s \"<message>\" --wait` to follow up", sid))
+	} else if !readOnly && len(pending) == 0 && state == "running" {
+		if len(availableDeliveries) > 0 {
+			deliveryOpts := strings.Join(availableDeliveries, "|")
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions send %s \"<message>\" --delivery %s` while running", sid, sid, deliveryOpts))
+		} else {
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions stop %s` to interrupt", sid, sid))
+		}
 	}
 	if len(hints) > 0 {
 		fmt.Fprintf(&b, "\nNext: %s.\n", strings.Join(hints, "; "))
 	}
 	return b.String()
+}
+
+// sessionReadOnlyConstraint distinguishes genuine read-only locks from older servers that
+// misreported `read_only_reason: "turn_running"` while a turn is active.
+func sessionReadOnlyConstraint(sess map[string]any) (bool, string) {
+	if !boolVal(sess, "read_only") {
+		return false, ""
+	}
+	reason := strings.TrimSpace(strVal(sess, "read_only_reason"))
+	if reason == "turn_running" {
+		return false, ""
+	}
+	if reason == "" {
+		reason = "read_only"
+	}
+	return true, reason
+}
+
+func sessionAvailableDeliveries(sess map[string]any) []string {
+	var out []string
+	for _, raw := range asSlice(sess["available_deliveries"]) {
+		if s, ok := raw.(string); ok {
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 // FilesList renders `files ls` in compact natural language.

@@ -332,10 +332,38 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
                     "turns": [],
                     "has_more": False,
                 }
+            if payload.get("session_id") == "agy:running":
+                return {
+                    "session": {
+                        "id": "agy:running",
+                        "title": "Running Antigravity thread",
+                        "agent": {"id": "antigravity"},
+                        "cwd": "/repo/app",
+                        "status": "running",
+                        "capabilities": {
+                            "send": {"supported": True, "available": False, "reason": "turn_running"},
+                            "queue": {"supported": True, "available": True},
+                            "steer": {"supported": True, "available": True},
+                        },
+                    },
+                    "turns": [{"seq": 1, "id": "t1", "status": "running", "items": [{"type": "user", "parts": [{"type": "text", "text": "Analyze"}]}]}],
+                    "has_more": False,
+                }
             wait_polls["count"] += 1
             if wait_polls["count"] == 1:
                 return {
-                    "session": {"id": "codex:new1", "title": "Test Run", "agent": {"id": "codex"}, "cwd": "/tmp/scratch", "status": "running"},
+                    "session": {
+                        "id": "codex:new1",
+                        "title": "Test Run",
+                        "agent": {"id": "codex"},
+                        "cwd": "/tmp/scratch",
+                        "status": "running",
+                        "capabilities": {
+                            "send": {"supported": True, "available": False, "reason": "turn_running"},
+                            "queue": {"supported": True, "available": True},
+                            "steer": {"supported": True, "available": True},
+                        },
+                    },
                     "turns": [{"seq": 1, "id": "t1", "status": "running", "items": [{"type": "user", "parts": [{"type": "text", "text": "Run tests"}]}]}],
                     "has_more": False,
                 }
@@ -438,6 +466,41 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert locked_res["session"]["read_only"] is True
     assert locked_res["session"]["read_only_reason"] == "locked_by_other_writer"
     assert "locked by another active writer" in locked_res["hint"]
+
+    # Running Antigravity/ACP session with send.reason='turn_running' + queue/steer must NOT be marked read_only.
+    running_res = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "read_session", "arguments": {"device_id": norm["id"], "session_id": "agy:running"}},
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert running_res["session"].get("read_only") is None
+    assert running_res["session"].get("read_only_reason") is None
+    assert running_res["session"]["available_deliveries"] == ["queue", "steer"]
+    assert "delivery='queue' or 'steer'" in running_res["hint"]
+
+    # Locked session settles immediately in wait_session without polling until timeout.
+    locked_wait = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "wait_session", "arguments": {"device_id": norm["id"], "session_id": "codex:locked", "timeout_seconds": 5}},
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]["structuredContent"]
+    assert locked_wait["settled"] is True
+    assert locked_wait["timed_out"] is False
+    assert locked_wait["session"]["read_only"] is True
 
 
 async def test_assistant_sync_tokens_no_store_and_encrypted_push_redline(app, http_client, push_provider) -> None:

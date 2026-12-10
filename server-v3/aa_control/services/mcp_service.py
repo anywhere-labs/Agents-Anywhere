@@ -2056,6 +2056,35 @@ def _normalize_mcp_projects(
     return out
 
 
+def _inspect_session_write_access(session: dict[str, Any] | None) -> tuple[bool, str | None, list[str]]:
+    """Distinguish true read-only / writer-locked sessions from active turns (`turn_running`).
+
+    AAP adapters report `send: { supported: True, available: False, reason: "turn_running" }`
+    while a turn is actively running, even when `queue` / `steer` are available. A session is only
+    read-only when direct `send` is unavailable for a non-transient reason AND neither `queue` nor
+    `steer` is available.
+    """
+    caps = session.get("capabilities") if isinstance(session, dict) and isinstance(session.get("capabilities"), dict) else {}
+    send_cap = caps.get("send") if isinstance(caps.get("send"), dict) else {}
+    queue_cap = caps.get("queue") if isinstance(caps.get("queue"), dict) else {}
+    steer_cap = caps.get("steer") if isinstance(caps.get("steer"), dict) else {}
+
+    available_deliveries: list[str] = []
+    if queue_cap.get("available") is True:
+        available_deliveries.append("queue")
+    if steer_cap.get("available") is True:
+        available_deliveries.append("steer")
+
+    raw_reason = send_cap.get("reason")
+    send_reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
+    read_only = (
+        send_cap.get("available") is False
+        and send_reason != "turn_running"
+        and len(available_deliveries) == 0
+    )
+    return read_only, (send_reason if read_only else None), available_deliveries
+
+
 def _evaluate_wait_snapshot(raw: dict[str, Any], *, after_turn_seq: int | None) -> tuple[bool, str]:
     session = raw.get("session") if isinstance(raw.get("session"), dict) else {}
     status = _normalize_session_state(session.get("status") or session.get("state"))
@@ -2066,9 +2095,8 @@ def _evaluate_wait_snapshot(raw: dict[str, Any], *, after_turn_seq: int | None) 
         return True, "waiting"
     if status == "error":
         return True, "error"
-    caps = session.get("capabilities") if isinstance(session.get("capabilities"), dict) else {}
-    send_cap = caps.get("send") if isinstance(caps.get("send"), dict) else {}
-    if send_cap.get("available") is False:
+    read_only, _, _ = _inspect_session_write_access(session)
+    if read_only:
         return True, status
     turns = [t for t in (raw.get("turns") or []) if isinstance(t, dict)]
     latest_turn = turns[-1] if turns else None
@@ -2102,13 +2130,13 @@ def _compact_session_header(session: dict[str, Any] | None, device_id: str) -> d
         out["branch"] = session["branch"]
     if isinstance(session.get("turn_count"), int):
         out["turn_count"] = session["turn_count"]
-    caps = session.get("capabilities")
-    if isinstance(caps, dict):
-        send_cap = caps.get("send")
-        if isinstance(send_cap, dict) and send_cap.get("available") is False:
-            out["read_only"] = True
-            if isinstance(send_cap.get("reason"), str) and send_cap["reason"]:
-                out["read_only_reason"] = send_cap["reason"]
+    read_only, read_only_reason, available_deliveries = _inspect_session_write_access(session)
+    if read_only:
+        out["read_only"] = True
+        if read_only_reason:
+            out["read_only_reason"] = read_only_reason
+    elif available_deliveries:
+        out["available_deliveries"] = available_deliveries
     raw_selections = session.get("selections")
     if isinstance(raw_selections, list) and raw_selections:
         compact_sel: dict[str, Any] = {}
@@ -2297,6 +2325,16 @@ def _compact_read_session_result(
                 )
             else:
                 hints.insert(0, "This session is currently read-only and cannot accept new messages.")
+        elif (
+            _normalize_session_state(compact_sess.get("status")) == "running"
+            and isinstance(compact_sess.get("available_deliveries"), list)
+            and compact_sess["available_deliveries"]
+        ):
+            modes = " or ".join(f"'{m}'" for m in compact_sess["available_deliveries"])
+            hints.insert(
+                0,
+                f"Session is currently running; call wait_session to wait for completion, or send_message with delivery={modes}.",
+            )
     if isinstance(raw.get("interactions"), list) and raw["interactions"]:
         out["pending_interactions"] = raw["interactions"]
     if has_more and oldest_seq is not None:
