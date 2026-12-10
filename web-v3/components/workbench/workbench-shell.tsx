@@ -36,6 +36,7 @@ import { CommandPalette } from "@/components/workbench/command-palette"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
 import { MobileAddressBarPinner, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
+import { NotificationMonitor } from "@/components/workbench/notification-monitor"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { RegisterDeviceDialog, type RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
@@ -617,6 +618,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}
           getAccessToken={activeAccount ? getFreshAccessToken : undefined}
         />
+        <NotificationMonitor />
         {!desktopMode && <MobileAddressBarPinner enabled={pinMobileAddressBar} />}
       </SidebarProvider>
       </DesktopUpdateProvider>

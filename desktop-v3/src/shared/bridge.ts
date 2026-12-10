@@ -130,6 +130,10 @@ export const IPC = {
 
   // Local file path inspection for drag-drop / local path references
   filesStatPath: "aa:files:stat-path",
+
+  // Native desktop notifications & Dock / taskbar unread badge
+  notificationsShow: "aa:notifications:show",
+  notificationsSetBadge: "aa:notifications:set-badge",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -412,6 +416,14 @@ export interface DesktopFileStat {
   size: number;
 }
 
+export interface DesktopNotificationPayload {
+  title: string;
+  body?: string;
+  route?: string;
+  silent?: boolean;
+  urgent?: boolean;
+}
+
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
@@ -509,6 +521,10 @@ export interface DesktopBridge {
   readonly files: {
     getPathForFile(file: File): string | null;
     statPath(filePath: string): Promise<DesktopFileStat | null>;
+  };
+  readonly notifications: {
+    show(payload: DesktopNotificationPayload): Promise<boolean>;
+    setBadge(count: number): Promise<void>;
   };
   openExternal(url: string): Promise<void>;
   showContextMenu(

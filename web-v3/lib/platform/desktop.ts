@@ -364,6 +364,14 @@ export interface DesktopFileStat {
   size: number
 }
 
+export interface DesktopNotificationPayload {
+  title: string
+  body?: string
+  route?: string
+  silent?: boolean
+  urgent?: boolean
+}
+
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
@@ -461,6 +469,10 @@ export interface DesktopBridge {
   readonly files?: {
     getPathForFile(file: File): string | null
     statPath(filePath: string): Promise<DesktopFileStat | null>
+  }
+  readonly notifications?: {
+    show(payload: DesktopNotificationPayload): Promise<boolean>
+    setBadge(count: number): Promise<void>
   }
   openExternal(url: string): Promise<void>
   showContextMenu?: (

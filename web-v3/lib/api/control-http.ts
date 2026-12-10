@@ -1477,3 +1477,57 @@ export async function provisionBuiltInAssistantMcpToken(
     expiresIn,
   }
 }
+
+// ---------------------------------------------------------------------------
+// Web Push (VAPID public key & browser subscription management)
+// ---------------------------------------------------------------------------
+
+export interface WebPushVapidKeyView {
+  enabled: boolean
+  public_key: string | null
+}
+
+export interface WebPushSubscriptionInput {
+  endpoint: string
+  keys: {
+    p256dh: string
+    auth: string
+  }
+}
+
+export async function fetchWebPushVapidKey(serverUrl: string): Promise<WebPushVapidKeyView> {
+  return requestJson<WebPushVapidKeyView>(serverUrl, "/push/vapid-public-key", {
+    method: "GET",
+  })
+}
+
+export async function putWebPushSubscription(
+  serverUrl: string,
+  token: string,
+  payload: {
+    client_id: string
+    label?: string
+    subscription: WebPushSubscriptionInput
+  }
+): Promise<{ ok: true; client_id: string }> {
+  return requestJson<{ ok: true; client_id: string }>(serverUrl, "/push/subscription", {
+    method: "PUT",
+    token,
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteWebPushSubscription(
+  serverUrl: string,
+  token: string,
+  clientId: string
+): Promise<{ ok: true; removed: boolean }> {
+  return requestJson<{ ok: true; removed: boolean }>(
+    serverUrl,
+    `/push/subscription?client_id=${encodeURIComponent(clientId)}`,
+    {
+      method: "DELETE",
+      token,
+    }
+  )
+}
