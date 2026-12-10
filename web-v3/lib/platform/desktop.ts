@@ -101,6 +101,10 @@ export interface DesktopSettings {
   localOnlyProfiles?: string[]
   updateAutoDownload?: boolean
   updateAllowPrerelease?: boolean
+  openAtLogin?: boolean
+  silentLaunch?: boolean
+  loginItemSupported?: boolean
+  loginItemRequiresApproval?: boolean
 }
 
 export type DesktopUpdateStatus =

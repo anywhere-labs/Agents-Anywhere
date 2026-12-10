@@ -79,6 +79,13 @@ import {
   type CliInstallerOptions,
 } from "./cli-installer.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
+import {
+  applyOsLoginItem,
+  hasSilentLaunchArg,
+  readOsLoginItemState,
+  shouldShowWindowOnSecondInstance,
+  shouldStartSilently,
+} from "./startup-launch.js";
 import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
@@ -519,8 +526,28 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+function effectiveSettingsForRenderer(): DesktopSettings {
+  const stored = settings.get();
+  const osLogin = readOsLoginItemState(app, {
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+  });
+  return {
+    ...stored,
+    openAtLogin: osLogin.effectiveOpenAtLogin ?? Boolean(stored.openAtLogin),
+    silentLaunch: stored.silentLaunch !== false,
+    loginItemSupported: osLogin.supported,
+    loginItemRequiresApproval: osLogin.requiresApproval,
+  };
+}
+
 function showWindow(route?: string): void {
-  if (process.platform === "darwin") void app.dock?.show();
+  if (process.platform === "darwin") {
+    app.setActivationPolicy?.("regular");
+    app.dock?.setIcon(appIconPath());
+    void app.dock?.show();
+  }
   if (!mainWindow || mainWindow.isDestroyed()) {
     if (route) pendingDeepLinks.push(route);
     mainWindow = createWindow();
@@ -954,11 +981,15 @@ function installIpc(): void {
   );
 
   // Settings, allowlists, deep links & external links
-  handleIpc(IPC.settingsGet, () => settings.get());
-  handleIpc(IPC.settingsSetControlUrl, (url) => settings.update({ controlUrl: String(url ?? "") }));
+  handleIpc(IPC.settingsGet, () => effectiveSettingsForRenderer());
+  handleIpc(IPC.settingsSetControlUrl, (url) => {
+    settings.update({ controlUrl: String(url ?? "") });
+    return effectiveSettingsForRenderer();
+  });
   handleIpc(IPC.settingsUpdate, (patch) => {
     const prev = settings.get();
-    const updated = settings.update((patch ?? {}) as Partial<DesktopSettings>);
+    const typedPatch = (patch ?? {}) as Partial<DesktopSettings>;
+    const updated = settings.update(typedPatch);
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
     }
@@ -966,7 +997,23 @@ function installIpc(): void {
       createMenu();
       refreshTray(undefined, true);
     }
-    return updated;
+    if (typedPatch.openAtLogin !== undefined || typedPatch.silentLaunch !== undefined) {
+      const targetOpenAtLogin =
+        typedPatch.openAtLogin !== undefined
+          ? Boolean(updated.openAtLogin)
+          : Boolean(effectiveSettingsForRenderer().openAtLogin);
+      if (typedPatch.openAtLogin === undefined && targetOpenAtLogin !== Boolean(updated.openAtLogin)) {
+        settings.update({ openAtLogin: targetOpenAtLogin });
+      }
+      applyOsLoginItem(app, {
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        execPath: process.execPath,
+        openAtLogin: targetOpenAtLogin,
+        silentLaunch: updated.silentLaunch !== false,
+      });
+    }
+    return effectiveSettingsForRenderer();
   });
   handleIpc(IPC.netAllowRemoteOrigin, (urlOrOrigin) => {
     registerAllowedRemoteOrigin(String(urlOrOrigin ?? ""));
@@ -1103,6 +1150,13 @@ function installIpc(): void {
             boundsSaveTimer = null;
           }
           const defaults = settings.reset();
+          applyOsLoginItem(app, {
+            platform: process.platform,
+            isPackaged: app.isPackaged,
+            execPath: process.execPath,
+            openAtLogin: false,
+            silentLaunch: true,
+          });
           applyTheme(defaults.theme);
           createMenu();
           refreshTray(undefined, true);
@@ -1217,6 +1271,14 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setName(APP_NAME);
+  if (
+    process.platform === "darwin" &&
+    hasSilentLaunchArg(process.argv) &&
+    deepLinkFromArgv(process.argv) === null
+  ) {
+    // Prevent macOS Dock bounce when spawned explicitly with --hidden / --silent / --background.
+    app.setActivationPolicy?.("accessory");
+  }
   if (process.platform === "win32") {
     app.setAppUserModelId(APP_USER_MODEL_ID);
   }
@@ -1228,7 +1290,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on("second-instance", (_event, argv) => {
     const route = deepLinkFromArgv(argv);
-    showWindow(route ?? undefined);
+    if (shouldShowWindowOnSecondInstance(argv, route)) {
+      showWindow(route ?? undefined);
+    }
   });
   app.on("open-url", (event, url) => {
     event.preventDefault();
@@ -1246,7 +1310,24 @@ if (!app.requestSingleInstanceLock()) {
       controlUrl: process.env.AA_DESKTOP_CONTROL_URL || config.defaultControlUrl,
       theme: "dark",
       locale: "zh-CN",
+      openAtLogin: false,
+      silentLaunch: true,
     });
+    const initialOsLogin = readOsLoginItemState(app, {
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      execPath: process.execPath,
+    });
+    const startSilently = shouldStartSilently({
+      argv: process.argv,
+      deepLink: pendingDeepLinks[0] ?? null,
+      wasOpenedAtLogin: initialOsLogin.wasOpenedAtLogin,
+      silentLaunch: settings.get().silentLaunch !== false,
+    });
+    if (startSilently && process.platform === "darwin") {
+      app.setActivationPolicy?.("accessory");
+      app.dock?.hide();
+    }
     applyTheme(settings.get().theme);
     nativeTheme.on("updated", () => syncWindowChromeTheme());
 
@@ -1366,14 +1447,17 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
 
-    if (process.platform === "darwin" && app.dock) {
-      app.dock.setIcon(appIconPath());
-    }
     installProtocol();
     installIpc();
     createMenu();
     createTray();
-    mainWindow = createWindow();
+    if (!startSilently) {
+      if (process.platform === "darwin") {
+        app.setActivationPolicy?.("regular");
+        app.dock?.setIcon(appIconPath());
+      }
+      mainWindow = createWindow();
+    }
     void supervisor.start();
     updates.startBackgroundSchedule();
   });
