@@ -207,10 +207,16 @@ test("ConnectorHost.goOnline replaces default 'This Computer' placeholder with O
   });
 
   seedLoggedInProfile(host);
+  const expectedSystemName = resolveSystemDeviceName();
+  // Before any name is saved, status.device_name already resolves to the OS device name (never null or "This Computer"),
+  // while stateDb.settings.deviceName remains null until explicitly persisted.
+  assert.equal(host.stateDb.getSettings().deviceName, null);
+  assert.equal(host.getStatus().device_name, expectedSystemName);
+
   host.stateDb.updateSettings({ deviceName: "This Computer" });
+  assert.equal(host.getStatus().device_name, expectedSystemName);
 
   await host.goOnline({ mode: "normal" });
-  const expectedSystemName = resolveSystemDeviceName();
   assert.deepEqual(recorded.registerNames, [expectedSystemName]);
   assert.equal(host.stateDb.getSettings().deviceName, null);
   assert.equal(host.getStatus().device_name, expectedSystemName);

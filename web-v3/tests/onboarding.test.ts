@@ -1,3 +1,6 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { beforeEach, describe, expect, it } from "vitest"
 
 import {
@@ -8,6 +11,13 @@ import {
   markOnboardingSeen,
 } from "@/components/workbench/onboarding-dialog"
 import { messages } from "@/lib/i18n"
+import {
+  isPlaceholderDeviceName,
+  resolveSuggestedDeviceName,
+  stripLocalHostnameSuffix,
+} from "@/lib/workbench/device-name"
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("v2-style onboarding flow", () => {
   beforeEach(() => {
@@ -42,5 +52,45 @@ describe("v2-style onboarding flow", () => {
       expect(messages.en[step.labelKey]).toBeTruthy()
       expect(messages["zh-CN"][step.labelKey]).toBeTruthy()
     }
+  })
+
+  it("prefills onboarding device naming from real OS name (never 'This Computer') and persists it on save", () => {
+    expect(isPlaceholderDeviceName("This Computer")).toBe(true)
+    expect(isPlaceholderDeviceName("这台电脑")).toBe(true)
+    expect(isPlaceholderDeviceName("HUAWEI-MateBook-Pro")).toBe(false)
+    expect(stripLocalHostnameSuffix("MacBook-Pro.local")).toBe("MacBook-Pro")
+
+    expect(
+      resolveSuggestedDeviceName({
+        persistedName: null,
+        statusDeviceName: "HUAWEI-MateBook-Pro",
+        hostname: "HUAWEI-MateBook-Pro",
+        fallbackDeviceName: "This Computer",
+      })
+    ).toBe("HUAWEI-MateBook-Pro")
+
+    expect(
+      resolveSuggestedDeviceName({
+        persistedName: "This Computer",
+        statusDeviceName: null,
+        hostname: "Work-Mac.local",
+        fallbackDeviceName: "This Computer",
+      })
+    ).toBe("Work-Mac")
+
+    expect(
+      resolveSuggestedDeviceName({
+        persistedName: null,
+        statusDeviceName: null,
+        hostname: null,
+        fallbackDeviceName: "This Computer",
+      })
+    ).toBe("")
+
+    const onboardingSrc = fs.readFileSync(path.join(ROOT, "components/workbench/onboarding-dialog.tsx"), "utf8")
+    expect(onboardingSrc).toContain("commitIdentity({ forceName: true, forceColor: true })")
+
+    const ctxSrc = fs.readFileSync(path.join(ROOT, "lib/state/workbench-context.tsx"), "utf8")
+    expect(ctxSrc).not.toContain('desktopStatusDeviceName || "This Computer"')
   })
 })

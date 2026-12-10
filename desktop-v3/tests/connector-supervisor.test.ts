@@ -11,7 +11,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { generateE2EKey, LocalRouter, Mesh, Router } from "meshcall";
 
 import { LocalAdminClient } from "../generated/local-admin.js";
-import { ConnectorSupervisor } from "../src/main/connector-supervisor.js";
+import {
+  ConnectorSupervisor,
+  resolveEffectiveStatusDeviceName,
+} from "../src/main/connector-supervisor.js";
 import type {
   DesktopConflictInfo,
   DesktopLocalConnection,
@@ -546,4 +549,11 @@ test("ConnectorSupervisor.restart() restarts a managed Connector with a fresh PI
   assert.notEqual(restarted.status.pid, firstPid);
   assert.ok(restarted.localConnection);
   assert.match(restarted.localConnection.credential, /^mtun_/);
+});
+
+test("resolveEffectiveStatusDeviceName replaces null or placeholder names with cleaned OS hostname", () => {
+  assert.equal(resolveEffectiveStatusDeviceName("Studio Mac", "Work-Mac.local"), "Studio Mac");
+  assert.equal(resolveEffectiveStatusDeviceName(null, "HUAWEI-MateBook-Pro.local"), "HUAWEI-MateBook-Pro");
+  assert.equal(resolveEffectiveStatusDeviceName("This Computer", "HUAWEI-MateBook-Pro"), "HUAWEI-MateBook-Pro");
+  assert.equal(resolveEffectiveStatusDeviceName("这台电脑", "DevBox.local"), "DevBox");
 });

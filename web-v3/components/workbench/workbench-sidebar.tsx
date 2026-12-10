@@ -1654,7 +1654,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           >
             <DeviceStatusIcon device={dev} />
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="min-w-0 truncate">{dev.name}</span>
+              <span className="min-w-0 truncate">{dev.name || t("desktop.thisComputer")}</span>
               <DeviceProblemIcon device={dev} />
             </span>
             {(drillIn || remoteEnc) && (
@@ -2171,7 +2171,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <DeviceStatusIcon device={dev} />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="min-w-0 truncate font-medium">{dev.name}</span>
+                      <span className="min-w-0 truncate font-medium">{dev.name || t("desktop.thisComputer")}</span>
                       <DeviceProblemIcon device={dev} />
                     </span>
                     <span className="truncate text-xs font-normal text-muted-foreground">{subtitle}</span>
