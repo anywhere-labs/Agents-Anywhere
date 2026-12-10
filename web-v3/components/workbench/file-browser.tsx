@@ -54,6 +54,11 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
 import {
+  LocalFileOpenButton,
+  LocalFolderOpenButton,
+  LocalPathDropdownActions,
+} from "@/components/workbench/local-file-actions"
+import {
   AudioFileViewer,
   CsvTableViewer,
   DeviceMarkdownPreview,
@@ -68,7 +73,13 @@ import { planDriveUpload } from "@/lib/drive/entries"
 import { isActiveTransferStatus, useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { openContextMenu } from "@/lib/platform/context-menu"
+import {
+  isDesktopLocalTarget,
+  isUsableLocalPath,
+  openLocalPathContextMenu,
+  runOpenLocalPath,
+} from "@/lib/platform/local-file-actions"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import {
@@ -228,6 +239,7 @@ export interface FileFallbackActionCardProps {
   driveLimitHint?: string | null
   downloading?: boolean
   savingToDrive?: boolean
+  isLocalDesktop?: boolean
   onDownload: () => void
   onSaveToDrive?: () => void
 }
@@ -248,11 +260,13 @@ export function FileFallbackActionCard({
   driveLimitHint,
   downloading = false,
   savingToDrive = false,
+  isLocalDesktop = false,
   onDownload,
   onSaveToDrive,
 }: FileFallbackActionCardProps) {
   const { t } = useI18n()
   const tooLargeForDirect = exceedsDirectDownload(size)
+  const canOpenLocally = isLocalDesktop && isUsableLocalPath(path)
 
   const description = tooLargeForDirect
     ? t(driveEnabled ? "preview.tooLargeForDirectDownloadDrive" : "preview.tooLargeForDirectDownloadNoDrive", {
@@ -275,6 +289,16 @@ export function FileFallbackActionCard({
         <p className="break-all text-sm font-medium text-foreground">{name}</p>
         <p className="max-w-sm text-balance text-xs leading-relaxed text-muted-foreground">{description}</p>
       </div>
+
+      {canOpenLocally && (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => void runOpenLocalPath(path, t)}>
+            <ExternalLinkIcon className="size-3.5" />
+            {t("localFile.openDefault")}
+          </Button>
+          <LocalFileOpenButton path={path} variant="outline" />
+        </div>
+      )}
 
       {tooLargeForDirect ? (
         driveEnabled && onSaveToDrive ? (
@@ -357,6 +381,12 @@ export function FilePreview({
   className?: string
 }) {
   const { t } = useI18n()
+  const workbench = useOptionalWorkbench()
+  const isLocalDesktop = isDesktopLocalTarget({
+    device,
+    tunnelManager,
+    isLocalDevice: workbench?.isLocalDevice,
+  })
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const fileKind = useMemo(() => classifyPreviewFile(path), [path])
@@ -900,6 +930,8 @@ export function FilePreview({
               </Button>
             )}
 
+            {isLocalDesktop && <LocalFileOpenButton path={path} variant="icon" />}
+
             {onOpenInNewTab && (
               <Button
                 variant="ghost"
@@ -1056,6 +1088,7 @@ export function FilePreview({
             driveLimitHint={driveLimitHint}
             downloading={downloading}
             savingToDrive={isSavingToDrive}
+            isLocalDesktop={isLocalDesktop}
             onDownload={() => void download()}
             onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
           />
@@ -1083,6 +1116,7 @@ export function FilePreview({
             driveLimitHint={driveLimitHint}
             downloading={downloading}
             savingToDrive={isSavingToDrive}
+            isLocalDesktop={isLocalDesktop}
             onDownload={() => void download()}
             onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
           />
@@ -1164,6 +1198,12 @@ export function FileBrowser({
   className?: string
 }) {
   const { t } = useI18n()
+  const workbench = useOptionalWorkbench()
+  const isLocalDesktop = isDesktopLocalTarget({
+    device,
+    tunnelManager,
+    isLocalDevice: workbench?.isLocalDevice,
+  })
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
@@ -1432,87 +1472,94 @@ export function FileBrowser({
               active && "bg-surface-raised"
             )}
             onContextMenu={(e) => {
-              openContextMenu(e, [
-                entry.is_dir
-                  ? {
-                      id: "toggle-dir",
-                      label: open ? t("wb.collapse") : t("wb.expand"),
-                      icon: open ? "chevron-down" : "chevron-right",
-                      onSelect: () => void toggleDir(entry.path),
-                    }
-                  : onOpenFile
+              openLocalPathContextMenu(e, {
+                path: entry.path,
+                kind: entry.is_dir ? "folder" : "file",
+                isLocal: isLocalDesktop,
+                t,
+                buildEntries: (localEntries) => [
+                  entry.is_dir
+                    ? {
+                        id: "toggle-dir",
+                        label: open ? t("wb.collapse") : t("wb.expand"),
+                        icon: open ? "chevron-down" : "chevron-right",
+                        onSelect: () => void toggleDir(entry.path),
+                      }
+                    : onOpenFile
+                      ? {
+                          id: "open-in-tab",
+                          label: t("panel.openInTab"),
+                          icon: "external-link",
+                          onSelect: () => onOpenFile(entry.path),
+                        }
+                      : {
+                          id: "open-file",
+                          label: t("contextMenu.openFile"),
+                          icon: "file",
+                          onSelect: () => setFile(entry.path),
+                        },
+                  !entry.is_dir && !onOpenFile && onOpenInNewTab
                     ? {
                         id: "open-in-tab",
                         label: t("panel.openInTab"),
                         icon: "external-link",
-                        onSelect: () => onOpenFile(entry.path),
+                        onSelect: () => onOpenInNewTab(entry.path, listing?.path ?? initialPath),
                       }
-                    : {
-                        id: "open-file",
-                        label: t("contextMenu.openFile"),
-                        icon: "file",
-                        onSelect: () => setFile(entry.path),
-                      },
-                !entry.is_dir && !onOpenFile && onOpenInNewTab
-                  ? {
-                      id: "open-in-tab",
-                      label: t("panel.openInTab"),
-                      icon: "external-link",
-                      onSelect: () => onOpenInNewTab(entry.path, listing?.path ?? initialPath),
-                    }
-                  : null,
-                entry.is_dir
-                  ? {
-                      id: "open-folder",
-                      label: t("panel.openFolder"),
-                      icon: "folder-open",
-                      onSelect: () => void load(entry.path),
-                    }
-                  : rowTooLargeForDirect
-                    ? driveEnabled
-                      ? {
-                          id: "save-to-drive",
-                          label: isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive"),
-                          icon: "arrow-up",
-                          disabled: isSavingRow,
-                          onSelect: () => uploadEntryToDrive(entry),
-                        }
+                    : null,
+                  entry.is_dir
+                    ? {
+                        id: "open-folder",
+                        label: t("panel.openFolder"),
+                        icon: "folder-open",
+                        onSelect: () => void load(entry.path),
+                      }
+                    : rowTooLargeForDirect
+                      ? driveEnabled
+                        ? {
+                            id: "save-to-drive",
+                            label: isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive"),
+                            icon: "arrow-up",
+                            disabled: isSavingRow,
+                            onSelect: () => uploadEntryToDrive(entry),
+                          }
+                        : {
+                            id: "download-file",
+                            label: t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) }),
+                            icon: "download",
+                            disabled: true,
+                          }
                       : {
                           id: "download-file",
-                          label: t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) }),
+                          label: t("attach.download"),
                           icon: "download",
-                          disabled: true,
-                        }
-                    : {
-                        id: "download-file",
-                        label: t("attach.download"),
-                        icon: "download",
-                        disabled: isDownloading,
-                        onSelect: () => void downloadEntry(entry),
-                      },
-                !entry.is_dir && !rowTooLargeForDirect && driveEnabled
-                  ? {
-                      id: "upload-to-drive",
-                      label: isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive"),
-                      icon: "arrow-up",
-                      disabled: isSavingRow,
-                      onSelect: () => uploadEntryToDrive(entry),
-                    }
-                  : null,
-                { type: "separator" },
-                {
-                  id: "copy-path",
-                  label: t("panel.copyPath"),
-                  icon: "copy",
-                  onSelect: () => copyText(entry.path),
-                },
-                {
-                  id: "copy-name",
-                  label: t("panel.copyName"),
-                  icon: "copy",
-                  onSelect: () => copyText(entry.name),
-                },
-              ])
+                          disabled: isDownloading,
+                          onSelect: () => void downloadEntry(entry),
+                        },
+                  !entry.is_dir && !rowTooLargeForDirect && driveEnabled
+                    ? {
+                        id: "upload-to-drive",
+                        label: isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive"),
+                        icon: "arrow-up",
+                        disabled: isSavingRow,
+                        onSelect: () => uploadEntryToDrive(entry),
+                      }
+                    : null,
+                  ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                  { type: "separator" },
+                  {
+                    id: "copy-path",
+                    label: t("panel.copyPath"),
+                    icon: "copy",
+                    onSelect: () => copyText(entry.path),
+                  },
+                  {
+                    id: "copy-name",
+                    label: t("panel.copyName"),
+                    icon: "copy",
+                    onSelect: () => copyText(entry.name),
+                  },
+                ],
+              })
             }}
           >
             <button
@@ -1629,6 +1676,9 @@ export function FileBrowser({
                     )}
                   </>
                 )}
+                {isLocalDesktop && (
+                  <LocalPathDropdownActions path={entry.path} kind={entry.is_dir ? "folder" : "file"} />
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => copyText(entry.path)}>
                   <CopyIcon />
@@ -1688,6 +1738,26 @@ export function FileBrowser({
         <span
           className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
           title={atDrivesRoot ? t("panel.thisPcDrives") : (listing?.path ?? missingPath ?? initialPath)}
+          onContextMenu={(e) => {
+            const curPath = !atDrivesRoot ? listing?.path : undefined
+            if (!curPath) return
+            openLocalPathContextMenu(e, {
+              path: curPath,
+              kind: "folder",
+              isLocal: isLocalDesktop,
+              t,
+              buildEntries: (localEntries) => [
+                ...localEntries,
+                ...(localEntries.length > 0 ? [{ type: "separator" as const }] : []),
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  icon: "copy",
+                  onSelect: () => copyText(curPath),
+                },
+              ],
+            })
+          }}
         >
           {atDrivesRoot
             ? t("panel.thisPcDrives")
@@ -1697,6 +1767,9 @@ export function FileBrowser({
                 ? tildePath(missingPath)
                 : ""}
         </span>
+        {isLocalDesktop && !atDrivesRoot && listing?.path && (
+          <LocalFolderOpenButton path={listing.path} />
+        )}
         <Button
           variant={showHidden ? "secondary" : "ghost"}
           size="icon-xs"

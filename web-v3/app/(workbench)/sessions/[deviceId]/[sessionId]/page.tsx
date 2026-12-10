@@ -53,6 +53,7 @@ import {
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { useSidebar } from "@/components/ui/sidebar"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
+import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions"
 import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
@@ -83,6 +84,7 @@ import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { fileRefOfUrl } from "@/lib/file-refs"
 import { PairingError } from "@/lib/mesh/pairing"
+import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -1823,8 +1825,9 @@ export default function SessionWorkspacePage() {
         sessionMetaId && sessionMetaAgent !== undefined
           ? { id: sessionMetaId, agent: sessionMetaAgent, cwd: sessionMetaCwd ?? "", title: sessionMetaTitle ?? "" }
           : undefined,
+      isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, cwd, deviceId, forkAt, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, cwd, device?.is_local, deviceId, forkAt, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
@@ -2455,7 +2458,20 @@ export default function SessionWorkspacePage() {
               [t("conv.id"), sessionId, true],
               [t("newConv.device"), device?.name ?? deviceId, false],
               [t("newConv.agent"), agentName, false],
-              [t("conv.directory"), cwd ? tildePath(cwd) : "—", true],
+              [
+                t("conv.directory"),
+                cwd ? (
+                  <span key="cwd-row" className="inline-flex max-w-full items-center justify-end gap-1">
+                    <span className="min-w-0 break-all">{tildePath(cwd)}</span>
+                    {isDesktopLocalTarget({ device, deviceId, tunnelManager, isLocalDevice }) && (
+                      <LocalFolderOpenButton path={cwd} className="shrink-0" />
+                    )}
+                  </span>
+                ) : (
+                  "—"
+                ),
+                true,
+              ],
               [t("conv.branch"), session?.branch ?? "—", true],
               [t("conv.state"), control?.state ?? summary?.state ?? "—", false],
               [t("conv.messages"), <DetailsMessageCount key="msg-count" store={store} sessionCount={session?.message_count} />, false],

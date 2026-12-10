@@ -11,9 +11,11 @@ import type {
   DesktopCliInstallResult,
   DesktopCliSkillInstallResult,
   DesktopCliStatus,
+  DesktopFileActionResult,
   DesktopFileStat,
   DesktopLocalConnection,
   DesktopNotificationPayload,
+  DesktopOpenWithApp,
   DesktopSettings,
   DesktopStateSnapshot,
   DesktopUpdatePreferences,
@@ -127,6 +129,10 @@ const IPC = {
   cliInstallSkill: "aa:cli:install-skill",
 
   filesStatPath: "aa:files:stat-path",
+  filesOpenPath: "aa:files:open-path",
+  filesShowInFolder: "aa:files:show-in-folder",
+  filesListOpenWithApps: "aa:files:list-open-with-apps",
+  filesOpenWith: "aa:files:open-with",
 
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
@@ -259,6 +265,11 @@ const bridge: DesktopBridge = {
       }
     },
     statPath: (filePath: string) => invoke<DesktopFileStat | null>(IPC.filesStatPath, filePath),
+    openPath: (filePath: string) => invoke<DesktopFileActionResult>(IPC.filesOpenPath, filePath),
+    showInFolder: (filePath: string) => invoke<DesktopFileActionResult>(IPC.filesShowInFolder, filePath),
+    listOpenWithApps: (filePath: string) => invoke<DesktopOpenWithApp[]>(IPC.filesListOpenWithApps, filePath),
+    openWith: (filePath: string, appPath?: string | null) =>
+      invoke<DesktopFileActionResult>(IPC.filesOpenWith, filePath, appPath ?? null),
   }),
   notifications: Object.freeze({
     show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),

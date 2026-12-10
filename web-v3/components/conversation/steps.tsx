@@ -28,7 +28,9 @@ import {
 } from '@/components/ui/trace'
 import { useHighlightedCode, useTerminalOutput } from '@/hooks/use-highlighted-code'
 import { TERMINAL_THEMES } from '@/lib/highlighter'
+import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
 import { cn } from '@/lib/utils'
+import { resolveDevicePath } from '@/lib/workbench/tree'
 import { computeToolDiffRows, diffCounts, isCreatedDiff } from './diff'
 import { useThreadEnv } from './env'
 import { threadMemory } from './virtual'
@@ -587,6 +589,32 @@ function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: str
                 env.haptic?.('light')
                 env.open({ kind: 'file', path: l.path, line: l.line })
               }}
+              onContextMenu={(e) => {
+                const resolvedPath = resolveDevicePath(l.path, env.sessionMeta?.cwd)
+                openLocalPathContextMenu(e, {
+                  path: resolvedPath,
+                  kind: 'file',
+                  isLocal: isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+                  t,
+                  desktopOnly: true,
+                  buildEntries: (localEntries) => [
+                    {
+                      id: 'open-file',
+                      label: t('contextMenu.openFile'),
+                      icon: 'file',
+                      onSelect: () => env.open({ kind: 'file', path: l.path, line: l.line }),
+                    },
+                    ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
+                    { type: 'separator' },
+                    {
+                      id: 'copy-path',
+                      label: t('panel.copyPath'),
+                      icon: 'copy',
+                      onSelect: () => env.copy(l.path),
+                    },
+                  ],
+                })
+              }}
             >
               <FileIcon className="size-3 shrink-0" />
               <span className="truncate">
@@ -771,6 +799,7 @@ function OutputBlock({ text }: { text: string }) {
 /** What a read returned, highlighted and numbered from where it started (Code Block › Start Line). */
 function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
   const env = useThreadEnv()
+  const { t } = useI18n()
   const path = fileOf(part) ?? ''
   const head = useLines(text, 'head')
   const lines = useHighlightedCode(head.text, languageOf(path) || 'text')
@@ -778,7 +807,37 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
     <CodeBlock size="sm">
       <CodeBlockHeader>
         <CodeBlockTitle className="font-mono font-normal">
-          <button type="button" className="truncate hover:underline" onClick={() => env.open({ kind: 'file', path, line: startLineOf(part) })}>
+          <button
+            type="button"
+            className="truncate hover:underline"
+            onClick={() => env.open({ kind: 'file', path, line: startLineOf(part) })}
+            onContextMenu={(e) => {
+              const resolvedPath = resolveDevicePath(path, env.sessionMeta?.cwd)
+              openLocalPathContextMenu(e, {
+                path: resolvedPath,
+                kind: 'file',
+                isLocal: isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+                t,
+                desktopOnly: true,
+                buildEntries: (localEntries) => [
+                  {
+                    id: 'open-file',
+                    label: t('contextMenu.openFile'),
+                    icon: 'file',
+                    onSelect: () => env.open({ kind: 'file', path, line: startLineOf(part) }),
+                  },
+                  ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
+                  { type: 'separator' },
+                  {
+                    id: 'copy-path',
+                    label: t('panel.copyPath'),
+                    icon: 'copy',
+                    onSelect: () => env.copy(path),
+                  },
+                ],
+              })
+            }}
+          >
             {path}
           </button>
         </CodeBlockTitle>
@@ -805,7 +864,37 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
     <CodeBlock size="sm">
       <CodeBlockHeader>
         <CodeBlockTitle className="font-mono font-normal">
-          <button type="button" className="truncate hover:underline" onClick={() => env.open({ kind: 'file', path })}>
+          <button
+            type="button"
+            className="truncate hover:underline"
+            onClick={() => env.open({ kind: 'file', path })}
+            onContextMenu={(e) => {
+              const resolvedPath = resolveDevicePath(path, env.sessionMeta?.cwd)
+              openLocalPathContextMenu(e, {
+                path: resolvedPath,
+                kind: 'file',
+                isLocal: isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+                t,
+                desktopOnly: true,
+                buildEntries: (localEntries) => [
+                  {
+                    id: 'open-file',
+                    label: t('contextMenu.openFile'),
+                    icon: 'file',
+                    onSelect: () => env.open({ kind: 'file', path }),
+                  },
+                  ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
+                  { type: 'separator' },
+                  {
+                    id: 'copy-path',
+                    label: t('panel.copyPath'),
+                    icon: 'copy',
+                    onSelect: () => env.copy(path),
+                  },
+                ],
+              })
+            }}
+          >
             {path}
           </button>
         </CodeBlockTitle>

@@ -341,6 +341,23 @@ export const enWorkbench = {
   "contextMenu.copyFileRef": "Copy file reference",
   "contextMenu.openFile": "Open file",
 
+  // Desktop local file & folder OS actions
+  "localFile.openDefault": "Open with default app",
+  "localFile.openWith": "Open with",
+  "localFile.defaultBadge": "{name} (Default)",
+  "localFile.defaultApp": "Default app",
+  "localFile.chooseOtherApp": "Choose another app…",
+  "localFile.loadingApps": "Finding apps…",
+  "localFile.openInFinder": "Open in Finder",
+  "localFile.openInExplorer": "Open in File Explorer",
+  "localFile.openInFileManager": "Open in File Manager",
+  "localFile.revealInFinder": "Reveal in Finder",
+  "localFile.revealInExplorer": "Show in File Explorer",
+  "localFile.revealInFileManager": "Show in File Manager",
+  "localFile.openFailed": "Could not open: {error}",
+  "localFile.pathNotFound": "Path not found on this device",
+  "localFile.appNotFound": "Selected application was not found",
+
   // Device page
   "device.tabConversations": "Conversations",
   "device.agents": "Agents",

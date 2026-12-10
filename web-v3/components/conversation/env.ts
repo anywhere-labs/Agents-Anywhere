@@ -43,6 +43,8 @@ export interface ThreadEnv {
   getSlot?: (slotId: string) => Promise<SlotSnapshot>
   watchSlot?: (slotId: string, signal?: AbortSignal) => AsyncIterable<SlotWatchEvent>
   sessionMeta?: Pick<Session, 'id' | 'agent' | 'cwd' | 'title'>
+  /** True when the session belongs to this Desktop app's own local Connector device. */
+  isLocalDevice?: boolean
   haptic?: (style: 'light' | 'medium' | 'success') => void
   /** Streamdown's table / diagram buttons. The renderer turns fullscreen off (native has its own sheets). */
   markdownControls?: ControlsConfig

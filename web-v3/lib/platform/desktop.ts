@@ -364,6 +364,18 @@ export interface DesktopFileStat {
   size: number
 }
 
+export interface DesktopOpenWithApp {
+  name: string
+  path: string
+  isDefault: boolean
+}
+
+export interface DesktopFileActionResult {
+  ok: boolean
+  canceled?: boolean
+  error?: string
+}
+
 export interface DesktopNotificationPayload {
   title: string
   body?: string
@@ -469,6 +481,10 @@ export interface DesktopBridge {
   readonly files?: {
     getPathForFile(file: File): string | null
     statPath(filePath: string): Promise<DesktopFileStat | null>
+    openPath?: (filePath: string) => Promise<DesktopFileActionResult>
+    showInFolder?: (filePath: string) => Promise<DesktopFileActionResult>
+    listOpenWithApps?: (filePath: string) => Promise<DesktopOpenWithApp[]>
+    openWith?: (filePath: string, appPath?: string | null) => Promise<DesktopFileActionResult>
   }
   readonly notifications?: {
     show(payload: DesktopNotificationPayload): Promise<boolean>
@@ -688,5 +704,66 @@ export async function statDesktopPath(filePath: string): Promise<DesktopFileStat
     return await bridge.files.statPath(filePath)
   } catch {
     return null
+  }
+}
+
+/** Platform reported by Desktop Electron (`"darwin" | "win32" | "linux"`), or `null` outside Desktop. */
+export function desktopPlatform(): string | null {
+  const bridge = getDesktopBridge()
+  if (!bridge) return null
+  return bridge.platform ?? null
+}
+
+/** True when running inside Desktop with native local file/folder open IPCs available. */
+export function hasDesktopLocalFileActions(): boolean {
+  const files = getDesktopBridge()?.files
+  return Boolean(files?.openPath && files?.showInFolder && files?.openWith)
+}
+
+/** Open a local file with its OS default application or open a local folder in Finder / File Explorer. */
+export async function openDesktopPath(filePath: string): Promise<DesktopFileActionResult> {
+  const fn = getDesktopBridge()?.files?.openPath
+  if (!fn) return { ok: false, error: "unavailable" }
+  try {
+    return await fn(filePath)
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Reveal and select a local file or folder in Finder / File Explorer. */
+export async function showDesktopPathInFolder(filePath: string): Promise<DesktopFileActionResult> {
+  const fn = getDesktopBridge()?.files?.showInFolder
+  if (!fn) return { ok: false, error: "unavailable" }
+  try {
+    return await fn(filePath)
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Query compatible OS applications for a local file or folder. */
+export async function listDesktopOpenWithApps(filePath: string): Promise<DesktopOpenWithApp[]> {
+  const fn = getDesktopBridge()?.files?.listOpenWithApps
+  if (!fn) return []
+  try {
+    const res = await fn(filePath)
+    return Array.isArray(res) ? res : []
+  } catch {
+    return []
+  }
+}
+
+/** Open a local file or folder with a specific application, or prompt the OS app chooser when `appPath` is omitted. */
+export async function openDesktopPathWith(
+  filePath: string,
+  appPath?: string | null,
+): Promise<DesktopFileActionResult> {
+  const fn = getDesktopBridge()?.files?.openWith
+  if (!fn) return { ok: false, error: "unavailable" }
+  try {
+    return await fn(filePath, appPath ?? null)
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
