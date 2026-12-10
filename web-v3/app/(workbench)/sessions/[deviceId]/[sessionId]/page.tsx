@@ -100,7 +100,8 @@ import type {
   Session,
   ToolPart,
 } from "@/lib/types/v3"
-import { useDevice, useDriveQuota } from "@/lib/workbench/device-info"
+import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
+import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addBrowserTab,
@@ -543,6 +544,10 @@ export default function SessionWorkspacePage() {
     activeAccount,
     clientIdentity,
     sessions,
+    deviceProjectsMap,
+    ensureDeviceProject,
+    reorderDeviceProject,
+    reorderDeviceSession,
     isLocalDevice,
     refreshSessions,
   } = useWorkbench()
@@ -550,6 +555,8 @@ export default function SessionWorkspacePage() {
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const sessionId = decodeURIComponent(params.sessionId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, tunnelManager } = useDevice(deviceId)
+  const activeDeviceIds = useMemo(() => (deviceId ? [deviceId] : []), [deviceId])
+  const tempContext = useTemporarySessionContext(activeDeviceIds)
   const paired = Boolean(trust)
   const quota = useDriveQuota()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
@@ -998,6 +1005,13 @@ export default function SessionWorkspacePage() {
   )
 
   // ── Sending ──
+  const deviceSortMode = info.settings?.sort_mode
+  const activeSessionCwd = session?.cwd ?? summary?.cwd
+  const activeSessionAgent = session?.agent ?? summary?.agent
+  const autoReorderSession = prefs.autoReorderSessionOnSend !== false
+  const autoReorderProject = prefs.autoReorderProjectOnSend !== false
+  const localPinIds = prefs.pins
+
   const handleSubmit = useCallback(
     async (text: string, delivery: Delivery, command?: CommandInvocation): Promise<boolean> => {
       if (!tunnelManager || !tunnelDevice) return false
@@ -1046,6 +1060,22 @@ export default function SessionWorkspacePage() {
           file_refs: fileRefs.length ? fileRefs : undefined,
         })
         drafts.clear(sentIds)
+        void applyAutoReorderOnSend({
+          deviceId,
+          sessionId,
+          cwd: activeSessionCwd,
+          agent: activeSessionAgent,
+          sortMode: deviceSortMode,
+          sessions,
+          deviceProjects: deviceProjectsMap[deviceId] ?? [],
+          localPins: new Set(localPinIds),
+          tempContext,
+          autoReorderSession,
+          autoReorderProject,
+          ensureDeviceProject,
+          reorderDeviceProject,
+          reorderDeviceSession,
+        })
         return true
       } catch (err) {
         store.removeOutgoing(clientMsgId)
@@ -1053,7 +1083,28 @@ export default function SessionWorkspacePage() {
         return false
       }
     },
-    [drafts, sessionId, showError, store, t, tunnelDevice, tunnelManager]
+    [
+      activeSessionAgent,
+      activeSessionCwd,
+      autoReorderProject,
+      autoReorderSession,
+      deviceId,
+      deviceProjectsMap,
+      deviceSortMode,
+      drafts,
+      ensureDeviceProject,
+      localPinIds,
+      reorderDeviceProject,
+      reorderDeviceSession,
+      sessionId,
+      sessions,
+      showError,
+      store,
+      t,
+      tempContext,
+      tunnelDevice,
+      tunnelManager,
+    ]
   )
 
   const call = useCallback(
@@ -2239,7 +2290,7 @@ export default function SessionWorkspacePage() {
                         queued={queued}
                         canSteer={(control?.steer ?? "interrupt") !== "none"}
                         disabled={readOnly}
-                        className={hasBlockingApproval && pending.length > 1 ? "mb-3 rounded-b-2xl border-b" : undefined}
+                        detached={hasBlockingApproval && pending.length > 1}
                         {...queueActions}
                       />
                     )

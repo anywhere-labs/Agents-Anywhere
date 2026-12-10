@@ -445,10 +445,10 @@ export const Composer = memo(function Composer({
   ])
 
   return (
-    <div className={cn("relative", className)}>
-      {above}
+    <div className={cn("group/composer-dock relative", className)}>
       {drafts && <DraftChips drafts={drafts} />}
-      <div className="relative">
+      {above}
+      <div className="relative z-10">
         {menuOpen && (
           <div
             role="listbox"
@@ -531,6 +531,7 @@ export const Composer = memo(function Composer({
           className={cn(
             "@container/composer h-auto overflow-hidden rounded-card transition-shadow has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/25",
             FLOATING_SURFACE,
+            "group-has-[[data-slot=queue-tray]]/composer-dock:bg-card dark:group-has-[[data-slot=queue-tray]]/composer-dock:bg-card",
             dragging && "ring-2 ring-ring/40"
           )}
         >

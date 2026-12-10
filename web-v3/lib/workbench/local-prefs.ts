@@ -29,6 +29,10 @@ export interface WorkbenchLocalPrefs {
   sendWhileRunning?: "queue" | "steer"
   /** Progressive frosted blur behind top overlay headers (defaults to true; false renders opacity gradient only). */
   headerBlur?: boolean
+  /** In manual sort mode, move a conversation to the first slot of its project when sending a message (defaults to true). */
+  autoReorderSessionOnSend?: boolean
+  /** In manual sort mode, move a project to the first slot of the project list when sending a message (defaults to true). */
+  autoReorderProjectOnSend?: boolean
   /**
    * Mobile Web / PWA only (defaults to true when omitted): keep the browser address bar pinned to `/`
    * while navigating between views so Home Screen shortcuts and PWA reloads always start cleanly at `/`.

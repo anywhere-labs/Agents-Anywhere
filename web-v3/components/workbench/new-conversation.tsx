@@ -50,6 +50,7 @@ import { formatCommandInvocationText } from "@/lib/aap/parts"
 import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
@@ -79,6 +80,9 @@ function NewConversationInner() {
     devices,
     devicesLoaded,
     deviceProjectsMap,
+    ensureDeviceProject,
+    reorderDeviceProject,
+    reorderDeviceSession,
     sessions,
     refreshSessions,
     prependLocalSession,
@@ -322,6 +326,23 @@ function NewConversationInner() {
         }
       }
       drafts.clear()
+      void applyAutoReorderOnSend({
+        deviceId,
+        sessionId: session.id,
+        cwd: session.cwd || cwd,
+        agent: session.agent || agent,
+        sortMode: info.settings?.sort_mode,
+        sessions,
+        deviceProjects: deviceProjectsMap[deviceId] ?? [],
+        localPins: new Set(prefs.pins),
+        tempContext,
+        // Connector already inserts newly created sessions at the top of manual mode; only bump the project if enabled.
+        autoReorderSession: false,
+        autoReorderProject: prefs.autoReorderProjectOnSend !== false,
+        ensureDeviceProject,
+        reorderDeviceProject,
+        reorderDeviceSession,
+      })
       void refreshSessions()
       router.push(sessionHref(deviceId, session.id))
       return true
