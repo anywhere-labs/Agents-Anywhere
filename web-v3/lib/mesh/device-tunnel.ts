@@ -1117,14 +1117,17 @@ export class DeviceTunnelManager {
 
   async prepareSession(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { agent: string; cwd?: string }
+    payload: { agent: string; cwd?: string; draft_selections?: Record<string, SelectionValue> }
   ): Promise<PreparedAgent> {
     return this.withRefresh(device, async (mesh) => {
       const aap = connectAapWeb(mesh, { instance: device.id })
+      const hasDraftSelections =
+        payload.draft_selections !== undefined && Object.keys(payload.draft_selections).length > 0
       const ctx = await aap.inspectContext(
         {
           agent: payload.agent,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
+          ...(hasDraftSelections ? { draft_selections: payload.draft_selections } : {}),
         },
         { timeoutMs: 60_000 }
       )
