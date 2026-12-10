@@ -34,7 +34,7 @@ import { resolveDevicePath } from '@/lib/workbench/tree'
 import { computeToolDiffRows, diffCounts, isCreatedDiff } from './diff'
 import { useThreadEnv } from './env'
 import { threadMemory, VirtualChunkList } from './virtual'
-import { Markdown } from './markdown'
+import { Markdown, useIsInitialSnapshotMessage } from './markdown'
 import { Answered, Confirmation } from './confirmation'
 import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
 import { ChecklistEntriesList } from './todo-pill'
@@ -330,6 +330,7 @@ const FLUSH = 'ml-0 border-l-0 pl-0 pr-0'
 function ReasoningStep({ message, part }: { message: AssistantMessage; part: ThinkingPart }) {
   const { t } = useI18n()
   const running = !message.done
+  const isInitialSnapshot = useIsInitialSnapshotMessage(message.id)
   const state = useOpen(running, `step:${message.id}`)
   const line = (
     <TraceLine status={running ? 'running' : undefined}>
@@ -341,7 +342,7 @@ function ReasoningStep({ message, part }: { message: AssistantMessage; part: Thi
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent className={FLUSH}>
-        <Markdown streaming={running} size="compact" className="text-muted-foreground">
+        <Markdown streaming={running} animate={!isInitialSnapshot} size="compact" className="text-muted-foreground">
           {part.text}
         </Markdown>
       </TraceCollapsibleContent>

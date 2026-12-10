@@ -34,7 +34,6 @@ import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import type { MessageKey } from "@/lib/i18n"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
-import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { isPlaceholderDeviceName, resolveSuggestedDeviceName } from "@/lib/workbench/device-name"
@@ -42,8 +41,6 @@ import { agentLabel } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
 export const ONBOARDING_STORAGE_KEY = "aa.onboarding.v3.seen"
-
-export const ONBOARDING_AGENTS = ["Claude Code", "Codex", "Antigravity", "DSH", "Pi"] as const
 
 export interface OnboardingStepMeta {
   id: "welcome" | "identity" | "device" | "account" | "complete"
@@ -354,18 +351,20 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
       className="onboarding-viewport"
     >
       <div className="onboarding-shell">
-        <header className="desktop-drag desktop-mac-standalone-header desktop-win-header-end flex min-h-16 shrink-0 items-center justify-between px-6 py-4 sm:px-10">
-          <BrandWordmark size="default" className="text-foreground" />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("common.close")}
-            onClick={finish}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <XIcon className="size-4" />
-          </Button>
+        <header className="desktop-drag desktop-mac-sidebar-header desktop-win-header-end flex h-14 shrink-0 flex-col justify-center px-2 py-0">
+          <div className="flex h-9 items-center justify-between gap-2 pl-3 pr-1">
+            <BrandWordmark size="sm" className="text-foreground" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("common.close")}
+              onClick={finish}
+              className="desktop-no-drag text-muted-foreground hover:text-foreground"
+            >
+              <XIcon className="size-4" />
+            </Button>
+          </div>
         </header>
 
         <div className="onboarding-body">
@@ -382,13 +381,6 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                   id="welcome"
                   title={t("onboarding.welcomeTitle")}
                   description={t("onboarding.welcomeDesc")}
-                  details={
-                    <ul className="agent-list" aria-label={t("onboarding.supportedAgents")}>
-                      {ONBOARDING_AGENTS.map((name) => (
-                        <li key={name}>{name}</li>
-                      ))}
-                    </ul>
-                  }
                   actions={
                     <>
                       <Button size="lg" onClick={() => void navigate(1)}>
@@ -413,25 +405,6 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                     <div className="onboarding-panel-card">
                       {targetDevice ? (
                         <form id="onboarding-identity-form" onSubmit={(e) => void handleIdentityNext(e)} className="flex flex-col gap-5">
-                          {/* Live sidebar preview card */}
-                          <div className="space-y-2 rounded-2xl bg-background/80 p-4 ring-1 ring-border/70">
-                            <div className="text-[11px] font-medium tracking-wide text-muted-foreground">
-                              {t("onboarding.identityPreviewLabel")}
-                            </div>
-                            <div className="flex items-center gap-2.5 rounded-xl bg-sidebar px-3 py-2.5 ring-1 ring-border/60">
-                              <span
-                                className={cn("size-2.5 shrink-0 rounded-full transition-colors", previewColor.dotClass)}
-                                aria-hidden="true"
-                              />
-                              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                                {previewName}
-                              </span>
-                              <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">
-                                {t(previewColor.labelKey)}
-                              </span>
-                            </div>
-                          </div>
-
                           {/* Device name */}
                           <div className="space-y-2">
                             <label htmlFor={identityNameId} className="block text-sm font-medium text-foreground">
@@ -628,10 +601,12 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                               )}
                             </div>
                           </div>
-                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2.5 py-1 text-xs font-medium text-success">
-                            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-                            {t("onboarding.step2Connected")}
-                          </span>
+                          <CheckIcon
+                            data-slot="onboarding-signed-in-check"
+                            className="size-5 shrink-0 text-success"
+                            strokeWidth={2.25}
+                            aria-hidden="true"
+                          />
                         </div>
                       ) : (
                         <div className="space-y-4">

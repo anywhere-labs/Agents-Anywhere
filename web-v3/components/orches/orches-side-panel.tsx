@@ -249,7 +249,15 @@ export function OrchesSidePanel({
             const divider = prev != null && prev.id !== activeId && tab.id !== activeId
             return (
               <Fragment key={tab.id}>
-                {divider && <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />}
+                {prev != null && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "mx-0.5 h-4 w-px shrink-0 transition-colors",
+                      divider ? "bg-border" : "bg-transparent"
+                    )}
+                  />
+                )}
                 <div
                   onAuxClick={(e) => {
                     if (e.button === 1) {
@@ -398,7 +406,7 @@ export function OrchesSidePanel({
           <span className="text-sm">{t("panel.noTabs")}</span>
         </button>
       ) : activeTab.kind === "blank" ? (
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-3 pt-1.5 pb-4">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-1.5 pb-4">
           {/* Quick-open tiles matching `PanelNewTab` */}
           <div className="grid grid-cols-2 gap-2">
             <button

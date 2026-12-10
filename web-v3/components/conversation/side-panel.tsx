@@ -248,7 +248,15 @@ export const SidePanel = memo(function SidePanel({
             const divider = prev != null && prev.id !== activeId && tab.id !== activeId
             return (
               <Fragment key={tab.id}>
-                {divider && <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />}
+                {prev != null && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "mx-0.5 h-4 w-px shrink-0 transition-colors",
+                      divider ? "bg-border" : "bg-transparent"
+                    )}
+                  />
+                )}
                 <div
                 onAuxClick={(e) => {
                   if (e.button === 1) {
@@ -538,38 +546,63 @@ export const SidePanel = memo(function SidePanel({
               </div>
             )
           }
-          if (!active) return null
           if (tab.kind === "subagent" && tab.subagentId) {
             return (
-              <SubagentPanelView
+              <div
                 key={tab.id}
-                tunnelManager={tunnelManager}
-                device={device}
-                sessionId={sessionId}
-                subagentId={tab.subagentId}
-                title={tab.title}
-                messages={messages}
-                threadEnv={threadEnv}
-                detail={detail}
-                className="min-h-0 flex-1"
-              />
+                className={cn(
+                  "min-h-0 flex-1 flex-col",
+                  active ? "flex" : "hidden [content-visibility:hidden]"
+                )}
+              >
+                <SubagentPanelView
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  sessionId={sessionId}
+                  subagentId={tab.subagentId}
+                  title={tab.title}
+                  messages={messages}
+                  threadEnv={threadEnv}
+                  detail={detail}
+                  active={active}
+                  className="min-h-0 flex-1"
+                />
+              </div>
             )
           }
           if (tab.kind === "diff") {
             return (
-              <ChangesTab
+              <div
                 key={tab.id}
-                tunnelManager={tunnelManager}
-                device={device}
-                cwd={cwd}
-                messages={messages}
-                sessionStatus={control?.state}
-                onOpenPath={onOpenPath}
-                onMissingCwd={onMissingCwd}
-              />
+                className={cn(
+                  "min-h-0 flex-1 flex-col",
+                  active ? "flex" : "hidden [content-visibility:hidden]"
+                )}
+              >
+                <ChangesTab
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  cwd={cwd}
+                  messages={messages}
+                  sessionStatus={control?.state}
+                  active={active}
+                  onOpenPath={onOpenPath}
+                  onMissingCwd={onMissingCwd}
+                />
+              </div>
             )
           }
-          return <PanelNewTab key={tab.id} {...newTabPageProps} currentTabId={tab.id} />
+          return (
+            <div
+              key={tab.id}
+              className={cn(
+                "min-h-0 flex-1 flex-col",
+                active ? "flex" : "hidden [content-visibility:hidden]"
+              )}
+            >
+              <PanelNewTab {...newTabPageProps} currentTabId={tab.id} active={active} />
+            </div>
+          )
         })}
         {activeTab === null && (
           <button
@@ -1049,6 +1082,7 @@ function ChangesTab({
   cwd,
   messages,
   sessionStatus,
+  active = true,
   onOpenPath,
   onMissingCwd,
 }: {
@@ -1057,6 +1091,7 @@ function ChangesTab({
   cwd?: string
   messages: Message[]
   sessionStatus?: Control["state"]
+  active?: boolean
   onOpenPath?: (path: string) => void
   onMissingCwd?: (cwd: string) => void
 }) {
@@ -1128,6 +1163,7 @@ function ChangesTab({
   }, [activeCwd, device, onMissingCwd, tunnelManager, viewingMainRepo])
 
   useEffect(() => {
+    if (!active) return
     let alive = true
     queueMicrotask(() => {
       if (alive) void load()
@@ -1135,16 +1171,16 @@ function ChangesTab({
     return () => {
       alive = false
     }
-  }, [load])
+  }, [active, load])
 
   const prevStatusRef = useRef<Control["state"] | undefined>(sessionStatus)
   useEffect(() => {
     const prev = prevStatusRef.current
     prevStatusRef.current = sessionStatus
-    if (prev === "running" && sessionStatus === "idle") {
+    if (active && prev === "running" && sessionStatus === "idle") {
       void load()
     }
-  }, [load, sessionStatus])
+  }, [active, load, sessionStatus])
 
   const totalCount = (git?.staged.length ?? 0) + (git?.unstaged.length ?? 0) + (git?.untracked.length ?? 0)
   const scrollRef = useRef<HTMLDivElement>(null)

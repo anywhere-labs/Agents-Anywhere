@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
-import { Markdown } from './markdown'
+import { InitialSnapshotIdsContext, Markdown, useIsInitialSnapshotMessage } from './markdown'
 import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type Segment, type TurnData } from './turns'
@@ -106,6 +106,7 @@ export function Thread({
   )
   const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
   return (
+    <InitialSnapshotIdsContext.Provider value={state.initialMessageIds}>
     <DetailProvider detail={detail}>
     <>
       {turns.map((t, i) => {
@@ -141,6 +142,7 @@ export function Thread({
       ))}
     </>
     </DetailProvider>
+    </InitialSnapshotIdsContext.Provider>
   )
 }
 
@@ -646,9 +648,14 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
 /** Streamdown animates the words of each push in (and repairs unterminated Markdown) while the item streams. */
 const TextBlock = memo(
   function TextBlock({ message, text }: { message: AssistantMessage; text: string }) {
-    return <Markdown streaming={!message.done}>{text}</Markdown>
+    const isInitialSnapshot = useIsInitialSnapshotMessage(message.id)
+    return (
+      <Markdown streaming={!message.done} animate={!isInitialSnapshot}>
+        {text}
+      </Markdown>
+    )
   },
-  (a, b) => a.text === b.text && a.message.done === b.message.done,
+  (a, b) => a.text === b.text && a.message.done === b.message.done && a.message.id === b.message.id,
 )
 
 function Compaction({ part }: { part: CompactPart }) {

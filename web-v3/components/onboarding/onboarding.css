@@ -171,27 +171,6 @@
     gap: 12px;
     margin-top: 40px;
   }
-
-  .agent-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px 28px;
-    font-size: 14px;
-    font-weight: 500;
-  }
-
-  .agent-list li {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-  }
-
-  .agent-list li::before {
-    content: "↳";
-    color: var(--muted-foreground);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-weight: 400;
-  }
 }
 
 @keyframes aa-v2-group-reveal {
@@ -291,11 +270,6 @@
   .slide-actions {
     gap: 10px;
     margin-top: 28px;
-  }
-
-  .agent-list {
-    gap: 10px 18px;
-    font-size: 14px;
   }
 }
 

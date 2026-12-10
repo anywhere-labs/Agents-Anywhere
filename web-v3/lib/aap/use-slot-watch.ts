@@ -35,18 +35,22 @@ const HEALTHY_STREAM_RESET_MS = 10_000
 export function useSlotWatch({
   slotId,
   enabled = true,
+  preserveWhileDisabled = false,
   watchSlot,
   getSlot,
   resetKey,
 }: {
   slotId: string
   enabled?: boolean
+  /** Keep the last received snapshot for this slot visible while `enabled` is temporarily false (e.g. hidden mounted tab). */
+  preserveWhileDisabled?: boolean
   watchSlot?: (slotId: string, signal?: AbortSignal) => AsyncIterable<SlotWatchEvent>
   getSlot?: (slotId: string) => Promise<SlotSnapshot>
   /** Optional extra dependency key (e.g. `${deviceId}:${sessionId}`) to reset state on context switches. */
   resetKey?: string
 }): SlotWatchState {
-  const activeKey = enabled && (watchSlot || getSlot) ? `${resetKey ?? ""}|${slotId}` : null
+  const slotKey = `${resetKey ?? ""}|${slotId}`
+  const activeKey = enabled && (watchSlot || getSlot) ? slotKey : null
   const [state, setState] = useState<SlotWatchState & { key: string | null }>({
     key: null,
     snapshot: null,
@@ -200,6 +204,16 @@ export function useSlotWatch({
   }, [activeKey, getSlot, slotId, watchSlot])
 
   if (!activeKey) {
+    if (preserveWhileDisabled && state.key === slotKey) {
+      return {
+        snapshot: state.snapshot,
+        loaded: state.loaded,
+        error: state.error,
+        reconnecting: false,
+        reconnectAttempt: 0,
+        deleted: state.deleted,
+      }
+    }
     return { snapshot: null, loaded: true, error: null, reconnecting: false, reconnectAttempt: 0, deleted: false }
   }
   if (state.key !== activeKey) {

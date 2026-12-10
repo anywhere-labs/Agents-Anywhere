@@ -146,6 +146,8 @@ describe("Composer minimal Codex-style running actions", () => {
     )
     expect(compactModelHtml).toContain('data-compact="true"')
     expect(compactModelHtml).toContain("size-8")
+    expect(compactModelHtml).toContain("lucide-sliders-horizontal")
+    expect(compactModelHtml).not.toContain("lucide-sparkles")
     expect(compactModelHtml).not.toContain(">DeepSeek-V4.1-Flash-Ultra-Long-Preview-Edition<")
 
     const compactModeHtml = renderToStaticMarkup(
@@ -159,7 +161,7 @@ describe("Composer minimal Codex-style running actions", () => {
     expect(compactModeHtml).not.toContain(">danger-full-access<")
   })
 
-  it("resolves chip layout across all four width tiers without half-truncating either chip", () => {
+  it("always collapses permission mode first to preserve the model menu, and collapses both only when model still overflows", () => {
     // 1. Wide bar: both chips show full text.
     expect(
       resolveChipLayout({
@@ -182,7 +184,7 @@ describe("Composer minimal Codex-style running actions", () => {
       })
     ).toEqual({ compactModel: false, compactMode: true })
 
-    // 3. Narrow bar where full model doesn't fit even with mode as an icon, but full mode fits with model as an icon.
+    // 3. Narrow bar where full model cannot fit even with mode as an icon: collapse BOTH (never collapse model while keeping mode expanded).
     expect(
       resolveChipLayout({
         availableWidth: 215,
@@ -191,7 +193,7 @@ describe("Composer minimal Codex-style running actions", () => {
         hasMode: true,
         modeFullWidth: 170,
       })
-    ).toEqual({ compactModel: true, compactMode: false })
+    ).toEqual({ compactModel: true, compactMode: true })
 
     // 4. Tightest bar: both collapse to circular icons so right-side Stop/Send never overflow.
     expect(
