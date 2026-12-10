@@ -110,7 +110,8 @@ function UsageGroup({
   })
 
   let body: React.ReactNode
-  if (failure) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
+  if (!online && !usage) body = <p className="py-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
+  else if (failure) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
   else if (!usage) {
     body = (
       <>
@@ -167,6 +168,7 @@ function UsageGroup({
               <div
                 className="h-1.5 overflow-hidden rounded-full bg-muted"
                 role="progressbar"
+                aria-label={key ? t(key) : window.name}
                 aria-valuenow={Math.round(percent)}
                 aria-valuemin={0}
                 aria-valuemax={100}
@@ -282,12 +284,14 @@ function ProvidersGroup({
     }
   }
 
+  const [poweredBefore, poweredAfter = ""] = t("models.poweredBy", { name: "__NAME__" }).split("__NAME__")
   const poweredBy = (
     <p className="px-1 text-xs text-muted-foreground">
-      Powered by{" "}
+      {poweredBefore}
       <a href={CC_SWITCH_URL} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
         CC Switch
       </a>
+      {poweredAfter}
     </p>
   )
 
@@ -325,8 +329,15 @@ function ProvidersGroup({
       }
     >
       <Card>
-        {failure ? (
-          <p className="py-3 text-sm text-muted-foreground">{failure}</p>
+        {!online && !list ? (
+          <p className="py-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
+        ) : failure ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+            <span className="min-w-0 flex-1 break-words text-destructive">{failure}</span>
+            <Button variant="outline" size="xs" disabled={!online} onClick={() => void load()}>
+              {t("wb.retry")}
+            </Button>
+          </div>
         ) : !list ? (
           <div role="status" aria-busy="true" className="divide-y divide-border">
             <span className="sr-only">{t("common.loading")}</span>
@@ -518,7 +529,7 @@ function ProviderDialog({
           )}
           {field(
             "provider-key",
-            "API Key",
+            t("models.apiKey"),
             <Input
               id="provider-key"
               type="password"

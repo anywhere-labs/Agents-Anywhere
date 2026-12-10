@@ -128,7 +128,7 @@ function AddAgentBody({
                 setName(next)
                 if (!idTouched) setAgentId(next.trim() ? slugAgentId(next) : "")
               }}
-              maxLength={128}
+              maxLength={80}
               autoComplete="off"
               autoFocus
             />

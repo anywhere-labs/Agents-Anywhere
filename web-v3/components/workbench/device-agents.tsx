@@ -98,6 +98,7 @@ export function DeviceAgents({
     setRestarting(id)
     try {
       state.put(await tunnelManager.restartAgent(device, id))
+      toast.success(t("agent.restarted"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -109,13 +110,13 @@ export function DeviceAgents({
     <section>
       <SectionLabel
         action={
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               disabled={refreshing || !online}
               onClick={onRefresh}
-              className="text-muted-foreground"
+              className="text-muted-foreground hover:text-foreground"
             >
               <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
               {t("common.refresh")}
@@ -178,7 +179,7 @@ export function DeviceAgents({
             type="button"
             aria-expanded={open}
             onClick={() => setUnfolded(!open)}
-            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-muted-foreground transition-colors hover:bg-surface-hover"
+            className="flex min-h-10 w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-muted-foreground transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
           >
             <span className="flex size-5 shrink-0 items-center justify-center">
               <ChevronRightIcon className={cn("size-4 transition-transform", open && "rotate-90")} />
@@ -299,6 +300,8 @@ function UsableAgent({  agent: a,
   const { t } = useI18n()
   const { entry } = a
   const status = entry?.status
+  const isError = status === "error"
+  const needsRestart = Boolean(entry?.restart_required && a.enabled)
   const meta = [
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
@@ -307,14 +310,14 @@ function UsableAgent({  agent: a,
         : []),
     ...(status === "starting" ? [t("device.agentStarting")] : []),
     ...(entry?.sleeping ? [t("device.agentSleeping")] : []),
-    ...(status === "error" ? [t("device.agentError", { error: entry?.last_error ?? "" })] : []),
-    ...(entry?.restart_required ? [t("device.agentRestart")] : []),
+    ...(isError ? [t("device.agentError", { error: entry?.last_error ?? "" })] : []),
+    ...(needsRestart ? [t("device.agentRestart")] : []),
     ...(a.count > 0 ? [t("device.agentConversations", { count: a.count })] : []),
     ...(a.running ? [t("device.agentRunning")] : []),
     ...(!a.enabled && status !== "starting" ? [t("device.agentOff")] : []),
     ...(entry?.custom ? [t("agent.custom")] : []),
     ...(entry?.gateway?.base_url ? [t("gateway.title")] : []),
-    ...(entry?.customized ? [t("agent.customized")] : []),
+    ...(!entry?.custom && entry?.customized ? [t("agent.customized")] : []),
   ].join(" · ")
 
   return (
@@ -352,12 +355,25 @@ function UsableAgent({  agent: a,
       <button
         type="button"
         onClick={onOpen}
-        className={cn("flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left", (!a.enabled || !a.installed) && "opacity-60")}
+        title={isError && entry?.last_error ? entry.last_error : meta || undefined}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+          (!a.enabled || !a.installed) && "opacity-60"
+        )}
       >
         <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
-          {meta && <span className="block truncate text-xs text-muted-foreground">{meta}</span>}
+          {meta && (
+            <span
+              className={cn(
+                "block truncate text-xs",
+                isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
+              )}
+            >
+              {meta}
+            </span>
+          )}
         </span>
       </button>
       <div className="flex shrink-0 items-center gap-0.5">
@@ -388,7 +404,7 @@ function UsableAgent({  agent: a,
       {entry && (
         <Switch
           checked={entry.enabled && a.installed}
-          disabled={!online || !a.installed}
+          disabled={!online || !a.installed || restarting}
           onCheckedChange={(v) => onToggle(Boolean(v))}
           aria-label={`${t("agent.enabled")} · ${a.name}`}
           className="ml-1 shrink-0"
@@ -411,8 +427,7 @@ function InstallableAgent({ agent: a, onOpen }: { agent: ListedAgent; onOpen: ()
     <button
       type="button"
       onClick={onOpen}
-      aria-label={t("install.title", { agent: a.name })}
-      className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-surface-hover"
+      className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
     >
       <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
       <span className="min-w-0 flex-1">

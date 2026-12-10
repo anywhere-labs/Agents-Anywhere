@@ -9,6 +9,7 @@ import { ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyableValue } from "@/components/console/copyable-value"
+import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
@@ -113,7 +114,11 @@ function SignInBody({
           setMethods(mergeAuthMethods(target.methods, desc.auth.methods))
         }
       })
-      .catch(() => undefined)
+      .catch((err) => {
+        if (alive && target.methods.length === 0) {
+          setFailure(inspectRpcError(err).message)
+        }
+      })
       .finally(() => {
         if (alive) setLoadingMethods(false)
       })
@@ -312,18 +317,13 @@ function SignInBody({
             {field.required && <span className="ml-0.5 text-destructive">*</span>}
           </label>
           {field.description && <p className="text-xs text-muted-foreground">{field.description}</p>}
-          <select
-            id={`signin-field-${field.id}`}
+          <DropdownSelect
             value={val}
-            onChange={(e) => setFieldValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
-          >
-            {field.input.options.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            options={field.input.options.map((opt) => ({ value: opt.value, label: opt.label }))}
+            onChange={(nextVal) => setFieldValues((prev) => ({ ...prev, [field.id]: nextVal }))}
+            label={field.label}
+            align="start"
+          />
         </div>
       )
     }
@@ -421,6 +421,10 @@ function SignInBody({
             <LoaderCircleIcon className="size-4 animate-spin" />
             {t("common.loading")}
           </p>
+        ) : methods.length === 0 ? (
+          <Card>
+            <p className="py-3 text-sm text-muted-foreground">{t("agentSignIn.empty")}</p>
+          </Card>
         ) : (
           <Card>
             {methods.map((method) => (
