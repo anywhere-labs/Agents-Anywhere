@@ -151,7 +151,7 @@ jobs:
                 # v3: Web and Desktop check the Connector's generated contract, Desktop runs a real Connector,
                 # and all three install the vendored AAP tarballs.
                 connector-v3/*|vendor/aap/*) connector_v3=true; web_v3=true; desktop_v3=true ;;
-                web-v3/*) web_v3=true ;;
+                web-v3/*|changelog/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
                 server-v3/*) server_v3=true ;;
                 orches-cli/*) orches_cli=true ;;
@@ -480,6 +480,7 @@ jobs:
           corepack yarn test
           corepack yarn typecheck
           corepack yarn contracts:check
+          corepack yarn changelog:check
 
   desktop-v3:
     name: Desktop v3 headless checks

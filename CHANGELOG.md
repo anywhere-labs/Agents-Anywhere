@@ -12,6 +12,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 设置中新增「更新日志」页面，并建立基于仓库根目录 `changelog/<version>/changelog.md` 的编译期更新日志管线：构建时自动纳入截止当前版本的所有结构化版本记录，支持离线查看。
 - 修复桌面端会话页与 Orches 页顶栏空白区域无法拖动窗口的问题，并优化桌面版窗口失去焦点时自动关闭顶栏渐变模糊、聚焦后自动恢复以降低后台 GPU 占用。
 - 设备设置中的远程吊销操作统一更名为「在此设备上登出」：从 Web 或其他客户端执行后，目标在线设备会实时收到登出指令（离线或休眠设备在恢复连接时也会立即感知），自动销毁本地云端凭据、回到离线模式并弹出标准登录弹窗。
 - Connector v3 与 Web / Desktop v3 现已内置支持 MiniMax Code（`mcode acp`）：自动发现本机通过官方安装脚本或 npm 全局安装的 `mcode` CLI，支持新建与恢复会话、模型/思考强度/上下文窗口/权限模式/Plan 模式切换、斜杠命令与图片附件。

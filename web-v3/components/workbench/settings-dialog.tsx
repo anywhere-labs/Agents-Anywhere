@@ -7,6 +7,7 @@ import Link from "next/link"
 import {
   CloudIcon,
   ExternalLinkIcon,
+  HistoryIcon,
   KeyRoundIcon,
   LaptopIcon,
   ListPlusIcon,
@@ -42,13 +43,14 @@ import { formatSize } from "@/lib/workbench/time"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { ChangelogSection } from "@/components/workbench/changelog-section"
 import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 
-export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption"
+export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption" | "changelog"
 
 export interface SettingsSectionMeta {
   id: SettingsSection
@@ -86,6 +88,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   },
   { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon, keywords: "mcp grants oauth apps", cloudOnly: true },
   { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon, keywords: "vault e2ee keys pairing encryption" },
+  { id: "changelog", label: "settings.nav.changelog", Icon: HistoryIcon, keywords: "changelog release notes version history updates about" },
 ]
 
 export function visibleSettingsSections(opts: {
@@ -107,6 +110,8 @@ const LEGACY_SECTIONS: Record<string, SettingsSection> = {
   assistant: "orches",
   mcp: "apps",
   vault: "encryption",
+  about: "changelog",
+  releases: "changelog",
 }
 
 export function settingsSectionFrom(raw: string | null | undefined): SettingsSection | null {
@@ -654,6 +659,8 @@ function SettingsBody({
           </Group>
         </>
       )}
+
+      {section === "changelog" && <ChangelogSection />}
 
       <ConfirmDialog
         open={Boolean(revokeTarget)}
