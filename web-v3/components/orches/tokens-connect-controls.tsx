@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeftIcon, CheckIcon, CopyIcon, ExternalLinkIcon, Loader2Icon } from "lucide-react"
+import { ArrowLeftIcon, CheckIcon, CopyIcon, ExternalLinkIcon, LoaderCircleIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -127,7 +127,7 @@ export function TokensConnectDialog({
       toast.success(t("assistant.tokensDeviceCopied"))
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
-      // ignore clipboard errors
+      toast.error(t("common.copyFailed"))
     }
   }
 
@@ -189,7 +189,7 @@ export function TokensConnectDialog({
                       onClick={() => void handleStart(site)}
                     >
                       <span className="flex items-center gap-2 font-medium">
-                        {isBusy && <Loader2Icon className="size-3.5 animate-spin" />}
+                        {isBusy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
                         {siteLabel(site)}
                       </span>
                       <span
@@ -213,7 +213,7 @@ export function TokensConnectDialog({
                   <button
                     type="button"
                     onClick={() => setShowCustom(true)}
-                    className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    className="rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                   >
                     {t("assistant.tokensCustomToggle")}
                   </button>
@@ -222,7 +222,12 @@ export function TokensConnectDialog({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault()
-                    void handleStart(customUrl)
+                    const trimmed = customUrl.trim()
+                    if (!/^https?:\/\/\S+$/i.test(trimmed)) {
+                      toast.error(t("assistant.tokensInvalidUrl"))
+                      return
+                    }
+                    void handleStart(trimmed)
                   }}
                   className="flex items-center gap-2 pt-1"
                 >
@@ -230,7 +235,7 @@ export function TokensConnectDialog({
                     value={customUrl}
                     onChange={(e) => setCustomUrl(e.target.value)}
                     placeholder={t("assistant.tokensSiteCustomPlaceholder")}
-                    className="h-9 flex-1 font-mono text-xs"
+                    className="h-9 flex-1 font-mono text-sm"
                     autoFocus
                   />
                   <Button type="submit" size="sm" disabled={!customUrl.trim()}>
@@ -259,7 +264,7 @@ export function TokensConnectDialog({
                     </Button>
                   </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
                     <span>{t("assistant.tokensDeviceWaiting")}</span>
                     <CountdownBadge key={tokensDeviceFlow.userCode} expiresAt={tokensDeviceFlow.expiresAt} />
                   </div>
@@ -287,7 +292,7 @@ export function TokensConnectDialog({
               </>
             ) : (
               <div className="flex flex-col items-center gap-3 py-6 text-center">
-                <Loader2Icon className="size-5 animate-spin text-foreground" />
+                <LoaderCircleIcon className="size-5 animate-spin text-foreground" />
                 <p className="text-sm text-muted-foreground">
                   {tokensDeviceFlow.status === "exchanging"
                     ? t("assistant.tokensDeviceExchanging")

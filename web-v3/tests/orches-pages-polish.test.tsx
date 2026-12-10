@@ -1,0 +1,52 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { describe, expect, it } from "vitest"
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+describe("Orches pages, workspace, side panel & settings polish contracts", () => {
+  it("polishes OrchesCliLanding with mobile top blur, animated FAQ, uninstall confirm, and zero flicker", () => {
+    const src = fs.readFileSync(path.join(ROOT, "components/orches/orches-cli-landing.tsx"), "utf8")
+    expect(src).toContain('<ProgressiveBlur direction="top" className="z-10" />')
+    expect(src).toContain("hasDesktopCli && cliLoading")
+    expect(src).toContain("confirmUninstallCli")
+    expect(src).toContain("aa-changelog-details")
+    expect(src).toContain("<pre tabIndex={0}")
+    expect(src).not.toContain('"Install failed"')
+    expect(src).not.toContain('"Uninstall failed"')
+    expect(src).not.toContain('"Skill install failed"')
+  })
+
+  it("moves E2EE unlock banner into normal flow with PasswordInput and fixes locked badge label", () => {
+    const src = fs.readFileSync(path.join(ROOT, "components/orches/orches-workspace.tsx"), "utf8")
+    expect(src).not.toContain("top-[74px]")
+    expect(src).toContain("<PasswordInput")
+    expect(src).toContain('t("assistant.e2eeLockedBadge")')
+    expect(src).toContain("const handleConnectTokens = useCallback(")
+  })
+
+  it("preserves unsaved file drafts across tab switches, confirms file deletion, and keeps Save available in Preview", () => {
+    const src = fs.readFileSync(path.join(ROOT, "components/orches/orches-side-panel.tsx"), "utf8")
+    expect(src).toContain("fileDraftsRef")
+    expect(src).toContain("deleteFileTarget")
+    expect(src).toContain('t("assistant.fileDeleteConfirmTitle")')
+    expect(src).toContain('(mode === "edit" || dirty)')
+    expect(src).toContain("title={tabLabel(tab)}")
+    expect(src).toContain("sm:opacity-0 sm:group-hover/row:opacity-100")
+  })
+
+  it("localizes MCP scopes, surfaces CLI errors + PATH hint, and guards confirms in OrchesSettings", () => {
+    const src = fs.readFileSync(path.join(ROOT, "components/workbench/orches-settings.tsx"), "utf8")
+    expect(src).toContain("MCP_SCOPE_LABELS")
+    expect(src).toContain("confirmUninstallCli")
+    expect(src).toContain('t("orches.cliStatusFailed")')
+    expect(src).toContain("cliStatus.pathExportLine")
+    expect(src).toContain("pending={confirmBusy}")
+
+    const tokens = fs.readFileSync(path.join(ROOT, "components/orches/tokens-connect-controls.tsx"), "utf8")
+    expect(tokens).not.toContain("Loader2Icon")
+    expect(tokens).toContain('toast.error(t("common.copyFailed"))')
+    expect(tokens).toContain('t("assistant.tokensInvalidUrl")')
+  })
+})

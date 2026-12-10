@@ -32,6 +32,7 @@ import { toast } from "sonner"
 
 import { PasswordInput } from "@/components/auth/password-input"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { CopyButton } from "@/components/copy-button"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
@@ -51,6 +52,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { isDeviceEncrypted } from "@/components/workbench/device-status"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
 import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
 import { assessPassphraseStrength } from "@/lib/assistant/crypto"
@@ -116,31 +118,43 @@ export function OrchesSettings({
 
   const hasDesktopCli = Boolean(desktopBridge?.cli)
   const [cliStatus, setCliStatus] = useState<DesktopCliStatus | null>(null)
+  const [cliError, setCliError] = useState<string | null>(null)
   const [cliBusy, setCliBusy] = useState(false)
+  const [confirmUninstallCli, setConfirmUninstallCli] = useState(false)
   const [skillBusy, setSkillBusy] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
 
   const refreshCli = useCallback(async () => {
     const cliApi = getDesktopBridge()?.cli
     if (!cliApi) return
+    setCliError(null)
     try {
       setCliStatus(await cliApi.getStatus())
-    } catch {
-      // ignore transient probe errors in settings
+    } catch (err) {
+      setCliError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
   useEffect(() => {
-    if (hasDesktopCli) void refreshCli()
+    if (!hasDesktopCli) return
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void refreshCli()
+    })
+    return () => {
+      alive = false
+    }
   }, [hasDesktopCli, refreshCli])
 
   const handleInstallCli = async () => {
     const cliApi = getDesktopBridge()?.cli
     if (!cliApi) return
     setCliBusy(true)
+    setCliError(null)
     try {
       const res = await cliApi.install()
       setCliStatus(res.status)
-      if (!res.ok) toast.error(res.error ?? "Install failed")
+      if (!res.ok) toast.error(res.error ?? t("orches.cliInstallFailed"))
       else toast.success(t("orches.installPathSuccess", { dir: res.status.binDir }))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -156,7 +170,12 @@ export function OrchesSettings({
     try {
       const res = await cliApi.uninstall()
       setCliStatus(res.status)
-      toast.success(t("orches.uninstallPathSuccess"))
+      if (!res.ok) {
+        toast.error(res.error ?? t("orches.cliUninstallFailed"))
+      } else {
+        setConfirmUninstallCli(false)
+        toast.success(t("orches.uninstallPathSuccess"))
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -171,7 +190,7 @@ export function OrchesSettings({
     try {
       const res = await cliApi.installSkill()
       setCliStatus(res.status)
-      if (!res.ok) toast.error(res.error ?? "Skill install failed")
+      if (!res.ok) toast.error(res.error ?? t("orches.skillInstallFailed"))
       else toast.success(t("orches.skillInstallSuccess", { count: res.entries.length }))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -430,7 +449,11 @@ export function OrchesSettings({
       <Group>
         <Card>
           <Row label={t("settings.orchesEnabled")} hint={t("settings.orchesEnabledDesc")}>
-            <Switch checked={orchesEnabled} onCheckedChange={(checked) => void setOrchesEnabled(Boolean(checked))} />
+            <Switch
+              checked={orchesEnabled}
+              aria-label={t("settings.orchesEnabled")}
+              onCheckedChange={(checked) => void setOrchesEnabled(Boolean(checked))}
+            />
           </Row>
           {orchesEnabled && (
             <Row
@@ -446,6 +469,7 @@ export function OrchesSettings({
             >
               <Switch
                 checked={orchesAssistantEnabled}
+                aria-label={t("settings.orchesAssistantEnabled")}
                 onCheckedChange={(checked) => void setOrchesAssistantEnabled(Boolean(checked))}
               />
             </Row>
@@ -454,6 +478,7 @@ export function OrchesSettings({
             <Row label={t("settings.assistantPrimary")} hint={t("settings.assistantPrimaryDesc")}>
               <Switch
                 checked={preferences.assistantPrimary}
+                aria-label={t("settings.assistantPrimary")}
                 onCheckedChange={(checked) => void setAssistantPrimary(Boolean(checked))}
               />
             </Row>
@@ -472,15 +497,22 @@ export function OrchesSettings({
                 </span>
               }
               hint={
-                cliStatus
-                  ? cliStatus.installed && cliStatus.upToDate
-                    ? `${t("orches.installDesktopReady")} (${cliStatus.binDir})`
-                    : cliStatus.installed
-                      ? `${t("orches.installDesktopUpdateNeeded")} (${cliStatus.binDir})`
-                      : t("orches.installDesktopNotInstalled")
-                  : t("common.loading")
+                cliError && !cliStatus
+                  ? `${t("orches.cliStatusFailed")} (${cliError})`
+                  : cliStatus
+                    ? cliStatus.installed && cliStatus.upToDate
+                      ? `${t("orches.installDesktopReady")} (${cliStatus.binDir})`
+                      : cliStatus.installed
+                        ? `${t("orches.installDesktopUpdateNeeded")} (${cliStatus.binDir})`
+                        : t("orches.installDesktopNotInstalled")
+                    : t("common.loading")
               }
             >
+              {cliError && !cliStatus && (
+                <Button size="sm" variant="outline" onClick={() => void refreshCli()}>
+                  {t("wb.retry")}
+                </Button>
+              )}
               <Button size="sm" variant={cliStatus?.installed && cliStatus.upToDate ? "outline" : "default"} disabled={cliBusy} onClick={() => void handleInstallCli()}>
                 {cliBusy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
                 {cliStatus?.installed ? t("orches.updatePathBtn") : t("orches.installPathBtn")}
@@ -492,12 +524,27 @@ export function OrchesSettings({
                   aria-label={t("orches.uninstallPathBtn")}
                   className="text-muted-foreground hover:text-destructive"
                   disabled={cliBusy}
-                  onClick={() => void handleUninstallCli()}
+                  onClick={() => setConfirmUninstallCli(true)}
                 >
                   <Trash2Icon className="size-3.5" />
                 </Button>
               )}
             </Row>
+            {cliStatus?.installed &&
+              (cliStatus.needsShellRestart || !cliStatus.inPath) &&
+              cliStatus.pathExportLine && (
+                <div className="flex flex-wrap items-center gap-2 py-2.5 text-xs">
+                  <span className="text-warning">{t("orches.pathConfigLabel")}</span>
+                  <code className="min-w-0 flex-1 truncate font-mono text-foreground" title={cliStatus.pathExportLine}>
+                    {cliStatus.pathExportLine}
+                  </code>
+                  <CopyButton
+                    value={cliStatus.pathExportLine}
+                    copyLabel={t("orches.copyCommandAria", { cmd: cliStatus.pathExportLine })}
+                    copyFailedLabel={t("orches.copyFailed")}
+                  />
+                </div>
+              )}
             <Row
               label={
                 <span className="inline-flex items-center gap-2">
@@ -1133,19 +1180,23 @@ export function OrchesSettings({
             </div>
             <div className="space-y-2">
               <p className="text-xs font-medium text-muted-foreground">{t("assistant.scopes")}</p>
-              {ALL_MCP_SCOPES.map(({ scope }) => (
-                <label key={scope} className="flex cursor-pointer items-center gap-2.5 text-xs">
-                  <Checkbox
-                    checked={mountScopes.includes(scope)}
-                    onCheckedChange={(v) =>
-                      setMountScopes((prev) =>
-                        v ? [...new Set([...prev, scope])] : prev.filter((s) => s !== scope)
-                      )
-                    }
-                  />
-                  <span className="font-mono">{scope}</span>
-                </label>
-              ))}
+              {ALL_MCP_SCOPES.map(({ scope }) => {
+                const labelKey = MCP_SCOPE_LABELS[scope]
+                return (
+                  <label key={scope} className="flex cursor-pointer items-center gap-2.5 text-sm">
+                    <Checkbox
+                      checked={mountScopes.includes(scope)}
+                      onCheckedChange={(v) =>
+                        setMountScopes((prev) =>
+                          v ? [...new Set([...prev, scope])] : prev.filter((s) => s !== scope)
+                        )
+                      }
+                    />
+                    <span className="text-foreground">{labelKey ? t(labelKey) : scope}</span>
+                    <span className="font-mono text-xs text-muted-foreground">{scope}</span>
+                  </label>
+                )
+              })}
             </div>
           </div>
           <DialogFooter>
@@ -1166,33 +1217,67 @@ export function OrchesSettings({
       />
 
       <ConfirmDialog
+        open={confirmUninstallCli}
+        onOpenChange={(next) => {
+          if (!cliBusy) setConfirmUninstallCli(next)
+        }}
+        title={t("orches.uninstallConfirmTitle")}
+        description={t("orches.uninstallConfirmDesc")}
+        confirmLabel={t("orches.uninstallPathBtn")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={cliBusy}
+        onConfirm={() => void handleUninstallCli()}
+      />
+
+      <ConfirmDialog
         open={disconnectTokensOpen}
-        onOpenChange={setDisconnectTokensOpen}
+        onOpenChange={(next) => {
+          if (!confirmBusy) setDisconnectTokensOpen(next)
+        }}
         title={t("common.disconnect")}
         description={t("assistant.tokensSharedNote")}
         confirmLabel={t("common.disconnect")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={confirmBusy}
         onConfirm={async () => {
-          await disconnectTokens()
-          setDisconnectTokensOpen(false)
-          toast.success(t("common.saved"))
+          setConfirmBusy(true)
+          try {
+            await disconnectTokens()
+            setDisconnectTokensOpen(false)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setConfirmBusy(false)
+          }
         }}
       />
 
       <ConfirmDialog
         open={resetOpen}
-        onOpenChange={setResetOpen}
+        onOpenChange={(next) => {
+          if (!confirmBusy) setResetOpen(next)
+        }}
         title={t("assistant.e2eeReset")}
         description={t("assistant.e2eeResetConfirm")}
         confirmLabel={t("common.confirm")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={confirmBusy}
         onConfirm={async () => {
-          await resetEncryption(resetNewPassword || undefined)
-          setResetNewPassword("")
-          setResetOpen(false)
-          toast.success(t("common.saved"))
+          setConfirmBusy(true)
+          try {
+            await resetEncryption(resetNewPassword || undefined)
+            setResetNewPassword("")
+            setResetOpen(false)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setConfirmBusy(false)
+          }
         }}
       >
         <div className="py-2">
@@ -1210,16 +1295,26 @@ export function OrchesSettings({
 
       <ConfirmDialog
         open={disableOpen}
-        onOpenChange={setDisableOpen}
+        onOpenChange={(next) => {
+          if (!confirmBusy) setDisableOpen(next)
+        }}
         title={t("common.disable")}
         description={t("assistant.e2eeResetConfirm")}
         confirmLabel={t("common.disable")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={confirmBusy}
         onConfirm={async () => {
-          await disableEncryption(true)
-          setDisableOpen(false)
-          toast.success(t("common.saved"))
+          setConfirmBusy(true)
+          try {
+            await disableEncryption(true)
+            setDisableOpen(false)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setConfirmBusy(false)
+          }
         }}
       />
     </>

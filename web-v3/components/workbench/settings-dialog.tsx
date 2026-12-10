@@ -149,12 +149,8 @@ function sizeOrUnlimited(bytes: number | null | undefined, unlimited: string): s
   return bytes && bytes > 0 ? formatSize(bytes) : unlimited
 }
 
-export const MCP_SCOPE_LABELS: Partial<Record<string, MessageKey>> = {
-  "devices:read": "settings.scope.devicesRead",
-  "sessions:read": "settings.scope.sessionsRead",
-  "sessions:write": "settings.scope.sessionsWrite",
-  "approvals:answer": "settings.scope.approvalsAnswer",
-}
+import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
+export { MCP_SCOPE_LABELS }
 
 export function SettingsDialog({
   open,

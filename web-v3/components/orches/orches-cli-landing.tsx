@@ -23,6 +23,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
@@ -132,6 +133,7 @@ export function OrchesCliLanding({
   const [cliError, setCliError] = useState<string | null>(null)
   const [installingCli, setInstallingCli] = useState(false)
   const [uninstallingCli, setUninstallingCli] = useState(false)
+  const [confirmUninstallCli, setConfirmUninstallCli] = useState(false)
   const [installingSkills, setInstallingSkills] = useState(false)
   const [copiedSkillInline, setCopiedSkillInline] = useState(false)
   const [stageTab, setStageTab] = useState<StageTabId>("discover")
@@ -154,7 +156,13 @@ export function OrchesCliLanding({
   }, [])
 
   useEffect(() => {
-    void refreshCliStatus()
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void refreshCliStatus()
+    })
+    return () => {
+      alive = false
+    }
   }, [refreshCliStatus])
 
   useEffect(() => {
@@ -172,7 +180,7 @@ export function OrchesCliLanding({
       const res = await cliApi.install()
       setCliStatus(res.status)
       if (!res.ok) {
-        const msg = res.error || "Install failed"
+        const msg = res.error || t("orches.cliInstallFailed")
         setCliError(msg)
         toast.error(msg)
       } else {
@@ -196,10 +204,11 @@ export function OrchesCliLanding({
       const res = await cliApi.uninstall()
       setCliStatus(res.status)
       if (!res.ok) {
-        const msg = res.error || "Uninstall failed"
+        const msg = res.error || t("orches.cliUninstallFailed")
         setCliError(msg)
         toast.error(msg)
       } else {
+        setConfirmUninstallCli(false)
         toast.success(t("orches.uninstallPathSuccess"))
       }
     } catch (err) {
@@ -220,7 +229,7 @@ export function OrchesCliLanding({
       const res = await cliApi.installSkill()
       setCliStatus(res.status)
       if (!res.ok) {
-        const msg = res.error || "Skill install failed"
+        const msg = res.error || t("orches.skillInstallFailed")
         setCliError(msg)
         toast.error(msg)
       } else {
@@ -378,7 +387,7 @@ export function OrchesCliLanding({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
+      <ProgressiveBlur direction="top" className="z-10" />
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18">
         <div className="mx-auto w-full max-w-4xl px-5 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(4rem,env(safe-area-inset-bottom,0px))] sm:px-8 md:px-10 md:pt-24">
           {assistantDisabledNotice && (
@@ -453,7 +462,7 @@ export function OrchesCliLanding({
                       type="button"
                       disabled={installingSkills || cliLoading}
                       onClick={() => void handleInstallSkills()}
-                      className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
                     >
                       {installingSkills && (
                         <LoaderCircleIcon className="size-4 animate-spin" />
@@ -492,7 +501,7 @@ export function OrchesCliLanding({
                     <button
                       type="button"
                       onClick={() => void handleCopySkillInline()}
-                      className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline"
+                      className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                     >
                       {copiedSkillInline ? (
                         <CheckIcon className="size-4 text-success" />
@@ -521,7 +530,7 @@ export function OrchesCliLanding({
                       type="button"
                       disabled={installingSkills || cliLoading}
                       onClick={() => void handleInstallSkills()}
-                      className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
                     >
                       {installingSkills && (
                         <LoaderCircleIcon className="size-4 animate-spin" />
@@ -551,7 +560,7 @@ export function OrchesCliLanding({
                   <button
                     type="button"
                     onClick={() => void handleCopySkillInline()}
-                    className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline"
+                    className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                   >
                     {copiedSkillInline ? (
                       <CheckIcon className="size-4 text-success" />
@@ -566,7 +575,12 @@ export function OrchesCliLanding({
 
             {/* Clean platform & install footnote */}
             <div className={`mt-5 flex flex-wrap items-center justify-start gap-x-3 gap-y-1.5 ${TYPE.meta}`}>
-              {hasDesktopCli && !cliLoading && cliInstalled && cliStatus ? (
+              {hasDesktopCli && cliLoading ? (
+                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                  <LoaderCircleIcon className="size-3 animate-spin" />
+                  <span>{t("common.loading")}</span>
+                </span>
+              ) : hasDesktopCli && cliInstalled && cliStatus ? (
                 <>
                   <span className="inline-flex items-center gap-1.5">
                     <span
@@ -583,8 +597,8 @@ export function OrchesCliLanding({
                   <button
                     type="button"
                     disabled={uninstallingCli}
-                    onClick={() => void handleUninstallCli()}
-                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
+                    onClick={() => setConfirmUninstallCli(true)}
+                    className="rounded-sm text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
                   >
                     {t("orches.uninstallPathBtn")}
                   </button>
@@ -595,7 +609,7 @@ export function OrchesCliLanding({
                   <button
                     type="button"
                     onClick={() => openSignIn()}
-                    className="font-medium text-foreground underline underline-offset-4"
+                    className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                   >
                     {t("orches.statusSignIn")}
                   </button>
@@ -610,7 +624,7 @@ export function OrchesCliLanding({
               cliStatus?.installed &&
               (cliStatus.needsShellRestart || !cliStatus.inPath) &&
               cliStatus.pathExportLine && (
-                <div className="mt-4 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full bg-card py-1 pr-1.5 pl-4 text-xs">
+                <div className="mt-4 inline-flex max-w-full flex-wrap items-center gap-2 rounded-2xl bg-card py-1.5 pr-2 pl-4 text-xs">
                   <span className="text-warning">{t("orches.pathConfigLabel")}</span>
                   <code className="max-w-full truncate font-mono text-foreground">
                     {cliStatus.pathExportLine}
@@ -669,7 +683,7 @@ export function OrchesCliLanding({
                     copyFailedLabel={t("orches.copyFailed")}
                   />
                 </div>
-                <pre className="overflow-x-auto px-4 pt-1 pb-5 font-mono text-sm leading-relaxed sm:px-5">
+                <pre tabIndex={0} className="overflow-x-auto px-4 pt-1 pb-5 font-mono text-sm leading-relaxed focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none sm:px-5">
                   <code>
                     {activeStage.lines.map((line, index) => {
                       if (line.kind === "gap") {
@@ -866,16 +880,16 @@ export function OrchesCliLanding({
                   key={item.q}
                   name="orches-faq"
                   open={index === 0}
-                  className="group border-b border-border"
+                  className="aa-changelog-details group border-b border-border"
                 >
                   <summary
-                    className={`flex cursor-pointer list-none items-center justify-between gap-6 py-5 ${TYPE.itemTitle} [&::-webkit-details-marker]:hidden`}
+                    className={`flex cursor-pointer list-none items-center justify-between gap-6 rounded-md py-5 ${TYPE.itemTitle} focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none [&::-webkit-details-marker]:hidden`}
                   >
                     <span>{item.q}</span>
                     <span className="grid size-6 shrink-0 place-items-center rounded-full bg-card">
                       <PlusIcon
                         aria-hidden="true"
-                        className="size-3.5 text-foreground transition-transform group-open:rotate-45"
+                        className="size-3.5 text-foreground transition-transform duration-200 group-open:rotate-45 motion-reduce:transition-none"
                       />
                     </span>
                   </summary>
@@ -912,6 +926,19 @@ export function OrchesCliLanding({
           </section>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmUninstallCli}
+        onOpenChange={(next) => {
+          if (!uninstallingCli) setConfirmUninstallCli(next)
+        }}
+        title={t("orches.uninstallConfirmTitle")}
+        description={t("orches.uninstallConfirmDesc")}
+        confirmLabel={t("orches.uninstallPathBtn")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={uninstallingCli}
+        onConfirm={() => void handleUninstallCli()}
+      />
     </div>
   )
 }
