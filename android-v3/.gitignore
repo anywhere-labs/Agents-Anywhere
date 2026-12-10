@@ -1,0 +1,20 @@
+# Local machine paths and secrets
+local.properties
+*.jks
+*.keystore
+
+# Gradle & IDE build artifacts
+.gradle/
+.kotlin/
+.idea/
+build/
+**/build/
+*.iml
+captures/
+.cxx/
+
+# Do not commit lockfiles (repo policy)
+*.lockfile
+
+# Generated web-embed bundle copied at build time
+app/src/main/assets/web-embed/

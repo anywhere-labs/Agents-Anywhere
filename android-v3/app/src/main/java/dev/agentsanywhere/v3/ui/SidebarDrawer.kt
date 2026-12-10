@@ -1,0 +1,270 @@
+package dev.agentsanywhere.v3.ui
+
+import android.os.Build
+import android.view.RoundedCorner
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.iosSpring
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Ported from `v3poc/android` and aligned with iOS `ShellViewController`:
+ * - Phone (< 840 dp): sidebar sits underneath; opening slides the page card right by 75% with
+ *   continuous screen corners and iOS-measured Gaussian card shadow. Only a 44×200 dp left-edge
+ *   exclusion strip grabs the opening swipe while closed, guaranteeing zero touch conflict with
+ *   WebView horizontal code blocks / tables / Diff views.
+ * - Tablet / unfolded foldable (≥ 840 dp): automatic permanent 2-column split layout mirroring
+ *   iPad `NavigationSplitView`.
+ */
+@Composable
+fun SidebarDrawer(
+    open: Boolean,
+    gestureEnabled: Boolean = true,
+    onOpenChange: (Boolean) -> Unit,
+    sidebar: @Composable () -> Unit,
+    content: @Composable (isSplitLayout: Boolean) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(AA.colors.background)) {
+        if (maxWidth >= 840.dp) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(320.dp).fillMaxHeight()) { sidebar() }
+                Box(Modifier.width(0.5.dp).fillMaxHeight().background(AA.colors.separator))
+                Box(Modifier.weight(1f).fillMaxHeight()) { content(true) }
+            }
+            return@BoxWithConstraints
+        }
+
+        val progress = remember { Animatable(if (open) 1f else 0f) }
+        var dragging by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val haptics = LocalHapticFeedback.current
+        val spring = iosSpring<Float>(AAMotion.drawerSpring.response, AAMotion.drawerSpring.dampingRatio, 0.0005f)
+
+        LaunchedEffect(open) {
+            if (!dragging) progress.animateTo(if (open) 1f else 0f, spring)
+        }
+        BackHandler(enabled = open) { onOpenChange(false) }
+
+        val density = LocalDensity.current
+        val revealPx = with(density) { maxWidth.toPx() } * AAMetrics.sidebarRevealFraction
+        val slop = LocalViewConfiguration.current.touchSlop
+        val revealDp = maxWidth * AAMetrics.sidebarRevealFraction
+        val screenCorners = rememberScreenCornerShape()
+        val p = progress.value
+
+        fun settle(velocityX: Float, cancelled: Boolean) {
+            val projected = progress.value + velocityX * AAMotion.drawerSpring.projectionSeconds / revealPx
+            val target = if ((if (cancelled) progress.value else projected) >= AAMotion.drawerSpring.threshold) 1f else 0f
+            val remaining = target - progress.value
+            val initial = if (abs(remaining) > 0.001f) (velocityX / revealPx) else 0f
+            if ((target == 1f) != open) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            onOpenChange(target == 1f)
+            scope.launch {
+                progress.animateTo(target, spring, initial)
+                dragging = false
+            }
+        }
+
+        fun drag(opening: Boolean) = Modifier.pointerInput(opening, revealPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var horizontal = false
+                var dx = 0f
+                var dy = 0f
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    val delta = change.positionChange()
+                    if (!change.pressed) break
+                    if (!horizontal) {
+                        dx += delta.x
+                        dy += delta.y
+                        if (abs(dx) > slop && abs(dx) > abs(dy)) {
+                            if (if (opening) dx <= 0 else dx >= 0) return@awaitEachGesture
+                            horizontal = true
+                            dragging = true
+                            scope.launch { progress.stop() }
+                        } else if (abs(dy) > slop) return@awaitEachGesture
+                    }
+                    if (horizontal) {
+                        change.consume()
+                        val next = (progress.value + delta.x / revealPx).coerceIn(0f, 1f)
+                        scope.launch { progress.snapTo(next) }
+                    }
+                }
+                if (horizontal) settle(tracker.calculateVelocity().x, cancelled = false)
+            }
+        }
+
+        Box(Modifier.fillMaxSize()) {
+            // Sidebar layer underneath
+            Box(
+                Modifier.width(revealDp).fillMaxHeight()
+                    .graphicsLayer {
+                        val s = AAMetrics.sidebarClosedScale + (1f - AAMetrics.sidebarClosedScale) * p
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    .then(if (open || p > 0.0005f) drag(opening = false) else Modifier),
+            ) {
+                sidebar()
+                Box(
+                    Modifier.fillMaxSize()
+                        .graphicsLayer { alpha = AAMetrics.sidebarOverlayOpacity * (1f - p) }
+                        .background(AA.colors.background),
+                )
+            }
+
+            // Sliding page card with iOS-calibrated shadow
+            val cardShape = if (p > 0.0005f) screenCorners else RectangleShape
+            if (p > 0.0005f) {
+                val shadowFill = AA.colors.background
+                Box(
+                    Modifier.fillMaxSize()
+                        .offset { IntOffset((revealPx * p).roundToInt(), 0) }
+                        .drawBehind {
+                            val sigma = AAMetrics.sidebarCardShadowRadius.toPx()
+                            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                color = shadowFill.toArgb()
+                                setShadowLayer(
+                                    ((sigma - 0.5f) / 0.57735f).coerceAtLeast(1f),
+                                    AAMetrics.sidebarCardShadowX.toPx(),
+                                    0f,
+                                    Color.Black.copy(alpha = 0.28f * p).toArgb(),
+                                )
+                            }
+                            val path = Path().apply { addOutline(cardShape.createOutline(size, layoutDirection, this@drawBehind)) }
+                            drawIntoCanvas { it.nativeCanvas.drawPath(path.asAndroidPath(), paint) }
+                        },
+                )
+            }
+            Box(
+                Modifier.fillMaxSize()
+                    .offset { IntOffset((revealPx * p).roundToInt(), 0) }
+                    .graphicsLayer {
+                        shape = cardShape
+                        clip = p > 0.0005f
+                    }
+                    .background(AA.colors.background),
+            ) {
+                content(false)
+                if (p > 0.0005f) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .graphicsLayer { alpha = p }
+                            .background(AA.colors.drawerContentOverlay)
+                            .border(1.dp, AA.colors.drawerCardStroke, cardShape),
+                    )
+                }
+            }
+
+            // Left-edge exclusion band (200 dp system limit) while drawer is closed
+            if (gestureEnabled && ((!open && p < 0.001f) || (dragging && !open))) {
+                Box(
+                    Modifier.align(Alignment.CenterStart)
+                        .offset(y = 80.dp)
+                        .width(AAMetrics.sidebarEdgeActivationWidth)
+                        .height(200.dp)
+                        .systemGestureExclusion()
+                        .then(drag(opening = true)),
+                )
+            }
+
+            // Visible strip of the slid card closes the drawer on tap or drag left
+            if (open || p > 0.0005f) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .offset { IntOffset((revealPx * p).roundToInt(), 0) }
+                        .then(drag(opening = false))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = "关闭侧栏",
+                        ) { onOpenChange(false) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberScreenCornerShape(): Shape {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    return remember(view, density) {
+        val fallback = AAMetrics.sidebarCardCornerRadius
+        val insets = view.rootWindowInsets
+        fun corner(position: Int): Dp {
+            if (Build.VERSION.SDK_INT < 31 || insets == null) return fallback
+            val r = insets.getRoundedCorner(position)?.radius ?: return fallback
+            return if (r <= 0) fallback else with(density) { r.toDp() }
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            continuousRect(
+                corner(RoundedCorner.POSITION_TOP_LEFT),
+                corner(RoundedCorner.POSITION_TOP_RIGHT),
+                corner(RoundedCorner.POSITION_BOTTOM_RIGHT),
+                corner(RoundedCorner.POSITION_BOTTOM_LEFT),
+            )
+        } else {
+            continuousRect(fallback)
+        }
+    }
+}

@@ -1,0 +1,178 @@
+package dev.agentsanywhere.v3.ui
+
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AASymbol
+import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.GlassCircleButton
+import dev.agentsanywhere.v3.design.GlassMode
+import dev.agentsanywhere.v3.design.GlassToolbarAction
+import dev.agentsanywhere.v3.design.GlassToolbarGroup
+import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import dev.agentsanywhere.v3.design.OnGlass
+import dev.agentsanywhere.v3.design.claimTouches
+
+/**
+ * Layer-3 Generic Embedded WebView Page + Native Liquid Glass TopBar.
+ * Mirrors iOS `EmbeddedWebPageViewController`:
+ * - Used by Device Detail (`/embed` kind=`device`) and Cloud Drive (`/embed` kind=`drive`).
+ * - Top navigation bar, status dot/green lock, and top-right actions (`chrome.actions`) are 100%
+ *   native Jetpack Compose Liquid Glass; WebView content scrolls cleanly beneath the frosted top edge.
+ * - Handles inner WebView back stack via `bridge.canGoBack` + Android system Back gesture.
+ */
+@Composable
+fun EmbeddedWebPage(
+    state: AppState,
+    ownerKey: String,
+    defaultTitle: String,
+    defaultSubtitle: String? = null,
+    deviceDotColor: androidx.compose.ui.graphics.Color? = null,
+    showGreenLock: Boolean = false,
+    isSplitLayout: Boolean,
+    onOpenDrawer: () -> Unit,
+) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val bridge = state.webPool.main
+    val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+    val topBarBackdrop = rememberLayerBackdrop()
+
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
+
+    val reduceMotion = remember(config) {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    LaunchedEffect(dark, headerHeight, navBottom, config.fontScale, reduceMotion) {
+        bridge.setTheme(
+            dark = dark,
+            topDp = headerHeight.value,
+            bottomDp = navBottom.value,
+            fontScale = config.fontScale,
+            reduceMotion = reduceMotion,
+            highContrast = false,
+        )
+    }
+
+    // Consume system Back when embedded page has inner history (e.g. Drive subfolder)
+    BackHandler(enabled = bridge.canGoBack) {
+        bridge.triggerAction("nav.back")
+    }
+
+    val title = bridge.barTitle?.takeIf { it.isNotBlank() } ?: defaultTitle
+    val subtitle = bridge.barSubtitle?.takeIf { it.isNotBlank() } ?: defaultSubtitle
+    val actions = bridge.barActions
+
+    CompositionLocalProvider(LocalWebBackdrop provides backdrop) {
+        Box(Modifier.fillMaxSize().background(c.background)) {
+            WebViewHost(
+                bridge = bridge,
+                owner = ownerKey,
+                modifier = Modifier.fillMaxSize(),
+                backdrop = backdrop,
+            )
+
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+                OnGlass(topBarBackdrop) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
+                            .claimTouches(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+                    ) {
+                        if (bridge.canGoBack) {
+                            GlassCircleButton(
+                                symbol = "ChevronLeft",
+                                label = "返回",
+                                onClick = { bridge.triggerAction("nav.back") },
+                            )
+                        } else if (!isSplitLayout) {
+                            GlassCircleButton(
+                                symbol = "PanelLeft",
+                                label = "打开侧栏",
+                                onClick = onOpenDrawer,
+                            )
+                        }
+
+                        Column(Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (deviceDotColor != null) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
+                                }
+                                AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                if (showGreenLock) {
+                                    AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                }
+                            }
+                            if (!subtitle.isNullOrBlank()) {
+                                AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
+                            }
+                        }
+
+                        if (actions.size == 1) {
+                            val act = actions[0]
+                            GlassCircleButton(
+                                symbol = act.symbol,
+                                label = act.label,
+                                onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                            )
+                        } else if (actions.size > 1) {
+                            GlassToolbarGroup { interaction ->
+                                for (act in actions.take(3)) {
+                                    GlassToolbarAction(
+                                        symbol = act.symbol,
+                                        label = act.label,
+                                        interaction = interaction,
+                                        onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
