@@ -20,15 +20,18 @@ import {
   announcementPathEnabled,
   announcementReadKey,
   isAnnouncementUnread,
+  latestAnnouncementTimestamp,
   markAnnouncementRead,
   readAnnouncementTimestamp,
 } from "@/lib/announcements/read-state"
 import {
+  acknowledgePublicAnnouncement,
   fetchPublicAnnouncement,
   normalizeServerUrl,
   type PublicAnnouncement,
 } from "@/lib/api/control-http"
 import { intlLocale } from "@/lib/i18n"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 
 const RECHECK_INTERVAL_MS = 60_000
 
@@ -42,16 +45,44 @@ function formatAnnouncementTime(iso: string, locale: "en" | "zh-CN"): string {
 }
 
 /**
- * Global v2-parity service announcement gate: polls `GET /announcement` on mount and
- * on throttled focus/visibility changes, shows a Markdown modal when `published_at`
- * is newer than the last acknowledged timestamp for this server, and syncs dismissal
- * across tabs.
+ * Global service announcement gate:
+ * - Polls `GET /announcement` on mount and throttled focus/visibility changes (also resolving Desktop's
+ *   configured `controlUrl` before sign-in so offline-first Desktop users still see service notices).
+ * - Merges server-synced `read_at` with localStorage read timestamps for cross-device dismissal sync.
+ * - Prevents accidental outside-click / Escape dismissal so announcements require explicit acknowledgment.
  */
-export function AnnouncementGate({ serverUrl }: { serverUrl: string | null | undefined }) {
+export function AnnouncementGate({
+  serverUrl,
+  getAccessToken,
+}: {
+  serverUrl: string | null | undefined
+  getAccessToken?: () => Promise<string | null>
+}) {
   const { t, locale } = useI18n()
   const pathname = usePathname()
-  const enabled = Boolean(serverUrl && announcementPathEnabled(pathname))
-  const normalizedServer = serverUrl ? normalizeServerUrl(serverUrl) : null
+  const [desktopControlUrl, setDesktopControlUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (serverUrl) return
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+    let alive = true
+    void bridge.settings
+      .get()
+      .then((s) => {
+        if (alive && s.controlUrl?.trim()) {
+          setDesktopControlUrl(s.controlUrl.trim())
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [serverUrl])
+
+  const effectiveServerUrl = serverUrl || desktopControlUrl
+  const enabled = Boolean(effectiveServerUrl && announcementPathEnabled(pathname))
+  const normalizedServer = effectiveServerUrl ? normalizeServerUrl(effectiveServerUrl) : null
   const [announcement, setAnnouncement] = useState<PublicAnnouncement | null>(null)
 
   useEffect(() => {
@@ -73,10 +104,16 @@ export function AnnouncementGate({ serverUrl }: { serverUrl: string | null | und
       const request = new AbortController()
       controller = request
       try {
-        const result = await fetchPublicAnnouncement(normalizedServer, request.signal)
+        const token = getAccessToken ? await getAccessToken().catch(() => null) : null
         if (request.signal.aborted || disposed) return
-        const readAt = readAnnouncementTimestamp(normalizedServer)
-        setAnnouncement(isAnnouncementUnread(result.announcement, readAt) ? result.announcement : null)
+        const result = await fetchPublicAnnouncement(normalizedServer, request.signal, token)
+        if (request.signal.aborted || disposed) return
+        const localReadAt = readAnnouncementTimestamp(normalizedServer)
+        const mergedReadAt = latestAnnouncementTimestamp(localReadAt, result.read_at)
+        if (mergedReadAt && mergedReadAt !== localReadAt) {
+          markAnnouncementRead(normalizedServer, mergedReadAt)
+        }
+        setAnnouncement(isAnnouncementUnread(result.announcement, mergedReadAt) ? result.announcement : null)
       } catch {
         // Announcements are optional; transient network or endpoint errors must not block the app.
       }
@@ -106,20 +143,31 @@ export function AnnouncementGate({ serverUrl }: { serverUrl: string | null | und
       window.removeEventListener("storage", onRead)
       window.removeEventListener(ANNOUNCEMENT_READ_EVENT, onRead)
     }
-  }, [enabled, normalizedServer])
+  }, [enabled, getAccessToken, normalizedServer])
 
   if (!enabled || !normalizedServer || !announcement) return null
 
   const dismiss = () => {
-    markAnnouncementRead(normalizedServer, announcement.published_at)
+    const publishedAt = announcement.published_at
+    markAnnouncementRead(normalizedServer, publishedAt)
     setAnnouncement(null)
+    if (getAccessToken) {
+      void getAccessToken()
+        .then((token) =>
+          token ? acknowledgePublicAnnouncement(normalizedServer, publishedAt, token) : undefined
+        )
+        .catch(() => undefined)
+    }
   }
 
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
-        if (!open) dismiss()
+      disablePointerDismissal
+      onOpenChange={(open, details) => {
+        if (!open && details.reason !== "outside-press" && details.reason !== "escape-key") {
+          dismiss()
+        }
       }}
     >
       <DialogContent className="max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">

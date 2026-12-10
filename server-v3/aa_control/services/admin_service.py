@@ -13,6 +13,7 @@ from aa_control.core.auth import hash_password
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
+    AcknowledgeAnnouncementResponse,
     AdminAnalyticsDailyPoint,
     AdminAnalyticsLiveResponse,
     AdminAnalyticsPeriodComparison,
@@ -85,16 +86,43 @@ class AdminService:
     # Public & Admin Announcements + Runtime System Settings
     # ------------------------------------------------------------------
 
-    async def get_public_announcement(self) -> PublicAnnouncementResponse:
+    @staticmethod
+    def _next_monotonic_published_at(prev_published_at: str | None) -> str:
+        now_dt = datetime.now(UTC).replace(microsecond=0)
+        if prev_published_at:
+            try:
+                prev_dt = datetime.fromisoformat(prev_published_at.replace("Z", "+00:00"))
+                if prev_dt.tzinfo is None:
+                    prev_dt = prev_dt.replace(tzinfo=UTC)
+                if now_dt <= prev_dt:
+                    now_dt = prev_dt.replace(microsecond=0) + timedelta(seconds=1)
+            except ValueError:
+                pass
+        return now_dt.isoformat().replace("+00:00", "Z")
+
+    async def get_public_announcement(self, *, user_id: str | None = None) -> PublicAnnouncementResponse:
         ann = await self._load_announcement()
+        read_at = await self._repo.get_user_announcement_read_at(user_id) if user_id else None
         if not ann.enabled or not ann.markdown.strip() or not ann.published_at:
-            return PublicAnnouncementResponse(announcement=None)
+            return PublicAnnouncementResponse(announcement=None, read_at=read_at)
         return PublicAnnouncementResponse(
             announcement=PublicAnnouncementView(
                 markdown=ann.markdown,
                 published_at=ann.published_at,
-            )
+            ),
+            read_at=read_at,
         )
+
+    async def acknowledge_announcement(
+        self, *, user_id: str, published_at: str
+    ) -> AcknowledgeAnnouncementResponse:
+        trimmed = published_at.strip()
+        try:
+            datetime.fromisoformat(trimmed.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValidationError("published_at must be a valid ISO-8601 timestamp") from exc
+        read_at = await self._repo.set_user_announcement_read_at(user_id, trimmed)
+        return AcknowledgeAnnouncementResponse(read_at=read_at)
 
     async def get_system_settings(self) -> AdminSystemSettingsView:
         all_overrides = await self._repo.get_all_system_settings()
@@ -156,7 +184,7 @@ class AdminService:
                 content_changed = markdown != prev.markdown.strip()
                 newly_enabled = not prev.enabled
                 if newly_enabled or content_changed or not prev.published_at:
-                    published_at = utc_now_iso()
+                    published_at = self._next_monotonic_published_at(prev.published_at)
                 else:
                     published_at = prev.published_at
             else:

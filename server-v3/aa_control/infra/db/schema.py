@@ -33,6 +33,7 @@ users = Table(
     Column("plan", Text),
     Column("entitlements_json", Text),
     Column("entitlements_synced_at", Text),
+    Column("announcement_read_at", Text),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     Index("idx_users_email", "email", unique=True),

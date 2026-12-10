@@ -6,6 +6,7 @@ import secrets
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Table, and_, bindparam, delete, func, insert, or_, select, text, update
@@ -956,6 +957,39 @@ class ControlRepository:
             )
             row = (await conn.execute(select(schema.users).where(schema.users.c.id == user_id))).mappings().first()
             return _to_user(row) if row else None
+
+    async def get_user_announcement_read_at(self, user_id: str) -> str | None:
+        async with self._engine.connect() as conn:
+            val = (
+                await conn.execute(
+                    select(schema.users.c.announcement_read_at).where(schema.users.c.id == user_id)
+                )
+            ).scalar_one_or_none()
+            return str(val) if isinstance(val, str) and val.strip() else None
+
+    async def set_user_announcement_read_at(self, user_id: str, read_at: str) -> str:
+        async with self._engine.begin() as conn:
+            current = (
+                await conn.execute(
+                    select(schema.users.c.announcement_read_at).where(schema.users.c.id == user_id)
+                )
+            ).scalar_one_or_none()
+            effective = read_at
+            if isinstance(current, str) and current.strip():
+                try:
+                    cur_dt = datetime.fromisoformat(current.replace("Z", "+00:00"))
+                    next_dt = datetime.fromisoformat(read_at.replace("Z", "+00:00"))
+                    if cur_dt >= next_dt:
+                        effective = current
+                except ValueError:
+                    pass
+            if effective != current:
+                await conn.execute(
+                    update(schema.users)
+                    .where(schema.users.c.id == user_id)
+                    .values(announcement_read_at=effective)
+                )
+            return effective
 
     async def list_oidc_subjects(self, *, issuer: str) -> list[tuple[str, str]]:
         """Return ``[(user_id, subject)]`` pairs linked to the given OIDC issuer."""

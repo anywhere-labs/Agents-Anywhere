@@ -1029,6 +1029,17 @@ class PublicAnnouncementView(BaseModel):
 
 class PublicAnnouncementResponse(BaseModel):
     announcement: PublicAnnouncementView | None = None
+    read_at: str | None = None
+
+
+class AcknowledgeAnnouncementRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    published_at: str = Field(min_length=1, max_length=64)
+
+
+class AcknowledgeAnnouncementResponse(BaseModel):
+    read_at: str
 
 
 class AdminAnnouncementSettings(BaseModel):

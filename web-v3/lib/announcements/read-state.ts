@@ -51,18 +51,36 @@ export function readAnnouncementTimestamp(serverUrl: string): string | null {
   return memoryReadAt.get(key) ?? null
 }
 
+export function latestAnnouncementTimestamp(
+  a: string | null | undefined,
+  b: string | null | undefined
+): string | null {
+  const cleanA = a?.trim() || null
+  const cleanB = b?.trim() || null
+  if (!cleanA) return cleanB
+  if (!cleanB) return cleanA
+  const msA = Date.parse(cleanA)
+  const msB = Date.parse(cleanB)
+  if (!Number.isNaN(msA) && !Number.isNaN(msB)) {
+    return msA >= msB ? cleanA : cleanB
+  }
+  return cleanB
+}
+
 export function markAnnouncementRead(serverUrl: string, publishedAt: string): void {
   const key = announcementReadKey(serverUrl)
-  memoryReadAt.set(key, publishedAt)
+  const current = readAnnouncementTimestamp(serverUrl)
+  const next = latestAnnouncementTimestamp(current, publishedAt) ?? publishedAt
+  memoryReadAt.set(key, next)
   try {
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(key, publishedAt)
+      window.localStorage.setItem(key, next)
     }
   } catch {
     // Keep the in-memory marker when storage is blocked.
   }
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(ANNOUNCEMENT_READ_EVENT, { detail: { key, publishedAt } }))
+    window.dispatchEvent(new CustomEvent(ANNOUNCEMENT_READ_EVENT, { detail: { key, publishedAt: next } }))
   }
 }
 

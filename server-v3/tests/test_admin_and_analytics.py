@@ -107,8 +107,6 @@ async def test_admin_console_management_analytics_and_announcements(app, http_cl
     assert same_ann.status_code == 200
     assert same_ann.json()["announcement"]["published_at"] == first_published_at
 
-    import asyncio
-    await asyncio.sleep(0.01)
     edited_ann = await http_client.patch(
         "/admin/settings",
         json={"announcement": {"enabled": True, "markdown": "Maintenance moved to 03:00 UTC"}},
@@ -116,8 +114,36 @@ async def test_admin_console_management_analytics_and_announcements(app, http_cl
     )
     assert edited_ann.status_code == 200
     second_published_at = edited_ann.json()["announcement"]["published_at"]
-    assert second_published_at != first_published_at
+    assert second_published_at > first_published_at
     assert (await http_client.get("/announcement")).json()["announcement"]["published_at"] == second_published_at
+
+    # Cross-device read sync: unauthenticated & invalid-token requests still succeed with read_at=None,
+    # authenticated POST /announcement/read persists read_at monotonically and surfaces on GET /announcement.
+    bad_tok_ann = await http_client.get("/announcement", headers={"Authorization": "Bearer expired-bad-token"})
+    assert bad_tok_ann.status_code == 200
+    assert bad_tok_ann.json()["announcement"]["published_at"] == second_published_at
+    assert bad_tok_ann.json()["read_at"] is None
+
+    ack = await http_client.post(
+        "/announcement/read",
+        json={"published_at": second_published_at},
+        headers=admin_hdr,
+    )
+    assert ack.status_code == 200
+    assert ack.json()["read_at"] == second_published_at
+
+    # Older timestamp never regresses read_at.
+    stale_ack = await http_client.post(
+        "/announcement/read",
+        json={"published_at": first_published_at},
+        headers=admin_hdr,
+    )
+    assert stale_ack.status_code == 200
+    assert stale_ack.json()["read_at"] == second_published_at
+
+    authed_ann = await http_client.get("/announcement", headers=admin_hdr)
+    assert authed_ann.status_code == 200
+    assert authed_ann.json()["read_at"] == second_published_at
 
     # Public registration is now closed!
     closed_reg = await http_client.post(
