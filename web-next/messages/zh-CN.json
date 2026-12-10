@@ -482,6 +482,7 @@
       "directoryRequired": "请选择一个目录。",
       "emptyDirectory": "空目录",
       "resolvingHome": "正在解析 Home...",
+      "allDrives": "所有磁盘",
       "openWorkspace": "打开工作目录",
       "browseFilesystem": "浏览文件系统...",
       "projects": "项目",
