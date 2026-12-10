@@ -569,13 +569,25 @@ export function TerminalView({
   const controllerName = state?.controller?.label || t("terminal.anotherDevice")
 
   return (
-    <div className={cn("flex min-w-0 flex-col gap-2", className)}>
+    <div className={cn("flex min-w-0 flex-col", fill ? "gap-0" : "gap-2", className)}>
       {info.mode !== "pty" && (
-        <p className="rounded-xl bg-banner px-3 py-2 text-xs text-banner-foreground">{t("terminal.noPty")}</p>
+        <p
+          className={cn(
+            "bg-banner px-3 py-2 text-xs text-banner-foreground",
+            fill ? "border-t border-border/60" : "rounded-xl"
+          )}
+        >
+          {t("terminal.noPty")}
+        </p>
       )}
 
       {state?.takeoverPrompt && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-raised px-3 py-2 text-xs">
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-2 bg-surface-raised px-3 py-2 text-xs",
+            fill ? "border-t border-border/60" : "rounded-xl"
+          )}
+        >
           <span className="text-foreground">{t("terminal.takeOverPrompt", { name: controllerName })}</span>
           <span className="ml-auto flex flex-wrap gap-1.5">
             <Button size="xs" onClick={() => session?.claim({ keepSize: false })}>
@@ -595,8 +607,8 @@ export function TerminalView({
       <div
         ref={hostRef}
         className={cn(
-          "relative overflow-auto rounded-xl bg-background p-1",
-          fill ? "min-h-0 flex-1" : "min-h-40 h-[min(64dvh,560px)]",
+          "relative overflow-auto bg-background",
+          fill ? "min-h-0 flex-1 border-t border-border/60 px-2 py-1" : "min-h-40 h-[min(64dvh,560px)] rounded-xl p-1",
           status !== "live" && status !== "exited" && "opacity-80"
         )}
       >
@@ -666,11 +678,23 @@ export function TerminalView({
       </div>
 
       {elsewhere && status === "live" && !state?.readOnly && (
-        <p className="px-1 text-xs text-muted-foreground">{t("terminal.viewOnlyHint")}</p>
+        <p
+          className={cn(
+            "text-xs text-muted-foreground",
+            fill ? "border-t border-border/60 px-3 py-1" : "px-1"
+          )}
+        >
+          {t("terminal.viewOnlyHint")}
+        </p>
       )}
 
       {/* Status / control bar */}
-      <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-background px-3 py-1.5 text-xs">
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-background px-3 py-1.5 text-xs",
+          fill ? "min-h-8 border-t border-border/60" : "min-h-9 rounded-xl"
+        )}
+      >
         <span className="flex items-center gap-1.5 text-muted-foreground">
           {(status === "connecting" || status === "reconnecting" || state?.claimPending) && (
             <LoaderCircleIcon className="size-3.5 animate-spin" />

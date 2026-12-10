@@ -673,6 +673,10 @@ function ApprovalDockCard({
             id={formId}
             onSubmit={(e) => {
               e.preventDefault()
+              if (multiStep && clampedStep < formFields.length - 1) {
+                setStep((s) => Math.min(formFields.length - 1, s + 1))
+                return
+              }
               void submitFormAction(formAction)
             }}
           >
@@ -738,10 +742,14 @@ function ApprovalDockCard({
                 ))}
                 {multiStep && clampedStep > 0 && (
                   <Button
+                    key="approval-prev-step"
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => setStep((s) => Math.max(0, s - 1))}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      setStep((s) => Math.max(0, s - 1))
+                    }}
                   >
                     <ChevronLeftIcon className="size-3.5" />
                     {t("conv.approvalPrevStep")}
@@ -751,16 +759,27 @@ function ApprovalDockCard({
               <div className="flex items-center gap-2">
                 {multiStep && clampedStep < formFields.length - 1 ? (
                   <Button
+                    key="approval-next-step"
                     type="button"
                     size="sm"
                     variant="default"
-                    onClick={() => setStep((s) => Math.min(formFields.length - 1, s + 1))}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      setStep((s) => Math.min(formFields.length - 1, s + 1))
+                    }}
                   >
                     {t("conv.approvalNextStep")}
                     <ChevronRightIcon className="size-3.5" />
                   </Button>
                 ) : (
-                  <Button type="submit" form={formId} size="sm" variant="default" disabled={disabled || answering !== null}>
+                  <Button
+                    key="approval-submit"
+                    type="submit"
+                    form={formId}
+                    size="sm"
+                    variant="default"
+                    disabled={disabled || answering !== null}
+                  >
                     {formAction.submit_label || t("aap.submit")}
                   </Button>
                 )}

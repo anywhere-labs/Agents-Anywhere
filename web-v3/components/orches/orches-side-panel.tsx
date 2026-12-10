@@ -398,7 +398,7 @@ export function OrchesSidePanel({
           <span className="text-sm">{t("panel.noTabs")}</span>
         </button>
       ) : activeTab.kind === "blank" ? (
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 pt-2 pb-6">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-3 pt-1.5 pb-4">
           {/* Quick-open tiles matching `PanelNewTab` */}
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -552,7 +552,7 @@ export function OrchesSidePanel({
         </div>
       ) : activeTab.kind === "connections" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-2">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
             <span className="text-xs font-medium text-muted-foreground">
               {t("assistant.connectionsTitle")}{" "}
               <span className="tabular-nums opacity-70">{connections.length}</span>
@@ -604,7 +604,7 @@ export function OrchesSidePanel({
             )}
           </div>
           <ScrollRootContext.Provider value={getConnectionsScrollRoot}>
-            <div ref={connectionsScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
+            <div ref={connectionsScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-1 pb-4">
               {connections.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <Link2Icon className="size-7 stroke-[1.5] text-muted-foreground" />
@@ -791,7 +791,7 @@ function WorkspaceFilesTab({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-col gap-2 px-4 py-2">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border/60 px-3 py-2">
         <div className="flex items-center gap-1.5">
           <Input
             value={newPath}
@@ -845,7 +845,7 @@ function WorkspaceFilesTab({
       </div>
 
       <ScrollRootContext.Provider value={getFilesScrollRoot}>
-        <div ref={filesScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
+        <div ref={filesScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-1 pb-4">
           {files.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center">
               <FilesIcon className="size-7 stroke-[1.5] text-muted-foreground" />
@@ -1028,7 +1028,7 @@ function WorkspaceFileEditorTab({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
         <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={path}>
           {path}
         </span>

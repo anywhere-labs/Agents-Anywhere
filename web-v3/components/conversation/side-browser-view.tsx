@@ -862,9 +862,9 @@ export function SideBrowserView({
   const hasStatusScope = useStatusCapsuleNotice(`panel-browser-${tabId}`, browserCapsuleItems, 60)
 
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col gap-2 px-3 pt-2 pb-2", className)}>
-      {/* Flat, sleek Browser Navigation Bar aligned with PanelNewTab */}
-      <div className="flex shrink-0 items-center gap-1">
+    <div className={cn("flex min-h-0 flex-1 flex-col", className)}>
+      {/* Edge-to-edge Browser Navigation Bar */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-2 pt-1 pb-2">
         <Button
           type="button"
           variant="ghost"
@@ -996,7 +996,7 @@ export function SideBrowserView({
 
       {/* Subtle address-bar syntax hint */}
       {inputError && (
-        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-secondary/50 px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="mx-2 mt-1.5 flex shrink-0 items-center justify-between gap-2 rounded-xl bg-secondary/50 px-3 py-1.5 text-xs text-muted-foreground">
           <div className="flex min-w-0 items-center gap-2">
             <AlertCircleIcon className="size-3.5 shrink-0" />
             <span className="truncate">{inputError}</span>
@@ -1012,12 +1012,13 @@ export function SideBrowserView({
         </div>
       )}
 
-      {/* Viewport host: framed surface when rendering a live page, borderless canvas on start page */}
+      {/* Viewport host: flush edge-to-edge surface when rendering a live page, padded canvas on start page */}
       <div
         ref={viewportRef}
+        data-slot="side-browser-viewport"
         className={cn(
           "relative flex min-h-0 flex-1 flex-col overflow-hidden",
-          hasLoadedPage && "rounded-2xl bg-card"
+          hasLoadedPage && "bg-card"
         )}
       >
         {activeLoading && (
@@ -1126,7 +1127,7 @@ export function SideBrowserView({
           )
         ) : (
           // Clean Start Page aligned with PanelNewTab: hairline-divided flat lists, zero nested cards.
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain pt-2 pb-1">
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-4">
             {/* Section 1: Real Running Local Ports within configurable range */}
             <section className="space-y-1">
               <div className="flex items-center justify-between gap-2 px-1">
