@@ -146,6 +146,19 @@ describe("compile-time structured changelog pipeline", () => {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  it("keeps the checked-in lib/generated/changelog.ts synchronized with repo changelog/ and package.json", () => {
+    const webRoot = process.cwd()
+    const pkg = JSON.parse(fs.readFileSync(path.join(webRoot, "package.json"), "utf8")) as { version: string }
+    const res = runGenerator({
+      changelogDir: path.resolve(webRoot, "..", "changelog"),
+      localVersion: pkg.version,
+      outputPath: path.join(webRoot, "lib/generated/changelog.ts"),
+      check: true,
+    })
+    expect(res.status).toBe("up-to-date")
+    expect(res.localVersion).toBe(pkg.version)
+  })
 })
 
 describe("Settings › ChangelogSection", () => {
