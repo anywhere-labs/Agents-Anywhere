@@ -51,6 +51,11 @@ export function ConsoleShell({
         footer={footer}
       />
       <SidebarInset className="relative min-w-0">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-14 md:pt-0">
+          {banner}
+          <div className="min-w-0 flex-1">{children}</div>
+        </div>
+        {/* Render drag strip & overlay bar after the scroll body so scrolled content never masks -webkit-app-region: drag in Electron. */}
         <div
           aria-hidden="true"
           className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
@@ -60,10 +65,6 @@ export function ConsoleShell({
           brandName={brandName}
           openLabel={openNavigationLabel}
         />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-14 md:pt-0">
-          {banner}
-          <div className="min-w-0 flex-1">{children}</div>
-        </div>
       </SidebarInset>
     </SidebarProvider>
   )

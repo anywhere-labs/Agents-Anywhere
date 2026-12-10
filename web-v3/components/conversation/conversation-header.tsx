@@ -156,13 +156,13 @@ export const ConversationHeader = memo(function ConversationHeader({
       data-slot="conversation-header"
       className={cn(
         "pt-[env(safe-area-inset-top,0px)] max-md:touch-none",
-        overlay ? "pointer-events-none absolute inset-x-0 top-0 z-20" : "relative z-20 shrink-0"
+        overlay ? "absolute inset-x-0 top-0 z-20" : "relative z-20 shrink-0"
       )}
     >
       {overlay && <ProgressiveBlur direction="top" />}
       <div
         className={cn(
-          "desktop-drag pointer-events-auto relative flex h-14 items-center gap-2 px-3 sm:px-4",
+          "desktop-drag relative flex h-14 items-center gap-2 px-3 sm:px-4",
           clearWinTitlebar && "desktop-win-header-end",
           (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
         )}

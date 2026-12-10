@@ -956,259 +956,6 @@ export function OrchesWorkspace({
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {isSheet && orchesCapsuleItems.length > 0 && (
-            <StatusCapsule items={orchesCapsuleItems} className="top-14" />
-          )}
-          {/* Borderless overlay top header with progressive gradient blur + iOS glass pill controls */}
-          <header
-            data-slot="orches-header"
-            className={cn(
-              "pointer-events-none absolute inset-x-0 top-0 z-20",
-              !isSheet && "pt-[env(safe-area-inset-top,0px)] max-md:touch-none"
-            )}
-          >
-            <ProgressiveBlur direction="top" />
-            <div
-              className={cn(
-                "pointer-events-auto relative flex items-center gap-2 px-3 sm:px-4",
-                isSheet ? "h-12 md:h-14" : "desktop-drag h-14",
-                !isSheet && !(panelOpen && panelDocked && !isMobile) && "desktop-win-header-end",
-                !isSheet && (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
-              )}
-            >
-              {!isSheet && <SidebarReopen />}
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <OrchesIcon className="ml-1 size-4 shrink-0 text-foreground" />
-                {conversation ? (
-                  editingTitle !== null ? (
-                    <input
-                      autoFocus
-                      value={editingTitle}
-                      aria-label={t("conv.renameTitle")}
-                      placeholder={t("conv.renamePlaceholder")}
-                      onFocus={() => {
-                        renameDoneRef.current = false
-                      }}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onBlur={() => void commitRename()}
-                      onKeyDown={(e) => {
-                        if (isImeComposing(e)) return
-                        if (e.key === "Enter") {
-                          e.preventDefault()
-                          void commitRename()
-                        } else if (e.key === "Escape") {
-                          e.preventDefault()
-                          cancelRename()
-                        }
-                      }}
-                      className="h-8 max-w-md min-w-0 flex-1 rounded-full border border-input bg-popover/85 px-3 text-sm font-medium text-foreground shadow-xs backdrop-blur-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-                    />
-                  ) : (
-                    <span
-                      onContextMenu={(e) =>
-                        openContextMenu(e, [
-                          {
-                            id: "rename",
-                            label: t("conv.rename"),
-                            icon: "pencil",
-                            onSelect: startRename,
-                          },
-                          !offlineLocal
-                            ? {
-                                id: "sync",
-                                label: t("assistant.syncNow"),
-                                icon: "refresh",
-                                disabled: syncing,
-                                onSelect: () => void syncNow(),
-                              }
-                            : null,
-                          {
-                            id: "copy-id",
-                            label: t("conv.copyId"),
-                            icon: "copy",
-                            onSelect: () =>
-                              void navigator.clipboard
-                                ?.writeText(conversation.id)
-                                .then(() => toast.success(t("common.copied")))
-                                .catch(() => toast.error(t("common.copyFailed"))),
-                          },
-                          {
-                            id: "export-json",
-                            label: t("conv.exportJson"),
-                            icon: "download",
-                            onSelect: exportJson,
-                          },
-                          {
-                            id: "configure-model",
-                            label: t("assistant.configureModel"),
-                            icon: "settings",
-                            onSelect: () => openSettings("orches"),
-                          },
-                          { type: "separator" },
-                          {
-                            id: "delete",
-                            label: t("conv.delete"),
-                            icon: "trash",
-                            destructive: true,
-                            onSelect: () => setDeleteOpen(true),
-                          },
-                        ])
-                      }
-                      className="max-w-md min-w-0 shrink truncate pl-0.5 text-sm font-medium text-foreground select-none"
-                    >
-                      {conversation.title || t("wb.untitled")}
-                    </span>
-                  )
-                ) : (
-                  <span className="truncate px-1 text-sm font-medium text-foreground">{t("assistant.title")}</span>
-                )}
-
-                {isRunning && <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
-                {isErrorState && (
-                  <Badge variant="destructive" className="shrink-0">
-                    {t("sessions.stateError")}
-                  </Badge>
-                )}
-                {pendingApprovals.length > 0 && (
-                  <Badge variant="warning" className="shrink-0">
-                    {t("conv.pendingCount", { count: pendingApprovals.length })}
-                  </Badge>
-                )}
-                {encryptionEnabled && (
-                  <Badge variant="secondary" className="shrink-0 gap-1 text-xs text-muted-foreground">
-                    <LockIcon className="size-3" />
-                    {encryptionUnlocked ? "E2EE" : t("assistant.e2eeLock")}
-                  </Badge>
-                )}
-                {offlineLocal && (
-                  <span className="hidden truncate text-xs text-muted-foreground md:inline">
-                    {t("assistant.offlineLocalOnly")}
-                  </span>
-                )}
-              </div>
-
-              <GlassPillGroup aria-label={t("conv.more")}>
-                {!isSheet && conversation && (
-                  <Tooltip hideOnWindowsDesktop>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("assistant.newChat")}
-                          onClick={async () => {
-                            await startNewConversation()
-                            router.push("/orches")
-                          }}
-                        />
-                      }
-                    >
-                      <PlusIcon className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipContent>{t("assistant.newChat")}</TooltipContent>
-                  </Tooltip>
-                )}
-
-                {isSheet ? (
-                  <Tooltip hideOnWindowsDesktop>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("shell.openOrchesFullPage")}
-                          onClick={() => {
-                            onClose?.()
-                            router.push(conversation ? `/orches/${encodeURIComponent(conversation.id)}` : "/orches")
-                          }}
-                        />
-                      }
-                    >
-                      <Maximize2Icon className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipContent>{t("shell.openOrchesFullPage")}</TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <Tooltip hideOnWindowsDesktop>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("conv.togglePanel")}
-                          aria-pressed={panelOpen}
-                          onClick={() => setPanelOpen(!panelOpen)}
-                        />
-                      }
-                    >
-                      {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
-                    </TooltipTrigger>
-                    <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
-                  </Tooltip>
-                )}
-
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={<Button variant="ghost" size="icon-sm" aria-label={t("conv.more")} />}
-                  >
-                    <EllipsisIcon className="size-4" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-auto min-w-56">
-                    {conversation && (
-                      <DropdownMenuItem onClick={startRename}>
-                        <PencilIcon />
-                        {t("conv.rename")}
-                      </DropdownMenuItem>
-                    )}
-                    {!offlineLocal && (
-                      <DropdownMenuItem disabled={syncing} onClick={() => void syncNow()}>
-                        <RefreshCwIcon className={cn(syncing && "animate-spin")} />
-                        {t("assistant.syncNow")}
-                      </DropdownMenuItem>
-                    )}
-                    {conversation && (
-                      <DropdownMenuItem onClick={exportJson}>
-                        <DownloadIcon />
-                        {t("conv.exportJson")}
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem onClick={() => openSettings("orches")}>
-                      <SlidersHorizontalIcon />
-                      {t("assistant.configureModel")}
-                    </DropdownMenuItem>
-                    {conversation && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
-                          <Trash2Icon />
-                          {t("conv.delete")}
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-
-                {isSheet && onClose && (
-                  <Tooltip hideOnWindowsDesktop>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("common.close")}
-                          onClick={onClose}
-                        />
-                      }
-                    >
-                      <XIcon className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipContent>{t("common.close")}</TooltipContent>
-                  </Tooltip>
-                )}
-              </GlassPillGroup>
-            </div>
-          </header>
-
           {/* Locked E2EE banner (non-blocking frosted floating card below the overlay header blur band) */}
           {encryptionEnabled && !encryptionUnlocked && (
             <div
@@ -1656,6 +1403,260 @@ export function OrchesWorkspace({
                 </div>
               </div>
             </>
+          )}
+
+          {/* Render the overlaid drag header after MessageScroller so scrolled content never masks -webkit-app-region: drag in Electron. */}
+          <header
+            data-slot="orches-header"
+            className={cn(
+              "absolute inset-x-0 top-0 z-20",
+              !isSheet && "pt-[env(safe-area-inset-top,0px)] max-md:touch-none"
+            )}
+          >
+            <ProgressiveBlur direction="top" />
+            <div
+              className={cn(
+                "relative flex items-center gap-2 px-3 sm:px-4",
+                isSheet ? "h-12 md:h-14" : "desktop-drag h-14",
+                !isSheet && !(panelOpen && panelDocked && !isMobile) && "desktop-win-header-end",
+                !isSheet && (isMobile || sidebarState === "collapsed") && "desktop-mac-collapsed-clearance"
+              )}
+            >
+              {!isSheet && <SidebarReopen />}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <OrchesIcon className="ml-1 size-4 shrink-0 text-foreground" />
+                {conversation ? (
+                  editingTitle !== null ? (
+                    <input
+                      autoFocus
+                      value={editingTitle}
+                      aria-label={t("conv.renameTitle")}
+                      placeholder={t("conv.renamePlaceholder")}
+                      onFocus={() => {
+                        renameDoneRef.current = false
+                      }}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onBlur={() => void commitRename()}
+                      onKeyDown={(e) => {
+                        if (isImeComposing(e)) return
+                        if (e.key === "Enter") {
+                          e.preventDefault()
+                          void commitRename()
+                        } else if (e.key === "Escape") {
+                          e.preventDefault()
+                          cancelRename()
+                        }
+                      }}
+                      className="h-8 max-w-md min-w-0 flex-1 rounded-full border border-input bg-popover/85 px-3 text-sm font-medium text-foreground shadow-xs backdrop-blur-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                    />
+                  ) : (
+                    <span
+                      onContextMenu={(e) =>
+                        openContextMenu(e, [
+                          {
+                            id: "rename",
+                            label: t("conv.rename"),
+                            icon: "pencil",
+                            onSelect: startRename,
+                          },
+                          !offlineLocal
+                            ? {
+                                id: "sync",
+                                label: t("assistant.syncNow"),
+                                icon: "refresh",
+                                disabled: syncing,
+                                onSelect: () => void syncNow(),
+                              }
+                            : null,
+                          {
+                            id: "copy-id",
+                            label: t("conv.copyId"),
+                            icon: "copy",
+                            onSelect: () =>
+                              void navigator.clipboard
+                                ?.writeText(conversation.id)
+                                .then(() => toast.success(t("common.copied")))
+                                .catch(() => toast.error(t("common.copyFailed"))),
+                          },
+                          {
+                            id: "export-json",
+                            label: t("conv.exportJson"),
+                            icon: "download",
+                            onSelect: exportJson,
+                          },
+                          {
+                            id: "configure-model",
+                            label: t("assistant.configureModel"),
+                            icon: "settings",
+                            onSelect: () => openSettings("orches"),
+                          },
+                          { type: "separator" },
+                          {
+                            id: "delete",
+                            label: t("conv.delete"),
+                            icon: "trash",
+                            destructive: true,
+                            onSelect: () => setDeleteOpen(true),
+                          },
+                        ])
+                      }
+                      className="max-w-md min-w-0 shrink truncate pl-0.5 text-sm font-medium text-foreground select-none"
+                    >
+                      {conversation.title || t("wb.untitled")}
+                    </span>
+                  )
+                ) : (
+                  <span className="truncate px-1 text-sm font-medium text-foreground">{t("assistant.title")}</span>
+                )}
+
+                {isRunning && <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
+                {isErrorState && (
+                  <Badge variant="destructive" className="shrink-0">
+                    {t("sessions.stateError")}
+                  </Badge>
+                )}
+                {pendingApprovals.length > 0 && (
+                  <Badge variant="warning" className="shrink-0">
+                    {t("conv.pendingCount", { count: pendingApprovals.length })}
+                  </Badge>
+                )}
+                {encryptionEnabled && (
+                  <Badge variant="secondary" className="shrink-0 gap-1 text-xs text-muted-foreground">
+                    <LockIcon className="size-3" />
+                    {encryptionUnlocked ? "E2EE" : t("assistant.e2eeLock")}
+                  </Badge>
+                )}
+                {offlineLocal && (
+                  <span className="hidden truncate text-xs text-muted-foreground md:inline">
+                    {t("assistant.offlineLocalOnly")}
+                  </span>
+                )}
+              </div>
+
+              <GlassPillGroup aria-label={t("conv.more")}>
+                {!isSheet && conversation && (
+                  <Tooltip hideOnWindowsDesktop>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("assistant.newChat")}
+                          onClick={async () => {
+                            await startNewConversation()
+                            router.push("/orches")
+                          }}
+                        />
+                      }
+                    >
+                      <PlusIcon className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>{t("assistant.newChat")}</TooltipContent>
+                  </Tooltip>
+                )}
+
+                {isSheet ? (
+                  <Tooltip hideOnWindowsDesktop>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("shell.openOrchesFullPage")}
+                          onClick={() => {
+                            onClose?.()
+                            router.push(conversation ? `/orches/${encodeURIComponent(conversation.id)}` : "/orches")
+                          }}
+                        />
+                      }
+                    >
+                      <Maximize2Icon className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>{t("shell.openOrchesFullPage")}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Tooltip hideOnWindowsDesktop>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("conv.togglePanel")}
+                          aria-pressed={panelOpen}
+                          onClick={() => setPanelOpen(!panelOpen)}
+                        />
+                      }
+                    >
+                      {isMobile ? <PanelBottomIcon className="size-4" /> : <PanelRightIcon className="size-4" />}
+                    </TooltipTrigger>
+                    <TooltipContent>{t("conv.togglePanel")}</TooltipContent>
+                  </Tooltip>
+                )}
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={<Button variant="ghost" size="icon-sm" aria-label={t("conv.more")} />}
+                  >
+                    <EllipsisIcon className="size-4" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-auto min-w-56">
+                    {conversation && (
+                      <DropdownMenuItem onClick={startRename}>
+                        <PencilIcon />
+                        {t("conv.rename")}
+                      </DropdownMenuItem>
+                    )}
+                    {!offlineLocal && (
+                      <DropdownMenuItem disabled={syncing} onClick={() => void syncNow()}>
+                        <RefreshCwIcon className={cn(syncing && "animate-spin")} />
+                        {t("assistant.syncNow")}
+                      </DropdownMenuItem>
+                    )}
+                    {conversation && (
+                      <DropdownMenuItem onClick={exportJson}>
+                        <DownloadIcon />
+                        {t("conv.exportJson")}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem onClick={() => openSettings("orches")}>
+                      <SlidersHorizontalIcon />
+                      {t("assistant.configureModel")}
+                    </DropdownMenuItem>
+                    {conversation && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
+                          <Trash2Icon />
+                          {t("conv.delete")}
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
+                {isSheet && onClose && (
+                  <Tooltip hideOnWindowsDesktop>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={t("common.close")}
+                          onClick={onClose}
+                        />
+                      }
+                    >
+                      <XIcon className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>{t("common.close")}</TooltipContent>
+                  </Tooltip>
+                )}
+              </GlassPillGroup>
+            </div>
+          </header>
+
+          {isSheet && orchesCapsuleItems.length > 0 && (
+            <StatusCapsule items={orchesCapsuleItems} className="top-14" />
           )}
         </div>
 
