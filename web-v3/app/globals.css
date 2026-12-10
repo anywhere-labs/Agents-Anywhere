@@ -1195,3 +1195,106 @@ html:has([data-workbench-shell][data-mobile-shell="true"]) body {
     animation: none;
   }
 }
+
+/* ── Mobile Native WebView Embed (`AA_MOBILE_EMBED=1` / `/embed` / `aa.native/3`) ───────────────────────────────
+   Eliminates all web-wrapper tells:
+   - Single document-level scroller (never lock html/body with overflow-hidden or h-dvh).
+   - Transparent canvas so native `systemBackground` + Liquid Glass bars blend with zero seam.
+   - Native OS font stack (iOS SF Pro / PingFang SC, Android Roboto / Noto Sans CJK SC).
+   - Safe-area scroll padding (`--aa-inset-top/bottom/left/right`) so focused elements clear native chrome.
+   - No tap highlights, no long-press callouts, no accidental chrome text selection, no sticky touch hover. */
+html[data-mobile-embed="true"] {
+  --aa-inset-top: 0px;
+  --aa-inset-bottom: 0px;
+  --aa-inset-left: 0px;
+  --aa-inset-right: 0px;
+  --aa-font-scale: 1;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  --font-display:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overflow-anchor: none;
+  scroll-padding-top: calc(var(--aa-inset-top, 0px) + 1rem);
+  scroll-padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1rem);
+  background: transparent;
+}
+
+html[data-mobile-embed="true"] body {
+  min-height: 100%;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  overscroll-behavior-x: none;
+  overflow-wrap: break-word;
+}
+
+html[data-mobile-embed="true"] button,
+html[data-mobile-embed="true"] a,
+html[data-mobile-embed="true"] [role="button"],
+html[data-mobile-embed="true"] [role="tab"],
+html[data-mobile-embed="true"] nav,
+html[data-mobile-embed="true"] header,
+html[data-mobile-embed="true"] label {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html[data-mobile-embed="true"] .aa-md,
+html[data-mobile-embed="true"] pre,
+html[data-mobile-embed="true"] code,
+html[data-mobile-embed="true"] [data-mobile-selectable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+html[data-mobile-embed="true"] input,
+html[data-mobile-embed="true"] textarea,
+html[data-mobile-embed="true"] select {
+  font-size: max(16px, 1em);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Suppress sticky :hover backgrounds on touch screens while preserving responsive :active press feedback. */
+@media (hover: none) {
+  html[data-mobile-embed="true"] button:hover:not(:active),
+  html[data-mobile-embed="true"] a:hover:not(:active),
+  html[data-mobile-embed="true"] [role="button"]:hover:not(:active) {
+    filter: none;
+  }
+
+  html[data-mobile-embed="true"] button:active:not(:disabled),
+  html[data-mobile-embed="true"] [role="button"]:active:not([aria-disabled="true"]) {
+    opacity: 0.78;
+    transition: opacity 80ms ease-out;
+  }
+}
+
+html[data-mobile-embed="true"][data-reduce-motion="true"] *,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::before,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-mobile-embed="true"][data-high-contrast="true"] {
+  --muted-foreground: var(--foreground);
+  --border: var(--border-strong);
+}
+
+.aa-mobile-embed-root {
+  min-height: 100%;
+  padding-top: var(--aa-inset-top, 0px);
+  padding-bottom: var(--aa-inset-bottom, 0px);
+  padding-left: var(--aa-inset-left, 0px);
+  padding-right: var(--aa-inset-right, 0px);
+}

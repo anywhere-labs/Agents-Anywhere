@@ -61,6 +61,7 @@ import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { isNativeMobileBridgeActive, nativeOpenLink } from "@/lib/mobile-embed/native-ui"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
@@ -381,7 +382,8 @@ export const SidePanel = memo(function SidePanel({
                                   icon: "external-link" as const,
                                   onSelect: () => {
                                     if (tab.url) {
-                                      if (bridge) void bridge.openExternal(tab.url)
+                                      if (isNativeMobileBridgeActive()) nativeOpenLink(tab.url)
+                                      else if (bridge) void bridge.openExternal(tab.url)
                                       else window.open(tab.url, "_blank", "noopener,noreferrer")
                                     }
                                   },

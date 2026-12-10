@@ -12,6 +12,8 @@ import { useI18n } from "@/components/i18n-provider"
 import { TerminalExtraKeys } from "@/components/terminal/extra-keys"
 import { Button } from "@/components/ui/button"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
+import { resolveTermKeyAction } from "@/lib/mobile-embed/term-keys"
 import { applyCtrl, keySequence, type ExtraKey, type KeyModifiers } from "@/lib/terminal/keys"
 import {
   canType,
@@ -104,6 +106,10 @@ function isTypingKey(ev: KeyboardEvent): boolean {
 }
 
 async function writeClipboard(text: string): Promise<boolean> {
+  if (isNativeMobileBridgeActive()) {
+    getMobileBridge().copy(text)
+    return true
+  }
   try {
     await navigator.clipboard.writeText(text)
     return true
@@ -553,6 +559,26 @@ export function TerminalView({
     type: (data) => void session?.input(data, { intent: "type" }),
     toggleCtrl: () => setCtrl(!ctrlRef.current),
   }))
+
+  const nativeTermKeyRef = useRef({ handleKey, session, setCtrl })
+  useEffect(() => {
+    nativeTermKeyRef.current = { handleKey, session, setCtrl }
+  })
+  useEffect(() => {
+    if (!isNativeMobileBridgeActive()) return
+    return getMobileBridge().on("term.key", (msg) => {
+      const action = resolveTermKeyAction(msg)
+      const cur = nativeTermKeyRef.current
+      if (action.kind === "toggle_ctrl") {
+        cur.setCtrl(!ctrlRef.current)
+      } else if (action.kind === "key") {
+        cur.handleKey(action.key, action.mods)
+      } else if (action.kind === "text") {
+        cur.setCtrl(false)
+        void cur.session?.input(action.data, { intent: "type" })
+      }
+    })
+  }, [])
   const handleCopySelection = async () => {
     const term = termRef.current
     if (!term) return
@@ -760,7 +786,7 @@ export function TerminalView({
         </span>
       </div>
 
-      {extraKeys && coarse && status === "live" && !state?.readOnly && (
+      {!isNativeMobileBridgeActive() && extraKeys && coarse && status === "live" && !state?.readOnly && (
         <TerminalExtraKeys
           disabled={!typing}
           ctrlActive={ctrlActive}

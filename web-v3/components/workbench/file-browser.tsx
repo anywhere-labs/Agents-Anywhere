@@ -82,6 +82,11 @@ import {
   openLocalPathContextMenu,
   runOpenLocalPath,
 } from "@/lib/platform/local-file-actions"
+import {
+  isNativeExternalDocumentPath,
+  isNativeMobileBridgeActive,
+  nativeOpenFile,
+} from "@/lib/mobile-embed/native-ui"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -1458,13 +1463,17 @@ export function FileBrowser({
 
   const openEntryFile = useCallback(
     (entryPath: string) => {
+      if (isNativeMobileBridgeActive() && device && isNativeExternalDocumentPath(entryPath)) {
+        nativeOpenFile(device.id, entryPath)
+        return
+      }
       if (onOpenFile) {
         onOpenFile(entryPath)
       } else {
         setFile(entryPath)
       }
     },
-    [onOpenFile]
+    [device, onOpenFile]
   )
 
   const fileBrowserErrorItems = useMemo<StatusCapsuleItem[]>(() => {

@@ -35,6 +35,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { getDesktopBridge, isDesktopApp, openDesktopTempPreview } from "@/lib/platform/desktop"
 import { isUsableLocalPath, runOpenLocalPath } from "@/lib/platform/local-file-actions"
+import {
+  blobUrlToBase64,
+  isNativeMobileBridgeActive,
+  nativeImageViewer,
+  nativeOpenFile,
+  nativeOpenLink,
+} from "@/lib/mobile-embed/native-ui"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { mimeOfPath, SVG_EXT } from "@/lib/workbench/file-lang"
@@ -179,6 +186,16 @@ export const ImageFileViewer = memo(function ImageFileViewer({
           <img
             src={blobUrl}
             alt={name}
+            onClick={() => {
+              if (!isNativeMobileBridgeActive()) return
+              void blobUrlToBase64(blobUrl).then((dataBase64) => {
+                nativeImageViewer({
+                  title: name,
+                  path,
+                  ...(dataBase64 ? { dataBase64 } : {}),
+                })
+              })
+            }}
             onLoad={(e) => {
               const img = e.currentTarget
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -279,6 +296,14 @@ export function PdfFileViewer({
   const showExternalOpen = !desktop || canOpenDesktopLocal || canOpenDesktopTemp
 
   const handleOpenExternal = useCallback(async () => {
+    if (isNativeMobileBridgeActive()) {
+      if (localPath) {
+        nativeOpenFile("", localPath)
+      } else {
+        nativeOpenLink(blobUrl)
+      }
+      return
+    }
     if (canOpenDesktopLocal && localPath) {
       await runOpenLocalPath(localPath, t)
       return

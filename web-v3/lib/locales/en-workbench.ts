@@ -106,6 +106,8 @@ export const enWorkbench = {
   "conv.created": "Created",
   "conv.togglePanel": "Side panel",
   "conv.offlineReadOnly": "Device offline — showing the cached conversation, read-only.",
+  "conv.loadOlder": "Load earlier messages",
+  "conv.loadingOlder": "Loading earlier messages…",
   "conv.lockedByOtherTitle": "This conversation is open in another {agent} client",
   "conv.lockedByOtherDesc": "Read-only here. Close or release it in the other client, then retry to take over.",
   "conv.retryTakeover": "Retry takeover",
@@ -211,6 +213,7 @@ export const enWorkbench = {
   "attach.imageUnavailable": "Image not available",
 
   // Side panel
+  "panel.title": "Workspace panel",
   "panel.files": "Files",
   "panel.diff": "Changes",
   "panel.terminal": "Terminal",

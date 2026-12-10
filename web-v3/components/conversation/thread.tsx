@@ -19,6 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
+import { blobUrlToBase64, isNativeMobileBridgeActive, nativeImageViewer } from '@/lib/mobile-embed/native-ui'
 import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
 import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
@@ -329,6 +330,30 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           aria-label={t('conv.openAttachment', { name: part.name })}
           onClick={() => {
             env.haptic?.('light')
+            if (isNativeMobileBridgeActive()) {
+              const immediate = env.imageSrc(part.path, part.mime, part.name)
+              if (immediate) {
+                void blobUrlToBase64(immediate).then((dataBase64) => {
+                  nativeImageViewer({
+                    title: part.name,
+                    path: resolvedPath,
+                    ...(dataBase64 ? { dataBase64 } : {}),
+                  })
+                })
+              } else if (env.loadImage) {
+                void env.loadImage(part.path, part.mime).then(async (url) => {
+                  const dataBase64 = url ? await blobUrlToBase64(url) : null
+                  nativeImageViewer({
+                    title: part.name,
+                    path: resolvedPath,
+                    ...(dataBase64 ? { dataBase64 } : {}),
+                  })
+                })
+              } else {
+                nativeImageViewer({ title: part.name, path: resolvedPath })
+              }
+              return
+            }
             setZoomed(true)
           }}
           onContextMenu={(e) =>
