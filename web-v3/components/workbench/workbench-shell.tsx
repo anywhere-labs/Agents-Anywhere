@@ -80,6 +80,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     ready,
     activeAccount,
     preferences,
+    remoteLogoutPromptSeq,
     normalModeDowngradeDevices,
     confirmNormalModeFallback,
   } = useWorkbench()
@@ -113,6 +114,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [dismissedFallbackIds, setDismissedFallbackIds] = useState<Set<string>>(() => new Set())
   const [clearingFallbackPin, setClearingFallbackPin] = useState(false)
   const onboardingAutoCheckedRef = useRef(false)
+  const lastRemoteLogoutPromptRef = useRef(remoteLogoutPromptSeq)
 
   const activeFallbackDevice = useMemo(() => {
     if (manualFallbackDeviceId) {
@@ -244,6 +246,26 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setOnboardingOpen(true)
     })
   }, [canRenderWorkbench, desktopMode, paletteOpen, settingsOpen, signInOpen])
+
+  // Remote device sign-out ("在此设备上登出"): return to offline mode and open the standard SignInDialog.
+  useEffect(() => {
+    if (!desktopMode || remoteLogoutPromptSeq === lastRemoteLogoutPromptRef.current) return
+    lastRemoteLogoutPromptRef.current = remoteLogoutPromptSeq
+    queueMicrotask(() => {
+      setSettingsOpen(false)
+      setPaletteOpen(false)
+      setShortcutsOpen(false)
+      setRegisterOpen(false)
+      setOnboardingOpen(false)
+      setOrchesSheetOpen(false)
+      setSignInAddAccount(false)
+      setSignInNextPath(null)
+      setSignInOpen(true)
+      if (pathname !== "/") {
+        router.replace("/")
+      }
+    })
+  }, [desktopMode, pathname, remoteLogoutPromptSeq, router])
 
   const [sidebarOpen, setSidebarOpenState] = useState(storedSidebarOpen)
   const setSidebarOpen = useCallback((open: boolean) => {

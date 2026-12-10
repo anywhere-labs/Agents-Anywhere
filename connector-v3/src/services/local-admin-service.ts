@@ -69,6 +69,8 @@ export const LocalAdminStatusSchema = z
     e2e_public_key: z.string().nullable(),
     connection: LocalAdminConnectionSchema,
     last_error: z.string().nullable(),
+    /** Monotonic counter incremented whenever this device is signed out remotely (credentials revoked/deleted). */
+    remote_logout_seq: z.number().int().nonnegative(),
   })
   .meta({ id: "LocalAdminStatus" });
 

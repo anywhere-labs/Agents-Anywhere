@@ -35,6 +35,7 @@ export interface LocalAdminStatus {
   e2e_public_key: string | null;
   connection: "offline" | "connecting" | "online" | "error";
   last_error: string | null;
+  remote_logout_seq: number;
 }
 
 export const LocalAdminStatusSchema: JsonSchema = {
@@ -164,6 +165,10 @@ export const LocalAdminStatusSchema: JsonSchema = {
         "string",
         "null"
       ]
+    },
+    "remote_logout_seq": {
+      "type": "integer",
+      "minimum": 0
     }
   },
   "required": [
@@ -189,7 +194,8 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "mcp_url",
     "e2e_public_key",
     "connection",
-    "last_error"
+    "last_error",
+    "remote_logout_seq"
   ],
   "$defs": {
     "LocalAdminUser": {

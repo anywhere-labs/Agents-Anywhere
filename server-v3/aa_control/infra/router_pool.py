@@ -23,9 +23,13 @@ from aa_control.core.errors import DeviceOfflineError, UpstreamUnavailableError
 from aa_control.core.models import (
     DeviceAdminCloseTunnelSessionsRequest,
     DeviceAdminCloseTunnelSessionsResponse,
+    DeviceAdminForceLogoutRequest,
+    DeviceAdminForceLogoutResponse,
     DeviceAdminPingResponse,
     DeviceAdminRenameRequest,
     DeviceAdminRenameResponse,
+    DeviceAdminSetColorRequest,
+    DeviceAdminSetColorResponse,
     DeviceAdminUpdateInfo,
     EmptyRequest,
     PairingRevealRequest,
@@ -593,6 +597,12 @@ class MeshCallRouterPool:
         elif method == "rename":
             req_model = DeviceAdminRenameRequest.model_validate(payload)
             resp_cls = DeviceAdminRenameResponse
+        elif method == "set_color":
+            req_model = DeviceAdminSetColorRequest.model_validate(payload)
+            resp_cls = DeviceAdminSetColorResponse
+        elif method == "force_logout":
+            req_model = DeviceAdminForceLogoutRequest.model_validate(payload)
+            resp_cls = DeviceAdminForceLogoutResponse
         elif method == "pairing_start":
             req_model = PairingStartRequest.model_validate(payload)
             resp_cls = PairingStartResponse

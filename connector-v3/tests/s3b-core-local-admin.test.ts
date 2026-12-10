@@ -70,6 +70,7 @@ function baseStatus(): LocalAdminStatus {
     e2e_public_key: null,
     connection: "offline",
     last_error: null,
+    remote_logout_seq: 0,
   };
 }
 

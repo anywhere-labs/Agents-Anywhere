@@ -13,6 +13,7 @@ from aa_control.core.errors import (
     DeviceOfflineError,
     ForbiddenError,
     NotFoundError,
+    UnauthenticatedError,
     ValidationError,
 )
 from aa_control.core.models import (
@@ -232,7 +233,7 @@ class DeviceService:
             raise ForbiddenError("presence report device_id does not match authenticated device")
         existing = await self._repo.get_device(authenticated_device_id)
         if existing is None:
-            raise NotFoundError(f"device {authenticated_device_id} not found")
+            raise UnauthenticatedError(f"device {authenticated_device_id} not found")
 
         # Hard privacy invariant: encrypted devices NEVER persist or expose runtime summary, projects, or sessions.
         is_normal = report.mode_hint == "normal"
@@ -386,11 +387,22 @@ class DeviceService:
         actor: str,
     ) -> bool:
         row = await self._require_owned_device(user_id=user_id, device_id=device_id)
+        presence = await self._redis.get_presence(row.id)
         await self._redis.clear_presence(row.id)
         await self._redis.clear_normal_device_digest(user_id=user_id, device_id=row.id)
         await self._repo.close_all_previews_for_device(row.id)
         deleted = await self._repo.delete_device(row.id)
         if deleted:
+            if presence is not None:
+                try:
+                    await self._routers.call_device_admin(
+                        device_id=row.id,
+                        method="force_logout",
+                        payload={"reason": "remote_logout"},
+                        timeout=2.5,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("DeviceAdmin/force_logout failed for device={} err={}", row.id, exc)
             await self._redis.publish_device_event(user_id, WatchDevicesEvent(type="remove", device_id=row.id))
             await self._repo.record_audit(
                 user_id=user_id,

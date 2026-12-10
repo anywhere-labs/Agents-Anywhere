@@ -53,6 +53,11 @@ import {
   sleepAbortableWithWake,
 } from "@/lib/platform/network-wake"
 import {
+  evaluateRemoteLogoutSeq,
+  readStoredRemoteLogoutSeq,
+  writeStoredRemoteLogoutSeq,
+} from "@/lib/platform/remote-logout"
+import {
   DEFAULT_PREFERENCES,
   vault,
   type ClientIdentityRecord,
@@ -167,6 +172,8 @@ export interface WorkbenchContextValue {
   /** Remote encrypted device whose pairing was just revoked by the host (opens existing PairDeviceDialog). */
   revokedRepairDevice: { id: string; name: string } | null
   clearRevokedRepairDevice: () => void
+  /** Monotonic trigger incremented when this Desktop device is signed out remotely (opens standard SignInDialog). */
+  remoteLogoutPromptSeq: number
   /** Remote devices that report `mode_hint === "normal"` while still holding a local E2EE trust pin. */
   normalModeDowngradeDevices: DeviceRecord[]
   /** Clear local E2EE pin after user confirmation and reconnect the device in normal mode. */
@@ -210,6 +217,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [meshReconnectAttempt, setMeshReconnectAttempt] = useState(0)
   const [meshError, setMeshError] = useState<string | null>(null)
   const [revokedRepairDevice, setRevokedRepairDevice] = useState<{ id: string; name: string } | null>(null)
+  const [remoteLogoutPromptSeq, setRemoteLogoutPromptSeq] = useState(0)
+  const lastRemoteLogoutSeqRef = useRef<number | null>(null)
   const revokingDeviceIdsRef = useRef<Set<string>>(new Set())
 
   const controlRef = useRef<ControlPlaneClient | null>(null)
@@ -494,6 +503,43 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // Ignore closed/unsupported BroadcastChannel.
     }
   }, [])
+
+  // Detect remote device sign-out ("在此设备上登出"): when the local Connector wipes credentials
+  // and advances `remote_logout_seq`, clear renderer auth state and open the standard sign-in dialog once.
+  const desktopStatusPresent = Boolean(desktopState?.status)
+  const desktopRemoteLogoutSeq = desktopState?.status?.remote_logout_seq
+  useEffect(() => {
+    if (!desktopStatusPresent) return
+    if (lastRemoteLogoutSeqRef.current === null) {
+      lastRemoteLogoutSeqRef.current = readStoredRemoteLogoutSeq()
+    }
+    const evaluation = evaluateRemoteLogoutSeq({
+      seq: desktopRemoteLogoutSeq,
+      loggedIn: desktopLoggedIn,
+      lastHandledSeq: lastRemoteLogoutSeqRef.current,
+    })
+    if (evaluation.nextStoredSeq !== lastRemoteLogoutSeqRef.current) {
+      lastRemoteLogoutSeqRef.current = evaluation.nextStoredSeq
+      writeStoredRemoteLogoutSeq(evaluation.nextStoredSeq)
+    }
+    if (!evaluation.shouldPromptSignIn) return
+    void (async () => {
+      await vault.clearAllAccountSessions().catch(() => undefined)
+      invalidateDriveQuota({ clear: true })
+      setDesktopSsoUser(null)
+      setAccounts([])
+      setActiveAccountId(null)
+      broadcastAuthSync({ type: "signed_out_all" })
+      await refreshDesktopState()
+      setRemoteLogoutPromptSeq((n) => n + 1)
+    })()
+  }, [
+    broadcastAuthSync,
+    desktopLoggedIn,
+    desktopRemoteLogoutSeq,
+    desktopStatusPresent,
+    refreshDesktopState,
+  ])
 
   // Cross-tab auth synchronization: propagate sign-out, expiry, and refreshed tokens
   // across browser tabs so stale tabs never keep spamming `POST /auth/refresh` (401).
@@ -2133,6 +2179,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       removeLocalDeviceTrust,
       revokedRepairDevice,
       clearRevokedRepairDevice,
+      remoteLogoutPromptSeq,
       normalModeDowngradeDevices,
       confirmNormalModeFallback,
       setOrchesEnabled,
@@ -2191,6 +2238,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       removeLocalDeviceTrust,
       revokedRepairDevice,
       clearRevokedRepairDevice,
+      remoteLogoutPromptSeq,
       normalModeDowngradeDevices,
       confirmNormalModeFallback,
       setOrchesEnabled,

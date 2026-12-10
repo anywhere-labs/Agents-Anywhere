@@ -181,6 +181,27 @@ export const DeviceAdminSetColorResponseSchema: JsonSchema = {
   ]
 };
 
+export interface DeviceAdminServiceForceLogoutRequest {
+  reason?: string;
+}
+
+export interface DeviceAdminForceLogoutResponse {
+  ok: true;
+}
+
+export const DeviceAdminForceLogoutResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "required": [
+    "ok"
+  ]
+};
+
 export interface DeviceAdminServicePairingStartRequest {
   pairing_id: string;
   c_pub: string;
@@ -383,6 +404,23 @@ export class DeviceAdminClient {
         device_color: device_color,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceAdminSetColorResponseSchema },
+    );
+  }
+
+  /**
+   * Sign out this device locally and destroy its stored cloud credentials after remote sign-out on the control plane.
+   */
+  public force_logout(
+    reason?: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceAdminForceLogoutResponse> {
+    return this.rpc.unary<DeviceAdminServiceForceLogoutRequest, DeviceAdminForceLogoutResponse>(
+      "aa.v3.DeviceAdmin",
+      "force_logout",
+      {
+        reason: reason,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceAdminForceLogoutResponseSchema },
     );
   }
 

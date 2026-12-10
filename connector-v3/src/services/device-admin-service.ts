@@ -49,6 +49,12 @@ export const DeviceSetColorResponseSchema = z
   })
   .meta({ id: "DeviceAdminSetColorResponse" });
 
+export const DeviceForceLogoutResponseSchema = z
+  .object({
+    ok: z.literal(true),
+  })
+  .meta({ id: "DeviceAdminForceLogoutResponse" });
+
 export const DevicePairingStatusSchema = z.enum([
   "awaiting_allow",
   "pending_reveal",
@@ -116,6 +122,11 @@ export interface DeviceAdminController {
   renameDevice(deviceName: string): void | Promise<void>;
   /** Persist the new indicator color locally (or `null` to reset to default). */
   setDeviceColor?(deviceColor: string | null): void | Promise<void>;
+  /**
+   * Immediately sign out this device locally and destroy its stored cloud credentials
+   * (triggered when the user signs out this device remotely from another client).
+   */
+  forceLogout?(reason?: string): void | Promise<void>;
   /**
    * Locally drop tunnel sessions: by client public key, by tunnel id, or all when neither is given.
    * Returns the number of tunnels / sessions closed.
@@ -327,6 +338,24 @@ export class DeviceAdminService {
       await this.controller.setDeviceColor(normalized);
     }
     return { device_color: normalized };
+  }
+
+  @mutates({
+    description:
+      "Sign out this device locally and destroy its stored cloud credentials after remote sign-out on the control plane.",
+    idempotent: true,
+    destructive: true,
+    input: {
+      reason: z.string().max(256).optional(),
+    },
+    output: DeviceForceLogoutResponseSchema,
+  })
+  async force_logout(reason: string | undefined, ctx: RpcContext) {
+    this.assertControlPlane(ctx);
+    if (this.controller.forceLogout) {
+      await this.controller.forceLogout(reason);
+    }
+    return { ok: true as const };
   }
 
   @mutates({
