@@ -456,14 +456,22 @@ async def test_web_push_http_endpoints_dedup_ownership_and_410_autoclean(
         await push_http.aclose()
 
 
-async def test_rpc_register_client_push_token_enforces_authenticated_client_id(app) -> None:
+async def test_rpc_register_client_push_token_enforces_authenticated_client_id(app, http_client) -> None:
     import asyncio
     from types import SimpleNamespace
 
     from meshcall import PermissionDeniedError
 
+    reg = (
+        await http_client.post(
+            "/auth/register",
+            json={"email": "rpc-push@example.test", "password": "password-1234", "display_name": "RPC Push"},
+        )
+    ).json()
+    uid = reg["user"]["id"]
+
     app.state.control_rpc.bind_loop(asyncio.get_running_loop())
-    ctx = SimpleNamespace(token_principal="user:u_rpc/client:client_self")
+    ctx = SimpleNamespace(token_principal=f"user:{uid}/client:client_self")
 
     # Mismatched client_id is rejected before touching DB.
     with pytest.raises(PermissionDeniedError):
@@ -484,5 +492,5 @@ async def test_rpc_register_client_push_token_enforces_authenticated_client_id(a
     assert res.ok is True
     stored = await app.state.repo.get_client("client_self")
     assert stored is not None
-    assert stored.user_id == "u_rpc"
+    assert stored.user_id == uid
     assert stored.push_token == "apns-token-1"
