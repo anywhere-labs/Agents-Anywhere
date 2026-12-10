@@ -420,8 +420,6 @@ export const en = {
   "settings.autoReorderSessionOnSendDesc": "In manual sort mode, move a conversation to the top of its project when sending a message (keeps pinned items above).",
   "settings.autoReorderProjectOnSend": "Auto-reorder projects on send",
   "settings.autoReorderProjectOnSendDesc": "In manual sort mode, move a project to the top of the project list when sending a message (keeps pinned items above).",
-  "settings.pinMobileAddressBar": "Pin address bar URL",
-  "settings.pinMobileAddressBarDesc": "Keep the browser address bar pinned to / on mobile and PWA while switching views, preventing Home Screen shortcuts or relaunches from sticking to a single session.",
   "settings.orchesEnabled": "Show Orches",
   "settings.orchesEnabledDesc": "Show Orches in the sidebar and command palette (opens the Orches CLI page by default). Turning it off hides the entry while keeping your data.",
   "settings.orchesAssistantEnabled": "Enable Orches Assistant",

@@ -69,6 +69,7 @@ import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useHeaderFit } from "@/hooks/use-header-fit"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
@@ -333,6 +334,7 @@ function DeviceWorkbenchPageInner() {
     signOutAccount,
   } = useWorkbench()
   const { requestNormalFallbackConfirm } = useWorkbenchUi()
+  const isMobile = useIsMobile()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const isSessionPinned = useCallback(
@@ -1123,7 +1125,7 @@ function DeviceWorkbenchPageInner() {
                           return (
                             <div
                               key={p.key}
-                              draggable={online}
+                              draggable={!isMobile && online}
                               onDragStart={(e) => {
                                 if (!online) return
                                 setDragState({ kind: "project", projectKey: p.key })
@@ -1606,7 +1608,7 @@ function DeviceWorkbenchPageInner() {
                     return (
                       <section
                         key={p.key}
-                        draggable={online && !filter.trim() && !cwdFilter}
+                        draggable={!isMobile && online && !filter.trim() && !cwdFilter}
                         onDragStart={(e) => {
                           if (!online || filter.trim() || cwdFilter) return
                           setDragState({ kind: "project", projectKey: p.key })
@@ -1830,7 +1832,7 @@ function DeviceWorkbenchPageInner() {
                                   deviceId={device.id}
                                   pinned={sPinned}
                                   showAgent
-                                  draggable={online && !filter.trim()}
+                                  draggable={!isMobile && online && !filter.trim()}
                                   dragging={isDraggingSession}
                                   dropEdge={sDropEdge}
                                   onDragStart={(e) => {

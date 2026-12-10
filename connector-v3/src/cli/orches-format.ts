@@ -311,7 +311,7 @@ export function formatSessionTranscript(data: unknown, style: FormatStyle): stri
   if (typeof rec.elapsed_ms === "number") metaParts.push(`waited=${(rec.elapsed_ms / 1000).toFixed(1)}s`);
   if (metaParts.length > 0) lines.push(paint.dim(metaParts.join("  "), style));
 
-  if (session.read_only) {
+  if (session.read_only && session.read_only_reason !== "turn_running") {
     const reason = session.read_only_reason ? ` (${String(session.read_only_reason)})` : "";
     lines.push(paint.yellow(`READ-ONLY${reason}: do not send new messages to this session.`, style));
   }

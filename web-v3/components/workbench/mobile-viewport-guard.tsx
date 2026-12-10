@@ -1,6 +1,6 @@
 "use client"
 
-// Mobile Web & PWA viewport hardening + optional browser address-bar URL pinning:
+// Mobile Web & PWA viewport hardening + single-entry history navigation guard:
 //
 // 1. `useMobileViewportLock`:
 //    - Syncs `--aa-vvh` / `--aa-vvt` to `window.visualViewport` so iOS Safari and installed PWAs
@@ -11,19 +11,17 @@
 //      or accidental pull-to-refresh, while preserving native 120fps scrolling on overflowing panes,
 //      horizontal strips, multi-line textareas, swipeable drawers, xterm, and pinch-to-zoom.
 //
-// 2. `MobileAddressBarPinner`:
-//    - When enabled on mobile web / PWA (default ON, never active in Desktop Electron), pins the
-//      browser address bar to `/` via the unpatched `History.prototype.replaceState` so Next.js App
-//      Router's internal state (`usePathname`, `useParams`, `useSearchParams`) remains untouched.
-//    - Stores the real URL in `history.state.__aaRealUrl` and transparently restores it in a
-//      capture-phase `popstate` listener so Back/Forward navigation and toggling the setting off
-//      both work seamlessly without reloading the page.
+// 2. `MobileSingleHistoryGuard`:
+//    - Active on mobile web (including iOS/iPadOS Safari) and standalone PWAs, never in Desktop
+//      Electron or normal desktop browsers.
+//    - Downgrades same-origin `window.history.pushState` calls to `replaceState` while keeping the
+//      real URL intact (e.g. `/sessions/...`, `/drive?...`) and preserving Next.js App Router's
+//      internal history state and `usePathname` / `useSearchParams` synchronization.
+//    - Because browser history depth never grows beyond the current entry, iOS WebKit's native
+//      left-edge swipe-back gesture has no prior history entry to trigger against, while reloads
+//      and copied/shared links continue to resolve to the real current route.
 
-import { Suspense, useEffect, useRef, type RefObject } from "react"
-import { usePathname, useSearchParams } from "next/navigation"
-
-export const PINNED_ADDRESS_BAR_URL = "/"
-export const PINNED_REAL_URL_STATE_KEY = "__aaRealUrl"
+import { useEffect, useRef, type RefObject } from "react"
 
 const EXEMPT_TOUCH_SELECTOR = [
   '[data-slot="drawer-popup"]',
@@ -264,261 +262,78 @@ export function useMobileViewportLock(shellRef: RefObject<HTMLElement | null>, a
   }, [active, shellRef])
 }
 
-// ── Mobile / PWA Address Bar URL Pinner ───────────────────────────────────────────────────────────────────────────
+// ── Mobile / PWA Single-Entry History Guard ───────────────────────────────────────────────────────────────────────
 
-type PinnedHistoryState = Record<string, unknown> & {
-  [PINNED_REAL_URL_STATE_KEY]?: string
-}
-
-function nativeReplaceState(state: unknown, url: string) {
-  try {
-    History.prototype.replaceState.call(window.history, state, "", url)
-  } catch {
-    // Ignore restricted/opaque origin errors (e.g. sandboxed test environments).
-  }
-}
-
-function normalizeSameOriginHistoryUrl(url: string | URL | null | undefined): string | null {
-  if (url === undefined || url === null || url === "") return null
+function isSameOriginOrEmptyHistoryUrl(url: string | URL | null | undefined): boolean {
+  if (url === undefined || url === null || url === "") return true
   const raw = String(url)
-  if (raw.startsWith("/") && !raw.startsWith("//")) {
-    try {
-      const parsed = new URL(raw, "https://aa.local")
-      return `${parsed.pathname}${parsed.search}${parsed.hash}`
-    } catch {
-      return raw
-    }
-  }
+  if (raw.startsWith("/") && !raw.startsWith("//")) return true
+  if (raw.startsWith("?") || raw.startsWith("#")) return true
   try {
     const base =
       window.location?.href ||
       `https://aa.local${window.location?.pathname ?? "/"}${window.location?.search ?? ""}`
     const parsed = new URL(raw, base)
     const expectedOrigin = window.location?.origin || new URL(base).origin
-    if (parsed.origin !== expectedOrigin) return null
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    return parsed.origin === expectedOrigin
   } catch {
-    return null
+    return false
   }
-}
-
-function attachPinnedRealUrl(state: unknown, realUrl: string): PinnedHistoryState {
-  const base: PinnedHistoryState = state && typeof state === "object" ? { ...(state as PinnedHistoryState) } : {}
-  if (realUrl !== PINNED_ADDRESS_BAR_URL) {
-    base[PINNED_REAL_URL_STATE_KEY] = realUrl
-  } else {
-    delete base[PINNED_REAL_URL_STATE_KEY]
-  }
-  return base
 }
 
 /**
- * Intercept `window.history.pushState` / `replaceState` while address-bar pinning is active so
- * Next.js App Router's `HistoryUpdater` (including multi-step redirects like `/drive?ref=...` →
- * `/drive?path=...&file=...`, same-route refreshes, and async `popstate` commits) never flashes
- * or leaves a non-root URL in the mobile browser address bar.
+ * Intercept `window.history.pushState` while single-entry history mode is enabled and delegate
+ * same-origin (or state-only) calls to `replaceState`.
+ *
+ * Mount-order safe with Next.js App Router's `<Router>` history patch in both orders:
+ * - Mounted BEFORE Next's patch: Next captures `wrappedPushState` as its `originalPushState`.
+ *   Next internal writes (`__NA` / `_N`) pass through to `wrappedPushState` → native `replaceState`;
+ *   external writes still run Next's `copyNextJsInternalHistoryState` + `applyUrlFromHistoryPushReplace`
+ *   before hitting `wrappedPushState` → native `replaceState`.
+ * - Mounted AFTER Next's patch: `wrappedPushState` delegates to `prevReplaceState` (Next's patched
+ *   `replaceState`), which runs the exact same internal pass-through / external sync logic before
+ *   calling native `replaceState`.
+ * - On uninstall, `active` flips to `false` so even if Next still holds a bound reference to
+ *   `wrappedPushState`, calls immediately fall through to `prevPushState`.
  */
-export function installAddressBarPinGuard(isEnabled: () => boolean): () => void {
+export function installSingleHistoryGuard(isEnabled: () => boolean): () => void {
   if (typeof window === "undefined") return () => {}
   const prevPushState = window.history.pushState
   const prevReplaceState = window.history.replaceState
+  let active = true
 
-  const wrap = (prev: History["pushState"] | History["replaceState"]): History["pushState"] =>
-    function wrappedHistoryMethod(
-      this: History,
-      data: unknown,
-      unused: string,
-      url?: string | URL | null
-    ) {
-      if (!isEnabled()) {
-        return prev.call(this, data, unused, url)
-      }
-      const nextRealUrl = normalizeSameOriginHistoryUrl(url)
-      if (nextRealUrl === null) {
-        return prev.call(this, data, unused, url)
-      }
-      const isNextInternal = Boolean(
-        data && typeof data === "object" && ("__NA" in data || "_N" in data)
-      )
-      if (isNextInternal) {
-        const nextState = attachPinnedRealUrl(data, nextRealUrl)
-        return prev.call(this, nextState, unused, PINNED_ADDRESS_BAR_URL)
-      }
-      // Let Next.js's own wrapper observe the real URL first so `usePathname` / `useSearchParams`
-      // stay synchronized, then immediately re-pin the visible address bar to `/`.
-      const result = prev.call(this, data, unused, url)
-      if (nextRealUrl !== PINNED_ADDRESS_BAR_URL) {
-        const pinnedState = attachPinnedRealUrl(window.history.state, nextRealUrl)
-        nativeReplaceState(pinnedState, PINNED_ADDRESS_BAR_URL)
-      }
-      return result
+  function wrappedPushState(
+    this: History,
+    data: unknown,
+    unused: string,
+    url?: string | URL | null
+  ) {
+    if (!active || !isEnabled() || !isSameOriginOrEmptyHistoryUrl(url)) {
+      return prevPushState.call(this, data, unused, url)
     }
+    return prevReplaceState.call(this, data, unused, url)
+  }
 
-  const wrappedPushState = wrap(prevPushState)
-  const wrappedReplaceState = wrap(prevReplaceState)
   window.history.pushState = wrappedPushState
-  window.history.replaceState = wrappedReplaceState
 
   return () => {
+    active = false
     if (window.history.pushState === wrappedPushState) {
       window.history.pushState = prevPushState
     }
-    if (window.history.replaceState === wrappedReplaceState) {
-      window.history.replaceState = prevReplaceState
-    }
   }
 }
 
-export function formatRouteUrl(pathname: string, search: string): string {
-  const base = pathname || PINNED_ADDRESS_BAR_URL
-  return search ? `${base}?${search}` : base
-}
-
-export function readPinnedRealUrl(state: unknown): string | null {
-  if (!state || typeof state !== "object") return null
-  const val = (state as PinnedHistoryState)[PINNED_REAL_URL_STATE_KEY]
-  return typeof val === "string" && val.startsWith("/") ? val : null
-}
-
-/**
- * Pin the current browser address bar to `/` while preserving Next.js App Router's internal
- * history state and recording the real route URL in `history.state.__aaRealUrl`.
- */
-export function pinAddressBarUrl(pathname: string, search: string): void {
-  if (typeof window === "undefined") return
-  const currentLocation = `${window.location.pathname}${window.location.search}${window.location.hash}`
-  const routeUrl = formatRouteUrl(pathname, search)
-  const existingState =
-    window.history.state && typeof window.history.state === "object"
-      ? (window.history.state as PinnedHistoryState)
-      : {}
-
-  const realUrl =
-    currentLocation !== PINNED_ADDRESS_BAR_URL
-      ? currentLocation
-      : readPinnedRealUrl(existingState) ?? routeUrl
-
-  const alreadyPinned =
-    currentLocation === PINNED_ADDRESS_BAR_URL &&
-    (realUrl === PINNED_ADDRESS_BAR_URL || existingState[PINNED_REAL_URL_STATE_KEY] === realUrl)
-  if (alreadyPinned) return
-
-  const nextState: PinnedHistoryState = {
-    ...existingState,
-    ...(realUrl !== PINNED_ADDRESS_BAR_URL ? { [PINNED_REAL_URL_STATE_KEY]: realUrl } : {}),
-  }
-  if (realUrl === PINNED_ADDRESS_BAR_URL) {
-    delete nextState[PINNED_REAL_URL_STATE_KEY]
-  }
-  nativeReplaceState(nextState, PINNED_ADDRESS_BAR_URL)
-}
-
-/**
- * Restore the browser address bar from `/` back to the real route URL (called when the user
- * turns off the setting or navigates back via `popstate`).
- */
-export function restoreAddressBarUrl(pathname: string, search: string): void {
-  if (typeof window === "undefined") return
-  const existingState =
-    window.history.state && typeof window.history.state === "object"
-      ? (window.history.state as PinnedHistoryState)
-      : {}
-  const targetUrl = readPinnedRealUrl(existingState) ?? formatRouteUrl(pathname, search)
-  const currentLocation = `${window.location.pathname}${window.location.search}${window.location.hash}`
-  if (currentLocation === targetUrl && !(PINNED_REAL_URL_STATE_KEY in existingState)) return
-
-  const cleanedState: PinnedHistoryState = { ...existingState }
-  delete cleanedState[PINNED_REAL_URL_STATE_KEY]
-  nativeReplaceState(cleanedState, targetUrl)
-}
-
-function MobileAddressBarPinnerInner({ enabled }: { enabled: boolean }) {
-  const pathname = usePathname() || PINNED_ADDRESS_BAR_URL
-  const searchParams = useSearchParams()
-  const search = searchParams?.toString() ?? ""
-  const wasEnabledRef = useRef(false)
+export function MobileSingleHistoryGuard({ enabled }: { enabled: boolean }) {
   const enabledRef = useRef(enabled)
-  const latestRouteRef = useRef({ pathname, search })
+
   useEffect(() => {
     enabledRef.current = enabled
-    latestRouteRef.current = { pathname, search }
-  }, [enabled, pathname, search])
+  }, [enabled])
 
-  // Pin after synchronous child & parent `useEffect`s finish reading `window.location.search`,
-  // and immediately restore the real URL when the setting is turned off.
   useEffect(() => {
-    let cancelled = false
-    if (enabled) {
-      wasEnabledRef.current = true
-      queueMicrotask(() => {
-        if (!cancelled) pinAddressBarUrl(pathname, search)
-      })
-    } else if (wasEnabledRef.current) {
-      wasEnabledRef.current = false
-      restoreAddressBarUrl(pathname, search)
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [enabled, pathname, search])
-
-  // Capture-phase popstate handler + history write guard stay mounted so:
-  // - Any pushState/replaceState while enabled pins directly to `/` with zero URL flash.
-  // - Returning from external preview tabs (`pageshow` / `visibilitychange`) or hash changes re-pin cleanly.
-  // - Even after turning the toggle OFF, pressing Back onto an earlier pinned entry still restores its real URL.
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    let rafId = 0
-    const uninstallHistoryGuard = installAddressBarPinGuard(() => enabledRef.current)
-    const repinCurrent = () => {
-      if (!enabledRef.current) return
-      const { pathname: curPath, search: curSearch } = latestRouteRef.current
-      pinAddressBarUrl(curPath, curSearch)
-    }
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") repinCurrent()
-    }
-    const onPopState = (event: PopStateEvent) => {
-      const realUrl = readPinnedRealUrl(event.state)
-      if (realUrl && realUrl !== PINNED_ADDRESS_BAR_URL) {
-        if (enabledRef.current) {
-          nativeReplaceState(event.state, realUrl)
-          if (rafId) cancelAnimationFrame(rafId)
-          rafId = requestAnimationFrame(() => {
-            rafId = 0
-            repinCurrent()
-          })
-        } else {
-          const cleanedState: PinnedHistoryState =
-            event.state && typeof event.state === "object"
-              ? { ...(event.state as PinnedHistoryState) }
-              : {}
-          delete cleanedState[PINNED_REAL_URL_STATE_KEY]
-          nativeReplaceState(cleanedState, realUrl)
-        }
-      }
-    }
-    window.addEventListener("popstate", onPopState, { capture: true })
-    window.addEventListener("hashchange", repinCurrent)
-    window.addEventListener("pageshow", repinCurrent)
-    document.addEventListener("visibilitychange", onVisibilityChange)
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId)
-      uninstallHistoryGuard()
-      window.removeEventListener("popstate", onPopState, { capture: true })
-      window.removeEventListener("hashchange", repinCurrent)
-      window.removeEventListener("pageshow", repinCurrent)
-      document.removeEventListener("visibilitychange", onVisibilityChange)
-    }
+    return installSingleHistoryGuard(() => enabledRef.current)
   }, [])
 
   return null
-}
-
-export function MobileAddressBarPinner({ enabled }: { enabled: boolean }) {
-  return (
-    <Suspense fallback={null}>
-      <MobileAddressBarPinnerInner enabled={enabled} />
-    </Suspense>
-  )
 }

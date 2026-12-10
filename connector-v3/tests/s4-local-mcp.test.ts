@@ -13,10 +13,14 @@ import { ConnectorHost } from "../src/host/connector-host.js";
 import type { ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
 import {
+  compactSessionHeader,
+  evaluateWaitSnapshot,
+  inspectSessionWriteAccess,
   localMcpDiscoveryPath,
   readLocalMcpDiscovery,
   runStdioMcpBridge,
 } from "../src/runtime/mcp/local-mcp-server.js";
+import { formatSessionTranscript } from "../src/cli/orches-format.js";
 import type { LocalAdminLocalMcpConfig, LocalAdminStatus } from "../src/services/local-admin-service.js";
 
 function makeTempDir(t: test.TestContext, prefix: string): string {
@@ -698,4 +702,114 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   assert.equal(reenabled.allow_mcp, true);
   assert.ok(reenabled.mcp_url?.startsWith("http://127.0.0.1:"));
   assert.equal(existsSync(discPath), true);
+});
+
+test("Local MCP distinguishes turn_running (queue/steer capable) from true read_only locks in headers and wait_session", () => {
+  // 1. Running Antigravity / Codex / Claude session: send is unavailable due to turn_running, queue & steer available.
+  const runningAgySession = {
+    id: "antigravity:sess-run-1",
+    title: "Refactor auth",
+    agent: { id: "antigravity" },
+    cwd: "/repo/app",
+    status: "running",
+    capabilities: {
+      send: { supported: true, available: false, reason: "turn_running" },
+      queue: { supported: true, available: true },
+      steer: { supported: true, available: true },
+    },
+  };
+  const agyAccess = inspectSessionWriteAccess(runningAgySession);
+  assert.equal(agyAccess.readOnly, false);
+  assert.equal(agyAccess.readOnlyReason, undefined);
+  assert.deepEqual(agyAccess.availableDeliveries, ["queue", "steer"]);
+
+  const agyHeader = compactSessionHeader(runningAgySession, "dev-1");
+  assert.equal(agyHeader?.read_only, undefined);
+  assert.equal(agyHeader?.read_only_reason, undefined);
+  assert.deepEqual(agyHeader?.available_deliveries, ["queue", "steer"]);
+
+  // CRITICAL: wait_session must NOT settle early when send.available=false is only turn_running!
+  const agyWait = evaluateWaitSnapshot(
+    {
+      session: runningAgySession,
+      turns: [{ seq: 2, status: "running", items: [] }],
+      interactions: [],
+    },
+    1,
+  );
+  assert.deepEqual(agyWait, { settled: false, status: "running" });
+
+  // 2. Running ACP session with queue only (no steer).
+  const runningAcpSession = {
+    id: "opencode:sess-acp-1",
+    title: "ACP task",
+    agent: { id: "opencode" },
+    cwd: "/repo/app",
+    status: "running",
+    capabilities: {
+      send: { supported: true, available: false, reason: "turn_running" },
+      queue: { supported: true, available: true },
+      steer: { supported: false, available: false },
+    },
+  };
+  const acpHeader = compactSessionHeader(runningAcpSession, "dev-1");
+  assert.equal(acpHeader?.read_only, undefined);
+  assert.deepEqual(acpHeader?.available_deliveries, ["queue"]);
+  assert.deepEqual(
+    evaluateWaitSnapshot({ session: runningAcpSession, turns: [{ seq: 1, status: "running" }] }, 0),
+    { settled: false, status: "running" },
+  );
+
+  // 3. Running agent with neither queue nor steer: still transient turn_running, NOT read-only and NOT settled.
+  const runningNoQueueSession = {
+    id: "custom:sess-busy",
+    status: "running",
+    capabilities: {
+      send: { supported: true, available: false, reason: "turn_running" },
+      queue: { supported: false, available: false },
+      steer: { supported: false, available: false },
+    },
+  };
+  assert.equal(inspectSessionWriteAccess(runningNoQueueSession).readOnly, false);
+  assert.deepEqual(
+    evaluateWaitSnapshot({ session: runningNoQueueSession, turns: [{ seq: 1, status: "running" }] }, 0),
+    { settled: false, status: "running" },
+  );
+
+  // 4. Genuine writer lock (e.g. Codex locked_by_other_writer): read_only=true and wait_session settles immediately.
+  const lockedSession = {
+    id: "codex:locked-1",
+    title: "Locked in CLI",
+    agent: { id: "codex" },
+    status: "idle",
+    capabilities: {
+      send: { supported: true, available: false, reason: "locked_by_other_writer" },
+      queue: { supported: true, available: false, reason: "locked_by_other_writer" },
+      steer: { supported: true, available: false, reason: "locked_by_other_writer" },
+    },
+  };
+  const lockedHeader = compactSessionHeader(lockedSession, "dev-1");
+  assert.equal(lockedHeader?.read_only, true);
+  assert.equal(lockedHeader?.read_only_reason, "locked_by_other_writer");
+  assert.equal(lockedHeader?.available_deliveries, undefined);
+  assert.deepEqual(
+    evaluateWaitSnapshot({ session: lockedSession, turns: [] }, 0),
+    { settled: true, status: "idle" },
+  );
+
+  // 5. Fallback TS CLI formatter defensively suppresses stale read_only_reason='turn_running'.
+  const legacyText = formatSessionTranscript(
+    {
+      session: {
+        id: "antigravity:old",
+        title: "Running",
+        status: "running",
+        read_only: true,
+        read_only_reason: "turn_running",
+      },
+      turns: [],
+    },
+    { color: false },
+  );
+  assert.equal(legacyText.includes("READ-ONLY"), false);
 });

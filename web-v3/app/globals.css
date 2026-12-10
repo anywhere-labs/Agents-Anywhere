@@ -766,18 +766,21 @@ html[data-pwa-wco-right="true"] [data-slot="tooltip-content"][data-win-topbar-hi
 }
 
 /* Lock the root viewport inside the fixed-height workbench shell using
-   `overflow: hidden` + `overscroll-behavior: contain` (NEVER `none`!):
+   `overflow: hidden` + `overscroll-behavior: contain` (NEVER `overscroll-behavior: none`!)
+   paired with `overscroll-behavior-x: none`:
    Chromium's `cc/input/input_handler.cc` forwards the document root's
    `ActiveTree().overscroll_behavior()` into `ElasticOverscrollController` for
-   all scrollers, so `overscroll-behavior: none` on `html`/`body` kills macOS
-   `scrollBounce` elasticity on every inner pane too. Pairing `overflow: hidden`
-   (makes the root viewport non-scrollable so it can never rubber-band the whole
-   window) with `overscroll-behavior: contain` keeps per-pane macOS elastic
-   scrolling alive across the conversation thread and both sidebars. */
+   all scrollers, so setting vertical `overscroll-behavior-y` to `none` on
+   `html`/`body` kills macOS vertical `scrollBounce` elasticity on every inner
+   pane. Keeping `overscroll-behavior: contain` for vertical bounce while
+   setting `overscroll-behavior-x: none` suppresses horizontal trackpad
+   two-finger swipe-back navigation without breaking per-pane vertical
+   elasticity across the conversation thread and both sidebars. */
 html:has([data-workbench-shell]),
 html:has([data-workbench-shell]) body {
   overflow: hidden;
   overscroll-behavior: contain;
+  overscroll-behavior-x: none;
 }
 
 /* Mobile Web & PWA: lock the root document and pin `[data-workbench-shell]` to the

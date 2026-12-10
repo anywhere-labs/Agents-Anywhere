@@ -5,15 +5,11 @@ import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
-  PINNED_ADDRESS_BAR_URL,
-  PINNED_REAL_URL_STATE_KEY,
   hasAnyScrollableAncestor,
-  installAddressBarPinGuard,
-  pinAddressBarUrl,
-  readPinnedRealUrl,
-  restoreAddressBarUrl,
+  installSingleHistoryGuard,
   shouldPreventTouchScroll,
 } from "@/components/workbench/mobile-viewport-guard"
+import { isIosDevice } from "@/hooks/use-mobile"
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -62,28 +58,28 @@ function makeEl(
 function installFakeWindow(initialUrl = "/", initialState: unknown = null) {
   let currentUrl = initialUrl
   let currentState = initialState
-  const nativeCalls: Array<{ state: unknown; url: string }> = []
+  const entries: Array<{ state: unknown; url: string }> = [{ state: initialState, url: initialUrl }]
+
+  const nativePushState = vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
+    currentState = state
+    if (url != null && url !== "") currentUrl = String(url)
+    entries.push({ state, url: currentUrl })
+  })
+  const nativeReplaceState = vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
+    currentState = state
+    if (url != null && url !== "") currentUrl = String(url)
+    entries[entries.length - 1] = { state, url: currentUrl }
+  })
 
   const historyObj = {
+    get length() {
+      return entries.length
+    },
     get state() {
       return currentState
     },
-    pushState: vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
-      currentState = state
-      if (url != null && url !== "") currentUrl = String(url)
-    }),
-    replaceState: vi.fn((state: unknown, _unused: string, url?: string | URL | null) => {
-      currentState = state
-      if (url != null && url !== "") currentUrl = String(url)
-    }),
-  }
-
-  class FakeHistory {
-    replaceState(state: unknown, _unused: string, url?: string | URL | null) {
-      currentState = state
-      if (url != null) currentUrl = String(url)
-      nativeCalls.push({ state, url: currentUrl })
-    }
+    pushState: nativePushState,
+    replaceState: nativeReplaceState,
   }
 
   const fakeWindow = {
@@ -95,6 +91,8 @@ function installFakeWindow(initialUrl = "/", initialState: unknown = null) {
     get location() {
       const parsed = new URL(currentUrl, "https://v3.agents-anywhere.com")
       return {
+        href: parsed.href,
+        origin: parsed.origin,
         pathname: parsed.pathname,
         search: parsed.search,
         hash: parsed.hash,
@@ -103,13 +101,61 @@ function installFakeWindow(initialUrl = "/", initialState: unknown = null) {
   }
 
   vi.stubGlobal("window", fakeWindow)
-  vi.stubGlobal("History", FakeHistory)
 
   return {
     getUrl: () => currentUrl,
     getState: () => currentState,
-    nativeCalls,
-    patchedSpy: historyObj.replaceState,
+    getHistoryLength: () => entries.length,
+    nativePushState,
+    nativeReplaceState,
+  }
+}
+
+/**
+ * Mimics Next.js 16 App Router's `<Router>` `useEffect` patch on `window.history.pushState` /
+ * `replaceState` so we can verify both mount orders (guard before Next vs guard after Next).
+ */
+function installMockNextRouterHistoryPatch() {
+  const originalPushState = window.history.pushState.bind(window.history)
+  const originalReplaceState = window.history.replaceState.bind(window.history)
+  const syncedUrls: string[] = []
+
+  const copyInternal = (data: unknown) => {
+    const next = data && typeof data === "object" ? { ...(data as Record<string, unknown>) } : {}
+    const cur = window.history.state as Record<string, unknown> | null
+    if (cur?.__NA) next.__NA = cur.__NA
+    if (cur?.__PRIVATE_NEXTJS_INTERNALS_TREE) {
+      next.__PRIVATE_NEXTJS_INTERNALS_TREE = cur.__PRIVATE_NEXTJS_INTERNALS_TREE
+    }
+    return next
+  }
+
+  window.history.pushState = function nextPushState(data, unused, url) {
+    const rec = data as Record<string, unknown> | null
+    if (rec?.__NA || rec?._N) {
+      return originalPushState(data, unused, url)
+    }
+    const merged = copyInternal(data)
+    if (url) syncedUrls.push(String(url))
+    return originalPushState(merged, unused, url)
+  }
+
+  window.history.replaceState = function nextReplaceState(data, unused, url) {
+    const rec = data as Record<string, unknown> | null
+    if (rec?.__NA || rec?._N) {
+      return originalReplaceState(data, unused, url)
+    }
+    const merged = copyInternal(data)
+    if (url) syncedUrls.push(String(url))
+    return originalReplaceState(merged, unused, url)
+  }
+
+  return {
+    syncedUrls,
+    uninstall: () => {
+      window.history.pushState = originalPushState
+      window.history.replaceState = originalReplaceState
+    },
   }
 }
 
@@ -308,81 +354,159 @@ describe("mobile touch scroll guard (under-1-page bounce & boundary lock)", () =
   })
 })
 
-describe("mobile/PWA address bar URL pinning", () => {
+describe("mobile/PWA single-entry history guard", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
-  it("pins the browser URL to / via native History.prototype.replaceState without invoking Next.js monkey-patch", () => {
-    const nextState = { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: ["", { children: ["sessions"] }] }
-    const env = installFakeWindow("/sessions/dev-1/sess-42", nextState)
-
-    pinAddressBarUrl("/sessions/dev-1/sess-42", "")
-    expect(env.patchedSpy).not.toHaveBeenCalled()
-    expect(env.getUrl()).toBe(PINNED_ADDRESS_BAR_URL)
-    expect((env.getState() as Record<string, unknown>).__NA).toBe(true)
-    expect((env.getState() as Record<string, unknown>).__PRIVATE_NEXTJS_INTERNALS_TREE).toEqual(
-      nextState.__PRIVATE_NEXTJS_INTERNALS_TREE,
-    )
-    expect(readPinnedRealUrl(env.getState())).toBe("/sessions/dev-1/sess-42")
-
-    // Idempotent second call does not spam replaceState
-    const callsAfterPin = env.nativeCalls.length
-    pinAddressBarUrl("/sessions/dev-1/sess-42", "")
-    expect(env.nativeCalls.length).toBe(callsAfterPin)
-
-    // Turning the setting off restores the real URL cleanly and removes the marker key
-    restoreAddressBarUrl("/sessions/dev-1/sess-42", "")
-    expect(env.patchedSpy).not.toHaveBeenCalled()
-    expect(env.getUrl()).toBe("/sessions/dev-1/sess-42")
-    expect(PINNED_REAL_URL_STATE_KEY in (env.getState() as Record<string, unknown>)).toBe(false)
-    expect((env.getState() as Record<string, unknown>).__NA).toBe(true)
-  })
-
-  it("preserves query parameters in history state when pinning and restores them on toggle-off", () => {
-    const env = installFakeWindow("/drive?path=%2FOrches", { __NA: true })
-    pinAddressBarUrl("/drive", "path=%2FOrches")
-    expect(env.getUrl()).toBe("/")
-    expect(readPinnedRealUrl(env.getState())).toBe("/drive?path=%2FOrches")
-
-    restoreAddressBarUrl("/drive", "path=%2FOrches")
-    expect(env.getUrl()).toBe("/drive?path=%2FOrches")
-  })
-
-  it("intercepts Next.js pushState/replaceState so multi-step drive preview redirects never unpin /", () => {
-    const env = installFakeWindow("/sessions/dev-1/sess-42", { __NA: true })
-    pinAddressBarUrl("/sessions/dev-1/sess-42", "")
-    expect(env.getUrl()).toBe("/")
+  it("downgrades in-app pushState to replaceState while keeping real URLs and Next.js state intact (mounted AFTER Next patch)", () => {
+    const initialTree = { tree: ["", { children: ["__PAGE__"] }], renderedSearch: "" }
+    const env = installFakeWindow("/", { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: initialTree })
+    const nextPatch = installMockNextRouterHistoryPatch()
 
     let enabled = true
-    const uninstall = installAddressBarPinGuard(() => enabled)
+    const uninstall = installSingleHistoryGuard(() => enabled)
 
-    // Next.js pushes `/drive?ref=drive:/report.pdf` then replaces with `/drive?path=%2F&file=f1`
-    window.history.pushState({ __NA: true, tree: ["drive"] }, "", "/drive?ref=drive%3A%2Freport.pdf")
-    expect(env.getUrl()).toBe("/")
-    expect(readPinnedRealUrl(env.getState())).toBe("/drive?ref=drive%3A%2Freport.pdf")
-
-    window.history.replaceState({ __NA: true, tree: ["drive"] }, "", "/drive?path=%2F&file=f1")
-    expect(env.getUrl()).toBe("/")
-    expect(readPinnedRealUrl(env.getState())).toBe("/drive?path=%2F&file=f1")
-
-    // Empty URL calls keep existing pinned real URL untouched
-    window.history.replaceState(window.history.state, "", "")
-    expect(env.getUrl()).toBe("/")
-    expect(readPinnedRealUrl(env.getState())).toBe("/drive?path=%2F&file=f1")
-
-    // Non-Next external caller updates Next wrapper first then immediately re-pins to `/`
-    window.history.pushState({ custom: 1 }, "", "/previews?device=dev-1")
-    expect(env.getUrl()).toBe("/")
-    expect(readPinnedRealUrl(env.getState())).toBe("/previews?device=dev-1")
-
-    // When disabled, history writes pass through untouched
-    enabled = false
-    window.history.replaceState({ __NA: true }, "", "/sessions/dev-1/sess-42")
+    // Next.js App Router internal navigation (e.g. Link / router.push)
+    const sessionTree = { tree: ["", { children: ["sessions", "dev-1", "sess-42"] }], renderedSearch: "" }
+    window.history.pushState(
+      { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: sessionTree },
+      "",
+      "/sessions/dev-1/sess-42",
+    )
+    expect(env.getHistoryLength()).toBe(1)
     expect(env.getUrl()).toBe("/sessions/dev-1/sess-42")
+    expect((env.getState() as Record<string, unknown>).__NA).toBe(true)
+    expect((env.getState() as Record<string, unknown>).__PRIVATE_NEXTJS_INTERNALS_TREE).toEqual(sessionTree)
+    expect(env.nativePushState).not.toHaveBeenCalled()
+    expect(env.nativeReplaceState).toHaveBeenCalledTimes(1)
+
+    // Multi-step drive navigation preserves real query URL without growing history depth
+    window.history.pushState({ __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: { tree: ["drive"] } }, "", "/drive?path=%2FOrches")
+    window.history.replaceState(
+      { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: { tree: ["drive"] } },
+      "",
+      "/drive?path=%2FOrches&file=f1",
+    )
+    expect(env.getHistoryLength()).toBe(1)
+    expect(env.getUrl()).toBe("/drive?path=%2FOrches&file=f1")
+
+    // External non-Next pushState still routes through Next's replaceState wrapper so usePathname/useSearchParams stay synced
+    window.history.pushState({ custom: 1 }, "", "/previews?device=dev-1")
+    expect(env.getHistoryLength()).toBe(1)
+    expect(env.getUrl()).toBe("/previews?device=dev-1")
+    expect(nextPatch.syncedUrls).toEqual(["/previews?device=dev-1"])
+    expect((env.getState() as Record<string, unknown>).__NA).toBe(true)
+    expect((env.getState() as Record<string, unknown>).custom).toBe(1)
+
+    // State-only pushState (empty/omitted URL) is also downgraded so history depth stays 1
+    window.history.pushState({ __NA: true, modal: "picker" }, "")
+    expect(env.getHistoryLength()).toBe(1)
+    expect(env.getUrl()).toBe("/previews?device=dev-1")
+
+    // Same-origin absolute URL is downgraded; cross-origin URL passes through untouched
+    window.history.pushState({ __NA: true }, "", "https://v3.agents-anywhere.com/orches")
+    expect(env.getHistoryLength()).toBe(1)
+    expect(window.location.pathname).toBe("/orches")
+    expect(env.nativePushState).not.toHaveBeenCalled()
+
+    window.history.pushState({ external: true }, "", "https://idp.example.com/oauth/authorize")
+    expect(env.nativePushState).toHaveBeenCalledTimes(1)
+
+    // Disabling (e.g. resizing back to desktop viewport) immediately restores normal pushState
+    enabled = false
+    window.history.pushState({ __NA: true }, "", "/sessions/dev-1/sess-99")
+    expect(env.getUrl()).toBe("/sessions/dev-1/sess-99")
+    expect(env.nativePushState).toHaveBeenCalledTimes(2)
 
     uninstall()
+    nextPatch.uninstall()
+  })
+
+  it("stays mount-order safe and restores native pushState on uninstall even when mounted BEFORE Next patch", () => {
+    const env = installFakeWindow("/", { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: { tree: ["home"] } })
+
+    // Guard mounts BEFORE Next's <Router> effect captures `originalPushState`
+    const uninstallGuard = installSingleHistoryGuard(() => true)
+    const nextPatch = installMockNextRouterHistoryPatch()
+
+    window.history.pushState({ __NA: true }, "", "/sessions/dev-1/sess-1")
+    expect(env.getHistoryLength()).toBe(1)
+    expect(env.getUrl()).toBe("/sessions/dev-1/sess-1")
+
+    // External caller still runs Next's wrapper first (syncing pathname/searchParams) then executes replaceState
+    window.history.pushState({ tab: "files" }, "", "/drive?path=%2Fdocs")
+    expect(env.getHistoryLength()).toBe(1)
+    expect(env.getUrl()).toBe("/drive?path=%2Fdocs")
+    expect(nextPatch.syncedUrls).toEqual(["/drive?path=%2Fdocs"])
+    expect((env.getState() as Record<string, unknown>).__NA).toBe(true)
+
+    // Unmounting WorkbenchShell (e.g. navigating to /sign-in or /terms) disables the inner wrapper cleanly
+    uninstallGuard()
+    window.history.pushState({ __NA: true }, "", "/terms")
+    expect(env.getHistoryLength()).toBe(2)
+    expect(env.getUrl()).toBe("/terms")
+
+    nextPatch.uninstall()
+  })
+
+  it("identifies iOS/iPadOS WebKit devices without misclassifying desktop macOS or Windows touchscreens", () => {
+    expect(isIosDevice({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5 })).toBe(true)
+    expect(isIosDevice({ userAgent: "Mozilla/5.0 (iPad; CPU OS 18_3 like Mac OS X)", platform: "iPad", maxTouchPoints: 5 })).toBe(true)
+    // iPadOS "Request Desktop Website" mode
+    expect(isIosDevice({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 5 })).toBe(true)
+    // macOS desktop
+    expect(isIosDevice({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 })).toBe(false)
+    // Windows touch laptop
+    expect(isIosDevice({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 10 })).toBe(false)
+  })
+
+  it("removes the legacy address-bar pinning switch, preferences, and URL rewriting code", () => {
+    const settingsSrc = readFileSync(path.join(rootDir, "components/workbench/settings-dialog.tsx"), "utf8")
+    expect(settingsSrc).not.toContain("pinMobileAddressBar")
+    expect(settingsSrc).not.toContain("useIsMobileWeb")
+    expect(settingsSrc).toContain('{isDesktopApp() && (\n            <Group title={t("settings.group.system")}>')
+
+    const shellSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-shell.tsx"), "utf8")
+    expect(shellSrc).toContain("MobileSingleHistoryGuard")
+    expect(shellSrc).not.toContain("MobileAddressBarPinner")
+    expect(shellSrc).not.toContain("pinMobileAddressBar")
+
+    const guardSrc = readFileSync(path.join(rootDir, "components/workbench/mobile-viewport-guard.tsx"), "utf8")
+    expect(guardSrc).not.toContain("__aaRealUrl")
+    expect(guardSrc).not.toContain("MobileAddressBarPinner")
+    expect(guardSrc).not.toContain("popstate")
+
+    const prefsSrc = readFileSync(path.join(rootDir, "lib/workbench/local-prefs.ts"), "utf8")
+    expect(prefsSrc).not.toContain("pinMobileAddressBar?: boolean")
+    expect(prefsSrc).toContain("delete saved.pinMobileAddressBar")
+
+    const zhSrc = readFileSync(path.join(rootDir, "lib/locales/zh-CN.ts"), "utf8")
+    const enSrc = readFileSync(path.join(rootDir, "lib/locales/en.ts"), "utf8")
+    expect(zhSrc).not.toContain("settings.pinMobileAddressBar")
+    expect(enSrc).not.toContain("settings.pinMobileAddressBar")
+  })
+
+  it("hardens mobile sidebar drawer against iOS PWA tap swallowing and nested-modal leaks", () => {
+    const sidebarUiSrc = readFileSync(path.join(rootDir, "components/ui/sidebar.tsx"), "utf8")
+    expect(sidebarUiSrc).toContain('data-base-ui-swipe-ignore="y"')
+    expect(sidebarUiSrc).toContain("usePathname()")
+    expect(sidebarUiSrc).toContain("if (!isMobile) setOpenMobile(false)")
+
+    const drawerSrc = readFileSync(path.join(rootDir, "components/ui/drawer.tsx"), "utf8")
+    expect(drawerSrc).toContain("data-ending-style:pointer-events-none")
+
+    const wbSidebarSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    expect(wbSidebarSrc).toContain("draggable={!isMobile && Boolean(orderCtx?.online)}")
+    expect(wbSidebarSrc).toContain("draggable={!isMobile && project.deviceOnline}")
+    // All sidebar dialogs must be rendered as siblings outside <Sidebar> (never nested inside mobile <Drawer modal>).
+    const sidebarCloseIdx = wbSidebarSrc.lastIndexOf("</Sidebar>")
+    expect(sidebarCloseIdx).toBeGreaterThan(0)
+    const afterSidebarClose = wbSidebarSrc.slice(sidebarCloseIdx)
+    expect(afterSidebarClose).toContain("<ProjectDialog")
+    expect(afterSidebarClose).toContain("<PairDeviceDialog")
+    expect(afterSidebarClose).toContain('id="sidebar-rename"')
   })
 })
 

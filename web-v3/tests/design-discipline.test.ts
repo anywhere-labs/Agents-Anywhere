@@ -109,6 +109,7 @@ describe("Anywhere UI design discipline", () => {
     expect(rootBlockMatch).not.toBeNull()
     expect(rootBlockMatch![0]).toContain("overflow: hidden;")
     expect(rootBlockMatch![0]).toContain("overscroll-behavior: contain;")
+    expect(rootBlockMatch![0]).toContain("overscroll-behavior-x: none;")
     // Chromium forwards root overscroll-behavior: none into ElasticOverscrollController for all subscrollers.
     expect(rootBlockMatch![0]).not.toContain("overscroll-behavior: none;")
 

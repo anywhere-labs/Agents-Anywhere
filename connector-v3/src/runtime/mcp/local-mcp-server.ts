@@ -852,18 +852,46 @@ function compactContentParts(parts: unknown): string {
   return chunks.join("\n").trim();
 }
 
-function compactSessionHeader(session: Record<string, unknown> | undefined, deviceId: string): Record<string, unknown> | undefined {
+export interface SessionWriteAccess {
+  readOnly: boolean;
+  readOnlyReason?: string;
+  availableDeliveries: Array<"queue" | "steer">;
+}
+
+/**
+ * Distinguish genuine read-only / writer-locked sessions (e.g. `locked_by_other_writer` with no
+ * `queue`/`steer` path available) from sessions that are merely busy running a turn
+ * (`send.available === false, reason === "turn_running"`).
+ */
+export function inspectSessionWriteAccess(session: Record<string, unknown> | undefined): SessionWriteAccess {
+  const caps =
+    session?.capabilities && typeof session.capabilities === "object"
+      ? (session.capabilities as Record<string, unknown>)
+      : null;
+  const sendCap = caps?.send && typeof caps.send === "object" ? (caps.send as Record<string, unknown>) : null;
+  const queueCap = caps?.queue && typeof caps.queue === "object" ? (caps.queue as Record<string, unknown>) : null;
+  const steerCap = caps?.steer && typeof caps.steer === "object" ? (caps.steer as Record<string, unknown>) : null;
+
+  const availableDeliveries: Array<"queue" | "steer"> = [];
+  if (queueCap?.available === true) availableDeliveries.push("queue");
+  if (steerCap?.available === true) availableDeliveries.push("steer");
+
+  const sendReason =
+    typeof sendCap?.reason === "string" && sendCap.reason.trim().length > 0 ? sendCap.reason.trim() : undefined;
+  const readOnly = sendCap?.available === false && sendReason !== "turn_running" && availableDeliveries.length === 0;
+  return {
+    readOnly,
+    ...(readOnly && sendReason ? { readOnlyReason: sendReason } : {}),
+    availableDeliveries,
+  };
+}
+
+export function compactSessionHeader(session: Record<string, unknown> | undefined, deviceId: string): Record<string, unknown> | undefined {
   if (!session) return undefined;
   const agent = session.agent && typeof session.agent === "object"
     ? (session.agent as Record<string, unknown>).id ?? session.agent
     : session.agent;
-  const caps = session.capabilities && typeof session.capabilities === "object"
-    ? (session.capabilities as Record<string, unknown>)
-    : null;
-  const sendCap = caps?.send && typeof caps.send === "object" ? (caps.send as Record<string, unknown>) : null;
-  const readOnly = sendCap?.available === false;
-  const readOnlyReason =
-    readOnly && typeof sendCap?.reason === "string" && sendCap.reason.length > 0 ? sendCap.reason : undefined;
+  const { readOnly, readOnlyReason, availableDeliveries } = inspectSessionWriteAccess(session);
 
   let compactSelections: Record<string, unknown> | undefined;
   if (Array.isArray(session.selections) && session.selections.length > 0) {
@@ -889,12 +917,13 @@ function compactSessionHeader(session: Record<string, unknown> | undefined, devi
     ...(typeof session.turn_count === "number" ? { turn_count: session.turn_count } : {}),
     ...(readOnly ? { read_only: true } : {}),
     ...(readOnlyReason ? { read_only_reason: readOnlyReason } : {}),
+    ...(!readOnly && availableDeliveries.length > 0 ? { available_deliveries: availableDeliveries } : {}),
     ...(compactSelections ? { selections: compactSelections } : {}),
     updated_at: session.updated_at ?? session.created_at,
   };
 }
 
-function evaluateWaitSnapshot(
+export function evaluateWaitSnapshot(
   raw: Record<string, unknown>,
   afterTurnSeq: number | undefined,
 ): { settled: boolean; status: "idle" | "running" | "waiting" | "error" } {
@@ -905,11 +934,7 @@ function evaluateWaitSnapshot(
   }
   if (status === "waiting") return { settled: true, status: "waiting" };
   if (status === "error") return { settled: true, status: "error" };
-  const caps = session.capabilities && typeof session.capabilities === "object"
-    ? (session.capabilities as Record<string, unknown>)
-    : null;
-  const sendCap = caps?.send && typeof caps.send === "object" ? (caps.send as Record<string, unknown>) : null;
-  if (sendCap?.available === false) {
+  if (inspectSessionWriteAccess(session).readOnly) {
     return { settled: true, status };
   }
   const turns = Array.isArray(raw.turns) ? (raw.turns as Record<string, unknown>[]) : [];
@@ -1347,6 +1372,15 @@ async function executeLocalMcpTool(
         } else {
           hints.push("This session is currently read-only and cannot accept new messages.");
         }
+      } else if (
+        normalizeSessionState(compactSession?.status) === "running" &&
+        Array.isArray(compactSession?.available_deliveries) &&
+        compactSession.available_deliveries.length > 0
+      ) {
+        const modes = (compactSession.available_deliveries as string[]).map((m) => `'${m}'`).join(" or ");
+        hints.push(
+          `Session is currently running; call wait_session to wait for completion, or send_message with delivery=${modes}.`,
+        );
       }
       if (fitted.hasMore && oldestSeq !== undefined) {
         hints.push(`More older turns exist; call read_session with before_turn_seq=${oldestSeq} to load earlier history.`);
