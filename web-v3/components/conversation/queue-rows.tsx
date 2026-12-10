@@ -16,6 +16,7 @@ export function QueueRows({
   queued,
   canSteer,
   disabled,
+  detached = false,
   onSteer,
   onEdit,
   onRemove,
@@ -24,6 +25,8 @@ export function QueueRows({
   queued: QueuedMessage[]
   canSteer: boolean
   disabled?: boolean
+  /** When true (e.g. above a stacked approval deck), render as an independent rounded card instead of nesting behind the composer. */
+  detached?: boolean
   onSteer: (q: QueuedMessage) => void
   onEdit: (q: QueuedMessage) => void
   onRemove: (q: QueuedMessage) => void
@@ -62,12 +65,16 @@ export function QueueRows({
 
   return (
     <div
+      data-slot={detached ? "queue-tray-detached" : "queue-tray"}
       className={cn(
-        "aa-dock-entry mx-6 -mb-px overflow-hidden rounded-t-2xl rounded-b-none border border-b-0 border-input bg-card/85 backdrop-blur-xl backdrop-saturate-150 dark:bg-card/80",
+        "aa-dock-entry relative z-0 w-full overflow-hidden border border-input bg-muted/85 backdrop-blur-xl backdrop-saturate-150 dark:bg-surface-raised/80",
+        detached
+          ? "mb-3 rounded-card"
+          : "-mb-[var(--radius-card)] rounded-t-card rounded-b-none border-b-0 pb-[var(--radius-card)]",
         className
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 pt-2.5 pb-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-foreground-secondary">{t("conv.queueTitle")}</span>
           <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-secondary px-1.5 text-xs font-medium text-foreground tabular-nums">
@@ -117,7 +124,7 @@ export function QueueRows({
                 },
               ])
             }
-            className="group flex items-center gap-2.5 px-3.5 py-2 transition-colors hover:bg-surface-hover/55"
+            className="group flex items-center gap-2.5 px-4 py-2 transition-colors hover:bg-surface-hover/55"
           >
             <CornerDownRightIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
             <span className="min-w-0 flex-1 truncate text-sm text-foreground">

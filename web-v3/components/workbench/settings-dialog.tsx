@@ -246,6 +246,8 @@ function SettingsBody({
   const detail = localPrefs.detail ?? "normal"
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
   const headerBlur = localPrefs.headerBlur !== false
+  const autoReorderSessionOnSend = localPrefs.autoReorderSessionOnSend !== false
+  const autoReorderProjectOnSend = localPrefs.autoReorderProjectOnSend !== false
   const pinMobileAddressBar = localPrefs.pinMobileAddressBar !== false
 
   const [oidcIssuer, setOidcIssuer] = useState<string | null>(null)
@@ -448,6 +450,24 @@ function SettingsBody({
               <Switch
                 checked={headerBlur}
                 onCheckedChange={(checked) => setLocalPrefs({ headerBlur: Boolean(checked) })}
+              />
+            </Row>
+            <Row
+              label={t("settings.autoReorderSessionOnSend")}
+              hint={t("settings.autoReorderSessionOnSendDesc")}
+            >
+              <Switch
+                checked={autoReorderSessionOnSend}
+                onCheckedChange={(checked) => setLocalPrefs({ autoReorderSessionOnSend: Boolean(checked) })}
+              />
+            </Row>
+            <Row
+              label={t("settings.autoReorderProjectOnSend")}
+              hint={t("settings.autoReorderProjectOnSendDesc")}
+            >
+              <Switch
+                checked={autoReorderProjectOnSend}
+                onCheckedChange={(checked) => setLocalPrefs({ autoReorderProjectOnSend: Boolean(checked) })}
               />
             </Row>
             {isMobileWeb && (

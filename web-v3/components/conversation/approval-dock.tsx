@@ -608,7 +608,7 @@ function ApprovalDockCard({
   const multiStep = formFields.length > 1
 
   return (
-    <div className={cn("relative", className)} style={{ marginTop: behind > 0 ? behind * PEEK : undefined }}>
+    <div className={cn("relative z-10", className)} style={{ marginTop: behind > 0 ? behind * PEEK : undefined }}>
       {Array.from({ length: behind }, (_, i) => behind - i).map((depth) => (
         <div
           key={depth}
