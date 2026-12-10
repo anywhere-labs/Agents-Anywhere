@@ -910,7 +910,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   // strict contract: described, typed, unique schema ids
   assert.equal(contractWarnings(AgentsService).length, 0);
   const contract = renderContract([svc]);
-  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "auth_status", "sign_out", "list_providers", "switch_provider", "save_provider", "remove_provider", "subscription_usage"]) {
+  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "auth_status", "sign_out", "list_providers", "list_provider_bindings", "switch_provider", "save_provider", "remove_provider", "subscription_usage"]) {
     assert.ok(contract.includes(`"${method}"`), `contract lacks ${method}`);
   }
 
@@ -1167,6 +1167,88 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   await unary(clientMesh, "remove_provider", { agent_id: "claude", provider_id: "gw-1" });
   assert.equal(h.stateDb.getAgentConfig("claude")!.providerId, null);
 
+  // ── Model Gateway provider bindings + list_provider_bindings (keys never leak into state.db) ──
+  const boundKey = "sk-bound-secret-never-in-statedb";
+  const boundProvider = await unary<Record<string, unknown>>(clientMesh, "save_provider", {
+    agent_id: "claude",
+    name: "Cloud Profile A",
+    base_url: "https://cloud-a.example.com/anthropic",
+    api_key: boundKey,
+    api_format: "anthropic-messages",
+    model: "claude-opus-4-6",
+    model_specs: [{ id: "claude-opus-4-6", name: "Opus 4.6", reasoning: "high" }],
+    source_provider_id: "prof-cloud-a",
+    source_format: "anthropic-messages",
+    applied_hash: "sha256-hash-v1",
+    applied_summary: {
+      name: "Cloud Profile A",
+      base_url: "https://cloud-a.example.com/anthropic",
+      key_fingerprint: "deadbeef",
+      format: "anthropic-messages",
+      models: ["claude-opus-4-6"],
+      model_names: { "claude-opus-4-6": "Opus 4.6" },
+      model_reasoning: { "claude-opus-4-6": "high" },
+    },
+  });
+  assert.equal(boundProvider.source_provider_id, "prof-cloud-a");
+  assert.equal(boundProvider.applied_hash, "sha256-hash-v1");
+  assert.ok(!rawDbBytes(h.stateDb.dbPath).includes(boundKey), "bound API key must never enter state.db");
+
+  type BindingsResp = {
+    bindings: Array<Record<string, unknown>>;
+    agents: Array<Record<string, unknown>>;
+  };
+  const bindingsResp = await unary<BindingsResp>(clientMesh, "list_provider_bindings");
+  assert.equal(bindingsResp.bindings.length, 1);
+  assert.equal(bindingsResp.bindings[0]!.agent_id, "claude");
+  assert.equal(bindingsResp.bindings[0]!.local_provider_id, boundProvider.id);
+  assert.equal(bindingsResp.bindings[0]!.source_provider_id, "prof-cloud-a");
+  assert.equal(bindingsResp.bindings[0]!.source_format, "anthropic-messages");
+  assert.equal(bindingsResp.bindings[0]!.is_current, false);
+  assert.ok(!JSON.stringify(bindingsResp).includes(boundKey));
+  const claudeAgentBindingState = bindingsResp.agents.find((a) => a.agent_id === "claude")!;
+  assert.equal(claudeAgentBindingState.installed, true);
+  assert.equal(claudeAgentBindingState.proxy_active, false);
+  assert.equal(claudeAgentBindingState.current_provider_id, "official-claude");
+
+  const listedWithBinding = await unary<ProvidersResponse & { proxy_active?: boolean }>(clientMesh, "list_providers", { agent_id: "claude" });
+  assert.equal(listedWithBinding.proxy_active, false);
+  const boundListed = listedWithBinding.providers.find((p) => p.id === boundProvider.id)!;
+  assert.equal(boundListed.source_provider_id, "prof-cloud-a");
+  assert.equal(boundListed.applied_hash, "sha256-hash-v1");
+
+  // Manual edit without binding metadata detaches the binding (becomes device-only)
+  const detached = await unary<Record<string, unknown>>(clientMesh, "save_provider", {
+    agent_id: "claude",
+    provider_id: String(boundProvider.id),
+    name: "Manual Override",
+    base_url: "https://manual.example.com",
+  });
+  assert.equal(detached.source_provider_id, null);
+  assert.equal((await unary<BindingsResp>(clientMesh, "list_provider_bindings")).bindings.length, 0);
+
+  // Re-attach then remove cleans up state.db binding
+  await unary(clientMesh, "save_provider", {
+    agent_id: "claude",
+    provider_id: String(boundProvider.id),
+    name: "Cloud Profile A",
+    base_url: "https://cloud-a.example.com/anthropic",
+    source_provider_id: "prof-cloud-a",
+    source_format: "anthropic-messages",
+    applied_hash: "sha256-hash-v2",
+    applied_summary: {
+      name: "Cloud Profile A",
+      base_url: "https://cloud-a.example.com/anthropic",
+      key_fingerprint: "deadbeef",
+      format: "anthropic-messages",
+      models: [],
+    },
+  });
+  assert.equal((await unary<BindingsResp>(clientMesh, "list_provider_bindings")).bindings.length, 1);
+  await unary(clientMesh, "remove_provider", { agent_id: "claude", provider_id: String(boundProvider.id) });
+  assert.equal((await unary<BindingsResp>(clientMesh, "list_provider_bindings")).bindings.length, 0);
+  assert.equal(h.stateDb.listProviderBindings().length, 0);
+
   // CC Switch's own state is back to official-claude, with schema and other tables preserved
   const after = ccSnapshot(dbPath);
   assert.equal(after.journal, before.journal);
@@ -1181,6 +1263,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
       ["list", {}],
       ["enable", { agent_id: "claude" }],
       ["list_providers", { agent_id: "claude" }],
+      ["list_provider_bindings", {}],
       ["update_settings", { agent_id: "codex", args: ["x"] }],
       ["auth_status", { agent_id: "claude" }],
       ["sign_out", { agent_id: "claude" }],

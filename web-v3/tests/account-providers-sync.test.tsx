@@ -14,7 +14,7 @@ import {
   type ProviderSyncContext,
 } from "@/lib/providers/sync"
 import { vault } from "@/lib/storage/idb"
-import { AccountProviderForm } from "@/components/workbench/account-providers-settings"
+import { ModelProfileEditor } from "@/components/workbench/model-profile-editor"
 import { fallbackProviderCapabilities } from "@/components/workbench/agent-models"
 import { settingsSectionFrom, visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import type { UserProviderRecordView } from "@/lib/types/v3"
@@ -311,7 +311,7 @@ describe("account-level providers: E2EE crypto, local-first sync, device apply &
     ).rejects.toThrow(/not supported/)
   })
 
-  it("keeps Model Credentials inside Account & Cloud (signed-in only) and renders AccountProviderForm", () => {
+  it("keeps Model Credentials inside Account & Cloud (signed-in only) and renders ModelProfileEditor", () => {
     const offlineSections = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
     expect(offlineSections.some((s) => s.id === "providers")).toBe(false)
     expect(offlineSections.every((s) => s.group === "app")).toBe(true)
@@ -323,13 +323,22 @@ describe("account-level providers: E2EE crypto, local-first sync, device apply &
     expect(settingsSectionFrom("#models")).toBe("providers")
 
     const html = renderToStaticMarkup(
-      <AccountProviderForm provider={null} onClose={() => {}} save={async () => true} />
+      <ModelProfileEditor
+        profile={null}
+        onBack={() => {}}
+        onSaveCustom={async () => null}
+        onSaveTokensOverrides={async () => {}}
+        onOpenTokensConnect={() => {}}
+        onRefreshTokens={async () => {}}
+        onApply={() => {}}
+        onRemove={async () => {}}
+      />
     )
-    expect(html).toContain("acct-provider-name")
-    expect(html).toContain("acct-provider-format")
-    expect(html).toContain("acct-provider-url")
-    expect(html).toContain("acct-provider-key")
-    expect(html).toContain("acct-provider-model")
-    expect(html).toContain("acct-provider-extra-models")
+    expect(html).toContain("profile-editor-name")
+    expect(html).toContain("profile-editor-default-key")
+    expect(html).toContain("Anthropic Messages")
+    expect(html).toContain("OpenAI Responses")
+    expect(html).toContain("OpenAI Chat Completions")
+    expect(html).toContain("Google Gemini")
   })
 })

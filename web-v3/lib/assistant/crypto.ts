@@ -8,7 +8,13 @@
 
 import { sha256HexOfBytes } from "@/lib/crypto/sha256"
 import { requireSubtleCrypto } from "@/lib/crypto/webcrypto"
-import type { AssistantKeyEnvelopeView, ProviderApiFormat } from "@/lib/types/v3"
+import type {
+  AssistantKeyEnvelopeView,
+  ProfileEndpointConfig,
+  ProfileModelEntry,
+  ProfileModelMode,
+  ProviderApiFormat,
+} from "@/lib/types/v3"
 
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000
 
@@ -358,12 +364,17 @@ export async function computeConversationHash(
 // ---------------------------------------------------------------------------
 
 export interface ProviderPlainPayload {
+  schema_version?: number
+  model_mode?: ProfileModelMode
   name: string
   base_url: string
   api_format: ProviderApiFormat
   api_key: string
   model?: string
   models: string[]
+  endpoints?: ProfileEndpointConfig[]
+  model_entries?: ProfileModelEntry[]
+  models_fetched_at?: number | null
 }
 
 function providerAad(userId: string, providerId: string): Uint8Array<ArrayBuffer> {
@@ -374,14 +385,40 @@ function providerAad(userId: string, providerId: string): Uint8Array<ArrayBuffer
 }
 
 export async function computeProviderHash(payload: ProviderPlainPayload): Promise<string> {
-  const canonical = {
-    name: payload.name.trim(),
-    base_url: payload.base_url.trim(),
-    api_format: payload.api_format,
-    api_key: payload.api_key.trim(),
-    model: payload.model?.trim() || "",
-    models: payload.models.map((m) => m.trim()).filter(Boolean),
-  }
+  const isV2 =
+    (payload.schema_version ?? 1) >= 2 ||
+    (Array.isArray(payload.endpoints) && payload.endpoints.length > 0) ||
+    Array.isArray(payload.model_entries)
+  const canonical = isV2
+    ? {
+        schema_version: 2,
+        model_mode: payload.model_mode ?? "manual",
+        name: payload.name.trim(),
+        api_key: payload.api_key.trim(),
+        endpoints: (payload.endpoints ?? [])
+          .map((ep) => ({
+            format: ep.format,
+            base_url: ep.base_url.trim().replace(/\/+$/, ""),
+            api_key: ep.api_key?.trim() || "",
+          }))
+          .sort((a, b) => a.format.localeCompare(b.format)),
+        model_entries: (payload.model_entries ?? []).map((m) => ({
+          id: m.id.trim(),
+          name: m.name?.trim() || "",
+          formats: m.formats ? [...m.formats].sort() : [],
+          reasoning: m.reasoning ?? "",
+          enabled: m.enabled !== false,
+          source: m.source ?? "manual",
+        })),
+      }
+    : {
+        name: payload.name.trim(),
+        base_url: payload.base_url.trim(),
+        api_format: payload.api_format,
+        api_key: payload.api_key.trim(),
+        model: payload.model?.trim() || "",
+        models: payload.models.map((m) => m.trim()).filter(Boolean),
+      }
   const raw = new TextEncoder().encode(JSON.stringify(canonical))
   const buf = new Uint8Array(new ArrayBuffer(raw.byteLength))
   buf.set(raw)

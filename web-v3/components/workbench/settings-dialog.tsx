@@ -16,13 +16,13 @@ import {
   ExternalLinkIcon,
   InfoIcon,
   KeyRoundIcon,
+  LayersIcon,
   ListPlusIcon,
   LockIcon,
   LogOutIcon,
   MonitorIcon,
   MoonIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
   SunIcon,
   TerminalIcon,
   Trash2Icon,
@@ -116,7 +116,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     id: "providers",
     group: "cloud",
     label: "settings.nav.providers",
-    Icon: SparklesIcon,
+    Icon: LayersIcon,
     keywords: "providers models credentials api key byok openai anthropic gemini 模型 凭据 供应商 密钥",
     cloudOnly: true,
   },
@@ -894,6 +894,7 @@ function SettingsBody({
           onClose={onClose}
           driveEnabled={driveEnabled}
           onOpenSyncPin={activeAccount ? () => onSection("syncPin") : undefined}
+          onOpenProviders={activeAccount ? () => onSection("providers") : undefined}
         />
       )}
 

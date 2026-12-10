@@ -25,7 +25,9 @@ import {
   formatFromAiSdkNpm,
   gooseConfigDir as resolveGooseConfigDir,
   isValidApiFormat,
+  isValidReasoningEffort,
   normalizeProviderModels,
+  normalizeProviderModelSpecs,
   patchGooseConfigYaml,
   patchKimiConfigToml,
   patchMinimaxConfigYaml,
@@ -35,6 +37,7 @@ import {
   PROVIDER_API_FORMATS,
   providerCapabilitiesForAgent,
   providerCapabilitiesForApp,
+  REASONING_EFFORTS,
   xdgConfigHome,
   type ActiveProviderPayload,
   type CcSwitchApp,
@@ -46,7 +49,9 @@ import {
   type ProviderAgentId,
   type ProviderApiFormat,
   type ProviderAppCapabilities,
+  type ProviderModelSpec,
   type QwenStash,
+  type ReasoningEffort,
 } from "./provider-formats.js";
 
 installSqliteWarningFilter();
@@ -57,10 +62,13 @@ export {
   PROVIDER_API_FORMATS,
   providerCapabilitiesForAgent,
   providerCapabilitiesForApp,
+  REASONING_EFFORTS,
   type CcSwitchApp,
   type ProviderAgentId,
   type ProviderApiFormat,
   type ProviderAppCapabilities,
+  type ProviderModelSpec,
+  type ReasoningEffort,
 };
 
 /** One provider, as the client sees it: its key never leaves the device (`has_key` only). */
@@ -75,6 +83,8 @@ export interface CcSwitchProvider {
   model?: string;
   /** Full configured model id list (primary model first when present). */
   models?: string[];
+  /** Optional per-model metadata (display name + reasoning effort) when configured. */
+  modelSpecs?: ProviderModelSpec[];
   hasKey: boolean;
   /** It is the app's own sign-in, not an address of its own. */
   official: boolean;
@@ -94,6 +104,8 @@ export interface CcSwitchProviderInput {
   model?: string;
   /** Optional full list of models for multi-model agents. */
   models?: readonly string[];
+  /** Optional per-model metadata (display name + reasoning effort). */
+  modelSpecs?: readonly ProviderModelSpec[];
 }
 
 export interface CcSwitchList {
@@ -181,6 +193,8 @@ interface Target {
   apiFormat?: ProviderApiFormat;
   model?: string;
   models?: string[];
+  /** Optional per-model metadata (display name + reasoning effort). */
+  modelSpecs?: ProviderModelSpec[];
   /** Preserved Pi rich model specs when reading/updating CC Switch `pi` rows. */
   rawPiModels?: Record<string, unknown>[];
   /** Extra variables besides the address, key and model. */
@@ -238,6 +252,7 @@ const CLAUDE_FLOOR_TOP = new Set([
   "smallFastModel",
   "apiKey",
   "model",
+  "effortLevel",
   "fallbackModel",
   "modelOverrides",
   "modelPicker",
@@ -267,6 +282,7 @@ const CLAUDE_FLOOR_ENV_KEYS = new Set([
   "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
   "CLAUDE_CODE_OAUTH_SCOPES",
   "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+  "MAX_THINKING_TOKENS",
 ]);
 
 const CLAUDE_EXCLUSIVE_ENV = new Set([
@@ -308,6 +324,7 @@ const CLAUDE_HOT_UNSET_ENV = new Set([
   "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
   "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
   "CLAUDE_CODE_SUBAGENT_MODEL",
+  "MAX_THINKING_TOKENS",
 ]);
 
 function isClaudeFloorEnv(key: string): boolean {
@@ -416,6 +433,61 @@ export class CcSwitchStore {
       }
       return out;
     });
+  }
+
+  /** Whether CC Switch's local proxy takeover is actively managing `app`. */
+  isProxyTakeoverActive(app: CcSwitchApp): boolean {
+    if (this.#isLiveStateProxy(app)) return true;
+    if (!this.available) return false;
+    try {
+      return this.#read((db) => this.#isDbProxyTakeover(db, app));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Batch-inspect current provider ids, existing provider ids, and proxy takeover state in one DB open. */
+  inspectApps(apps: readonly CcSwitchApp[]): {
+    currentIds: Partial<Record<CcSwitchApp, string>>;
+    existingIdsByApp: Partial<Record<CcSwitchApp, Set<string>>>;
+    proxyActive: Partial<Record<CcSwitchApp, boolean>>;
+  } {
+    const currentIds: Partial<Record<CcSwitchApp, string>> = {};
+    const existingIdsByApp: Partial<Record<CcSwitchApp, Set<string>>> = {};
+    const proxyActive: Partial<Record<CcSwitchApp, boolean>> = {};
+    if (apps.length === 0) return { currentIds, existingIdsByApp, proxyActive };
+
+    const liveStateApps = this.#readLiveStateApps();
+    for (const app of apps) {
+      const entry = asRecord(liveStateApps?.[app]);
+      proxyActive[app] = entry?.mode === "proxy";
+    }
+    if (!this.available) {
+      return { currentIds, existingIdsByApp, proxyActive };
+    }
+    const settings = this.#readCcSettings();
+    this.#read((db) => {
+      const hasProxyTable = Boolean(
+        db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'proxy_config'").get(),
+      );
+      for (const app of apps) {
+        const id = this.#currentIdIn(db, app, settings);
+        if (id !== undefined) currentIds[app] = id;
+        const rows = db.prepare("SELECT id FROM providers WHERE app_type = ?").all(app) as { id?: string }[];
+        const ids = new Set<string>();
+        for (const row of rows) {
+          if (typeof row.id === "string") ids.add(row.id);
+        }
+        existingIdsByApp[app] = ids;
+        if (!proxyActive[app] && hasProxyTable) {
+          const row = db
+            .prepare("SELECT live_takeover_active FROM proxy_config WHERE app_type = ?")
+            .get(app) as { live_takeover_active?: number } | undefined;
+          if (row?.live_takeover_active) proxyActive[app] = true;
+        }
+      }
+    });
+    return { currentIds, existingIdsByApp, proxyActive };
   }
 
   /** The app's providers; a device without CC Switch has none (`available: false`, never an error). */
@@ -586,9 +658,10 @@ export class CcSwitchStore {
     if (input.apiFormat !== undefined && !caps.supportedFormats.includes(input.apiFormat)) {
       throw new CcSwitchError("provider_invalid", `unsupported API format "${input.apiFormat}" for ${app}`);
     }
-    const normalizedModels = normalizeProviderModels(
+    const normalizedModels = normalizeProviderModelSpecs(
       input.model === "" ? undefined : input.model,
       input.models,
+      input.modelSpecs,
     );
     if (caps.requiresModel && normalizedModels.models.length === 0) {
       throw new CcSwitchError("provider_invalid", `${app} requires at least one model ID`);
@@ -610,6 +683,7 @@ export class CcSwitchStore {
             effectiveFormat,
             normalizedModels.model,
             normalizedModels.models,
+            input.modelSpecs !== undefined ? normalizedModels.modelSpecs : undefined,
           );
           db.prepare(
             "INSERT INTO providers (id, app_type, name, settings_config, created_at, sort_index, meta, is_current) VALUES (?, ?, ?, ?, ?, ?, '{}', 0)",
@@ -630,6 +704,7 @@ export class CcSwitchStore {
           input.apiFormat,
           input.model,
           input.models,
+          input.modelSpecs !== undefined ? normalizedModels.modelSpecs : undefined,
         );
         const updatedRow: ProviderRow = { ...row, name, settings_config: JSON.stringify(config) };
         if (activeId === id) {
@@ -772,26 +847,37 @@ export class CcSwitchStore {
     writePrivateAtomic(this.settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   }
 
+  #readLiveStateApps(): Record<string, unknown> | undefined {
+    if (!existsSync(this.liveStatePath)) return undefined;
+    try {
+      const liveState = parseJsonStrict(readFileSync(this.liveStatePath, "utf8"));
+      return asRecord(liveState.apps);
+    } catch {
+      return undefined;
+    }
+  }
+
+  #isLiveStateProxy(app: CcSwitchApp): boolean {
+    const apps = this.#readLiveStateApps();
+    const entry = asRecord(apps?.[app]);
+    return entry?.mode === "proxy";
+  }
+
+  #isDbProxyTakeover(db: DatabaseSync, app: CcSwitchApp): boolean {
+    const hasTable = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'proxy_config'").get();
+    if (!hasTable) return false;
+    const row = db
+      .prepare("SELECT live_takeover_active FROM proxy_config WHERE app_type = ?")
+      .get(app) as { live_takeover_active?: number } | undefined;
+    return Boolean(row?.live_takeover_active);
+  }
+
   #assertNotProxyTakeover(app: CcSwitchApp): void {
-    if (existsSync(this.liveStatePath)) {
-      try {
-        const liveState = parseJsonStrict(readFileSync(this.liveStatePath, "utf8"));
-        const apps = asRecord(liveState.apps);
-        const entry = asRecord(apps?.[app]);
-        if (entry?.mode === "proxy") {
-          throw new CcSwitchError("cc_switch_proxy_active", `CC Switch local proxy is managing ${app}: switch or disable proxy in CC Switch first`);
-        }
-      } catch (err) {
-        if (err instanceof CcSwitchError) throw err;
-      }
+    if (this.#isLiveStateProxy(app)) {
+      throw new CcSwitchError("cc_switch_proxy_active", `CC Switch local proxy is managing ${app}: switch or disable proxy in CC Switch first`);
     }
     if (this.available) {
-      const takeover = this.#read((db) => {
-        const hasTable = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'proxy_config'").get();
-        if (!hasTable) return false;
-        const row = db.prepare("SELECT live_takeover_active FROM proxy_config WHERE app_type = ?").get(app) as { live_takeover_active?: number } | undefined;
-        return Boolean(row?.live_takeover_active);
-      });
+      const takeover = this.#read((db) => this.#isDbProxyTakeover(db, app));
       if (takeover) {
         throw new CcSwitchError("cc_switch_proxy_active", `CC Switch local proxy is managing ${app}: switch or disable proxy in CC Switch first`);
       }
@@ -1261,7 +1347,7 @@ function isOfficialRow(app: CcSwitchApp, row: ProviderRow): boolean {
 function toProvider(app: CcSwitchApp, row: ProviderRow, activeId: string | undefined): CcSwitchProvider {
   const target = targetOf(app, row);
   const official = isOfficialRow(app, row);
-  const normalizedModels = normalizeProviderModels(target.model, target.models);
+  const normalizedModels = normalizeProviderModelSpecs(target.model, target.models, target.modelSpecs);
   return {
     id: row.id,
     name: row.name,
@@ -1269,6 +1355,7 @@ function toProvider(app: CcSwitchApp, row: ProviderRow, activeId: string | undef
     ...(target.apiFormat !== undefined ? { apiFormat: target.apiFormat } : {}),
     ...(normalizedModels.model !== undefined ? { model: normalizedModels.model } : {}),
     ...(normalizedModels.models.length > 0 ? { models: normalizedModels.models } : {}),
+    ...(hasRichSpecs(normalizedModels.modelSpecs) ? { modelSpecs: normalizedModels.modelSpecs } : {}),
     hasKey: Boolean(target.apiKey),
     official,
     current: activeId !== undefined ? row.id === activeId : Boolean(row.is_current),
@@ -1280,7 +1367,7 @@ function toActivePayload(app: CcSwitchApp, row: ProviderRow): ActiveProviderPayl
   const target = targetOf(app, row);
   if (!target.baseUrl || !target.apiKey) return undefined;
   const caps = providerCapabilitiesForApp(app);
-  const normalized = normalizeProviderModels(target.model, target.models);
+  const normalized = normalizeProviderModelSpecs(target.model, target.models, target.modelSpecs);
   return {
     name: row.name,
     baseUrl: target.baseUrl,
@@ -1288,6 +1375,7 @@ function toActivePayload(app: CcSwitchApp, row: ProviderRow): ActiveProviderPayl
     apiFormat: target.apiFormat ?? caps.defaultFormat,
     ...(normalized.model !== undefined ? { model: normalized.model } : {}),
     models: normalized.models,
+    ...(normalized.modelSpecs.length > 0 ? { modelSpecs: normalized.modelSpecs } : {}),
     ...(target.rawPiModels ? { rawPiModels: target.rawPiModels } : {}),
   };
 }
@@ -1529,6 +1617,100 @@ function strings(value: unknown): Record<string, string> {
 
 const CLAUDE_KEYS = new Set(["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"]);
 
+function hasRichSpecs(specs: readonly ProviderModelSpec[] | undefined): boolean {
+  if (!specs || specs.length === 0) return false;
+  return specs.some((s) => (s.name !== undefined && s.name !== s.id) || s.reasoning !== undefined);
+}
+
+function parseStoredModelSpecs(raw: unknown): ProviderModelSpec[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ProviderModelSpec[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec || typeof rec.id !== "string" || !rec.id.trim()) continue;
+    const id = rec.id.trim();
+    const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : undefined;
+    const reasoning = isValidReasoningEffort(rec.reasoning) ? rec.reasoning : undefined;
+    out.push({
+      id,
+      ...(name ? { name } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function primaryReasoningOf(
+  model: string | undefined,
+  modelSpecs: readonly ProviderModelSpec[] | undefined,
+): ReasoningEffort | undefined {
+  if (!modelSpecs || modelSpecs.length === 0) return undefined;
+  const match = model ? modelSpecs.find((s) => s.id === model) : modelSpecs[0];
+  return match && isValidReasoningEffort(match.reasoning) ? match.reasoning : undefined;
+}
+
+function applyClaudeReasoning(
+  targetConfig: Record<string, unknown>,
+  env: Record<string, unknown>,
+  reasoning: ReasoningEffort | undefined,
+): void {
+  if (reasoning === "off") {
+    env.MAX_THINKING_TOKENS = "0";
+    delete targetConfig.effortLevel;
+  } else if (reasoning === "minimal") {
+    targetConfig.effortLevel = "low";
+    delete env.MAX_THINKING_TOKENS;
+  } else if (reasoning === "low" || reasoning === "medium" || reasoning === "high") {
+    targetConfig.effortLevel = reasoning;
+    delete env.MAX_THINKING_TOKENS;
+  } else {
+    delete targetConfig.effortLevel;
+    if (env.MAX_THINKING_TOKENS === "0") delete env.MAX_THINKING_TOKENS;
+  }
+}
+
+function codexReasoningFor(reasoning: ReasoningEffort | undefined): string | undefined {
+  if (reasoning === "minimal" || reasoning === "low" || reasoning === "medium" || reasoning === "high") {
+    return reasoning;
+  }
+  return undefined;
+}
+
+function buildOpenCodeModelEntry(
+  id: string,
+  spec: ProviderModelSpec | undefined,
+  fallback?: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!spec) {
+    return fallback ? { ...fallback } : { name: id };
+  }
+  const entry: Record<string, unknown> = { ...(fallback ?? {}), name: spec.name?.trim() || id };
+  if (spec.reasoning !== undefined && spec.reasoning !== null) {
+    entry.reasoning = spec.reasoning !== "off";
+    if (spec.reasoning !== "off") {
+      const prevOpts = asRecord(entry.options) ? { ...(entry.options as Record<string, unknown>) } : {};
+      prevOpts.reasoningEffort = spec.reasoning;
+      entry.options = prevOpts;
+    } else {
+      const prevOpts = asRecord(entry.options) ? { ...(entry.options as Record<string, unknown>) } : undefined;
+      if (prevOpts && "reasoningEffort" in prevOpts) {
+        delete prevOpts.reasoningEffort;
+        if (Object.keys(prevOpts).length > 0) entry.options = prevOpts;
+        else delete entry.options;
+      }
+    }
+  } else {
+    delete entry.reasoning;
+    const prevOpts = asRecord(entry.options) ? { ...(entry.options as Record<string, unknown>) } : undefined;
+    if (prevOpts && "reasoningEffort" in prevOpts) {
+      delete prevOpts.reasoningEffort;
+      if (Object.keys(prevOpts).length > 0) entry.options = prevOpts;
+      else delete entry.options;
+    }
+  }
+  return entry;
+}
+
 function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
   const config = parseJson(row.settings_config);
   if (app === "claude") {
@@ -1536,11 +1718,22 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
     const baseUrl = env.ANTHROPIC_BASE_URL?.trim() || undefined;
     const rest = Object.fromEntries(Object.entries(env).filter(([key]) => !CLAUDE_KEYS.has(key)));
     const apiKey = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY;
+    const claudeReasoning: ReasoningEffort | undefined =
+      env.MAX_THINKING_TOKENS === "0"
+        ? "off"
+        : isValidReasoningEffort(config.effortLevel)
+          ? config.effortLevel
+          : undefined;
+    const modelSpecs =
+      env.ANTHROPIC_MODEL && claudeReasoning !== undefined
+        ? [{ id: env.ANTHROPIC_MODEL, reasoning: claudeReasoning }]
+        : undefined;
     return {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
       apiFormat: "anthropic-messages",
       ...(env.ANTHROPIC_MODEL ? { model: env.ANTHROPIC_MODEL, models: [env.ANTHROPIC_MODEL] } : {}),
+      ...(modelSpecs ? { modelSpecs } : {}),
       ...(Object.keys(rest).length > 0 ? { env: rest } : {}),
     };
   }
@@ -1583,11 +1776,19 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
       auth.OPENAI_API_KEY?.trim() ||
       (envKey !== undefined ? auth[envKey]?.trim() : undefined) ||
       undefined;
+    const codexReasoning = isValidReasoningEffort(toml.root.model_reasoning_effort)
+      ? toml.root.model_reasoning_effort
+      : undefined;
+    const modelSpecs =
+      toml.root.model && codexReasoning !== undefined
+        ? [{ id: toml.root.model, reasoning: codexReasoning }]
+        : undefined;
     return {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
       apiFormat,
       ...(toml.root.model ? { model: toml.root.model, models: [toml.root.model] } : {}),
+      ...(modelSpecs ? { modelSpecs } : {}),
     };
   }
   if (app === "pi") {
@@ -1596,24 +1797,30 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
     const apiFormat: ProviderApiFormat = isValidApiFormat(config.api) ? config.api : "openai-completions";
     const rawPiModels: Record<string, unknown>[] = [];
     const modelIds: string[] = [];
+    const derivedSpecs: ProviderModelSpec[] = [];
     if (Array.isArray(config.models)) {
       for (const m of config.models) {
         if (typeof m === "string" && m.trim()) {
           modelIds.push(m.trim());
         } else if (asRecord(m) && typeof m.id === "string" && m.id.trim()) {
+          const id = m.id.trim();
           rawPiModels.push(m);
-          modelIds.push(m.id.trim());
+          modelIds.push(id);
+          const displayName = typeof m.name === "string" && m.name.trim() && m.name.trim() !== id ? m.name.trim() : undefined;
+          if (displayName) derivedSpecs.push({ id, name: displayName });
         }
       }
     }
+    const storedSpecs = parseStoredModelSpecs(config.aaModelSpecs);
     const primary = typeof config.defaultModel === "string" && config.defaultModel.trim() ? config.defaultModel.trim() : modelIds[0];
-    const normalized = normalizeProviderModels(primary, modelIds);
+    const normalized = normalizeProviderModelSpecs(primary, modelIds, storedSpecs ?? (derivedSpecs.length > 0 ? derivedSpecs : undefined));
     return {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
       apiFormat,
       ...(normalized.model ? { model: normalized.model } : {}),
       ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+      ...(hasRichSpecs(normalized.modelSpecs) ? { modelSpecs: normalized.modelSpecs } : {}),
       ...(rawPiModels.length > 0 ? { rawPiModels } : {}),
     };
   }
@@ -1636,17 +1843,40 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
       : Array.isArray(config.models)
         ? config.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
         : [];
+    const parsedSpecs: ProviderModelSpec[] = [];
+    if (rawModelsMap) {
+      for (const id of modelIds) {
+        const rec = asRecord(rawModelsMap[id]);
+        if (!rec) continue;
+        const displayName = typeof rec.name === "string" && rec.name.trim() && rec.name.trim() !== id ? rec.name.trim() : undefined;
+        const mOpts = asRecord(rec.options);
+        const reasoning: ReasoningEffort | undefined =
+          rec.reasoning === false
+            ? "off"
+            : isValidReasoningEffort(mOpts?.reasoningEffort)
+              ? mOpts.reasoningEffort
+              : undefined;
+        if (displayName || reasoning !== undefined) {
+          parsedSpecs.push({
+            id,
+            ...(displayName ? { name: displayName } : {}),
+            ...(reasoning !== undefined ? { reasoning } : {}),
+          });
+        }
+      }
+    }
     const primary =
       (typeof config.defaultModel === "string" && config.defaultModel.trim()) ||
       (typeof config.model === "string" && config.model.trim()) ||
       modelIds[0];
-    const normalized = normalizeProviderModels(primary, modelIds);
+    const normalized = normalizeProviderModelSpecs(primary, modelIds, parsedSpecs.length > 0 ? parsedSpecs : undefined);
     return {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
       apiFormat,
       ...(normalized.model ? { model: normalized.model } : {}),
       ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+      ...(hasRichSpecs(normalized.modelSpecs) ? { modelSpecs: normalized.modelSpecs } : {}),
     };
   }
 
@@ -1659,13 +1889,15 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
     ? config.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
     : [];
   const primary = (typeof config.model === "string" && config.model.trim()) || rawModels[0] || undefined;
-  const normalized = normalizeProviderModels(primary, rawModels);
+  const storedSpecs = parseStoredModelSpecs(config.modelSpecs);
+  const normalized = normalizeProviderModelSpecs(primary, rawModels, storedSpecs);
   return {
     ...(baseUrl !== undefined ? { baseUrl } : {}),
     ...(apiKey ? { apiKey } : {}),
     apiFormat,
     ...(normalized.model ? { model: normalized.model } : {}),
     ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+    ...(hasRichSpecs(normalized.modelSpecs) ? { modelSpecs: normalized.modelSpecs } : {}),
   };
 }
 
@@ -1678,9 +1910,20 @@ function newSettings(
   apiFormat: ProviderApiFormat,
   model: string | undefined,
   models: readonly string[],
+  modelSpecs?: readonly ProviderModelSpec[],
 ): Record<string, unknown> {
   if (app === "claude") {
-    return { env: { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: apiKey, ...(model !== undefined ? { ANTHROPIC_MODEL: model } : {}) } };
+    const env: Record<string, unknown> = {
+      ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_AUTH_TOKEN: apiKey,
+      ...(model !== undefined ? { ANTHROPIC_MODEL: model } : {}),
+    };
+    const out: Record<string, unknown> = { env };
+    const reasoning = primaryReasoningOf(model, modelSpecs);
+    if (reasoning !== undefined) {
+      applyClaudeReasoning(out, env, reasoning);
+    }
+    return out;
   }
   if (app === "agy") {
     const wireProtocol = apiFormat === "openai-completions" ? "openai" : "genai";
@@ -1700,9 +1943,11 @@ function newSettings(
   }
   if (app === "codex") {
     const wireApi = apiFormat === "openai-completions" ? "chat" : "responses";
+    const effort = codexReasoningFor(primaryReasoningOf(model, modelSpecs));
     const lines = [
       'model_provider = "custom"',
       ...(model !== undefined ? [`model = ${tomlString(model)}`] : []),
+      ...(effort !== undefined ? [`model_reasoning_effort = ${tomlString(effort)}`] : []),
       "",
       "[model_providers.custom]",
       'name = "custom"',
@@ -1714,28 +1959,42 @@ function newSettings(
     return { auth: { OPENAI_API_KEY: apiKey }, config: lines.join("\n") };
   }
   if (app === "pi") {
-    const normalized = normalizeProviderModels(model, models);
+    const normalized = normalizeProviderModelSpecs(model, models, modelSpecs);
+    const specById = new Map(normalized.modelSpecs.map((s) => [s.id, s]));
     return {
       name,
       baseUrl,
       api: apiFormat,
       apiKey,
       ...(normalized.model ? { defaultModel: normalized.model } : {}),
-      models: normalized.models.map((id) => ({ id, name: id })),
+      models: normalized.models.map((id) => {
+        const spec = specById.get(id);
+        return {
+          id,
+          name: spec?.name?.trim() || id,
+          ...(spec?.reasoning !== undefined && spec.reasoning !== null
+            ? { reasoning: spec.reasoning !== "off" }
+            : {}),
+        };
+      }),
+      ...(hasRichSpecs(normalized.modelSpecs) ? { aaModelSpecs: normalized.modelSpecs } : {}),
     };
   }
   if (app === "opencode" || app === "kilo") {
-    const normalized = normalizeProviderModels(model, models);
+    const normalized = normalizeProviderModelSpecs(model, models, modelSpecs);
+    const specById = new Map(normalized.modelSpecs.map((s) => [s.id, s]));
     return {
       npm: aiSdkNpmForFormat(apiFormat),
       apiFormat,
       name,
       options: { baseURL: baseUrl, apiKey },
       ...(normalized.model ? { defaultModel: normalized.model } : {}),
-      models: Object.fromEntries(normalized.models.map((id) => [id, { name: id }])),
+      models: Object.fromEntries(
+        normalized.models.map((id) => [id, buildOpenCodeModelEntry(id, specById.get(id))]),
+      ),
     };
   }
-  const normalized = normalizeProviderModels(model, models);
+  const normalized = normalizeProviderModelSpecs(model, models, modelSpecs);
   return {
     name,
     baseUrl,
@@ -1743,6 +2002,7 @@ function newSettings(
     apiFormat,
     ...(normalized.model ? { model: normalized.model } : {}),
     models: normalized.models,
+    ...(hasRichSpecs(normalized.modelSpecs) ? { modelSpecs: normalized.modelSpecs } : {}),
   };
 }
 
@@ -1756,8 +2016,10 @@ function changedSettings(
   apiFormat: ProviderApiFormat | undefined,
   model: string | undefined,
   models: readonly string[] | undefined,
+  modelSpecs?: readonly ProviderModelSpec[],
 ): Record<string, unknown> {
   if (app === "claude") {
+    const out: Record<string, unknown> = { ...config };
     const env: Record<string, unknown> = { ...((config.env as Record<string, unknown> | undefined) ?? {}), ANTHROPIC_BASE_URL: baseUrl };
     if (apiKey !== undefined) {
       if (env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN) env.ANTHROPIC_API_KEY = apiKey;
@@ -1765,7 +2027,12 @@ function changedSettings(
     }
     if (model === "") delete env.ANTHROPIC_MODEL;
     else if (model !== undefined) env.ANTHROPIC_MODEL = model;
-    return { ...config, env };
+    if (modelSpecs !== undefined) {
+      const effectiveModel = typeof env.ANTHROPIC_MODEL === "string" ? env.ANTHROPIC_MODEL : undefined;
+      applyClaudeReasoning(out, env, primaryReasoningOf(effectiveModel, modelSpecs));
+    }
+    out.env = env;
+    return out;
   }
   if (app === "agy") {
     const env: Record<string, unknown> = { ...((config.env as Record<string, unknown> | undefined) ?? {}), GOOGLE_GEMINI_BASE_URL: baseUrl };
@@ -1815,12 +2082,18 @@ function changedSettings(
   }
   if (app === "codex") {
     let text = typeof config.config === "string" ? config.config : "";
-    const providerId = readToml(text).root.model_provider ?? "custom";
+    const parsedRoot = readToml(text).root;
+    const providerId = parsedRoot.model_provider ?? "custom";
     text = setTomlValue(text, `model_providers.${providerId}`, "base_url", baseUrl);
     if (apiFormat !== undefined) {
       text = setTomlValue(text, `model_providers.${providerId}`, "wire_api", apiFormat === "openai-completions" ? "chat" : "responses");
     }
     if (model !== undefined) text = setTomlValue(text, "", "model", model === "" ? undefined : model);
+    if (modelSpecs !== undefined) {
+      const effectiveModel = model === "" ? undefined : (model ?? parsedRoot.model);
+      const effort = codexReasoningFor(primaryReasoningOf(effectiveModel, modelSpecs));
+      text = setTomlValue(text, "", "model_reasoning_effort", effort);
+    }
     const auth = { ...((config.auth as object | undefined) ?? {}), ...(apiKey !== undefined ? { OPENAI_API_KEY: apiKey } : {}) };
     return { ...config, auth, config: text };
   }
@@ -1836,18 +2109,33 @@ function changedSettings(
         existingIds.push(m.id.trim());
       }
     }
+    const existingSpecs = parseStoredModelSpecs(config.aaModelSpecs);
+    const effectiveSpecs = modelSpecs !== undefined ? modelSpecs : existingSpecs;
     const nextNormalized =
-      models !== undefined || model !== undefined
-        ? normalizeProviderModels(model === "" ? undefined : model, models ?? existingIds)
-        : normalizeProviderModels(
+      models !== undefined || model !== undefined || modelSpecs !== undefined
+        ? normalizeProviderModelSpecs(model === "" ? undefined : model, models ?? (modelSpecs !== undefined ? undefined : existingIds), effectiveSpecs)
+        : normalizeProviderModelSpecs(
             typeof config.defaultModel === "string" ? config.defaultModel : existingIds[0],
             existingIds,
+            effectiveSpecs,
           );
+    const specById = new Map(nextNormalized.modelSpecs.map((s) => [s.id, s]));
     const nextModels = nextNormalized.models.map((id) => {
       const prevObj = richById.get(id);
+      const spec = modelSpecs !== undefined ? specById.get(id) : undefined;
+      if (spec) {
+        const displayName = spec.name?.trim() || id;
+        const baseObj: Record<string, unknown> = prevObj ? { ...prevObj } : {};
+        if (spec.reasoning !== undefined && spec.reasoning !== null) {
+          baseObj.reasoning = spec.reasoning !== "off";
+        } else {
+          delete baseObj.reasoning;
+        }
+        return { ...baseObj, id, name: displayName };
+      }
       return prevObj ? { ...prevObj, id, name: typeof prevObj.name === "string" ? prevObj.name : id } : { id, name: id };
     });
-    return {
+    const out: Record<string, unknown> = {
       ...config,
       name,
       baseUrl,
@@ -1856,6 +2144,12 @@ function changedSettings(
       ...(nextNormalized.model ? { defaultModel: nextNormalized.model } : {}),
       models: nextModels,
     };
+    if (hasRichSpecs(nextNormalized.modelSpecs)) {
+      out.aaModelSpecs = nextNormalized.modelSpecs;
+    } else {
+      delete out.aaModelSpecs;
+    }
+    return out;
   }
   if (app === "opencode" || app === "kilo") {
     const prevOpts = asRecord(config.options) ? { ...(config.options as Record<string, unknown>) } : {};
@@ -1866,15 +2160,21 @@ function changedSettings(
     const prevModelsMap = asRecord(config.models) ? { ...(config.models as Record<string, unknown>) } : {};
     const prevIds = Object.keys(prevModelsMap);
     const nextNormalized =
-      models !== undefined || model !== undefined
-        ? normalizeProviderModels(model === "" ? undefined : model, models ?? prevIds)
-        : normalizeProviderModels(
+      models !== undefined || model !== undefined || modelSpecs !== undefined
+        ? normalizeProviderModelSpecs(model === "" ? undefined : model, models ?? (modelSpecs !== undefined ? undefined : prevIds), modelSpecs)
+        : normalizeProviderModelSpecs(
             typeof config.defaultModel === "string" ? config.defaultModel : prevIds[0],
             prevIds,
+            undefined,
           );
+    const specById = new Map(nextNormalized.modelSpecs.map((s) => [s.id, s]));
     const nextModelsMap: Record<string, unknown> = {};
     for (const id of nextNormalized.models) {
-      nextModelsMap[id] = prevModelsMap[id] ?? { name: id };
+      const prevEntry = asRecord(prevModelsMap[id]);
+      nextModelsMap[id] =
+        modelSpecs !== undefined
+          ? buildOpenCodeModelEntry(id, specById.get(id), prevEntry)
+          : (prevEntry ?? { name: id });
     }
     return {
       ...config,
@@ -1892,11 +2192,13 @@ function changedSettings(
   const prevModels = Array.isArray(config.models)
     ? config.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
     : [];
+  const existingSpecs = parseStoredModelSpecs(config.modelSpecs);
+  const effectiveSpecs = modelSpecs !== undefined ? modelSpecs : existingSpecs;
   const nextNormalized =
-    models !== undefined || model !== undefined
-      ? normalizeProviderModels(model === "" ? undefined : model, models ?? prevModels)
-      : normalizeProviderModels(typeof config.model === "string" ? config.model : prevModels[0], prevModels);
-  return {
+    models !== undefined || model !== undefined || modelSpecs !== undefined
+      ? normalizeProviderModelSpecs(model === "" ? undefined : model, models ?? (modelSpecs !== undefined ? undefined : prevModels), effectiveSpecs)
+      : normalizeProviderModelSpecs(typeof config.model === "string" ? config.model : prevModels[0], prevModels, effectiveSpecs);
+  const out: Record<string, unknown> = {
     ...config,
     name,
     baseUrl,
@@ -1905,6 +2207,12 @@ function changedSettings(
     ...(nextNormalized.model ? { model: nextNormalized.model } : {}),
     models: nextNormalized.models,
   };
+  if (hasRichSpecs(nextNormalized.modelSpecs)) {
+    out.modelSpecs = nextNormalized.modelSpecs;
+  } else {
+    delete out.modelSpecs;
+  }
+  return out;
 }
 
 // ── Section-preserving TOML helpers for Codex `config.toml` ──────────────────────────────────────────────────────

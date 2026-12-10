@@ -145,7 +145,7 @@ export function SplitDialog<Id extends string>({
               )}
               {close}
             </header>
-            <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+            <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
               {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,env(safe-area-inset-bottom))]">{children}</div>}
             </div>
             {!showList && footer && (
@@ -163,7 +163,7 @@ export function SplitDialog<Id extends string>({
                 <h2 className="flex-1 truncate text-base font-semibold">{shown?.label}</h2>
                 {close}
               </header>
-              <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]">
+              <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]">
                 <div className="mx-auto w-full max-w-2xl px-8 pb-10">{children}</div>
               </div>
               {footer && <div className="shrink-0 border-t border-border px-8 py-3">{footer}</div>}

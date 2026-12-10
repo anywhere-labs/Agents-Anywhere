@@ -172,7 +172,6 @@ export function OrchesWorkspace({
     encryptionUnlocked,
     unlockEncryption,
     tokensStatus,
-    enabledTokensModels,
     tokensModelConfigs,
     updateTokensModelConfig,
     tokensError,
@@ -183,8 +182,8 @@ export function OrchesWorkspace({
     hydrated: assistantHydrated,
     activeModel,
     setActiveModel,
-    byokModels,
-    saveByokModel,
+    orchesSelectableModels,
+    saveAccountProvider,
     approvalMode,
     setApprovalMode,
     vfsFiles,
@@ -393,17 +392,40 @@ export function OrchesWorkspace({
       toast.error(t("assistant.byokFillRequired"))
       return
     }
-    await saveByokModel(
-      {
-        id: `byok_${Date.now().toString(36)}`,
-        name: quickName.trim() || quickModel.trim(),
-        format: quickFormat,
-        baseUrl: quickBaseUrl.trim(),
-        model: quickModel.trim(),
-        apiKey: quickApiKey.trim(),
-      },
-      true
-    )
+    const created = await saveAccountProvider({
+      name: quickName.trim() || quickModel.trim(),
+      apiKey: quickApiKey.trim(),
+      modelMode: "manual",
+      endpoints: [
+        {
+          format: quickFormat,
+          baseUrl: quickBaseUrl.trim().replace(/\/+$/, ""),
+          enabled: true,
+        },
+      ],
+      modelEntries: [
+        {
+          id: quickModel.trim(),
+          ...(quickName.trim() && quickName.trim() !== quickModel.trim()
+            ? { name: quickName.trim() }
+            : {}),
+          formats: [quickFormat],
+          enabled: true,
+          source: "manual",
+        },
+      ],
+    })
+    await setActiveModel({
+      source: "byok",
+      byokId: created?.id ?? `byok_${Date.now().toString(36)}`,
+      format: quickFormat,
+      baseUrl: quickBaseUrl.trim().replace(/\/+$/, ""),
+      model: quickModel.trim(),
+      modelName: quickName.trim() || quickModel.trim(),
+      apiKey: quickApiKey.trim(),
+      thinking: activeModel?.thinking ?? "medium",
+      webSearch: activeModel?.webSearch ?? false,
+    })
     setShowQuickByok(false)
     setQuickName("")
     setQuickModel("")
@@ -455,38 +477,43 @@ export function OrchesWorkspace({
 
   const hasModel =
     Boolean(activeModel) &&
-    Boolean(activeModel?.source === "tokens" ? tokensStatus?.key : activeModel?.apiKey)
+    Boolean(
+      activeModel?.source === "tokens"
+        ? tokensStatus?.key
+        : activeModel?.apiKey ||
+            orchesSelectableModels.some(
+              (m) =>
+                (activeModel?.byokId && m.profileId === activeModel.byokId && m.id === activeModel.model) ||
+                (m.baseUrl === activeModel?.baseUrl?.replace(/\/+$/, "") && m.id === activeModel?.model)
+            )
+    )
 
-  // Map Orches model + thinking effort + web search + approval mode into standard `ConfigOption[]` for `<Composer>`!
+  // Map unified Model Gateway models + thinking effort + web search + approval mode into `<Composer>` ConfigOptions.
   const orchesConfig = useMemo<ConfigOption[]>(() => {
     const opts: ConfigOption[] = []
 
-    // 1. Model picker (enabled Tokens Anywhere models grouped by provider + saved custom BYOK models)
-    const modelChoices: ConfigOption["options"] = []
-    for (const m of enabledTokensModels) {
-      modelChoices.push({
-        value: `tokens::${m.id}`,
-        name: m.name,
-        group: m.ownedBy ? `Tokens · ${m.ownedBy}` : "Tokens Anywhere",
+    const modelChoices: ConfigOption["options"] = orchesSelectableModels.map((m) => ({
+      value: m.key,
+      name: m.name,
+      description: m.profileKind === "custom" ? m.baseUrl : undefined,
+      group: m.profileName,
+    }))
+
+    let currentModelVal = ""
+    if (activeModel) {
+      const matched = orchesSelectableModels.find((m) => {
+        if (activeModel.source === "tokens") {
+          return m.profileKind === "tokens-anywhere" && m.id === activeModel.model
+        }
+        return (
+          m.profileKind === "custom" &&
+          ((activeModel.byokId && m.profileId === activeModel.byokId && m.id === activeModel.model) ||
+            (m.baseUrl === activeModel.baseUrl.replace(/\/+$/, "") && m.id === activeModel.model))
+        )
       })
+      currentModelVal = matched?.key ?? ""
     }
-    for (const b of byokModels) {
-      modelChoices.push({
-        value: `byok::${b.id}`,
-        name: b.name || b.model,
-        description: b.baseUrl,
-        group: t("assistant.byokGroup"),
-      })
-    }
-    const currentModelVal = activeModel
-      ? activeModel.source === "tokens"
-        ? `tokens::${activeModel.model}`
-        : `byok::${
-            activeModel.byokId ??
-            byokModels.find((b) => b.baseUrl === activeModel.baseUrl && b.model === activeModel.model)?.id ??
-            "byok-legacy"
-          }`
-      : ""
+
     if (modelChoices.length > 0) {
       opts.push({
         id: "model",
@@ -543,37 +570,36 @@ export function OrchesWorkspace({
     })
 
     return opts
-  }, [activeModel, approvalMode, byokModels, enabledTokensModels, t])
+  }, [activeModel, approvalMode, orchesSelectableModels, t])
 
   const handleOrchesConfig = useCallback(
     (configId: string, value: SelectionValue) => {
       if (configId === "model" && typeof value === "string") {
-        if (value.startsWith("tokens::")) {
-          const id = value.slice("tokens::".length)
-          const picked = enabledTokensModels.find((m) => m.id === id)
-          if (!picked) return
+        const picked = orchesSelectableModels.find((m) => m.key === value)
+        if (!picked) return
+        if (picked.profileKind === "tokens-anywhere") {
           void setActiveModel({
             source: "tokens",
             format: picked.format,
             baseUrl: picked.baseUrl,
             model: picked.id,
             modelName: picked.name,
-            thinking: tokensModelConfigs[picked.id]?.thinking ?? defaultThinkingForModel(picked.id),
+            thinking:
+              picked.reasoning ??
+              tokensModelConfigs[picked.id]?.thinking ??
+              defaultThinkingForModel(picked.id),
             webSearch: activeModel?.webSearch ?? false,
           })
-        } else if (value.startsWith("byok::")) {
-          const id = value.slice("byok::".length)
-          const picked = byokModels.find((b) => b.id === id)
-          if (!picked) return
+        } else {
           void setActiveModel({
             source: "byok",
-            byokId: picked.id,
+            byokId: picked.profileId,
             format: picked.format,
             baseUrl: picked.baseUrl,
-            model: picked.model,
+            model: picked.id,
             modelName: picked.name,
             apiKey: picked.apiKey,
-            thinking: activeModel?.thinking ?? "medium",
+            thinking: picked.reasoning ?? activeModel?.thinking ?? "medium",
             webSearch: activeModel?.webSearch ?? false,
           })
         }
@@ -605,9 +631,8 @@ export function OrchesWorkspace({
     },
     [
       activeModel,
-      byokModels,
       clearDraftError,
-      enabledTokensModels,
+      orchesSelectableModels,
       setActiveModel,
       setApprovalMode,
       tokensModelConfigs,
@@ -1055,7 +1080,7 @@ export function OrchesWorkspace({
                         <span className="text-xs font-medium text-muted-foreground">{t("assistant.mcpTitle")}</span>
                         <button
                           type="button"
-                          onClick={() => openSettings("orches")}
+                          onClick={() => openSettings(activeAccount ? "providers" : "orches")}
                           className="text-xs text-muted-foreground transition-colors hover:text-foreground"
                         >
                           {t("assistant.toolsManage")}
@@ -1279,7 +1304,7 @@ export function OrchesWorkspace({
                       variant="ghost"
                       size="xs"
                       className="text-destructive hover:text-destructive"
-                      onClick={() => openSettings("orches")}
+                      onClick={() => openSettings(activeAccount ? "providers" : "orches")}
                     >
                       {t("assistant.configureModel")}
                     </Button>

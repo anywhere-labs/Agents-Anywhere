@@ -36,13 +36,21 @@ describe("Orches pages, workspace, side panel & settings polish contracts", () =
     expect(src).toContain("sm:opacity-0 sm:group-hover/row:opacity-100")
   })
 
-  it("localizes MCP scopes, surfaces CLI errors + PATH hint, and guards confirms in OrchesSettings", () => {
+  it("localizes MCP scopes, surfaces CLI errors + PATH hint, and converges model setup to Model Credentials", () => {
     const src = fs.readFileSync(path.join(ROOT, "components/workbench/orches-settings.tsx"), "utf8")
     expect(src).toContain("MCP_SCOPE_LABELS")
     expect(src).toContain("confirmUninstallCli")
     expect(src).toContain('t("orches.cliStatusFailed")')
     expect(src).toContain("cliStatus.pathExportLine")
-    expect(src).toContain("pending={confirmBusy}")
+    expect(src).toContain("pending={cliBusy}")
+    expect(src).toContain('t("providers.orchesSignpostAction")')
+    expect(src).not.toContain("assistant.byokAddTitle")
+
+    const editorSrc = fs.readFileSync(
+      path.join(ROOT, "components/workbench/model-profile-editor.tsx"),
+      "utf8"
+    )
+    expect(editorSrc).toContain("disabled={removingBusy}")
 
     const tokens = fs.readFileSync(path.join(ROOT, "components/orches/tokens-connect-controls.tsx"), "utf8")
     expect(tokens).not.toContain("Loader2Icon")

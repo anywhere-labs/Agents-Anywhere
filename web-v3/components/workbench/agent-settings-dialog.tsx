@@ -9,10 +9,10 @@ import {
   AlertTriangleIcon,
   ExternalLinkIcon,
   FolderIcon,
+  LayersIcon,
   LoaderCircleIcon,
   RotateCwIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
   SquareTerminalIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -449,7 +449,7 @@ function AgentSettingsBody({
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
     ...(entry?.cc_switch || entry?.usage
-      ? [{ id: "models" as const, label: entry?.usage ? t("agent.models") : t("models.providers"), Icon: SparklesIcon }]
+      ? [{ id: "models" as const, label: entry?.usage ? t("agent.models") : t("models.providers"), Icon: LayersIcon }]
       : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
   ]

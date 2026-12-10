@@ -36,6 +36,7 @@ import type {
   McpScope,
   PresignedHttpTarget,
   RegisterDeviceResponse,
+  TokensModelOverrides,
   UserProviderRecordView,
   UserView,
 } from "@/lib/types/v3"
@@ -1303,6 +1304,18 @@ export function putAssistantTokens(
   payload: { key: string; refresh?: string | null; tokens_url?: string | null }
 ): Promise<AssistantTokensView> {
   return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens", {
+    method: "PUT",
+    token,
+    body: JSON.stringify(payload),
+  })
+}
+
+export function putAssistantTokensOverrides(
+  serverUrl: string,
+  token: string,
+  payload: TokensModelOverrides
+): Promise<AssistantTokensView> {
+  return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens/overrides", {
     method: "PUT",
     token,
     body: JSON.stringify(payload),
