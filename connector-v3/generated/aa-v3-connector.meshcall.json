@@ -9686,6 +9686,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -9702,8 +9706,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -9721,7 +9724,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -9737,6 +9741,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -9899,6 +9907,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -9915,8 +9927,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -9934,7 +9945,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -9950,6 +9962,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -10092,6 +10108,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -10108,8 +10128,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -10127,7 +10146,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -10143,6 +10163,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -10201,6 +10225,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -10217,8 +10245,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -10236,7 +10263,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -10252,6 +10280,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -10357,6 +10389,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -10373,8 +10409,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -10392,7 +10427,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -10408,6 +10444,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -10426,7 +10466,966 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Save the conversation side panel's open tabs and active tab in local device state, so every client that opens the conversation sees the same panel.",
+          "description": "Replace the conversation side panel's synced tab list in local device state (legacy whole-layout fallback; active focus stays client-local).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "open_session_tab",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceOpenSessionTabRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tab": {
+                  "$ref": "#/$defs/SessionLayoutTab"
+                },
+                "insert_after_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "replace_tab_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "session_id",
+                "tab"
+              ],
+              "$defs": {
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent",
+                        "browser"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "session_id",
+            "tab",
+            "insert_after_id",
+            "index",
+            "replace_tab_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "WorkbenchSessionMeta",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "native_session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "sort_key": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "selections": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "forked_from": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "native_session_id",
+                "agent_id",
+                "cwd",
+                "title",
+                "pinned",
+                "sort_key",
+                "unread",
+                "archived",
+                "hidden",
+                "created_at",
+                "updated_at",
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent",
+                        "browser"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Atomically open (or deduplicate / replace in place) a conversation side-panel tab on the device and broadcast the updated tab list to all watching clients.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "update_session_tab",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceUpdateSessionTabRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tab_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "patch": {
+                  "$ref": "#/$defs/SessionLayoutTabPatch"
+                }
+              },
+              "required": [
+                "session_id",
+                "tab_id",
+                "patch"
+              ],
+              "$defs": {
+                "SessionLayoutTabPatch": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent",
+                        "browser"
+                      ]
+                    },
+                    "terminal_id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "path": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "subagent_id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            "session_id",
+            "tab_id",
+            "patch"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "WorkbenchSessionMeta",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "native_session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "sort_key": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "selections": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "forked_from": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "native_session_id",
+                "agent_id",
+                "cwd",
+                "title",
+                "pinned",
+                "sort_key",
+                "unread",
+                "archived",
+                "hidden",
+                "created_at",
+                "updated_at",
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent",
+                        "browser"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Atomically update one side-panel tab's reconstruction metadata (kind, terminal_id, path, subagent_id, url, title) and broadcast to all watching clients.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "close_session_tabs",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceCloseSessionTabsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tab_ids": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "session_id",
+                "tab_ids"
+              ]
+            }
+          },
+          "parameters": [
+            "session_id",
+            "tab_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "WorkbenchSessionMeta",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "native_session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "sort_key": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "selections": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "forked_from": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "native_session_id",
+                "agent_id",
+                "cwd",
+                "title",
+                "pinned",
+                "sort_key",
+                "unread",
+                "archived",
+                "hidden",
+                "created_at",
+                "updated_at",
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent",
+                        "browser"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Atomically close one or more conversation side-panel tabs on the device and broadcast the updated tab list to all watching clients.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "reorder_session_tabs",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceReorderSessionTabsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ordered_tab_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "session_id",
+                "ordered_tab_ids"
+              ]
+            }
+          },
+          "parameters": [
+            "session_id",
+            "ordered_tab_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "WorkbenchSessionMeta",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "native_session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "sort_key": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "selections": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "layout": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionLayout"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "forked_from": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "native_session_id",
+                "agent_id",
+                "cwd",
+                "title",
+                "pinned",
+                "sort_key",
+                "unread",
+                "archived",
+                "hidden",
+                "created_at",
+                "updated_at",
+                "selections",
+                "layout"
+              ],
+              "$defs": {
+                "SessionLayout": {
+                  "type": "object",
+                  "properties": {
+                    "tabs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/SessionLayoutTab"
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "active": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 2000
+                    }
+                  },
+                  "required": [
+                    "tabs"
+                  ]
+                },
+                "SessionLayoutTab": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "blank",
+                        "files",
+                        "diff",
+                        "terminal",
+                        "file",
+                        "subagent",
+                        "browser"
+                      ]
+                    },
+                    "terminal_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subagent_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Atomically reorder conversation side-panel tabs on the device while preserving any concurrently opened tabs, and broadcast to all watching clients.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -10556,6 +11555,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -10572,8 +11575,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -10591,7 +11593,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -10607,6 +11610,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -10754,6 +11761,10 @@
                         "$ref": "#/$defs/SessionLayoutTab"
                       }
                     },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
                     "active": {
                       "type": [
                         "string",
@@ -10770,8 +11781,7 @@
                     }
                   },
                   "required": [
-                    "tabs",
-                    "active"
+                    "tabs"
                   ]
                 },
                 "SessionLayoutTab": {
@@ -10789,7 +11799,8 @@
                         "diff",
                         "terminal",
                         "file",
-                        "subagent"
+                        "subagent",
+                        "browser"
                       ]
                     },
                     "terminal_id": {
@@ -10805,6 +11816,10 @@
                       "minLength": 1
                     },
                     "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "url": {
                       "type": "string",
                       "minLength": 1
                     }

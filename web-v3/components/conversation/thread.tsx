@@ -72,7 +72,7 @@ export function Thread({
           const remembered = state.requests[a.request_id]
           if (remembered) {
             return forThis(remembered)
-              ? [{ request: remembered, by: a.by, device: a.device, option_id: a.option_id }]
+              ? [{ request: remembered, by: a.by, by_platform: a.by_platform, device: a.device, option_id: a.option_id }]
               : []
           }
           // After a page reload, historical answered items are keyed by the tool item ID without an in-memory pending copy.
@@ -87,6 +87,7 @@ export function Thread({
                   options: [],
                 },
                 by: a.by,
+                by_platform: a.by_platform,
                 device: a.device,
                 option_id: a.option_id,
               },
@@ -194,7 +195,14 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
   // A pasted log or a long brief folds to a readable block; the whole thing stays one tap away.
   const long = text.length > 900 || text.split('\n').length > 14
   const [expanded, setExpanded] = useState(false)
-  const authorName = !message.author ? null : env.whoIs ? env.whoIs(message.author) : message.author !== env.me ? message.author : null
+  const authorName =
+    !message.author && !message.author_platform
+      ? null
+      : env.whoIs
+        ? env.whoIs(message.author ?? '', message.author_platform)
+        : message.author && message.author !== env.me
+          ? message.author
+          : null
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
   return (
     <Message align="end" className="group/user">
@@ -550,10 +558,20 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               const steerFiles = s.message.parts.filter(
                 (p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file',
               )
+              const steerAuthor =
+                !s.message.author && !s.message.author_platform
+                  ? null
+                  : env.whoIs
+                    ? env.whoIs(s.message.author ?? '', s.message.author_platform)
+                    : s.message.author && s.message.author !== env.me
+                      ? s.message.author
+                      : null
               content = (
                 <Message key={s.key} align="end">
                   <MessageContent>
-                    <MessageHeader className="justify-end">{t('conv.steerLabel')}</MessageHeader>
+                    <MessageHeader className="justify-end">
+                      {steerAuthor ? `${steerAuthor} · ${t('conv.steerLabel')}` : t('conv.steerLabel')}
+                    </MessageHeader>
                     {steerFiles.length > 0 && (
                       <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
                         {steerFiles.map((f, i) => (

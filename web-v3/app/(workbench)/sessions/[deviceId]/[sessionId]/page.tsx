@@ -38,7 +38,9 @@ import type { DetailMode } from "@/components/conversation/steps"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
-import { clientAuthorOf } from "@/lib/workbench/authors"
+import { detectClientAuthorPlatform, resolveMessageAuthorLabel } from "@/lib/workbench/authors"
+import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
+import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
@@ -111,12 +113,14 @@ import {
   addPanelTab,
   addSubagentTab,
   closePanelTab,
+  fromSessionLayout,
   mergeSessionPanelTabs,
   navigatePanelTab,
   readCachedSessionPanel,
+  resolveActiveAfterRemoteTabs,
   setPanelTabBrowserMeta,
   setPanelTabTerminalId,
-  toSessionLayout,
+  toSessionLayoutTab,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
 import { canonicalFileTabPathKey, isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
@@ -1479,8 +1483,8 @@ export default function SessionWorkspacePage() {
   const [rowRef, rowWidth] = useElementWidth<HTMLDivElement>()
   const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH_MIN
   const panelCap = panelDocked ? rowWidth - MIN_THREAD : Math.round(rowWidth * 0.88)
-  // The tab set, open state and panel width are saved with the conversation on the device (plus per-session
-  // localStorage for instant zero-flash restore on refresh). On phones the panel is an on-demand bottom sheet.
+  // Side-panel tab definitions & order sync across all connected devices via atomic RPCs, while active
+  // tab focus, panel open/closed state, and panel width remain strictly client-local.
   const [sheetOpen, setSheetOpen] = useState(false)
   const panelSessionKey = `${deviceId}:${sessionId}`
   const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${panelSessionKey}`
@@ -1497,122 +1501,283 @@ export default function SessionWorkspacePage() {
     }),
     [panelSessionKey]
   )
-  const [panelDraft, setPanelDraft] = useState<{ key: string; tabs: PanelTabSpec[]; active: string | null } | null>(
-    null
-  )
-  const [panelWidthDraft, setPanelWidthDraft] = useState<{ key: string; width: number | null } | null>(null)
-  const [panelOpenDraft, setPanelOpenDraft] = useState<{ key: string; open: boolean } | null>(null)
-  const draft = panelDraft?.key === panelSessionKey ? panelDraft : null
+  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey)
+  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
   const remoteLayout = session?.layout ?? summary?.layout ?? null
   const cachedPanel = useMemo(() => readCachedSessionPanel(panelSessionKey), [panelSessionKey])
-  const mergedSavedPanel = useMemo(
+  const initialMergedPanel = useMemo(
     () => mergeSessionPanelTabs(remoteLayout, cachedPanel),
-    [cachedPanel, remoteLayout]
+    // Seed initial render for a session before live state updates take over.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [panelSessionKey]
   )
-  const savedPanelWidth =
-    panelWidthDraft?.key === panelSessionKey ? panelWidthDraft.width : (remoteLayout?.width ?? null)
-  const savedPanelOpen =
-    panelOpenDraft?.key === panelSessionKey ? panelOpenDraft.open : (remoteLayout?.open ?? null)
-  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey, {
-    fallbackOpen: savedPanelOpen,
-  })
-  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
-  const panelTabs = draft?.tabs ?? mergedSavedPanel.tabs
-  const preferredActive = draft?.active ?? mergedSavedPanel.active
+  const [panelState, setPanelState] = useState<{
+    key: string
+    tabs: PanelTabSpec[]
+    active: string | null
+  } | null>(null)
+  const currentPanel = panelState?.key === panelSessionKey ? panelState : { key: panelSessionKey, ...initialMergedPanel }
+  const panelTabs = currentPanel.tabs
   const panelActiveId =
-    preferredActive && panelTabs.some((tab) => tab.id === preferredActive)
-      ? preferredActive
+    currentPanel.active && panelTabs.some((tab) => tab.id === currentPanel.active)
+      ? currentPanel.active
       : (panelTabs[0]?.id ?? null)
+
+  const panelTabsRef = useRef<PanelTabSpec[]>(panelTabs)
+  const panelActiveRef = useRef<string | null>(panelActiveId)
+  const latestRemoteLayoutRef = useRef<SessionLayout | null>(remoteLayout)
+  const pendingTabOpsRef = useRef(0)
+  const appliedRevRef = useRef<{ key: string; revision: number }>({ key: "", revision: -1 })
+  const browserMetaTimersRef = useRef<Map<string, number>>(new Map())
+
   useEffect(() => {
-    if (!remoteLayout || draft) return
-    writeCachedSessionPanel(panelSessionKey, mergedSavedPanel)
-  }, [draft, mergedSavedPanel, panelSessionKey, remoteLayout])
-  const persistPanel = useCallback(
-    (next: { tabs: PanelTabSpec[]; active: string | null; width?: number | null; open?: boolean }) => {
-      const tabs = next.tabs
-      const active = next.active && tabs.some((tab) => tab.id === next.active) ? next.active : (tabs[0]?.id ?? null)
-      const width = next.width !== undefined ? next.width : savedPanelWidth
-      const layoutOpen = isMobile
-        ? savedPanelOpen
-        : (next.open !== undefined ? next.open : desktopPanelOpen)
-      setPanelDraft({ key: panelSessionKey, tabs, active })
-      writeCachedSessionPanel(panelSessionKey, { tabs, active })
-      if (next.width !== undefined) {
-        setPanelWidthDraft({ key: panelSessionKey, width: next.width })
-      }
-      if (next.open !== undefined) {
-        if (!next.open) {
-          void getDesktopBridge()?.browser?.hideAll()
-        }
-        if (isMobile) {
-          setSheetOpen(next.open)
-        } else {
-          setPanelOpenDraft({ key: panelSessionKey, open: next.open })
-          setDesktopPanelOpen(next.open)
-        }
-      }
-      if (tunnelManager && tunnelDevice && !offline) {
-        void tunnelManager
-          .setSessionLayout(tunnelDevice, sessionId, toSessionLayout(tabs, active, width, layoutOpen))
-          .catch(() => undefined)
-      }
-    },
-    [
-      desktopPanelOpen,
-      isMobile,
-      offline,
-      panelSessionKey,
-      savedPanelOpen,
-      savedPanelWidth,
-      sessionId,
-      setDesktopPanelOpen,
-      tunnelDevice,
-      tunnelManager,
-    ]
-  )
-  const handlePanelWidthCommit = useCallback(
-    (nextWidth: number) => {
-      persistPanel({ tabs: panelTabs, active: panelActiveId, width: nextWidth })
-    },
-    [panelActiveId, panelTabs, persistPanel]
-  )
-  const handlePanelWidthReset = useCallback(() => {
-    persistPanel({ tabs: panelTabs, active: panelActiveId, width: null })
-  }, [panelActiveId, panelTabs, persistPanel])
-  /** Open or close the panel (on phones, its sheet; on desktop, remembered per conversation). */
-  const setPanel = useCallback(
+    panelTabsRef.current = panelTabs
+    panelActiveRef.current = panelActiveId
+  }, [panelActiveId, panelTabs])
+  useEffect(() => {
+    latestRemoteLayoutRef.current = remoteLayout
+  }, [remoteLayout])
+
+  // Clear pending browser-meta debounce timers & reset revision watermark on session switch / unmount.
+  useEffect(() => {
+    pendingTabOpsRef.current = 0
+    appliedRevRef.current = { key: panelSessionKey, revision: -1 }
+    const timers = browserMetaTimersRef.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [panelSessionKey])
+
+  const setPanelOpenLocal = useCallback(
     (open: boolean) => {
       if (!open) {
         void getDesktopBridge()?.browser?.hideAll()
       }
       if (isMobile) {
         setSheetOpen(open)
-        return
+      } else {
+        setDesktopPanelOpen(open)
       }
-      persistPanel({ tabs: panelTabs, active: panelActiveId, open })
     },
-    [isMobile, panelActiveId, panelTabs, persistPanel]
+    [isMobile, setDesktopPanelOpen]
   )
-  /** Open a view from a new-tab page: navigate the active blank tab, else focus or open that view's tab. */
+
+  const applyAuthoritativeLayout = useCallback(
+    (
+      nextLayout: SessionLayout,
+      opts?: { force?: boolean; preferredActive?: (remoteTabs: PanelTabSpec[]) => string | null }
+    ) => {
+      const nextRev = typeof nextLayout.revision === "number" ? nextLayout.revision : -1
+      if (!opts?.force) {
+        if (pendingTabOpsRef.current > 0) return
+        if (
+          nextRev >= 0 &&
+          appliedRevRef.current.key === panelSessionKey &&
+          nextRev < appliedRevRef.current.revision
+        ) {
+          return
+        }
+      }
+      if (nextRev >= 0) {
+        const currentRev = appliedRevRef.current.key === panelSessionKey ? appliedRevRef.current.revision : -1
+        appliedRevRef.current = { key: panelSessionKey, revision: Math.max(currentRev, nextRev) }
+      }
+      const prevTabs = panelTabsRef.current
+      const prevActive = panelActiveRef.current
+      const remoteTabs = fromSessionLayout(nextLayout).map((tab) => {
+        if (tab.kind !== "file") return tab
+        const prev = prevTabs.find((t) => t.id === tab.id && t.kind === "file")
+        if (prev && prev.line !== undefined) {
+          return { ...tab, line: prev.line, ...(prev.lineNonce !== undefined ? { lineNonce: prev.lineNonce } : {}) }
+        }
+        return tab
+      })
+      const preferred = opts?.preferredActive?.(remoteTabs) ?? null
+      const nextActive =
+        preferred && remoteTabs.some((t) => t.id === preferred)
+          ? preferred
+          : resolveActiveAfterRemoteTabs(prevTabs, prevActive, remoteTabs)
+
+      // Destroy native Desktop WebContentsViews for any browser tab closed by another client.
+      const nextIds = new Set(remoteTabs.map((t) => t.id))
+      for (const oldTab of prevTabs) {
+        if (oldTab.kind === "browser" && !nextIds.has(oldTab.id)) {
+          void getDesktopBridge()?.browser?.close(oldTab.id)
+        }
+      }
+
+      panelTabsRef.current = remoteTabs
+      panelActiveRef.current = nextActive
+      setPanelState({ key: panelSessionKey, tabs: remoteTabs, active: nextActive })
+      writeCachedSessionPanel(panelSessionKey, { tabs: remoteTabs, active: nextActive })
+    },
+    [panelSessionKey]
+  )
+
+  // Live sync whenever the device broadcasts a new `aa/layout` via `watchSession` (`snapshot` / `session_upsert`).
+  const remoteLayoutSignature = useMemo(() => (remoteLayout ? JSON.stringify(remoteLayout) : ""), [remoteLayout])
+  useEffect(() => {
+    if (!remoteLayout) return
+    applyAuthoritativeLayout(remoteLayout)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyAuthoritativeLayout, panelSessionKey, remoteLayoutSignature])
+
+  /** Update client-local tab focus / open state without sending any RPC. */
+  const setLocalPanelFocus = useCallback(
+    (nextActive: string | null, opts?: { open?: boolean; tabs?: PanelTabSpec[] }) => {
+      const tabs = opts?.tabs ?? panelTabsRef.current
+      const resolvedActive =
+        nextActive && tabs.some((tab) => tab.id === nextActive) ? nextActive : (tabs[0]?.id ?? null)
+      panelTabsRef.current = tabs
+      panelActiveRef.current = resolvedActive
+      setPanelState({ key: panelSessionKey, tabs, active: resolvedActive })
+      writeCachedSessionPanel(panelSessionKey, { tabs, active: resolvedActive })
+      if (opts?.open !== undefined) {
+        setPanelOpenLocal(opts.open)
+      }
+    },
+    [panelSessionKey, setPanelOpenLocal]
+  )
+
+  /** Optimistically apply a structural tab change locally and persist it via an atomic device RPC. */
+  const runTabMutation = useCallback(
+    (
+      optimistic: { tabs: PanelTabSpec[]; active: string | null; open?: boolean },
+      rpc: () => Promise<WorkbenchSessionMeta>,
+      opts?: { preferredActiveOnResolve?: (remoteTabs: PanelTabSpec[]) => string | null }
+    ) => {
+      const tabs = optimistic.tabs
+      const active =
+        optimistic.active && tabs.some((tab) => tab.id === optimistic.active)
+          ? optimistic.active
+          : (tabs[0]?.id ?? null)
+      panelTabsRef.current = tabs
+      panelActiveRef.current = active
+      setPanelState({ key: panelSessionKey, tabs, active })
+      writeCachedSessionPanel(panelSessionKey, { tabs, active })
+      if (optimistic.open !== undefined) {
+        setPanelOpenLocal(optimistic.open)
+      }
+      if (!tunnelManager || !tunnelDevice || offline) return
+
+      const capturedKey = panelSessionKey
+      pendingTabOpsRef.current += 1
+      void rpc()
+        .then((meta) => {
+          pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
+          if (capturedKey !== panelSessionKey) return
+          if (meta?.layout) {
+            applyAuthoritativeLayout(meta.layout, {
+              force: pendingTabOpsRef.current === 0,
+              preferredActive: opts?.preferredActiveOnResolve,
+            })
+          }
+          if (pendingTabOpsRef.current === 0 && latestRemoteLayoutRef.current) {
+            const latestRev = latestRemoteLayoutRef.current.revision ?? -1
+            const appliedRev = appliedRevRef.current.key === panelSessionKey ? appliedRevRef.current.revision : -1
+            if (latestRev > appliedRev) {
+              applyAuthoritativeLayout(latestRemoteLayoutRef.current)
+            }
+          }
+        })
+        .catch(() => {
+          pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
+          if (capturedKey !== panelSessionKey) return
+          if (pendingTabOpsRef.current === 0 && latestRemoteLayoutRef.current) {
+            applyAuthoritativeLayout(latestRemoteLayoutRef.current, { force: true })
+          }
+        })
+    },
+    [applyAuthoritativeLayout, offline, panelSessionKey, setPanelOpenLocal, tunnelDevice, tunnelManager]
+  )
+
+  /** Open or close the panel locally (never synced across devices). */
+  const setPanel = setPanelOpenLocal
+
+  /** Open a view from a new-tab page: navigate the active blank tab in place, else focus or open that view's tab. */
   const openPanelView = useCallback(
     (kind: PanelViewKind) => {
-      const active = panelTabs.find((tab) => tab.id === panelActiveId)
-      const next =
-        active && active.kind === "blank"
-          ? navigatePanelTab(panelTabs, active.id, kind)
-          : addPanelTab(panelTabs, panelActiveId, kind, newPanelTabId)
-      persistPanel({ tabs: next.tabs, active: next.active })
+      const currentTabs = panelTabsRef.current
+      const currentActive = panelActiveRef.current
+      if (kind === "files" || kind === "diff") {
+        const existing = currentTabs.find((t) => t.kind === kind)
+        if (existing) {
+          setLocalPanelFocus(existing.id)
+          return
+        }
+      }
+      const active = currentTabs.find((tab) => tab.id === currentActive)
+      if (active && active.kind === "blank") {
+        const next = navigatePanelTab(currentTabs, active.id, kind)
+        const targetTab = next.tabs.find((t) => t.id === next.active)
+        if (!targetTab) return
+        runTabMutation(
+          { tabs: next.tabs, active: next.active },
+          () =>
+            tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(targetTab), {
+              replaceTabId: active.id,
+              fallbackTabs: next.tabs,
+            }),
+          {
+            preferredActiveOnResolve: (remoteTabs) =>
+              remoteTabs.find((t) => t.id === targetTab.id || (kind === "files" || kind === "diff" ? t.kind === kind : false))?.id ??
+              null,
+          }
+        )
+        return
+      }
+      const next = addPanelTab(currentTabs, currentActive, kind, newPanelTabId)
+      const created = next.tabs.find((t) => t.id === next.active)
+      if (!created) return
+      runTabMutation(
+        { tabs: next.tabs, active: next.active },
+        () =>
+          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
+            fallbackTabs: next.tabs,
+          }),
+        {
+          preferredActiveOnResolve: (remoteTabs) =>
+            remoteTabs.find((t) => t.id === created.id || (kind === "files" || kind === "diff" ? t.kind === kind : false))?.id ??
+            null,
+        }
+      )
     },
-    [panelActiveId, panelTabs, persistPanel]
+    [runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
   )
+
   const addBlankPanelTab = useCallback(() => {
-    const next = addPanelTab(panelTabs, panelActiveId, "blank", newPanelTabId)
-    persistPanel({ tabs: next.tabs, active: next.active })
-  }, [panelActiveId, panelTabs, persistPanel])
+    const next = addPanelTab(panelTabsRef.current, panelActiveRef.current, "blank", newPanelTabId)
+    const created = next.tabs.find((t) => t.id === next.active)
+    if (!created) return
+    runTabMutation(
+      { tabs: next.tabs, active: next.active },
+      () =>
+        tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
+          fallbackTabs: next.tabs,
+        }),
+      { preferredActiveOnResolve: (remoteTabs) => remoteTabs.find((t) => t.id === created.id)?.id ?? null }
+    )
+  }, [runTabMutation, sessionId, tunnelDevice, tunnelManager])
+
+  const cancelPendingBrowserMeta = useCallback((tabId: string) => {
+    const timer = browserMetaTimersRef.current.get(tabId)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      browserMetaTimersRef.current.delete(tabId)
+    }
+  }, [])
+
   const closePanelTabFor = useCallback(
     (id: string) => {
-      const tab = panelTabs.find((t) => t.id === id)
-      persistPanel(closePanelTab(panelTabs, panelActiveId, id))
+      cancelPendingBrowserMeta(id)
+      const currentTabs = panelTabsRef.current
+      const tab = currentTabs.find((t) => t.id === id)
+      const next = closePanelTab(currentTabs, panelActiveRef.current, id)
+      runTabMutation(
+        next,
+        () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [id], { fallbackTabs: next.tabs })
+      )
       // A terminal tab owns its device terminal: closing the tab ends it, the way closing the terminal did before.
       if (tab?.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
         void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
@@ -1622,17 +1787,23 @@ export default function SessionWorkspacePage() {
         void getDesktopBridge()?.browser?.close(tab.id)
       }
     },
-    [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+    [cancelPendingBrowserMeta, runTabMutation, sessionId, tunnelDevice, tunnelManager]
   )
+
   const closePanelTabsFor = useCallback(
     (ids: readonly string[]) => {
       const idSet = new Set(ids)
       if (idSet.size === 0) return
-      const removed = panelTabs.filter((t) => idSet.has(t.id))
-      const remaining = panelTabs.filter((t) => !idSet.has(t.id))
-      const nextActive =
-        panelActiveId && !idSet.has(panelActiveId) ? panelActiveId : (remaining[0]?.id ?? null)
-      persistPanel({ tabs: remaining, active: nextActive })
+      for (const id of idSet) cancelPendingBrowserMeta(id)
+      const currentTabs = panelTabsRef.current
+      const currentActive = panelActiveRef.current
+      const removed = currentTabs.filter((t) => idSet.has(t.id))
+      const remaining = currentTabs.filter((t) => !idSet.has(t.id))
+      const nextActive = resolveActiveAfterRemoteTabs(currentTabs, currentActive, remaining)
+      runTabMutation(
+        { tabs: remaining, active: nextActive },
+        () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [...idSet], { fallbackTabs: remaining })
+      )
       for (const tab of removed) {
         if (tab.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
           void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
@@ -1642,49 +1813,221 @@ export default function SessionWorkspacePage() {
         }
       }
     },
-    [panelActiveId, panelTabs, persistPanel, tunnelDevice, tunnelManager]
+    [cancelPendingBrowserMeta, runTabMutation, sessionId, tunnelDevice, tunnelManager]
   )
+
+  const reorderPanelTabsFor = useCallback(
+    (orderedIds: readonly string[]) => {
+      const currentTabs = panelTabsRef.current
+      const byId = new Map(currentTabs.map((t) => [t.id, t]))
+      const reordered: PanelTabSpec[] = []
+      const seen = new Set<string>()
+      for (const id of orderedIds) {
+        if (seen.has(id)) continue
+        const tab = byId.get(id)
+        if (!tab) continue
+        seen.add(id)
+        reordered.push(tab)
+      }
+      for (const tab of currentTabs) {
+        if (!seen.has(tab.id)) reordered.push(tab)
+      }
+      if (reordered.length === currentTabs.length && reordered.every((t, i) => t.id === currentTabs[i]?.id)) {
+        return
+      }
+      runTabMutation(
+        { tabs: reordered, active: panelActiveRef.current },
+        () =>
+          tunnelManager!.reorderSessionTabs(
+            tunnelDevice!,
+            sessionId,
+            reordered.map((t) => t.id),
+            { fallbackTabs: reordered }
+          )
+      )
+    },
+    [runTabMutation, sessionId, tunnelDevice, tunnelManager]
+  )
+
   const openBrowserUrlInPanel = useCallback(
     (url: string) => {
-      const next = addBrowserTab(panelTabs, panelActiveId, url, undefined, newPanelTabId)
-      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+      const currentTabs = panelTabsRef.current
+      const currentActive = panelActiveRef.current
+      const cleanUrl = stripEphemeralPreviewAuth(url) ?? (url.trim() || undefined)
+      const activeBlank = currentTabs.find((t) => t.id === currentActive && t.kind === "blank")
+      const next = addBrowserTab(currentTabs, currentActive, cleanUrl, undefined, newPanelTabId)
+      const created = next.tabs.find((t) => t.id === next.active)
+      if (!created) return
+      runTabMutation(
+        { tabs: next.tabs, active: next.active, open: true },
+        () =>
+          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
+            ...(activeBlank ? { replaceTabId: activeBlank.id } : {}),
+            fallbackTabs: next.tabs,
+          }),
+        { preferredActiveOnResolve: (remoteTabs) => remoteTabs.find((t) => t.id === created.id)?.id ?? null }
+      )
     },
-    [panelActiveId, panelTabs, persistPanel]
+    [runTabMutation, sessionId, tunnelDevice, tunnelManager]
   )
+
   const setPanelTabBrowser = useCallback(
     (tabId: string, patch: { url?: string; title?: string }) => {
-      const nextTabs = setPanelTabBrowserMeta(panelTabs, tabId, patch)
-      if (nextTabs === panelTabs) return
-      setPanelDraft({ key: panelSessionKey, tabs: nextTabs, active: panelActiveId })
-      writeCachedSessionPanel(panelSessionKey, { tabs: nextTabs, active: panelActiveId })
+      const currentTabs = panelTabsRef.current
+      const existing = currentTabs.find((t) => t.id === tabId && t.kind === "browser")
+      if (!existing) return
+      const nextUrl =
+        patch.url !== undefined ? stripEphemeralPreviewAuth(patch.url) : existing.url
+      const nextTitle =
+        patch.title !== undefined ? patch.title.trim() || undefined : existing.title
+      if (nextUrl === existing.url && nextTitle === existing.title) return
+
+      const nextTabs = setPanelTabBrowserMeta(currentTabs, tabId, {
+        ...(patch.url !== undefined ? { url: nextUrl ?? "" } : {}),
+        ...(patch.title !== undefined ? { title: nextTitle ?? "" } : {}),
+      })
+      if (nextTabs === currentTabs) return
+
+      panelTabsRef.current = nextTabs
+      setPanelState({ key: panelSessionKey, tabs: nextTabs, active: panelActiveRef.current })
+      writeCachedSessionPanel(panelSessionKey, { tabs: nextTabs, active: panelActiveRef.current })
+
+      if (!tunnelManager || !tunnelDevice || offline) return
+      cancelPendingBrowserMeta(tabId)
+      const timer = window.setTimeout(() => {
+        browserMetaTimersRef.current.delete(tabId)
+        const latestTab = panelTabsRef.current.find((t) => t.id === tabId && t.kind === "browser")
+        if (!latestTab) return
+        const wirePatch = {
+          url: stripEphemeralPreviewAuth(latestTab.url) ?? null,
+          title: latestTab.title?.trim() || null,
+        }
+        const capturedKey = panelSessionKey
+        pendingTabOpsRef.current += 1
+        void tunnelManager
+          .updateSessionTab(tunnelDevice, sessionId, tabId, wirePatch, {
+            fallbackTabs: panelTabsRef.current,
+          })
+          .then((meta) => {
+            pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
+            if (capturedKey !== panelSessionKey) return
+            if (meta?.layout && pendingTabOpsRef.current === 0) {
+              applyAuthoritativeLayout(meta.layout, { force: true })
+            }
+          })
+          .catch(() => {
+            pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
+          })
+      }, 150)
+      browserMetaTimersRef.current.set(tabId, timer)
     },
-    [panelActiveId, panelSessionKey, panelTabs]
+    [
+      applyAuthoritativeLayout,
+      cancelPendingBrowserMeta,
+      offline,
+      panelSessionKey,
+      sessionId,
+      tunnelDevice,
+      tunnelManager,
+    ]
   )
+
   const setPanelTabTerminal = useCallback(
     (tabId: string, terminalId: string | null) => {
-      if (terminalId === (panelTabs.find((t) => t.id === tabId)?.terminalId ?? null)) return
-      persistPanel({ tabs: setPanelTabTerminalId(panelTabs, tabId, terminalId), active: panelActiveId })
+      const currentTabs = panelTabsRef.current
+      if (terminalId === (currentTabs.find((t) => t.id === tabId)?.terminalId ?? null)) return
+      const nextTabs = setPanelTabTerminalId(currentTabs, tabId, terminalId)
+      runTabMutation(
+        { tabs: nextTabs, active: panelActiveRef.current },
+        () =>
+          tunnelManager!.updateSessionTab(
+            tunnelDevice!,
+            sessionId,
+            tabId,
+            { terminal_id: terminalId },
+            { fallbackTabs: nextTabs }
+          )
+      )
     },
-    [panelActiveId, panelTabs, persistPanel]
+    [runTabMutation, sessionId, tunnelDevice, tunnelManager]
   )
+
   /** Open a path in a file preview tab (optionally jumping to & highlighting a 1-based line number). */
   const openPathInPanel = useCallback(
     (path: string, line?: number) => {
       const resolved = resolveDevicePath(path, cwd)
       if (!resolved) return
       pushRecentFile(deviceId, sessionId, resolved)
-      const next = addFileTab(panelTabs, panelActiveId, resolved, newPanelTabId, line)
-      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+      const currentTabs = panelTabsRef.current
+      const targetKey = canonicalFileTabPathKey(resolved)
+      const existing = currentTabs.find(
+        (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
+      )
+      const next = addFileTab(currentTabs, panelActiveRef.current, resolved, newPanelTabId, line)
+      if (existing) {
+        // Tab already exists on the device; only focus (and jump to line) locally.
+        setLocalPanelFocus(next.active, { open: true, tabs: next.tabs })
+        return
+      }
+      const created = next.tabs.find((t) => t.id === next.active)
+      if (!created) return
+      runTabMutation(
+        { tabs: next.tabs, active: next.active, open: true },
+        () =>
+          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
+            fallbackTabs: next.tabs,
+          }),
+        {
+          preferredActiveOnResolve: (remoteTabs) =>
+            remoteTabs.find(
+              (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
+            )?.id ?? null,
+        }
+      )
     },
-    [cwd, deviceId, panelActiveId, panelTabs, persistPanel, sessionId]
+    [cwd, deviceId, runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
   )
+
   /** Open a subagent timeline in a new side-panel tab, or focus the tab already showing it. */
   const openSubagentInPanel = useCallback(
     (subagentId: string, title?: string) => {
-      const next = addSubagentTab(panelTabs, panelActiveId, subagentId, title, newPanelTabId)
-      persistPanel({ tabs: next.tabs, active: next.active, open: true })
+      const currentTabs = panelTabsRef.current
+      const existing = currentTabs.find((t) => t.kind === "subagent" && t.subagentId === subagentId)
+      const next = addSubagentTab(currentTabs, panelActiveRef.current, subagentId, title, newPanelTabId)
+      if (existing) {
+        const cleanTitle = title?.trim() || undefined
+        if (cleanTitle && !existing.title) {
+          runTabMutation(
+            { tabs: next.tabs, active: next.active, open: true },
+            () =>
+              tunnelManager!.updateSessionTab(
+                tunnelDevice!,
+                sessionId,
+                existing.id,
+                { title: cleanTitle },
+                { fallbackTabs: next.tabs }
+              )
+          )
+        } else {
+          setLocalPanelFocus(existing.id, { open: true })
+        }
+        return
+      }
+      const created = next.tabs.find((t) => t.id === next.active)
+      if (!created) return
+      runTabMutation(
+        { tabs: next.tabs, active: next.active, open: true },
+        () =>
+          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
+            fallbackTabs: next.tabs,
+          }),
+        {
+          preferredActiveOnResolve: (remoteTabs) =>
+            remoteTabs.find((t) => t.kind === "subagent" && t.subagentId === subagentId)?.id ?? null,
+        }
+      )
     },
-    [panelActiveId, panelTabs, persistPanel]
+    [runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
   )
   // Keep stable refs for ThreadEnv callbacks so opening files/subagents from the thread always reads fresh tabs
   // without forcing the entire thread to re-memoize whenever panel tabs change.
@@ -1711,20 +2054,20 @@ export default function SessionWorkspacePage() {
   const myName = activeAccount?.user.display_name ?? ""
   const myId = activeAccount?.user.id
   const myPub = clientIdentity?.publicKey
-  const pairedClientLabel = t("conv.pairedClient")
+  const currentAuthorPlatform = useMemo(() => detectClientAuthorPlatform(), [])
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
       me: myName,
-      whoIs: (author) => {
-        if (myId && author.includes(`user:${myId}`)) return null
-        if (author.startsWith("e2e:")) return myPub && author.includes(myPub) ? null : pairedClientLabel
-        const client = clientAuthorOf(author, isDesktopApp() ? "desktop" : "web", clientIdentity?.clientId)
-        if (client) {
-          if (client.own) return null
-          return "key" in client.name ? t(client.name.key) : client.name.text
-        }
-        return author
-      },
+      whoIs: (author, authorPlatform) =>
+        resolveMessageAuthorLabel({
+          author,
+          authorPlatform,
+          currentPlatform: currentAuthorPlatform,
+          myUserId: myId,
+          myClientId: clientIdentity?.clientId,
+          myPublicKey: myPub,
+          t,
+        }),
       // Approvals are answered in the dock above the composer; the thread marks the waiting tool call.
       approvals: "host",
       reduceMotion: false,
@@ -1827,7 +2170,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, cwd, device?.is_local, deviceId, forkAt, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, pairedClientLabel, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
@@ -1988,9 +2331,9 @@ export default function SessionWorkspacePage() {
   const handleClosePanel = useCallback(() => setPanel(false), [setPanel])
   const handleActivatePanelTab = useCallback(
     (id: string) => {
-      persistPanel({ tabs: panelTabs, active: id, open: true })
+      setLocalPanelFocus(id, { open: true })
     },
-    [panelTabs, persistPanel]
+    [setLocalPanelFocus]
   )
   const handleAttachDeviceFile = useCallback(() => setDeviceFileOpen(true), [])
   const headerActions = useMemo(
@@ -2037,6 +2380,7 @@ export default function SessionWorkspacePage() {
         open={panelOpen}
         tunnelManager={tunnelManager}
         device={tunnelDevice}
+        deviceName={device?.name ?? deviceId}
         sessionId={sessionId}
         cwd={cwd}
         control={control}
@@ -2047,6 +2391,7 @@ export default function SessionWorkspacePage() {
         onActivate={handleActivatePanelTab}
         onCloseTab={closePanelTabFor}
         onCloseTabs={closePanelTabsFor}
+        onReorderTabs={reorderPanelTabsFor}
         onNewTab={addBlankPanelTab}
         onOpenView={openPanelView}
         onOpenPath={openPathInPanel}
@@ -2427,9 +2772,6 @@ export default function SessionWorkspacePage() {
             open={panelOpen}
             spec={panelWidthSpec}
             cap={panelCap}
-            fallbackWidth={savedPanelWidth}
-            onWidthCommit={handlePanelWidthCommit}
-            onWidthReset={handlePanelWidthReset}
             overlay={!panelDocked}
             resizeLabel={t("shell.resizePanel")}
             resizeTitle={t("shell.resizeHint")}

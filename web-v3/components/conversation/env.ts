@@ -12,10 +12,11 @@ export interface ThreadEnv {
   /** The reader's account name: answers by them read "你". */
   me: string
   /**
-   * Who sent a message or answered a request, from the Connector's principal (`user:<id>/client:<id>`, `e2e:<key>`):
-   * null for the reader themself (nothing is shown), else a name to show. Without it `me` is compared as is.
+   * Who sent a message or answered a request, from the Connector's principal (`user:<id>/client:<id>`, `e2e:<key>`)
+   * and source platform (`desktop` / `web` / `web_mobile` / `ios` / `android` / `cli` / `mcp`):
+   * null when originating from the same platform as the viewer (nothing is shown), else a label to show.
    */
-  whoIs?: (author: string) => string | null
+  whoIs?: (author: string, authorPlatform?: string) => string | null
   /** `host`: the native app draws the approval buttons (its dock); the thread only marks the waiting call. */
   approvals: 'inline' | 'host'
   reduceMotion: boolean

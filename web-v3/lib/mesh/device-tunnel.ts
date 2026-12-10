@@ -61,8 +61,12 @@ import {
   type FsWriteResponse,
   type ProjectRecord,
   type SessionLayout,
+  type SessionLayoutTab,
+  type SessionLayoutTabPatch,
   type WorkbenchSessionMeta,
 } from "@/lib/generated/device"
+import { CLIENT_PLATFORM_METADATA_KEY, detectClientAuthorPlatform } from "@/lib/workbench/authors"
+import { toSessionLayout, type PanelTabSpec } from "@/lib/workbench/panel-tabs"
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
 import {
   PreviewsClient,
@@ -1023,18 +1027,27 @@ export class DeviceTunnelManager {
     throw err
   }
 
+  private withClientPlatform(mesh: Mesh): Mesh {
+    if (typeof mesh.withOptions !== "function") return mesh
+    return mesh.withOptions({
+      metadata: {
+        [CLIENT_PLATFORM_METADATA_KEY]: detectClientAuthorPlatform(),
+      },
+    })
+  }
+
   private async withRefresh<T>(
     device: TunnelDeviceTarget,
     fn: (mesh: Mesh) => Promise<T>
   ): Promise<T> {
     let pooled = await this.openTunnelForDevice(device, false)
     try {
-      return await fn(pooled.mesh)
+      return await fn(this.withClientPlatform(pooled.mesh))
     } catch (err) {
       if (this.isTunnelRefreshableError(err, pooled)) {
         pooled = await this.openTunnelForDevice(device, true, pooled)
         try {
-          return await fn(pooled.mesh)
+          return await fn(this.withClientPlatform(pooled.mesh))
         } catch (retryErr) {
           return this.handlePossibleRevocation(device, pooled, retryErr)
         }
@@ -1053,7 +1066,7 @@ export class DeviceTunnelManager {
     if (signal?.aborted) return
     let yielded = false
     try {
-      for await (const item of open(pooled.mesh)) {
+      for await (const item of open(this.withClientPlatform(pooled.mesh))) {
         if (signal?.aborted) return
         yielded = true
         yield item
@@ -1073,7 +1086,7 @@ export class DeviceTunnelManager {
     pooled = await this.openTunnelForDevice(device, true, pooled)
     if (signal?.aborted) return
     try {
-      yield* open(pooled.mesh)
+      yield* open(this.withClientPlatform(pooled.mesh))
     } catch (retryErr) {
       if (signal?.aborted) return
       await this.handlePossibleRevocation(device, pooled, retryErr)
@@ -1755,7 +1768,7 @@ export class DeviceTunnelManager {
     )
   }
 
-  /** Save the conversation's side panel tabs on the device (the client also keeps a local copy as a fallback). */
+  /** Save the conversation's side panel tabs on the device (legacy whole-layout fallback; active focus stays client-local). */
   setSessionLayout(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     sessionId: string,
@@ -1764,6 +1777,99 @@ export class DeviceTunnelManager {
     return this.withRefresh(device, (mesh) =>
       new DeviceClient(mesh, device.id).set_session_layout(sessionId, layout)
     )
+  }
+
+  private isLegacyLayoutFallback(err: unknown): boolean {
+    const info = inspectRpcError(err)
+    return info.code === "method_not_found"
+  }
+
+  /** Atomically open (or deduplicate / replace in place) one conversation side-panel tab on the device. */
+  async openSessionTab(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    tab: SessionLayoutTab,
+    options?: {
+      insertAfterId?: string
+      index?: number
+      replaceTabId?: string
+      fallbackTabs?: readonly PanelTabSpec[]
+    }
+  ): Promise<WorkbenchSessionMeta> {
+    try {
+      return await this.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).open_session_tab(
+          sessionId,
+          tab,
+          options?.insertAfterId,
+          options?.index,
+          options?.replaceTabId
+        )
+      )
+    } catch (err) {
+      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
+        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
+      }
+      throw err
+    }
+  }
+
+  /** Atomically update one side-panel tab's reconstruction metadata (kind, terminal_id, path, subagent_id, url, title). */
+  async updateSessionTab(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    tabId: string,
+    patch: SessionLayoutTabPatch,
+    options?: { fallbackTabs?: readonly PanelTabSpec[] }
+  ): Promise<WorkbenchSessionMeta> {
+    try {
+      return await this.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).update_session_tab(sessionId, tabId, patch)
+      )
+    } catch (err) {
+      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
+        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
+      }
+      throw err
+    }
+  }
+
+  /** Atomically close one or more conversation side-panel tabs on the device. */
+  async closeSessionTabs(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    tabIds: readonly string[],
+    options?: { fallbackTabs?: readonly PanelTabSpec[] }
+  ): Promise<WorkbenchSessionMeta> {
+    try {
+      return await this.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).close_session_tabs(sessionId, [...tabIds])
+      )
+    } catch (err) {
+      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
+        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
+      }
+      throw err
+    }
+  }
+
+  /** Atomically reorder conversation side-panel tabs on the device while preserving concurrently opened tabs. */
+  async reorderSessionTabs(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    orderedTabIds: readonly string[],
+    options?: { fallbackTabs?: readonly PanelTabSpec[] }
+  ): Promise<WorkbenchSessionMeta> {
+    try {
+      return await this.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).reorder_session_tabs(sessionId, [...orderedTabIds])
+      )
+    } catch (err) {
+      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
+        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
+      }
+      throw err
+    }
   }
 
   reorderSession(
@@ -2484,7 +2590,7 @@ export class DeviceTunnelManager {
     signal?: AbortSignal
   ): Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>> {
     const pooled = await this.openTunnelForDevice(device, false)
-    const client = new TerminalsClient(pooled.mesh, device.id)
+    const client = new TerminalsClient(this.withClientPlatform(pooled.mesh), device.id)
     const duplex = client.attach(
       request.id,
       request.mode,

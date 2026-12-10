@@ -21,8 +21,10 @@ export interface TimelineState {
   loadingOlder: boolean
   epoch: number
   floorSeq?: number
-  /** Message IDs already present in the first snapshot when entering this session (skip first-screen fade-in). */
+  /** Message IDs already present in the first snapshot when entering a running session with bulk output (skip first-screen fade-in). */
   initialMessageIds?: ReadonlySet<string>
+  /** True while the first snapshot for this session was an empty `load.state === "loading"` placeholder awaiting hydration. */
+  initialLoadPending?: boolean
 }
 
 export const EMPTY_TIMELINE: TimelineState = {
@@ -98,6 +100,40 @@ function dropOutgoing(outgoing: UserMessage[], m: Message): UserMessage[] {
   return outgoing.filter((o) => o.client_msg_id !== m.client_msg_id)
 }
 
+/**
+ * Minimum pre-existing character count for an in-progress (`!done`) message already present in a
+ * running session's initial snapshot to skip Streamdown's first-screen fade-in animation.
+ * Live streaming messages (including newly created conversations, previously idle conversations,
+ * and fresh thinking/reply blocks emitted after entering a session) always keep smooth fade-in.
+ */
+export const SNAPSHOT_RUNNING_SUPPRESS_MIN_CHARS = 240
+
+function messageTextLength(m: Message): number {
+  if (m.role !== "assistant") return 0
+  let total = 0
+  for (const part of m.parts) {
+    if (part.type === "text" || part.type === "thinking") {
+      total += part.text.length
+    }
+  }
+  return total
+}
+
+function collectInitialRunningBulkIds(
+  messages: readonly Message[],
+  control: Control | null
+): ReadonlySet<string> | undefined {
+  if (control?.state !== "running") return undefined
+  let ids: Set<string> | undefined
+  for (const m of messages) {
+    if (m.role === "assistant" && !m.done && messageTextLength(m) >= SNAPSHOT_RUNNING_SUPPRESS_MIN_CHARS) {
+      ids ??= new Set()
+      ids.add(m.id)
+    }
+  }
+  return ids
+}
+
 export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState {
   switch (e.type) {
     case "snapshot": {
@@ -108,6 +144,9 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
         messages.flatMap((m) => (m.role === "user" && m.client_msg_id ? [m.client_msg_id] : []))
       )
       const sameSession = s.session?.id === e.session.id
+      const isInitialHydration = !sameSession || Boolean(s.initialLoadPending)
+      const awaitingHydration =
+        isInitialHydration && e.control?.load?.state === "loading" && messages.length === 0
       return {
         session: e.session,
         messages,
@@ -118,7 +157,12 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
         requests: rememberRequests(sameSession ? s.requests : {}, e.control),
         loadingOlder: false,
         epoch: s.epoch + 1,
-        initialMessageIds: sameSession ? s.initialMessageIds : new Set(messages.map((m) => m.id)),
+        initialMessageIds: isInitialHydration
+          ? awaitingHydration
+            ? undefined
+            : collectInitialRunningBulkIds(messages, e.control)
+          : s.initialMessageIds,
+        initialLoadPending: awaitingHydration || undefined,
       }
     }
     case "message":
@@ -128,6 +172,7 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
         ...s,
         messages: upsert(s.messages, e.message),
         outgoing: dropOutgoing(s.outgoing, e.message),
+        initialLoadPending: undefined,
       }
     }
     case "control": {
@@ -137,6 +182,7 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
         control: e.control,
         outgoing: s.outgoing.filter((o) => !queuedIds.has(o.client_msg_id!)),
         requests: rememberRequests(s.requests, e.control),
+        ...(e.control.load?.state && e.control.load.state !== "loading" ? { initialLoadPending: undefined } : {}),
       }
     }
     case "session":

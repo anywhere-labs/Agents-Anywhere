@@ -54,13 +54,26 @@ export function Confirmation({ request, tool }: { request: PendingRequest; tool:
   )
 }
 
-export function Answered({ request, by, device, option_id }: { request: PendingRequest; by: string; device?: string; option_id: string }) {
+export function Answered({
+  request,
+  by,
+  byPlatform,
+  device,
+  option_id,
+}: {
+  request: PendingRequest
+  by: string
+  byPlatform?: string
+  device?: string
+  option_id: string
+}) {
   const env = useThreadEnv()
   const { t, locale } = useI18n()
   const option = request.options.find((o) => o.id === option_id)
   const allowed = isAllowedOption(option, option_id)
-  const isMe = env.whoIs ? env.whoIs(by) === null : by === env.me
-  const who = isMe ? t('conv.answeredYou') : (env.whoIs?.(by) ?? by)
+  const resolved = env.whoIs ? env.whoIs(by, byPlatform) : by === env.me ? null : by
+  const isMe = resolved === null
+  const who = isMe ? t('conv.answeredYou') : resolved
   const deviceText = device ? t('conv.answeredOnDevice', { device }) : ''
   const optionText = option ? (locale === 'zh-CN' ? `：${option.name}` : `: ${option.name}`) : ''
   return (

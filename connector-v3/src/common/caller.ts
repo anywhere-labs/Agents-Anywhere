@@ -19,12 +19,41 @@ export type CallerKind =
   | "mcp"
   | "control_plane";
 
+export type ClientAuthorPlatform =
+  | "desktop"
+  | "web"
+  | "web_mobile"
+  | "ios"
+  | "android"
+  | "cli"
+  | "mcp";
+
+export const CLIENT_PLATFORM_METADATA_KEY = "aa-client-platform";
+
+const ALLOWED_CLIENT_PLATFORMS: ReadonlySet<string> = new Set([
+  "desktop",
+  "web",
+  "web_mobile",
+  "ios",
+  "android",
+  "cli",
+  "mcp",
+]);
+
+export function parseClientAuthorPlatform(raw: unknown): ClientAuthorPlatform | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return ALLOWED_CLIENT_PLATFORMS.has(normalized) ? (normalized as ClientAuthorPlatform) : undefined;
+}
+
 export interface CallerIdentity {
   surface: MeshSurface;
   kind: CallerKind;
   /** Stable attribution id: `local:<machine_id>` | `e2e:<peer_key>` | `principal:<token_principal>` */
   clientId: string;
   label?: string;
+  /** Validated client surface that initiated this call (`desktop` / `web` / `web_mobile` / `ios` / `android` / `cli` / `mcp`). */
+  clientPlatform?: ClientAuthorPlatform;
   e2ePeerKey?: string;
   tunnelId?: string;
   tunnelSealed?: boolean;
@@ -48,11 +77,13 @@ export function getCurrentCaller(): CallerIdentity | undefined {
 export function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
   const current = getCurrentCaller();
   if (current) return current;
+  const clientPlatform = parseClientAuthorPlatform(ctx.metadata[CLIENT_PLATFORM_METADATA_KEY]);
   if (ctx.e2e?.peerKey) {
     return {
       surface: "remote",
       kind: "remote_e2e_client",
       clientId: `e2e:${ctx.e2e.peerKey}`,
+      ...(clientPlatform ? { clientPlatform } : {}),
       e2ePeerKey: ctx.e2e.peerKey,
       ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
       ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
@@ -64,6 +95,7 @@ export function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
       surface: ctx.tunnel ? "remote" : "local",
       kind: ctx.tunnel ? "remote_plain_client" : "local_client",
       clientId: `principal:${principal}`,
+      ...(clientPlatform ? { clientPlatform } : {}),
       ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
       tokenPrincipal: principal,
     };
@@ -72,6 +104,7 @@ export function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
     surface: "local",
     kind: "local_client",
     clientId: "local:default",
+    ...(clientPlatform ? { clientPlatform } : {}),
   };
 }
 

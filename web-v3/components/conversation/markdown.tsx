@@ -6,7 +6,7 @@
 // to AI Elements' Code Block through `components.code`, as Code Block › Markdown shows; mermaid fences stay with
 // Streamdown, which draws the diagram. Links never navigate: they go to the host (`open`). `drive:/…` references
 // become links too (see `remarkDriveRefs`).
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
 import { cjk } from '@streamdown/cjk'
 import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceIncomplete, type ControlsConfig, type ExtraProps, type PluginConfig, type StreamdownTranslations } from 'streamdown'
@@ -331,41 +331,16 @@ function resolveMarkdownControls(controls: ControlsConfig | undefined): Controls
   return { ...controls, table }
 }
 
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
-
 /**
- * Message IDs already present in the first-screen snapshot when entering a session.
- * Context value only changes on session switch (never on streaming updates), so subscribing
- * Markdown blocks incur zero extra re-renders during live streaming.
+ * Message IDs already in-progress with substantial text in the first-screen snapshot when restoring a
+ * running session. Context value only changes on session switch (never on streaming updates), so
+ * subscribing Markdown blocks incur zero extra re-renders during live streaming.
  */
 export const InitialSnapshotIdsContext = createContext<ReadonlySet<string> | undefined>(undefined)
 
 export function useIsInitialSnapshotMessage(messageId?: string): boolean {
   const ids = useContext(InitialSnapshotIdsContext)
   return Boolean(messageId && ids?.has(messageId))
-}
-
-/**
- * Suppress Streamdown's per-word fade-in animation when a streaming Markdown block already has
- * substantial text on mount (e.g. entering a running session, opening a running subagent tab,
- * expanding a running thinking block, or remounting after virtual scroll) or receives a massive
- * single-frame catch-up burst (e.g. after reconnect). Streamdown enforces >= 4ms per CJK char / word,
- * so animating thousands of pre-existing characters would otherwise stall visibility for many seconds.
- */
-export const INITIAL_STREAM_ANIMATE_MAX_CHARS = 120
-export const STREAM_BURST_SUPPRESS_CHARS = 400
-
-export function shouldSuppressStreamAnimationOnMount({
-  streaming,
-  initialLength,
-  animate = true,
-}: {
-  streaming: boolean
-  initialLength: number
-  animate?: boolean
-}): boolean {
-  if (!animate) return true
-  return streaming && initialLength > INITIAL_STREAM_ANIMATE_MAX_CHARS
 }
 
 /**
@@ -384,7 +359,7 @@ function MarkdownImpl({
 }: {
   children: string
   streaming?: boolean
-  /** Set false for messages already present on a conversation's first screen so they paint immediately without fade-in. */
+  /** Set false when restoring a running session's pre-existing bulk output so first paint renders immediately. */
   animate?: boolean
   className?: string
   size?: MarkdownSize
@@ -392,23 +367,10 @@ function MarkdownImpl({
 }) {
   const env = useThreadEnv()
   const { locale } = useI18n()
-  // One-way latch: once suppressed on mount (first-screen / pre-existing bulk text) or after a huge catch-up burst,
-  // stay false for this mount because flipping Streamdown's `animated` false -> true resets block counters to char 0.
-  const [animationSuppressed, setAnimationSuppressed] = useState(() =>
-    shouldSuppressStreamAnimationOnMount({
-      streaming,
-      initialLength: children.length,
-      animate,
-    })
-  )
-  const prevLenRef = useRef(children.length)
-  useIsomorphicLayoutEffect(() => {
-    const delta = children.length - prevLenRef.current
-    prevLenRef.current = children.length
-    if (!animationSuppressed && (!animate || (streaming && delta >= STREAM_BURST_SUPPRESS_CHARS))) {
-      setAnimationSuppressed(true)
-    }
-  }, [animate, animationSuppressed, children.length, streaming])
+  // One-way mount latch: if a block mounts with `animate={false}` (restoring an already-running session's
+  // pre-existing bulk output), keep animation off for this mount because flipping Streamdown's `animated`
+  // from false -> true resets block counters and replays all existing text from char 0.
+  const [suppressedOnMount] = useState(() => !animate)
   const content = useMemo(() => preprocessCodexDirectives(children, { streaming }), [children, streaming])
   const plugins = usePlugins(content)
   const controls = useMemo(() => resolveMarkdownControls(env.markdownControls), [env.markdownControls])
@@ -416,7 +378,7 @@ function MarkdownImpl({
     () => (imageComponent ? { ...components, img: imageComponent } : components),
     [imageComponent]
   )
-  const animated = !env.reduceMotion && animate && !animationSuppressed
+  const animated = !env.reduceMotion && animate && !suppressedOnMount
   return (
     <Streamdown
       className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
