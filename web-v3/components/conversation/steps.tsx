@@ -9,7 +9,7 @@ import type * as React from 'react'
 import { createContext, useContext } from 'react'
 import { ChevronRightIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, FileIcon, LoaderCircleIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
-import type { Locale } from '@/lib/i18n'
+import { translate, type Locale, type MessageKey } from '@/lib/i18n'
 import { mapAapTurnsToMessages } from '@/lib/aap/timeline-adapter'
 import { mapSlotStatus, useSlotWatch } from '@/lib/aap/use-slot-watch'
 import type { AapSession } from '@/lib/aap/web-client'
@@ -115,32 +115,19 @@ export const StepRow = memo(function StepRow({ step, ctx }: { step: Step; ctx: S
 
 // ── Step group (Effi Cloud's StepGroup) ───────────────────────────────────────────────────────────────────────────
 
-const KIND_DONE_ZH: Record<Exclude<StepGroupCategory, 'other'>, [string, string]> = {
-  read: ['查看了', '个文件'],
-  edit: ['修改了', '处'],
-  delete: ['删除了', '个文件'],
-  move: ['移动了', '个文件'],
-  search: ['搜索了', '次'],
-  execute: ['运行了', '条命令'],
-  fetch: ['访问了', '次'],
-  orchestrate_read: ['查询了', '项状态'],
-  orchestrate_write: ['调度了', '次对话'],
-  script: ['运行了', '段脚本'],
-  mcp: ['调用了', '次工具'],
-}
-
-const KIND_DONE_EN: Record<Exclude<StepGroupCategory, 'other'>, [string, string, string]> = {
-  read: ['Read', 'file', 'files'],
-  edit: ['Edited', 'change', 'changes'],
-  delete: ['Deleted', 'file', 'files'],
-  move: ['Moved', 'file', 'files'],
-  search: ['Searched', 'time', 'times'],
-  execute: ['Ran', 'command', 'commands'],
-  fetch: ['Fetched', 'time', 'times'],
-  orchestrate_read: ['Checked', 'item', 'items'],
-  orchestrate_write: ['Ran', 'session action', 'session actions'],
-  script: ['Ran', 'script', 'scripts'],
-  mcp: ['Used', 'tool', 'tools'],
+const STEP_GROUP_KEYS: Record<StepGroupCategory, { one: MessageKey; many: MessageKey }> = {
+  read: { one: 'steps.cat.read.one', many: 'steps.cat.read.many' },
+  edit: { one: 'steps.cat.edit.one', many: 'steps.cat.edit.many' },
+  delete: { one: 'steps.cat.delete.one', many: 'steps.cat.delete.many' },
+  move: { one: 'steps.cat.move.one', many: 'steps.cat.move.many' },
+  search: { one: 'steps.cat.search.one', many: 'steps.cat.search.many' },
+  execute: { one: 'steps.cat.execute.one', many: 'steps.cat.execute.many' },
+  fetch: { one: 'steps.cat.fetch.one', many: 'steps.cat.fetch.many' },
+  orchestrate_read: { one: 'steps.cat.orchestrateRead.one', many: 'steps.cat.orchestrateRead.many' },
+  orchestrate_write: { one: 'steps.cat.orchestrateWrite.one', many: 'steps.cat.orchestrateWrite.many' },
+  script: { one: 'steps.cat.script.one', many: 'steps.cat.script.many' },
+  mcp: { one: 'steps.cat.mcp.one', many: 'steps.cat.mcp.many' },
+  other: { one: 'steps.cat.other.one', many: 'steps.cat.other.many' },
 }
 
 /** Finished steps in a few words. Defaults to `zh-CN` when called outside React; components pass active `locale`. */
@@ -155,21 +142,24 @@ export function stepsSummary(tools: ToolPart[], thought: boolean, subagents = 0,
     const k: StepGroupCategory = t.kind === 'think' ? 'other' : classifyToolForStepGroup(t)
     counts.set(k, (counts.get(k) ?? 0) + 1)
   }
-  const en = locale !== 'zh-CN'
   const phrases = [...counts.entries()]
     .toSorted((a, b) => b[1] - a[1])
     .map(([k, n]) => {
-      if (en) {
-        if (k === 'other') return `Ran ${n} ${n === 1 ? 'action' : 'actions'}`
-        const [verb, sing, plur] = KIND_DONE_EN[k]
-        return `${verb} ${n} ${n === 1 ? sing : plur}`
-      }
-      return k === 'other' ? `操作了 ${n} 次` : `${KIND_DONE_ZH[k][0]} ${n} ${KIND_DONE_ZH[k][1]}`
+      const keys = STEP_GROUP_KEYS[k]
+      return translate(locale, n === 1 ? keys.one : keys.many, { count: n })
     })
-  if (subagents) phrases.unshift(en ? `Used ${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}` : `用了 ${subagents} 个子代理`)
-  if (skipped) phrases.push(en ? `${skipped} ${skipped === 1 ? 'step' : 'steps'} skipped` : `${skipped} 步没有执行`)
-  if (!phrases.length) return thought ? (en ? 'Thought' : '想了一下') : (en ? 'Done' : '完成')
-  const sep = en ? ', ' : '，'
+  if (subagents) {
+    phrases.unshift(
+      translate(locale, subagents === 1 ? 'steps.usedSubagent.one' : 'steps.usedSubagent.many', { count: subagents })
+    )
+  }
+  if (skipped) {
+    phrases.push(
+      translate(locale, skipped === 1 ? 'steps.skipped.one' : 'steps.skipped.many', { count: skipped })
+    )
+  }
+  if (!phrases.length) return translate(locale, thought ? 'steps.thoughtOnce' : 'steps.done')
+  const sep = translate(locale, 'steps.listSep')
   return phrases.length > 3 ? `${phrases.slice(0, 3).join(sep)}…` : phrases.join(sep)
 }
 
@@ -180,9 +170,12 @@ export function runSummary(steps: Step[], locale: Locale = 'zh-CN'): string {
   const tools = parts.filter((p): p is ToolPart => p.type === 'tool')
   const subagents = parts.filter((p) => p.type === 'subagent').length
   const rest = tools.length || subagents ? stepsSummary(tools, false, subagents, locale) : ''
-  const en = locale !== 'zh-CN'
-  const thoughtStr = thoughts > 0 ? (en ? `Thought ${thoughts} ${thoughts === 1 ? 'time' : 'times'}` : `想了 ${thoughts} 次`) : false
-  return [thoughtStr, rest].filter(Boolean).join(en ? ', ' : '，') || (en ? 'Done' : '完成')
+  const thoughtStr =
+    thoughts > 0
+      ? translate(locale, thoughts === 1 ? 'steps.thoughtCount.one' : 'steps.thoughtCount.many', { count: thoughts })
+      : false
+  const sep = translate(locale, 'steps.listSep')
+  return [thoughtStr, rest].filter(Boolean).join(sep) || translate(locale, 'steps.done')
 }
 
 function toolCount(steps: Step[]): number {
@@ -201,11 +194,11 @@ function formatDuration(ms: number, locale: Locale): string {
 }
 
 function statsText(ms: number | undefined, tools: number, subagents: number, locale: Locale): string {
-  const en = locale !== 'zh-CN'
   return [
     ms !== undefined && formatDuration(ms, locale),
-    tools > 0 && (en ? `${tools} ${tools === 1 ? 'tool' : 'tools'}` : `${tools} 个工具`),
-    subagents > 0 && (en ? `${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}` : `${subagents} 个子代理`),
+    tools > 0 && translate(locale, tools === 1 ? 'steps.statTools.one' : 'steps.statTools.many', { count: tools }),
+    subagents > 0 &&
+      translate(locale, subagents === 1 ? 'steps.statSubagents.one' : 'steps.statSubagents.many', { count: subagents }),
   ]
     .filter(Boolean)
     .join(' · ')
@@ -274,9 +267,7 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
   const finishedHeader = live
     ? ''
     : turnMs !== undefined
-      ? locale === 'zh-CN'
-        ? `用时 ${formatDuration(turnMs, locale)} · ${runSummary(steps, locale)}`
-        : `${formatDuration(turnMs, locale)} · ${runSummary(steps, locale)}`
+      ? t('steps.elapsedSummary', { duration: formatDuration(turnMs, locale), summary: runSummary(steps, locale) })
       : runSummary(steps, locale)
   return (
     <>
@@ -353,26 +344,28 @@ function ReasoningStep({ message, part }: { message: AssistantMessage; part: Thi
 
 // ── Tool ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiting' | 'unfinished', locale: Locale) {
+type ToolVerbKind = 'execute' | 'read' | 'create' | 'edit' | 'delete' | 'move' | 'search' | 'fetch'
+type ToolVerbPhase = 'done' | 'running' | 'waiting' | 'failed' | 'unfinished'
+
+function toolVerb(kind: ToolVerbKind, phase: ToolVerbPhase, locale: Locale): string {
+  return translate(locale, `steps.verb.${kind}.${phase}` as MessageKey)
+}
+
+function toolWords(part: ToolPart, phase: ToolVerbPhase, locale: Locale) {
   const file = fileOf(part)
-  const en = locale !== 'zh-CN'
-  const v = (zh: [string, string, string, string], eng: [string, string, string, string, string]) =>
-    en
-      ? { done: eng[0], running: eng[1], waiting: eng[2], failed: eng[3], unfinished: eng[4] }[phase]
-      : { done: zh[0], running: zh[1], waiting: zh[2], failed: zh[3], unfinished: `没有${zh[0].replace(/了$/, '')}完` }[phase]
 
   switch (part.kind) {
     case 'execute': {
       const cmd = commandOf(part) ?? part.title
       const code = exitCodeOf(part.output)
       if (phase === 'failed' && code !== undefined) {
-        return { verb: '', subject: en ? `${cmd} exited with code ${code}` : `${cmd} 以退出码 ${code} 结束`, mono: true }
+        return { verb: '', subject: translate(locale, 'steps.exitedWithCode', { cmd, code }), mono: true }
       }
-      return { verb: v(['运行了', '正在运行', '请求运行', '运行失败'], ['Ran', 'Running', 'Requesting to run', 'Failed to run', 'Interrupted']), subject: cmd, mono: true }
+      return { verb: toolVerb('execute', phase, locale), subject: cmd, mono: true }
     }
     case 'read':
       return {
-        verb: v(['查看了', '正在查看', '请求查看', '没能查看'], ['Read', 'Reading', 'Requesting to read', 'Failed to read', 'Did not finish reading']),
+        verb: toolVerb('read', phase, locale),
         subject: file ? `${basename(file)}${rangeOf(part)}` : part.title,
         mono: !!file,
       }
@@ -380,33 +373,39 @@ function toolWords(part: ToolPart, phase: 'running' | 'done' | 'failed' | 'waiti
       const created = !!part.diffs?.length && part.diffs.every((d) => isCreatedDiff(d.old_text, d.new_text))
       const extraCount = (part.diffs?.length ?? 0) > 1
       const subject = file
-        ? basename(file) + (extraCount ? (en ? ` and ${part.diffs!.length - 1} more` : ` 等 ${part.diffs!.length} 个文件`) : '')
+        ? basename(file) +
+          (extraCount
+            ? translate(locale, 'steps.editMoreFiles', {
+                total: part.diffs!.length,
+                more: part.diffs!.length - 1,
+              })
+            : '')
         : part.title
       return created
-        ? { verb: v(['新建了', '正在新建', '请求新建', '没能新建'], ['Created', 'Creating', 'Requesting to create', 'Failed to create', 'Did not finish creating']), subject, mono: !!file }
-        : { verb: v(['修改了', '正在修改', '请求修改', '没能修改'], ['Edited', 'Editing', 'Requesting to edit', 'Failed to edit', 'Did not finish editing']), subject, mono: !!file }
+        ? { verb: toolVerb('create', phase, locale), subject, mono: !!file }
+        : { verb: toolVerb('edit', phase, locale), subject, mono: !!file }
     }
     case 'delete':
       return {
-        verb: v(['删除了', '正在删除', '请求删除', '没能删除'], ['Deleted', 'Deleting', 'Requesting to delete', 'Failed to delete', 'Did not finish deleting']),
+        verb: toolVerb('delete', phase, locale),
         subject: file ? basename(file) : part.title,
         mono: !!file,
       }
     case 'move':
       return {
-        verb: v(['移动了', '正在移动', '请求移动', '没能移动'], ['Moved', 'Moving', 'Requesting to move', 'Failed to move', 'Did not finish moving']),
+        verb: toolVerb('move', phase, locale),
         subject: file ? basename(file) : part.title,
         mono: !!file,
       }
     case 'search':
       return {
-        verb: v(['搜索了', '正在搜索', '请求搜索', '搜索失败'], ['Searched', 'Searching', 'Requesting to search', 'Search failed', 'Search interrupted']),
+        verb: toolVerb('search', phase, locale),
         subject: queryOf(part),
         mono: true,
       }
     case 'fetch':
       return {
-        verb: v(['访问了', '正在访问', '请求访问', '没能访问'], ['Fetched', 'Fetching', 'Requesting to fetch', 'Failed to fetch', 'Fetch interrupted']),
+        verb: toolVerb('fetch', phase, locale),
         subject: queryOf(part),
         mono: false,
       }
@@ -423,7 +422,6 @@ function scriptCodeOf(part: ToolPart): string | undefined {
 
 function compactOutputCounts(output: string, locale: Locale): string {
   const pieces: string[] = []
-  const en = locale !== 'zh-CN'
   const trimmed = output.trim()
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
@@ -431,23 +429,20 @@ function compactOutputCounts(output: string, locale: Locale): string {
       if (Array.isArray(parsed.sessions)) {
         const count = parsed.sessions.length
         const total = typeof parsed.total === 'number' ? parsed.total : count
-        pieces.push(total > count ? `${count}/${total}` : en ? `${count} sessions` : `${count} 条对话`)
+        pieces.push(total > count ? `${count}/${total}` : translate(locale, 'steps.countSessions', { count }))
       } else if (Array.isArray(parsed.turns)) {
         const n = parsed.turns.length
         const more = parsed.has_more === true ? '+' : ''
-        pieces.push(en ? `${n}${more} turns` : `${n}${more} 轮`)
+        pieces.push(translate(locale, 'steps.countTurns', { count: `${n}${more}` }))
       } else if (Array.isArray(parsed.devices)) {
-        const n = parsed.devices.length
-        pieces.push(en ? `${n} devices` : `${n} 台设备`)
+        pieces.push(translate(locale, 'steps.countDevices', { count: parsed.devices.length }))
       } else if (Array.isArray(parsed.agents)) {
-        const n = parsed.agents.length
-        pieces.push(en ? `${n} agents` : `${n} 个 Agent`)
+        pieces.push(translate(locale, 'steps.countAgents', { count: parsed.agents.length }))
       } else if (Array.isArray(parsed.projects)) {
-        const n = parsed.projects.length
-        pieces.push(en ? `${n} projects` : `${n} 个项目`)
+        pieces.push(translate(locale, 'steps.countProjects', { count: parsed.projects.length }))
       }
       if (parsed.truncated === true) {
-        pieces.push(en ? 'trimmed' : '已裁剪')
+        pieces.push(translate(locale, 'steps.trimmed'))
       }
     } catch {
       // Non-JSON text output; skip JSON summary.
@@ -1016,25 +1011,17 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
   const toolCalls = liveMessages
     ? steps.filter((s) => s.parts[0].type === 'tool').length
     : part.tool_count
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const who = part.agent_type && part.agent_type !== 'subagent' ? part.agent_type : t('conv.subagentFallback')
   const what = slotSummary || part.description || part.title
-  const subVerb =
-    locale === 'zh-CN'
-      ? running
-        ? '正在运行'
-        : failed
-          ? '没能完成'
-          : effectiveStatus === 'cancelled'
-            ? '取消了'
-            : '运行了'
-      : running
-        ? 'Running'
-        : failed
-          ? 'Failed'
-          : effectiveStatus === 'cancelled'
-            ? 'Cancelled'
-            : 'Ran'
+  const subVerb = running
+    ? t('conv.subagentVerbRunning')
+    : failed
+      ? t('conv.subagentVerbFailed')
+      : effectiveStatus === 'cancelled'
+        ? t('conv.subagentVerbCancelled')
+        : t('conv.subagentVerbDone')
+  const subLabel = t('conv.subagentLine', { verb: subVerb, who, what })
   if (env.openSubagent) {
     const tabTitle =
       (part.agent_type && part.agent_type !== 'subagent' ? part.agent_type : null) ||
@@ -1047,10 +1034,7 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
         className="flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 has-[[data-status=error]]:text-destructive"
       >
         <TraceLine status={running ? 'running' : failed ? 'error' : undefined}>
-          <TraceTitle>
-            {subVerb} {who}
-            {locale === 'zh-CN' ? `：${what}` : `: ${what}`}
-          </TraceTitle>
+          <TraceTitle>{subLabel}</TraceTitle>
           {toolCalls > 0 && <TraceDescription className="tabular-nums">{t('conv.subagentCalls', { count: toolCalls })}</TraceDescription>}
         </TraceLine>
         <TraceIcon>
@@ -1063,10 +1047,7 @@ function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>
         <TraceLine status={running ? 'running' : failed ? 'error' : undefined}>
-          <TraceTitle>
-            {subVerb} {who}
-            {locale === 'zh-CN' ? `：${what}` : `: ${what}`}
-          </TraceTitle>
+          <TraceTitle>{subLabel}</TraceTitle>
           {toolCalls > 0 && <TraceDescription className="tabular-nums">{t('conv.subagentCalls', { count: toolCalls })}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>

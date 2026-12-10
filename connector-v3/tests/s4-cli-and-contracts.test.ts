@@ -539,7 +539,7 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(stopRes.json.data?.stopped, true);
   await host.stop();
 
-  // 4. Back offline: mode switch to encrypted resets allow_mcp; mcp on is refused; switching back to normal defaults allow_mcp to true.
+  // 4. Back offline: mode switch to encrypted resets allow_mcp to false (opt-in); mcp on is allowed for loopback Local MCP.
   const modeSwitch = await execCliJson<{ mode: string; allow_mcp: boolean }>(
     ["--data-dir", dataDir, "mode", "encrypted"],
     { fetchImpl },
@@ -548,9 +548,20 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(modeSwitch.json.data?.mode, "encrypted");
   assert.equal(modeSwitch.json.data?.allow_mcp, false);
 
-  const mcpFail = await execCliJson(["--data-dir", dataDir, "mcp", "on"], { fetchImpl });
-  assert.notEqual(mcpFail.code, EXIT_OK);
-  assert.equal(mcpFail.json.error?.code, "mcp_requires_normal_mode");
+  const mcpEncOn = await execCliJson<{ allow_mcp: boolean; mode: string }>(
+    ["--data-dir", dataDir, "mcp", "on"],
+    { fetchImpl },
+  );
+  assert.equal(mcpEncOn.code, EXIT_OK);
+  assert.equal(mcpEncOn.json.data?.allow_mcp, true);
+  assert.equal(mcpEncOn.json.data?.mode, "encrypted");
+
+  const mcpEncOff = await execCliJson<{ allow_mcp: boolean; mode: string }>(
+    ["--data-dir", dataDir, "mcp", "off"],
+    { fetchImpl },
+  );
+  assert.equal(mcpEncOff.code, EXIT_OK);
+  assert.equal(mcpEncOff.json.data?.allow_mcp, false);
 
   // Switching encrypted -> normal defaults allow_mcp to true; idempotent normal preserves explicit off.
   const modeBackNormal = await execCliJson<{ mode: string; allow_mcp: boolean }>(

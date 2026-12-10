@@ -10,9 +10,9 @@ import type { AssistantMcpServerConfig, UserPreferences } from "@/lib/storage/id
 
 export const LOCAL_MCP_SERVER_ID = "aa-local-mcp"
 
-/** Whether the local Connector currently permits local MCP (offline or normal mode, never encrypted). */
+/** Whether the local Connector currently permits loopback Local MCP (offline, normal, or encrypted when opted in). */
 export function isLocalMcpAvailable(status: LocalAdminStatus | null | undefined): boolean {
-  return Boolean(status && status.allow_mcp && status.mode !== "encrypted")
+  return Boolean(status && status.allow_mcp)
 }
 
 /**
@@ -40,7 +40,7 @@ export async function resolveOrchesLocalMcpServer(
 ): Promise<AssistantMcpServerConfig | null> {
   if (!bridge?.auth.getLocalMcp) return null
   const cfg = await bridge.auth.getLocalMcp().catch(() => null)
-  if (!cfg || !cfg.allow_mcp || cfg.mode === "encrypted" || !cfg.url || !cfg.token) {
+  if (!cfg || !cfg.allow_mcp || !cfg.url || !cfg.token) {
     return null
   }
   return {
@@ -60,11 +60,12 @@ export interface ExternalMcpSnippets {
 
 /** Build ready-to-paste `mcpServers` JSON snippets for Claude Desktop / Cursor / Codex. */
 export function buildExternalMcpJsonSnippets(config: LocalAdminLocalMcpConfig): ExternalMcpSnippets {
-  const hasEnv = Object.keys(config.stdio_env).length > 0
+  const stdioEnv = config.stdio_env ?? {}
+  const hasEnv = Object.keys(stdioEnv).length > 0
   const stdioEntry: Record<string, unknown> = {
-    command: config.stdio_command,
-    args: config.stdio_args,
-    ...(hasEnv ? { env: config.stdio_env } : {}),
+    command: config.stdio_command ?? "aa-connector",
+    args: config.stdio_args ?? ["mcp-stdio"],
+    ...(hasEnv ? { env: stdioEnv } : {}),
   }
   const stdioJson = JSON.stringify(
     {

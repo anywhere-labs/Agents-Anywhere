@@ -1373,6 +1373,36 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     );
   }
 
+  // --- RemoteMesh encrypted mode with allowMcp = true (loopback Local MCP opted in) ---
+  // Cloud MCP & control_plane fanout MUST STILL be rejected with e2e_peer_required!
+  stateDb.upsertProfileBinding(profileId, currentProfile.serverUrl, currentProfile.userId, {
+    ...currentProfile.binding!,
+    mode: "encrypted",
+    allowMcp: true,
+  });
+  for (const [svc, method, principal] of [
+    [AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", "mcp:client-1"],
+    [AAP_MESHCALL_AGENTS_SERVICE, "get_agents", "mcp:client-1"],
+    ["aa.v3.Device", "info", "mcp:client-1"],
+    ["aa.v3.Terminals", "list", "mcp:client-1"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", "control:server-v3"],
+  ] as const) {
+    await assert.rejects(
+      () =>
+        remoteInterceptor(
+          makeMockCtx({ service: svc, method, tokenPrincipal: principal }),
+          {},
+          okNext,
+        ),
+      (err: unknown) => err instanceof PermissionDeniedError && err.reason === "e2e_peer_required",
+    );
+  }
+  stateDb.upsertProfileBinding(profileId, currentProfile.serverUrl, currentProfile.userId, {
+    ...currentProfile.binding!,
+    mode: "normal",
+    allowMcp: true,
+  });
+
   // --- authorizeE2EPeer unit checks (IKpsk2 & NK refused, paired IK accepted + lastSeenAt touched) ---
   assert.equal(
     gate.authorizeE2EPeer({

@@ -282,6 +282,26 @@ export interface PreviewAuthCodeResponse {
   expires_in: number
 }
 
+export interface UserPreviewSummary {
+  preview_id: string
+  device_id: string
+  url: string
+  subdomain: string
+  local_host: string
+  local_port: number
+  visibility: "private" | "public"
+  title: string | null
+  created_at: string
+  expires_at: string
+}
+
+export function listUserPreviews(
+  serverUrl: string,
+  token: string
+): Promise<{ previews: UserPreviewSummary[] }> {
+  return requestJson<{ previews: UserPreviewSummary[] }>(serverUrl, "/previews", { token })
+}
+
 export function createPreviewAuthCode(
   serverUrl: string,
   token: string,

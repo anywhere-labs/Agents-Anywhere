@@ -333,7 +333,7 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
         </Card>
       </Group>
 
-      {!desktop && (
+      {!desktop && Boolean(activeAccount) && (
         <Group title={t("notifications.group.webPush")}>
           <Card>
             {vapidState.status === "loading" ? (

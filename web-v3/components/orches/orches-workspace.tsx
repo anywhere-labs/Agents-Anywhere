@@ -837,7 +837,7 @@ export function OrchesWorkspace({
   const desktopBridge = getDesktopBridge()
   const desktopStatus = desktopState?.status ?? null
   const isSignedIn = Boolean(activeAccount || desktopStatus?.logged_in)
-  const showLocalMcpRow = Boolean(!isSignedIn && desktopBridge && desktopStatus && desktopStatus.mode !== "encrypted")
+  const showLocalMcpRow = Boolean(!isSignedIn && desktopBridge && desktopStatus)
   const localMcpDeviceEnabled = isLocalMcpAvailable(desktopStatus)
   const localMcpOrchesEnabled = isOrchesLocalMcpEnabled(preferences, desktopStatus, isSignedIn)
   const localMcpDeviceName = desktopStatus?.device_name || t("desktop.thisComputer")

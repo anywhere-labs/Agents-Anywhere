@@ -1789,7 +1789,7 @@ export class LocalAdminClient {
   }
 
   /**
-   * Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).
+   * Allow or deny MCP access to this device (in encrypted mode, controls only local 127.0.0.1 loopback MCP; Cloud MCP stays disabled).
    */
   public set_mcp(
     allow: boolean,

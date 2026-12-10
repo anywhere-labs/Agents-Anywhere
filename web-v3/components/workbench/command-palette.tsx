@@ -16,13 +16,17 @@ import {
   PlusIcon,
   RadioIcon,
   SearchIcon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   SquarePenIcon,
+  ZapIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
 import { isDeviceEncrypted } from "@/components/workbench/device-status"
+import { isPreviewServiceEnabled } from "@/components/workbench/settings-cloud-services"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
@@ -73,11 +77,12 @@ export function CommandPalette({
 }) {
   const { t, locale } = useI18n()
   const router = useRouter()
-  const { activeAccount, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
+  const { activeAccount, desktopState, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
   const orchesEnabled = preferences.orchesEnabled !== false
   const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
   const driveQuota = useDriveQuota()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
+  const previewEnabled = Boolean(activeAccount && isPreviewServiceEnabled(activeAccount.user))
   const tempContext = useTemporarySessionContext()
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
@@ -307,6 +312,7 @@ export function CommandPalette({
       desktop: isDesktopApp(),
       signedIn: Boolean(activeAccount),
       driveEnabled,
+      previewEnabled,
     })) {
       const Icon = sec.Icon
       const label = t(sec.label)
@@ -315,8 +321,58 @@ export function CommandPalette({
         group: gSettings,
         icon: <Icon />,
         label,
+        hint: t("palette.sourceGlobalSettings"),
         haystack: `${label} ${sec.keywords} settings`,
         run: () => openSettings(sec.id),
+      })
+    }
+
+    // Cross-layer Device Settings shortcuts for this computer (Desktop) or single device (Web),
+    // ensuring users searching ⌘K for E2EE / Remote Control / MCP / Idle Sleep jump straight to the right layer.
+    const localDeviceId =
+      desktopState?.status?.device_id ??
+      desktopState?.localConnection?.deviceId ??
+      devices.find((d) => d.is_local)?.id ??
+      null
+    const targetDevice =
+      (localDeviceId ? devices.find((d) => d.id === localDeviceId) : null) ??
+      (!localDeviceId && devices.length === 1 ? devices[0]! : null)
+    const targetId = targetDevice?.id ?? localDeviceId
+    if (targetId) {
+      const targetName =
+        targetDevice?.name || desktopState?.status?.device_name || t("desktop.thisComputer")
+      const isLocalTarget = Boolean(localDeviceId && targetId === localDeviceId)
+      const targetEncrypted = targetDevice
+        ? isDeviceEncrypted(targetDevice, deviceTrusts[targetDevice.id])
+        : desktopState?.status?.mode === "encrypted"
+      out.push({
+        key: `set:dev-encryption:${targetId}`,
+        group: gSettings,
+        icon: <LockIcon />,
+        label: `${targetName} › ${t("palette.deviceRemoteEncryption")}`,
+        hint: t("palette.sourceDeviceSettings"),
+        haystack: `${targetName} 远程控制 端到端加密 E2EE 配对 安全码 标准保护 remote access encryption pairing security code`,
+        run: () => router.push(buildDeviceSettingsDeepLink(targetId, "encryption")),
+      })
+      if (!targetEncrypted || isLocalTarget) {
+        out.push({
+          key: `set:dev-permissions:${targetId}`,
+          group: gSettings,
+          icon: <ZapIcon />,
+          label: `${targetName} › ${t("palette.deviceExternalControl")}`,
+          hint: t("palette.sourceDeviceSettings"),
+          haystack: `${targetName} MCP 外部控制 外部工具 令牌 orches permissions external tool control token`,
+          run: () => router.push(buildDeviceSettingsDeepLink(targetId, "permissions")),
+        })
+      }
+      out.push({
+        key: `set:dev-general:${targetId}`,
+        group: gSettings,
+        icon: <SlidersHorizontalIcon />,
+        label: `${targetName} › ${t("palette.deviceGeneral")}`,
+        hint: t("palette.sourceDeviceSettings"),
+        haystack: `${targetName} 空闲休眠 默认目录 设备名称 色标 排序 idle sleep default folder directory name color sort`,
+        run: () => router.push(buildDeviceSettingsDeepLink(targetId, "general")),
       })
     }
     return out
@@ -324,16 +380,19 @@ export function CommandPalette({
     open,
     activeAccount,
     conversations,
+    desktopState,
     deviceInfoVersion,
     deviceProjectsMap,
     deviceTrusts,
     devices,
     driveEnabled,
     locale,
+    openOnboarding,
     openSettings,
     openSignIn,
     orchesEnabled,
     orchesAssistantEnabled,
+    previewEnabled,
     toggleOrches,
     onRegisterDevice,
     onShortcuts,

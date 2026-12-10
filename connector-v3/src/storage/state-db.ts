@@ -41,7 +41,7 @@ export interface GlobalSettings {
   deviceName: string | null;
   /** Semantic device indicator color id (e.g. "emerald", "blue"), or `null` for default hash color. */
   deviceColor: string | null;
-  /** Local/default MCP access preference (default `true`; forced `false` in `encrypted` mode). */
+  /** Local/default MCP access preference (default `true`; in `encrypted` mode, gates only loopback Local MCP). */
   allowMcp: boolean;
 }
 
@@ -512,10 +512,15 @@ export class StateDb {
     };
   }
 
-  /** Effective MCP policy across offline (`binding == null`), normal, and encrypted modes. */
+  /**
+   * Effective MCP policy across offline (`binding == null`), normal, and encrypted modes.
+   *
+   * Note: in `encrypted` mode, `RemoteMesh` `DeviceGate` still unconditionally rejects Cloud MCP
+   * and control-plane fanout before consulting `allowMcp`; `allowMcp` only gates loopback
+   * `127.0.0.1` Local MCP on this machine.
+   */
   getEffectiveAllowMcp(binding?: ProfileBindingData | null): boolean {
     if (binding) {
-      if (binding.mode === "encrypted") return false;
       return binding.allowMcp;
     }
     return this.getSettings().allowMcp;
