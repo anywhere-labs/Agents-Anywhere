@@ -2013,7 +2013,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).",
+          "description": "Allow or deny MCP access to this device (in encrypted mode, controls only local 127.0.0.1 loopback MCP; Cloud MCP stays disabled).",
           "annotations": {
             "idempotent": true,
             "read_only": false,

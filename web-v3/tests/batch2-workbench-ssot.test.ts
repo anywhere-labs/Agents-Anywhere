@@ -91,10 +91,32 @@ describe("Batch 2: Device security state, settings sections, sizes, and file lan
   })
 
   it("computes visible settings sections consistently for desktop/web and signed-in/offline", () => {
-    const offlineDesktop = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
-    expect(offlineDesktop.map((s) => s.id)).toEqual(["general", "notifications", "local", "providers", "orches", "encryption", "changelog"])
-    const signedInWeb = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true })
-    expect(signedInWeb.map((s) => s.id)).toEqual(["general", "notifications", "providers", "orches", "account", "drive", "apps", "encryption", "changelog"])
+    const offlineDesktop = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false, previewEnabled: false })
+    expect(offlineDesktop.map((s) => s.id)).toEqual(["general", "notifications", "advanced", "developer", "about"])
+    expect(offlineDesktop.every((s) => s.group === "app")).toBe(true)
+
+    const signedInWeb = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true, previewEnabled: true })
+    expect(signedInWeb.map((s) => s.id)).toEqual([
+      "general",
+      "notifications",
+      "advanced",
+      "developer",
+      "about",
+      "account",
+      "providers",
+      "cloudServices",
+      "orches",
+      "apps",
+      "syncPin",
+    ])
+    expect(signedInWeb.filter((s) => s.group === "cloud").map((s) => s.id)).toEqual([
+      "account",
+      "providers",
+      "cloudServices",
+      "orches",
+      "apps",
+      "syncPin",
+    ])
   })
 
   it("formats gigabytes in formatBytes and unifies language detection", () => {

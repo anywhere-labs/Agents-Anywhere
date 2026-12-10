@@ -12,7 +12,7 @@ By default, `orches` outputs **compact Natural Language** designed for both codi
    - Whenever a target `device_id` matches this machine's running Local MCP (`<dataDir>/local-mcp.json`) on a non-Cloud-Drive tool, `orches` automatically takes the **loopback `127.0.0.1` fast-path** (~10–25ms).
    - Cross-device queries and Cloud Drive tools route to `<server_url>/mcp`.
 2. **Local mode (`--local` or automatic fallback when offline / `device`-only)**:
-   - Reads `<dataDir>/local-mcp.json` (`http://127.0.0.1:<port>/mcp`) from a running local Connector (requires normal mode and MCP enabled).
+   - Reads `<dataDir>/local-mcp.json` (`http://127.0.0.1:<port>/mcp`) from a running local Connector (requires local MCP enabled; also works on an encrypted-mode machine if the owner explicitly enabled local loopback MCP, while Cloud `/mcp` stays disabled).
    - `device_id` is optional in local mode and automatically targets this machine.
    - Cloud Drive tools (`drive ls` / `drive save`) require Cloud mode.
 3. **Direct override**:

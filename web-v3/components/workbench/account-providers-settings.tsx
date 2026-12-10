@@ -1,12 +1,13 @@
 "use client"
 
-// Settings › 模型供应商:
-//   1. Account-level local-first model provider library (offline IndexedDB + OS keychain sealing on Desktop,
-//      3-way fingerprint + tombstone sync when signed in, explicit batch push to any online device's agents).
-//   2. Shared account PIN/password E2EE controls (couples directly with Orches conversations & Cloud Drive VFS).
+// Settings › Account & Cloud › Model Credentials:
+//   Account-level model provider library with cloud sync & explicit batch apply to online devices.
+//   Sync encryption passphrase (PIN) is managed in Settings › Account & Cloud › Sync Encryption (PIN);
+//   this tab displays a compact 1-line sync/lock status bar linking directly there.
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
+  ArrowRightIcon,
   CheckCircle2Icon,
   CloudIcon,
   CloudOffIcon,
@@ -50,7 +51,6 @@ import {
   shortFormatLabel,
 } from "@/components/workbench/agent-models"
 import { Card, Group } from "@/components/workbench/settings-parts"
-import { assessPassphraseStrength } from "@/lib/assistant/crypto"
 import {
   applyAccountProviderToDevice,
   type AccountProviderInput,
@@ -71,7 +71,11 @@ const ALL_API_FORMATS: readonly ProviderApiFormat[] = [
 
 type EditingAccountProvider = { provider: LocalAccountProvider | null } | null
 
-export function AccountProvidersSettings() {
+export function AccountProvidersSettings({
+  onOpenSyncPin,
+}: {
+  onOpenSyncPin?: () => void
+} = {}) {
   const { t } = useI18n()
   const { activeAccount, devices, desktopState, tunnelManager } = useWorkbench()
   const {
@@ -84,14 +88,7 @@ export function AccountProvidersSettings() {
     deleteAccountProvider,
     syncProvidersNow,
     encryptionEnabled,
-    envelope,
     encryptionUnlocked,
-    enableEncryption,
-    unlockEncryption,
-    lockEncryption,
-    changeEncryptionPassword,
-    resetEncryption,
-    disableEncryption,
   } = useAssistant()
 
   const [editing, setEditing] = useState<EditingAccountProvider>(null)
@@ -99,23 +96,12 @@ export function AccountProvidersSettings() {
   const [removingBusy, setRemovingBusy] = useState(false)
   const [applying, setApplying] = useState<LocalAccountProvider | null>(null)
 
-  // Shared account encryption controls
-  const [e2eePassword, setE2eePassword] = useState("")
-  const [newE2eePassword, setNewE2eePassword] = useState("")
-  const [e2eeBusy, setE2eeBusy] = useState(false)
-  const [resetOpen, setResetOpen] = useState(false)
-  const [disableOpen, setDisableOpen] = useState(false)
-
   const onlineDevices = useMemo(
     () => devices.filter((d) => d.presence === "online"),
     [devices]
   )
 
   const localMachineId = desktopState?.status?.device_id ?? desktopState?.localConnection?.deviceId ?? null
-
-  const passphraseStrength = assessPassphraseStrength(
-    encryptionEnabled && encryptionUnlocked ? newE2eePassword : e2eePassword
-  )
 
   const syncStatusBadge = !activeAccount ? (
     <Badge variant="secondary" className="gap-1 font-normal text-muted-foreground">
@@ -154,8 +140,56 @@ export function AccountProvidersSettings() {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      {/* 1. Local-first account provider library */}
+    <div className="flex flex-col gap-5">
+      {/* Compact 1-line cloud sync / PIN status bar linking to Settings › Sync Encryption (PIN) */}
+      {activeAccount && (
+        <div
+          data-slot="providers-sync-strip"
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs",
+            encryptionEnabled && !encryptionUnlocked
+              ? "border-warning/35 bg-warning/10 text-warning"
+              : "border-border/70 bg-card text-muted-foreground"
+          )}
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            {encryptionEnabled && !encryptionUnlocked ? (
+              <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : encryptionEnabled ? (
+              <LockOpenIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
+            ) : (
+              <CloudIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1 truncate">
+              {encryptionEnabled && !encryptionUnlocked
+                ? lockedCloudProvidersCount > 0
+                  ? t("providers.lockedNotice", { count: lockedCloudProvidersCount })
+                  : t("providers.lockedNoticeZero")
+                : encryptionEnabled
+                  ? t("providers.syncStripEncrypted")
+                  : t("providers.syncStripStandard")}
+            </span>
+          </span>
+          {onOpenSyncPin && (
+            <Button
+              type="button"
+              variant={encryptionEnabled && !encryptionUnlocked ? "default" : "ghost"}
+              size="xs"
+              className="shrink-0"
+              onClick={onOpenSyncPin}
+            >
+              {encryptionEnabled && !encryptionUnlocked
+                ? t("providers.unlockAction")
+                : encryptionEnabled
+                  ? t("providers.manageSyncPin")
+                  : t("providers.enableSyncPin")}
+              <ArrowRightIcon data-icon="inline-end" className="size-3" aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Account model provider library */}
       <Group
         title={t("providers.poolTitle")}
         description={t("providers.poolDesc")}
@@ -188,46 +222,6 @@ export function AccountProvidersSettings() {
               <Button variant="outline" size="xs" disabled={providersSyncing} onClick={() => void syncProvidersNow()}>
                 {t("wb.retry")}
               </Button>
-            </div>
-          )}
-
-          {activeAccount && encryptionEnabled && !encryptionUnlocked && (
-            <div className="flex flex-col gap-2.5 py-3.5">
-              <p className="text-xs text-warning">
-                {lockedCloudProvidersCount > 0
-                  ? t("providers.lockedNotice", { count: lockedCloudProvidersCount })
-                  : t("providers.lockedNoticeZero")}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="min-w-44 flex-1">
-                  <PasswordInput
-                    value={e2eePassword}
-                    onChange={(e) => setE2eePassword(e.target.value)}
-                    placeholder={t("signIn.passwordPlaceholder")}
-                    showLabel={t("common.showPassword")}
-                    hideLabel={t("common.hidePassword")}
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  disabled={!e2eePassword || e2eeBusy}
-                  onClick={async () => {
-                    setE2eeBusy(true)
-                    try {
-                      await unlockEncryption(e2eePassword)
-                      setE2eePassword("")
-                      toast.success(t("common.saved"))
-                    } catch (err) {
-                      toast.error(err instanceof Error ? err.message : String(err))
-                    } finally {
-                      setE2eeBusy(false)
-                    }
-                  }}
-                >
-                  {e2eeBusy && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
-                  {t("providers.unlockAction")}
-                </Button>
-              </div>
             </div>
           )}
 
@@ -301,111 +295,6 @@ export function AccountProvidersSettings() {
         </Card>
       </Group>
 
-      {/* 2. Shared account PIN/password E2EE controls (signed-in only) */}
-      {activeAccount && (
-        <Group
-          title={t("providers.e2eeTitle")}
-          description={t("providers.e2eeDesc")}
-          action={
-            encryptionEnabled && envelope ? (
-              <Badge variant="secondary" className="gap-1 tabular-nums">
-                {encryptionUnlocked ? <LockOpenIcon className="size-3" /> : <LockIcon className="size-3" />}
-                v{envelope.key_version} · epoch {envelope.dek_epoch}
-              </Badge>
-            ) : undefined
-          }
-        >
-          <Card>
-            {!encryptionEnabled ? (
-              <div className="flex flex-col gap-3 py-3.5">
-                <Field label={t("signIn.passwordLabel")}>
-                  <PasswordInput
-                    value={e2eePassword}
-                    onChange={(e) => setE2eePassword(e.target.value)}
-                    placeholder={t("signIn.passwordPlaceholder")}
-                    showLabel={t("common.showPassword")}
-                    hideLabel={t("common.hidePassword")}
-                  />
-                </Field>
-                {e2eePassword.length > 0 && passphraseStrength === "short" && (
-                  <p className="text-xs text-warning">{t("assistant.e2eeShortWarning")}</p>
-                )}
-                <div>
-                  <Button
-                    size="sm"
-                    disabled={!e2eePassword || e2eeBusy}
-                    onClick={async () => {
-                      setE2eeBusy(true)
-                      try {
-                        await enableEncryption(e2eePassword)
-                        setE2eePassword("")
-                        toast.success(t("common.saved"))
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : String(err))
-                      } finally {
-                        setE2eeBusy(false)
-                      }
-                    }}
-                  >
-                    {e2eeBusy && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
-                    {t("assistant.e2eeEnable")}
-                  </Button>
-                </div>
-              </div>
-            ) : !encryptionUnlocked ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 py-3.5">
-                <p className="text-xs text-muted-foreground">{t("assistant.e2eeLockedBanner")}</p>
-                <Button variant="destructive" size="sm" onClick={() => setResetOpen(true)}>
-                  {t("assistant.e2eeReset")}
-                </Button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-3 py-3.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="min-w-48 flex-1">
-                    <PasswordInput
-                      value={newE2eePassword}
-                      onChange={(e) => setNewE2eePassword(e.target.value)}
-                      placeholder={t("assistant.e2eeChangePassword")}
-                      showLabel={t("common.showPassword")}
-                      hideLabel={t("common.hidePassword")}
-                    />
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!newE2eePassword || e2eeBusy}
-                    onClick={async () => {
-                      setE2eeBusy(true)
-                      try {
-                        await changeEncryptionPassword(newE2eePassword)
-                        setNewE2eePassword("")
-                        toast.success(t("common.saved"))
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : String(err))
-                      } finally {
-                        setE2eeBusy(false)
-                      }
-                    }}
-                  >
-                    {t("assistant.e2eeChangePassword")}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => void lockEncryption()}>
-                    {t("assistant.e2eeLock")}
-                  </Button>
-                  <Button variant="destructive" size="sm" onClick={() => setDisableOpen(true)}>
-                    {t("common.disable")}
-                  </Button>
-                </div>
-                {newE2eePassword.length > 0 && passphraseStrength === "short" && (
-                  <p className="text-xs text-warning">{t("assistant.e2eeShortWarning")}</p>
-                )}
-              </div>
-            )}
-          </Card>
-        </Group>
-      )}
-
       {/* Dialogs */}
       <AccountProviderDialog
         key={editing ? (editing.provider?.id ?? "new") : "closed"}
@@ -437,61 +326,11 @@ export function AccountProvidersSettings() {
         }}
         title={t("providers.deleteTitle", { name: removing?.name ?? "" })}
         description={t("providers.deleteDesc")}
-        confirmLabel={t("common.delete")}
+        confirmLabel={t("providers.deleteAction")}
         cancelLabel={t("common.cancel")}
         destructive
         pending={removingBusy}
         onConfirm={() => void handleConfirmDelete()}
-      />
-
-      <ConfirmDialog
-        open={resetOpen}
-        onOpenChange={(open) => {
-          if (!open && !e2eeBusy) setResetOpen(false)
-        }}
-        title={t("assistant.e2eeReset")}
-        description={t("providers.e2eeResetConfirm")}
-        confirmLabel={t("assistant.e2eeReset")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={e2eeBusy}
-        onConfirm={async () => {
-          setE2eeBusy(true)
-          try {
-            await resetEncryption()
-            setResetOpen(false)
-            toast.success(t("common.saved"))
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err))
-          } finally {
-            setE2eeBusy(false)
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        open={disableOpen}
-        onOpenChange={(open) => {
-          if (!open && !e2eeBusy) setDisableOpen(false)
-        }}
-        title={t("common.disable")}
-        description={t("providers.e2eeDisableConfirm")}
-        confirmLabel={t("common.disable")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={e2eeBusy}
-        onConfirm={async () => {
-          setE2eeBusy(true)
-          try {
-            await disableEncryption(true)
-            setDisableOpen(false)
-            toast.success(t("common.saved"))
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err))
-          } finally {
-            setE2eeBusy(false)
-          }
-        }}
       />
     </div>
   )

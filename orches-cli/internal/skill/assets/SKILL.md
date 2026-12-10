@@ -10,7 +10,7 @@ Use the **`orches`** CLI (also available as `aa-connector orches`) to orchestrat
 
 `orches` shares your local Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`):
 - **Default Natural Language output (recommended for agents)**: concise, low-token summaries with exact inline IDs/paths, explicit read-only/approval constraints, and ready-to-run `Next:` CLI commands. Omit `--json` unless you explicitly need strict JSON for a shell pipeline (`jq`).
-- **Smart transport routing (`auto`, default)**: routes local-machine calls directly over loopback `127.0.0.1` Local MCP (~10–25ms) and cross-device / Cloud Drive calls over Cloud `/mcp` using cached OAuth tokens (encrypted devices are excluded by design). Force either channel with `--local` or `--cloud`.
+- **Smart transport routing (`auto`, default)**: routes local-machine calls directly over loopback `127.0.0.1` Local MCP (~10–25ms, also available on encrypted devices when local MCP is explicitly enabled on that machine) and cross-device / Cloud Drive calls over Cloud `/mcp` using cached OAuth tokens (encrypted devices are strictly excluded from Cloud `/mcp` by design). Force either channel with `--local` or `--cloud`.
 
 ## 0. Preflight Check
 
@@ -28,7 +28,7 @@ orches status
 1. **Discover before acting — never guess IDs or paths.**
    - Run `orches devices --presence online` first to get authorized online device names/IDs.
    - Run `orches agents <device>` and `orches projects <device>` before creating sessions or running commands.
-   - Encrypted (E2EE) devices are intentionally excluded from MCP/Orches and never appear; never claim access to them or ask for keys.
+   - Encrypted (E2EE) devices are intentionally excluded from Cloud `/mcp` and never appear in cross-device cloud listings; on the local machine itself, `--local` / loopback Local MCP works only if the owner explicitly enabled local MCP in Device Settings. Never ask for encryption keys.
 
 2. **Prefer default Natural Language output to keep context fast and compact.**
    - Filter `orches sessions` with `--agent`, `--cwd`, `--query`, `--state`, `--updated-after`, and `-n/--limit` / `--offset` (default 20). Never dump every session at once.

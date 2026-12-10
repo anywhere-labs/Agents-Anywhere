@@ -317,7 +317,7 @@ export interface LocalAdminController {
   goOnline(input: { mode?: DeviceMode }): Promise<void>;
   goOffline(): Promise<void>;
   switchMode(mode: DeviceMode): Promise<void>;
-  /** Returns the new `allow_mcp`. Works offline (`mode === null`) and in normal mode; never `true` in encrypted mode. */
+  /** Returns the new `allow_mcp`. Works offline, in normal mode, and (for loopback Local MCP only) in encrypted mode. */
   setMcp(allow: boolean): Promise<boolean>;
   /** Local MCP endpoint + Bearer token + stdio launcher configuration (admin-only). */
   getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
@@ -726,7 +726,7 @@ export class LocalAdminService {
 
   @mutates({
     description:
-      "Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).",
+      "Allow or deny MCP access to this device (in encrypted mode, controls only local 127.0.0.1 loopback MCP; Cloud MCP stays disabled).",
     idempotent: true,
     input: {
       allow: z.boolean(),
@@ -735,10 +735,6 @@ export class LocalAdminService {
   })
   async set_mcp(allow: boolean, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
-    const status = await this.controller.getStatus();
-    if (allow && status.mode === "encrypted") {
-      throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
-    }
     const next = await this.controller.setMcp(allow);
     const updated = await this.controller.getStatus();
     return { allow_mcp: next, mcp_url: updated.mcp_url };

@@ -6,12 +6,11 @@
 //   2. Lock-conflict recovery modal: shown only when another Connector process holds the
 //      same data directory.
 
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react"
-import { AlertTriangleIcon, CloudIcon, LoaderCircleIcon, LockIcon } from "lucide-react"
+import { useEffect, useId, useState, type FormEvent } from "react"
+import { AlertTriangleIcon, CheckIcon, LoaderCircleIcon, LockIcon, MinusIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -79,23 +78,26 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
   const [busy, setBusy] = useState<"enroll" | "localOnly" | "conflict" | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const syncSettings = useCallback(async () => {
-    if (!bridge) return
-    try {
-      const settings = await bridge.settings.get()
-      setLocalOnlyProfiles(Array.isArray(settings.localOnlyProfiles) ? settings.localOnlyProfiles : [])
-    } catch {
-      // Keep prior state; allow modal gating to proceed without silently dropping local-only choices.
-    } finally {
-      setSettingsLoaded(true)
-    }
-  }, [bridge])
-
   // Load persisted localOnlyProfiles on mount and refresh whenever a blocking modal (e.g. Settings) closes.
   useEffect(() => {
     if (!bridge || suppressed) return
-    void syncSettings()
-  }, [bridge, suppressed, syncSettings])
+    let cancelled = false
+    bridge.settings
+      .get()
+      .then((settings) => {
+        if (cancelled) return
+        setLocalOnlyProfiles(Array.isArray(settings.localOnlyProfiles) ? settings.localOnlyProfiles : [])
+      })
+      .catch(() => {
+        // Keep prior state; allow modal gating to proceed without silently dropping local-only choices.
+      })
+      .finally(() => {
+        if (!cancelled) setSettingsLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bridge, suppressed])
 
   // Reset per-account selection state when signing out or switching accounts.
   const [trackedProfileKey, setTrackedProfileKey] = useState<string | null>(profileKey)
@@ -236,6 +238,13 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
 
   if (!showEnrollmentDialog) return null
 
+  const primaryLabel =
+    choice === "normal"
+      ? t("desktop.enrollConfirmNormal")
+      : choice === "encrypted"
+        ? t("desktop.enrollConfirmEncrypted")
+        : t("desktop.enrollConfirm")
+
   return (
     <Dialog
       open
@@ -245,7 +254,7 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
         }
       }}
     >
-      <DialogContent className="sm:max-w-[28rem]">
+      <DialogContent className="sm:max-w-[40rem]">
         <DialogHeader className="pr-8">
           <DialogTitle className="text-lg font-semibold tracking-tight">
             {t("desktop.enrollTitle")}
@@ -264,79 +273,131 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
                   setError(null)
                 }
               }}
-              className="gap-2.5"
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2"
             >
-              <label
-                htmlFor={encryptedId}
-                className={cn(
-                  "flex cursor-pointer items-start gap-3.5 rounded-2xl p-4 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
-                  choice === "encrypted"
-                    ? "bg-secondary/80 ring-2 ring-foreground"
-                    : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
-                )}
-              >
-                <span
-                  className={cn(
-                    "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors",
-                    choice === "encrypted" ? "bg-success/15 text-success" : "bg-secondary text-success"
-                  )}
-                >
-                  <LockIcon className="size-4" aria-hidden="true" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-foreground">
-                      {t("desktop.enrollEncryptedTitle")}
-                    </span>
-                    <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-medium">
-                      {t("desktop.enrollRecommended")}
-                    </Badge>
-                  </span>
-                  <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                    {t("desktop.enrollEncryptedDesc")}
-                  </span>
-                </span>
-                <RadioGroupItem
-                  id={encryptedId}
-                  value="encrypted"
-                  disabled={busy !== null}
-                  className="mt-1 shrink-0"
-                />
-              </label>
-
+              {/* Card A: Standard Protection (symmetric peer of End-to-End Encryption, no Recommended badge) */}
               <label
                 htmlFor={normalId}
+                data-slot="enroll-tier-normal"
                 className={cn(
-                  "flex cursor-pointer items-start gap-3.5 rounded-2xl p-4 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
+                  "flex cursor-pointer flex-col rounded-2xl p-4 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
                   choice === "normal"
                     ? "bg-secondary/80 ring-2 ring-foreground"
                     : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
                 )}
               >
-                <span
-                  className={cn(
-                    "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors",
-                    choice === "normal"
-                      ? "bg-foreground/10 text-foreground"
-                      : "bg-secondary text-muted-foreground"
-                  )}
-                >
-                  <CloudIcon className="size-4" aria-hidden="true" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium text-foreground">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-sm font-semibold text-foreground">
                     {t("desktop.enrollNormalTitle")}
                   </span>
-                  <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                    {t("desktop.enrollNormalDesc")}
+                  <RadioGroupItem
+                    id={normalId}
+                    value="normal"
+                    disabled={busy !== null}
+                    className="mt-0.5 shrink-0"
+                  />
+                </div>
+                <p className="mt-1.5 min-h-[2.25rem] text-xs leading-relaxed text-muted-foreground">
+                  {t("desktop.enrollNormalDesc")}
+                </p>
+
+                <div className="mt-3.5 space-y-2 border-t border-border/50 pt-3">
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    {t("desktop.enrollSectionBenefits")}
+                  </p>
+                  <ul className="space-y-1.5 text-xs leading-snug text-foreground">
+                    {(
+                      [
+                        "desktop.enrollNormalBenefit1",
+                        "desktop.enrollNormalBenefit2",
+                        "desktop.enrollNormalBenefit3",
+                      ] as const
+                    ).map((key) => (
+                      <li key={key} className="flex items-start gap-1.5">
+                        <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+                        <span>{t(key)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="mt-3 space-y-1.5">
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    {t("desktop.enrollSectionTradeoffs")}
+                  </p>
+                  <ul className="space-y-1.5 text-xs leading-snug text-muted-foreground">
+                    <li className="flex items-start gap-1.5">
+                      <MinusIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t("desktop.enrollNormalTradeoff1")}</span>
+                    </li>
+                  </ul>
+                </div>
+              </label>
+
+              {/* Card B: End-to-End Encryption (symmetric structure, no Recommended badge) */}
+              <label
+                htmlFor={encryptedId}
+                data-slot="enroll-tier-encrypted"
+                className={cn(
+                  "flex cursor-pointer flex-col rounded-2xl p-4 text-left transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50",
+                  choice === "encrypted"
+                    ? "bg-secondary/80 ring-2 ring-foreground"
+                    : "bg-background/60 ring-1 ring-border/70 hover:bg-surface-hover"
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                    <LockIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
+                    {t("desktop.enrollEncryptedTitle")}
                   </span>
-                </span>
-                <RadioGroupItem
-                  id={normalId}
-                  value="normal"
-                  disabled={busy !== null}
-                  className="mt-1 shrink-0"
-                />
+                  <RadioGroupItem
+                    id={encryptedId}
+                    value="encrypted"
+                    disabled={busy !== null}
+                    className="mt-0.5 shrink-0"
+                  />
+                </div>
+                <p className="mt-1.5 min-h-[2.25rem] text-xs leading-relaxed text-muted-foreground">
+                  {t("desktop.enrollEncryptedDesc")}
+                </p>
+
+                <div className="mt-3.5 space-y-2 border-t border-border/50 pt-3">
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    {t("desktop.enrollSectionProtection")}
+                  </p>
+                  <ul className="space-y-1.5 text-xs leading-snug text-foreground">
+                    {(
+                      [
+                        "desktop.enrollEncryptedBenefit1",
+                        "desktop.enrollEncryptedBenefit2",
+                      ] as const
+                    ).map((key) => (
+                      <li key={key} className="flex items-start gap-1.5">
+                        <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+                        <span>{t(key)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="mt-3 space-y-1.5">
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    {t("desktop.enrollSectionTradeoffs")}
+                  </p>
+                  <ul className="space-y-1.5 text-xs leading-snug text-muted-foreground">
+                    {(
+                      [
+                        "desktop.enrollEncryptedTradeoff1",
+                        "desktop.enrollEncryptedTradeoff2",
+                      ] as const
+                    ).map((key) => (
+                      <li key={key} className="flex items-start gap-1.5">
+                        <MinusIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t(key)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </label>
             </RadioGroup>
           </fieldset>
@@ -360,7 +421,7 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
             </Button>
             <Button type="submit" disabled={!choice || busy !== null}>
               {busy === "enroll" && <LoaderCircleIcon className="size-4 animate-spin" />}
-              {t("desktop.enrollConfirm")}
+              {primaryLabel}
             </Button>
           </div>
         </form>

@@ -21,11 +21,11 @@ describe("General & Device settings polish contracts", () => {
     expect(src).toContain("min-h-14")
   })
 
-  it("groups General settings semantically, wraps segmented pills, and adds Switch aria-labels", () => {
+  it("groups General & Advanced settings semantically, wraps segmented pills, and adds Switch aria-labels", () => {
     const src = fs.readFileSync(path.join(ROOT, "components/workbench/settings-dialog.tsx"), "utf8")
     expect(src).toContain('t("settings.group.appearance")')
     expect(src).toContain('t("settings.group.conversation")')
-    expect(src).toContain('t("settings.group.system")')
+    expect(src).toContain('t("settings.advanced.interfaceTitle")')
     expect(src).toContain("flex max-w-full flex-wrap")
     expect(src).toContain("focus-visible:ring-2")
     expect(src).toContain('aria-label={t("settings.headerBlur")}')

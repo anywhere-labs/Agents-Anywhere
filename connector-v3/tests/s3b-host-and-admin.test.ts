@@ -311,7 +311,28 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const tunnel = await la<{ device_id: string; credential: string }>("open_local_tunnel", { scopes: ["aa.v3.Device"] });
   assert.equal(tunnel.device_id, deviceId);
 
-  // 4. Control plane: ping works (and does not wake agents), business services are refused without a sealed paired tunnel.
+  // 3b. High-trust encrypted devices may opt in to loopback Local MCP (`127.0.0.1`) while Cloud MCP remains blocked.
+  const encLocalMcpOn = await la<{ allow_mcp: boolean; mcp_url: string | null }>("set_mcp", { allow: true });
+  assert.equal(encLocalMcpOn.allow_mcp, true);
+  assert.ok(encLocalMcpOn.mcp_url?.startsWith("http://127.0.0.1:"), "loopback local MCP starts in encrypted mode");
+  const encLocalCfg = await la<{ allow_mcp: boolean; mode: string | null; url: string | null; token: string | null }>("get_local_mcp");
+  assert.equal(encLocalCfg.allow_mcp, true);
+  assert.equal(encLocalCfg.mode, "encrypted");
+  assert.ok(encLocalCfg.url && encLocalCfg.token);
+  const encMcpResp = await fetch(encLocalCfg.url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${encLocalCfg.token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  assert.equal(encMcpResp.status, 200);
+  const encMcpBody = (await encMcpResp.json()) as { result?: { tools?: unknown[] } };
+  assert.ok(Array.isArray(encMcpBody.result?.tools) && encMcpBody.result.tools.length > 0);
+
+  // 4. Control plane: ping works (and does not wake agents), business services & Cloud MCP are STILL refused
+  //    without a sealed paired tunnel even when local loopback `allow_mcp` is true!
   await using control = await Mesh.connect(cloudRouter);
   const ping = await control.unary<Record<string, never>, { ok: boolean; device_id: string; mode: string }>(DEVICE_ADMIN, "ping", {}, { instance: deviceId });
   assert.equal(ping.device_id, deviceId);
@@ -321,9 +342,17 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
     (err: unknown) => err instanceof PermissionDeniedError,
   );
   await assert.rejects(
+    () => control.unary("aap.v1.Sessions", "get_sessions", {}, { instance: deviceId, metadata: { "aa-caller": "mcp" } }),
+    (err: unknown) => err instanceof PermissionDeniedError,
+  );
+  await assert.rejects(
     () => control.tunnels.open({ instance: deviceId, scopes: ["aap.v1.Sessions"], principal: "plain-attacker" }),
     (err: unknown) => err instanceof PermissionDeniedError,
   );
+  // Turn local MCP back off cleanly before continuing the rest of the lifecycle test.
+  const encLocalMcpOff = await la<{ allow_mcp: boolean; mcp_url: string | null }>("set_mcp", { allow: false });
+  assert.equal(encLocalMcpOff.allow_mcp, false);
+  assert.equal(encLocalMcpOff.mcp_url, null);
 
   // 5. SAS Commit-Reveal pairing relayed through DeviceAdmin; approval only via LocalAdmin.
   const clientKeys = await generateE2EKey();

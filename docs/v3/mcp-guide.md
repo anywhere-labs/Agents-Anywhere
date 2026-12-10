@@ -2,7 +2,7 @@
 
 Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接口，支持在 **云端跨设备（OAuth 2.1）** 与 **本机离线/局域网（Loopback HTTP / stdio）** 两种模式下调用统一的 **22 个工具**，涵盖跨设备 Agent 编排、设备文件读写、设备文件直传云盘、一次性 Shell 命令与持久交互式 PTY 终端。
 
-> **隐私红线**：启用端到端加密（`encrypted` 模式）的设备永远不会暴露给云端或本机 MCP，也不会出现在任何 MCP 工具结果中。
+> **隐私红线**：启用端到端加密（`encrypted` 模式）的设备**永远不会暴露给云端 `/mcp`**，也不会出现在云端 MCP 的设备列表或工具结果中。如高信任用户希望在本机使用 `orches` CLI 或本地 MCP 客户端，可在本机的 **设备设置 › 外部控制** 中单独开启仅限 `127.0.0.1` 回环的本机 MCP，该开关不会向云端开放任何访问权限。
 
 ---
 
@@ -21,7 +21,7 @@ Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接
 
 ### 方式二：本机 Connector MCP（单机，支持完全离线）
 
-在 Desktop（**设置 › 本机** 或 **设备设置 › 权限**）开启「允许 MCP 访问」后，Connector 自动启动仅监听 `127.0.0.1` 的本机 MCP 服务并写入 `0600` 权限的 `local-mcp.json`：
+在 Desktop（**设备设置 › 外部控制**）或命令行（`aa-connector mcp on`）开启外部工具控制后，Connector 自动启动仅监听 `127.0.0.1` 的本机 MCP 服务并写入 `0600` 权限的 `local-mcp.json`（离线、标准保护及端到端加密模式下均可在本地单独开启，其中端到端加密模式仅允许本机回环访问，不开放给云端 `/mcp`）：
 
 - **Stdio 桥接**（推荐用于 Claude Desktop / Cursor / Codex CLI）：
   ```json

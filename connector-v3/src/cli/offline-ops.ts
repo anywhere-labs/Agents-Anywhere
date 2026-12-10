@@ -468,12 +468,6 @@ export async function offlineMcp(
         mcp_url: null,
       };
     }
-    if (binding?.mode === "encrypted") {
-      if (allow) {
-        throw failedPrecondition("mcp_requires_normal_mode", "MCP access is never allowed in encrypted mode");
-      }
-      return { allow_mcp: false, mode: "encrypted", mcp_url: null };
-    }
     if (profile && binding) {
       db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,

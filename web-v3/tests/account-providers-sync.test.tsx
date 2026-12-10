@@ -311,12 +311,13 @@ describe("account-level providers: E2EE crypto, local-first sync, device apply &
     ).rejects.toThrow(/not supported/)
   })
 
-  it("exposes Model providers settings section offline & online and renders AccountProviderForm", () => {
+  it("keeps Model Credentials inside Account & Cloud (signed-in only) and renders AccountProviderForm", () => {
     const offlineSections = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
-    expect(offlineSections.some((s) => s.id === "providers")).toBe(true)
+    expect(offlineSections.some((s) => s.id === "providers")).toBe(false)
+    expect(offlineSections.every((s) => s.group === "app")).toBe(true)
 
     const webSections = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true })
-    expect(webSections.some((s) => s.id === "providers")).toBe(true)
+    expect(webSections.some((s) => s.id === "providers" && s.group === "cloud")).toBe(true)
 
     expect(settingsSectionFrom("#providers")).toBe("providers")
     expect(settingsSectionFrom("#models")).toBe("providers")

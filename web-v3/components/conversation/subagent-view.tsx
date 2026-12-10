@@ -71,7 +71,7 @@ export function SubagentPanelView({
   active?: boolean
   className?: string
 }) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const getScrollRoot = useCallback(() => scrollRef.current, [])
 
@@ -202,15 +202,16 @@ export function SubagentPanelView({
     t("conv.subagentFallback")
   const subtitle = slotMeta?.summary || parentPart?.description || (parentPart?.title && parentPart.title !== heading ? parentPart.title : undefined)
 
+  const parentError = parentPart?.error
   const subagentControl = useMemo<Control>(
     () => ({
       state: running ? "running" : failed ? "error" : "idle",
       pending: [],
       queued: [],
       steer: "none",
-      ...(parentPart?.error ? { error: parentPart.error } : {}),
+      ...(parentError ? { error: parentError } : {}),
     }),
-    [failed, parentPart?.error, running]
+    [failed, parentError, running]
   )
 
   const timelineState = useMemo<TimelineState>(
@@ -249,22 +250,13 @@ export function SubagentPanelView({
     [threadEnv]
   )
 
-  const statusText =
-    locale === "zh-CN"
-      ? running
-        ? "运行中"
-        : failed
-          ? "失败"
-          : effectiveStatus === "cancelled"
-            ? "已取消"
-            : null
-      : running
-        ? "Running"
-        : failed
-          ? "Failed"
-          : effectiveStatus === "cancelled"
-            ? "Cancelled"
-            : null
+  const statusText = running
+    ? t("conv.subagentStatusRunning")
+    : failed
+      ? t("conv.subagentStatusFailed")
+      : effectiveStatus === "cancelled"
+        ? t("conv.subagentStatusCancelled")
+        : null
 
   const hasAssistantReply = displayedMessages.some(
     (m) => m.role === "assistant" && m.parts[0].type === "text" && m.parts[0].text.trim().length > 0
