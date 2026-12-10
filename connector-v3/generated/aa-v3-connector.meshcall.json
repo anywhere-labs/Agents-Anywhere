@@ -155,6 +155,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "remote_logout_seq": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -180,7 +184,8 @@
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
-                "last_error"
+                "last_error",
+                "remote_logout_seq"
               ],
               "$defs": {
                 "LocalAdminUser": {
@@ -362,6 +367,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "remote_logout_seq": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -387,7 +396,8 @@
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
-                "last_error"
+                "last_error",
+                "remote_logout_seq"
               ],
               "$defs": {
                 "LocalAdminUser": {
@@ -1453,6 +1463,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "remote_logout_seq": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -1478,7 +1492,8 @@
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
-                "last_error"
+                "last_error",
+                "remote_logout_seq"
               ],
               "$defs": {
                 "LocalAdminUser": {
@@ -1658,6 +1673,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "remote_logout_seq": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -1683,7 +1702,8 @@
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
-                "last_error"
+                "last_error",
+                "remote_logout_seq"
               ],
               "$defs": {
                 "LocalAdminUser": {
@@ -1876,6 +1896,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "remote_logout_seq": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
@@ -1901,7 +1925,8 @@
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
-                "last_error"
+                "last_error",
+                "remote_logout_seq"
               ],
               "$defs": {
                 "LocalAdminUser": {
@@ -3479,6 +3504,56 @@
             "idempotent": true,
             "read_only": false,
             "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "force_logout",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceAdminServiceForceLogoutRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              }
+            }
+          },
+          "parameters": [
+            "reason"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceAdminForceLogoutResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "ok"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Sign out this device locally and destroy its stored cloud credentials after remote sign-out on the control plane.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": true
           },
           "deprecated": null,
           "duplex_reason": null

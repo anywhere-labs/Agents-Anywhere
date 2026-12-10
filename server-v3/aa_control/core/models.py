@@ -263,6 +263,30 @@ class DeviceAdminRenameResponse(BaseModel):
     device_name: str
 
 
+class DeviceAdminSetColorRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_color: str | None = Field(default=None, min_length=1, max_length=32)
+
+
+class DeviceAdminSetColorResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_color: str | None = None
+
+
+class DeviceAdminForceLogoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=256)
+
+
+class DeviceAdminForceLogoutResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    ok: Literal[True] = True
+
+
 class PairingStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

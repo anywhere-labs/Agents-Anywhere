@@ -7,6 +7,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from loguru import logger
+
 from aa_control.core.auth import hash_password
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
@@ -542,11 +544,22 @@ class AdminService:
         row = await self._repo.get_device(device_id)
         if row is None:
             raise NotFoundError(f"device {device_id} not found")
+        presence = await self._redis.get_presence(row.id)
         await self._redis.clear_presence(row.id)
         await self._redis.clear_normal_device_digest(user_id=row.user_id, device_id=row.id)
         await self._repo.close_all_previews_for_device(row.id)
         deleted = await self._repo.delete_device(row.id)
         if deleted:
+            if presence is not None:
+                try:
+                    await self._routers.call_device_admin(
+                        device_id=row.id,
+                        method="force_logout",
+                        payload={"reason": "admin_remote_logout"},
+                        timeout=2.5,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("DeviceAdmin/force_logout failed for device={} err={}", row.id, exc)
             await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="remove", device_id=row.id))
             await self._repo.record_audit(
                 user_id=row.user_id,

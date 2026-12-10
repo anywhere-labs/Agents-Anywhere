@@ -5,7 +5,7 @@
 // - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
 // - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
 import { useCallback, useEffect, useState } from "react"
-import { FolderIcon, LockIcon, LockOpenIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react"
+import { FolderIcon, LockIcon, LockOpenIcon, LogOutIcon, ShieldIcon, SlidersHorizontalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -368,8 +368,8 @@ export function DeviceSettingsDialog({
                       hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
                     >
                       <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
-                        <Trash2Icon className="size-3.5" />
-                        {isLocal ? t("desktop.unbindDevice") : t("common.delete")}
+                        <LogOutIcon className="size-3.5" />
+                        {isLocal ? t("desktop.unbindDevice") : t("device.delete")}
                       </Button>
                     </Row>
                   </Card>

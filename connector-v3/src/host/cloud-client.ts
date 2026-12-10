@@ -683,6 +683,13 @@ export function isMethodNotFound(error: unknown): boolean {
   return error instanceof MeshCallError && error.code === "method_not_found";
 }
 
+export function isDeviceNotFound(error: unknown): boolean {
+  if (!(error instanceof MeshCallError)) return false;
+  if (error.code === "not_found") return true;
+  if (error.code === "invalid_argument" && /\bnot found\b/i.test(error.message)) return true;
+  return false;
+}
+
 /** Jittered exponential backoff: `base · 2^attempt`, capped, ±50 %. */
 export function backoffDelay(
   attempt: number,
@@ -848,7 +855,7 @@ export class PresenceLoop {
         } else {
           consecutiveFailures += 1;
           this.#log("warn", `presence stream on ${entry.router_id} ended: ${String(error)}`);
-          if (isUnauthenticated(error) || consecutiveFailures >= 2) {
+          if (isUnauthenticated(error) || isDeviceNotFound(error) || consecutiveFailures >= 2) {
             await this.#refresh();
             if (this.#stopped) break;
           }

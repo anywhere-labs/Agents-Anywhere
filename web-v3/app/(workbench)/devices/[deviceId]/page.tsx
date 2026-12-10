@@ -328,6 +328,7 @@ function DeviceWorkbenchPageInner() {
     reorderDeviceSession,
     removeLocalDeviceTrust,
     updateDeviceAppearance,
+    signOutAccount,
   } = useWorkbench()
   const { requestNormalFallbackConfirm } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
@@ -494,14 +495,18 @@ function DeviceWorkbenchPageInner() {
     setDeleting(true)
     try {
       if (isLocal) {
-        const bridge = getDesktopBridge()
-        if (bridge && desktopState?.status?.mode) {
-          await bridge.auth.logout({ unbind: true })
-          await refreshDesktopState()
-          await refreshDevices()
-          setDeleteOpen(false)
-          return
+        if (activeAccount) {
+          await signOutAccount()
+        } else {
+          const bridge = getDesktopBridge()
+          if (bridge && desktopState?.status?.mode) {
+            await bridge.auth.logout({ unbind: true })
+            await refreshDesktopState()
+          }
         }
+        await refreshDevices()
+        setDeleteOpen(false)
+        router.replace("/")
         return
       }
       if (!controlClient) return
@@ -2045,7 +2050,7 @@ function DeviceWorkbenchPageInner() {
         onOpenChange={setDeleteOpen}
         title={t("devices.deleteConfirmTitle", { name: device.name })}
         description={t("devices.deleteConfirmDesc")}
-        confirmLabel={t("common.delete")}
+        confirmLabel={t("device.signOutConfirm")}
         cancelLabel={t("common.cancel")}
         destructive
         pending={deleting}

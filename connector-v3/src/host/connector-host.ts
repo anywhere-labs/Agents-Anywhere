@@ -205,6 +205,7 @@ export async function probeLocalAdminOverMesh(
 }
 
 export const PENDING_LOGIN_KV_KEY = "pending_login";
+export const REMOTE_LOGOUT_SEQ_KV_KEY = "remote_logout_seq";
 
 export interface PersistedPendingLogin {
   serverUrl: string;
@@ -863,6 +864,17 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#emitStatus();
   }
 
+  #getRemoteLogoutSeq(): number {
+    const raw = this.#stateDb.getKv<number>(REMOTE_LOGOUT_SEQ_KV_KEY);
+    return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+  }
+
+  #bumpRemoteLogoutSeq(): number {
+    const next = this.#getRemoteLogoutSeq() + 1;
+    this.#stateDb.setKv(REMOTE_LOGOUT_SEQ_KV_KEY, next);
+    return next;
+  }
+
   #statusSync(): LocalAdminStatus {
     const profile = this.#activeProfile();
     const binding = profile?.binding ?? null;
@@ -890,6 +902,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: this.#connection,
       last_error: this.#lastError,
+      remote_logout_seq: this.#getRemoteLogoutSeq(),
     } as LocalAdminStatus;
   }
 
@@ -1079,7 +1092,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           await this.#syncLocalInstance();
           const settled: LocalAdminLoginState = { status: "approved", interval_seconds: null, auth: this.#authStatusSync() };
           this.#emitStatus();
-          void this.#maybeAutoConnectRemote();
+          // Fresh login with a stale prior binding should clear only the dead binding so enrollment can proceed.
+          void this.#maybeAutoConnectRemote({ allowFullLogoutOnRevoked: false });
           return settled;
         }
       }
@@ -1434,12 +1448,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   // ── RemoteMesh ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  async #maybeAutoConnectRemote(): Promise<void> {
+  async #maybeAutoConnectRemote(options?: { allowFullLogoutOnRevoked?: boolean }): Promise<void> {
     const profile = this.#activeProfile();
     if (!profile?.auth || !profile.binding?.enrollOnline) return;
     await this.#exclusive(async () => {
       if (this.remoteConnected) return;
-      await this.#connectRemoteInternal(false);
+      await this.#connectRemoteInternal(false, options);
     }).catch(() => undefined);
   }
 
@@ -1457,17 +1471,32 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     return entries;
   }
 
-  #scheduleHandleRemoteRevoked(profileId: string, generation: number): void {
+  async #performRemoteLogoutInternal(profile: ProfileRecord, reason: string): Promise<void> {
+    this.#log("warn", "remote device credentials revoked or signed out remotely; destroying local credentials and returning offline", {
+      reason,
+      profile_id: profile.profileId,
+    });
+    await this.#disconnectRemoteInternal();
+    const auth = profile.auth;
+    if (auth?.refreshToken) {
+      await this.#cloud.logoutToken(profile.serverUrl, auth.refreshToken, auth.accessToken).catch(() => undefined);
+    }
+    this.#stateDb.deleteProfile(profile.profileId);
+    this.#pendingLogin = null;
+    this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+    this.#routerToken = null;
+    this.#bumpRemoteLogoutSeq();
+    await this.#syncLocalInstance().catch(() => undefined);
+    await this.#syncLocalMcpServer().catch(() => undefined);
+    this.#setConnection("offline");
+  }
+
+  #scheduleHandleRemoteRevoked(profileId: string, generation: number, reason: string = "credentials_revoked"): void {
     void this.#exclusive(async () => {
       if (this.#stopping || generation !== this.#remoteGeneration) return;
       const profile = this.#activeProfile();
       if (!profile || profile.profileId !== profileId) return;
-      this.#log("warn", "remote device credentials revoked or removed on server; clearing local binding for re-enrollment");
-      await this.#disconnectRemoteInternal();
-      this.#stateDb.clearProfileBinding(profile.profileId);
-      await this.#syncLocalInstance().catch(() => undefined);
-      await this.#syncLocalMcpServer().catch(() => undefined);
-      this.#setConnection("offline");
+      await this.#performRemoteLogoutInternal(profile, reason);
     }).catch(() => undefined);
   }
 
@@ -1499,7 +1528,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteLinkMonitor.unref();
   }
 
-  async #connectRemoteInternal(throwOnError: boolean): Promise<void> {
+  async #connectRemoteInternal(
+    throwOnError: boolean,
+    options?: { allowFullLogoutOnRevoked?: boolean },
+  ): Promise<void> {
     const profile = this.#activeProfile();
     const binding = profile?.binding;
     if (!profile || !profile.auth || !binding?.enrollOnline) return;
@@ -1577,7 +1609,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#log("info", "remote mesh online", { mode: binding.mode });
     } catch (error) {
       if (!throwOnError && isRevokedDeviceCredentialsError(error)) {
-        this.#log("warn", "remote device credentials revoked or removed on server; clearing local binding for re-enrollment");
+        if (options?.allowFullLogoutOnRevoked !== false) {
+          await this.#performRemoteLogoutInternal(profile, "credentials_revoked");
+          return;
+        }
+        this.#log("warn", "stale device binding revoked before fresh login; clearing local binding for re-enrollment");
         this.#stateDb.clearProfileBinding(profile.profileId);
         this.#routerToken = null;
         await this.#syncLocalInstance().catch(() => undefined);
@@ -1783,6 +1819,19 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#presence?.reportNow();
       this.#emitStatus();
     });
+  }
+
+  forceLogout(reason?: string): void {
+    const profile = this.#activeProfile();
+    if (!profile) return;
+    const generation = this.#remoteGeneration;
+    const effectiveReason = reason?.trim() || "remote_logout";
+    // Defer teardown by one short tick so the DeviceAdmin/force_logout RPC response flushes over the
+    // remote WebSocket before #disconnectRemoteInternal() closes the mesh.
+    const timer = setTimeout(() => {
+      this.#scheduleHandleRemoteRevoked(profile.profileId, generation, effectiveReason);
+    }, 15);
+    timer.unref();
   }
 
   closeTunnelSessions(input: CloseTunnelSessionsInput): number {

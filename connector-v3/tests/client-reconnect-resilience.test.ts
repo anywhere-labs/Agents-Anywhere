@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { LocalRouter, Mesh, UnavailableError } from "meshcall";
+import { LocalRouter, Mesh, MeshCallError, Router, UnavailableError } from "meshcall";
 
 import {
   CloudClient,
@@ -128,7 +128,7 @@ test("ConnectorHost credentials.token consumes prefetched token once, always fet
   assert.equal(host.getStatus().online, false);
 });
 
-test("ConnectorHost clears local binding and goes offline when reconnect token refresh gets 401 revoked", { timeout: 30_000 }, async (t) => {
+test("ConnectorHost destroys local credentials, goes offline, and bumps remote_logout_seq when reconnect token refresh gets 401 revoked", { timeout: 30_000 }, async (t) => {
   const dir = tmpDir("aa-v3-revoked-");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -200,12 +200,101 @@ test("ConnectorHost clears local binding and goes offline when reconnect token r
   await assert.rejects(() => getRevokableToken(), CloudHttpError);
 
   await waitFor(
-    () => host.getStatus().connection === "offline" && host.getStatus().needs_enrollment_choice === true,
+    () =>
+      host.getStatus().connection === "offline" &&
+      host.getStatus().logged_in === false &&
+      host.getStatus().remote_logout_seq === 1,
     5_000,
-    "revoked binding cleared and host offline",
+    "revoked credentials destroyed and host offline",
   );
   assert.equal(host.remoteConnected, false);
   assert.equal(host.getStatus().device_id, null);
+  assert.equal(host.getStatus().active_profile_id, null);
+  assert.equal(host.stateDb.getProfile(profileId), null);
+});
+
+test("DeviceAdmin/force_logout returns ok, destroys local credentials, goes offline, and bumps remote_logout_seq", { timeout: 30_000 }, async (t) => {
+  const dir = tmpDir("aa-v3-force-logout-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const cloudRouter = await LocalRouter.start({ port: 0 });
+  t.after(() => cloudRouter.stop().catch(() => undefined));
+
+  let logoutTokenCalled = false;
+  class ForceLogoutCloudClient extends CloudClient {
+    override async fetchRouterTokens(): Promise<DeviceRouterTokens> {
+      return {
+        device_id: "dev_force_logout_1",
+        principal: "device:dev_force_logout_1",
+        tokens: [makeEntry(cloudRouter.url, "mt_force_1", Date.now() + 7 * 24 * 3600_000)],
+      };
+    }
+
+    override async logoutToken(): Promise<void> {
+      logoutTokenCalled = true;
+    }
+  }
+
+  const host = new ConnectorHost({
+    dataDir: dir,
+    skipLock: true,
+    enablePresence: false,
+    remoteLinkMonitorIntervalMs: 30,
+    cloudClient: new ForceLogoutCloudClient(),
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+  });
+
+  await host.start();
+  t.after(() => host.stop());
+
+  const serverUrl = "https://control.example.test";
+  const userId = "usr_force_logout";
+  const profileId = computeProfileId(serverUrl, userId);
+  host.stateDb.upsertProfileAuth(profileId, serverUrl, userId, {
+    accessToken: "at_fl",
+    refreshToken: "rt_fl",
+    accessLevel: "full",
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    user: { id: userId },
+  });
+  host.stateDb.upsertProfileBinding(profileId, serverUrl, userId, {
+    deviceId: "dev_force_logout_1",
+    deviceName: "Mac-Force-Logout",
+    deviceSecret: "sec_fl",
+    mode: "normal",
+    enrollOnline: true,
+    allowMcp: false,
+    e2ePrivateKey: "priv",
+    e2ePublicKey: "pub",
+  });
+  host.stateDb.setActiveProfileId(profileId);
+
+  await host.goOnline({});
+  assert.equal(host.getStatus().connection, "online");
+  assert.equal(host.getStatus().remote_logout_seq, 0);
+
+  await using controlMesh = await Mesh.connect(new Router(cloudRouter.url), { retry: false });
+  const res = await controlMesh.unary<{ reason: string }, { ok: boolean }>(
+    "aa.v3.DeviceAdmin",
+    "force_logout",
+    { reason: "remote_logout" },
+    { instance: "dev_force_logout_1" },
+  );
+  assert.deepEqual(res, { ok: true });
+
+  await waitFor(
+    () =>
+      host.getStatus().connection === "offline" &&
+      host.getStatus().logged_in === false &&
+      host.getStatus().remote_logout_seq === 1,
+    5_000,
+    "force_logout destroys credentials and switches host offline",
+  );
+  assert.equal(host.remoteConnected, false);
+  assert.equal(host.getStatus().device_id, null);
+  assert.equal(host.getStatus().active_profile_id, null);
+  assert.equal(host.stateDb.getProfile(profileId), null);
+  assert.equal(logoutTokenCalled, true);
 });
 
 test("PresenceLoop proactively refreshes expiring tokens, refreshes after consecutive non-401 errors, and stops on 401 revocation", { timeout: 15_000 }, async (t) => {
@@ -259,4 +348,38 @@ test("PresenceLoop proactively refreshes expiring tokens, refreshes after consec
   assert.equal(dialedTokens[0], "mt_fresh_1");
   assert.ok(dialedTokens.includes("mt_fresh_2"), "repeated non-401 failures triggered token refresh");
   assert.equal(refreshCalls, 3);
+});
+
+test("PresenceLoop immediately refreshes tokens and calls onRevoked on first device-not-found error", { timeout: 15_000 }, async (t) => {
+  let refreshCalls = 0;
+  let revokedCalled = false;
+
+  const loop = new PresenceLoop({
+    deviceId: "dev_pres_not_found",
+    platform: "macos",
+    connectorVersion: "3.0.0-test",
+    getMode: () => "normal",
+    tokens: [makeEntry("ws://127.0.0.1:1", "mt_valid", Date.now() + 3600_000)],
+    initialBackoffMs: 10,
+    maxBackoffMs: 20,
+    refreshTokens: async () => {
+      refreshCalls += 1;
+      throw new CloudHttpError(401, "device revoked");
+    },
+    onRevoked: () => {
+      revokedCalled = true;
+    },
+    meshFactory: () =>
+      ({
+        clientStream: async () => {
+          throw new MeshCallError("invalid_argument", "device dev_pres_not_found not found", { retryable: false });
+        },
+        close: async () => undefined,
+      }) as unknown as Mesh,
+  });
+  t.after(() => loop.stop());
+
+  loop.start();
+  await waitFor(() => revokedCalled && !loop.running, 5_000, "presence loop stops immediately on device not found");
+  assert.equal(refreshCalls, 1);
 });

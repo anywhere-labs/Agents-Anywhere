@@ -3,7 +3,9 @@ from __future__ import annotations
 import uuid
 
 import httpx
+import pytest
 
+from aa_control.core.errors import UnauthenticatedError
 from aa_control.core.models import (
     ListSessionsRequest,
     NormalDeviceSummary,
@@ -317,3 +319,90 @@ async def test_device_color_persists_across_register_patch_presence_and_control_
         actor=f"user:{uid}/client:c1",
     )
     assert cleared.color is None
+
+
+async def test_delete_device_pushes_force_logout_and_revokes_presence(app, http_client, router_pool) -> None:
+    u = await _register_user(http_client, "forcelogout@example.test")
+    uid = u["user"]["id"]
+    hdr = {"Authorization": f"Bearer {u['access_token']}"}
+
+    reg = await http_client.post(
+        "/devices/register",
+        json={"name": "Workstation", "platform": "macos", "mode_hint": "normal"},
+        headers=hdr,
+    )
+    assert reg.status_code == 200
+    dev_id = reg.json()["device"]["id"]
+
+    device_svc = app.state.device_service
+    await device_svc.handle_presence_report(
+        authenticated_device_id=dev_id,
+        report=PresenceReport(
+            device_id=dev_id,
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+        ),
+    )
+
+    router_pool.calls.clear()
+    deleted = await http_client.delete(f"/devices/{dev_id}", headers=hdr)
+    assert deleted.status_code == 200
+    assert deleted.json() == {"ok": True}
+
+    force_calls = [
+        c
+        for c in router_pool.calls
+        if c.device_id == dev_id and c.service == "aa.v3.DeviceAdmin" and c.method == "force_logout"
+    ]
+    assert len(force_calls) == 1
+    assert force_calls[0].payload == {"reason": "remote_logout"}
+
+    # Subsequent presence heartbeat from the deleted device must fail with UnauthenticatedError.
+    with pytest.raises(UnauthenticatedError):
+        await device_svc.handle_presence_report(
+            authenticated_device_id=dev_id,
+            report=PresenceReport(
+                device_id=dev_id,
+                platform="macos",
+                connector_version="3.0.0",
+                mode_hint="normal",
+                sent_at=utc_now_iso(),
+            ),
+        )
+
+    # Admin force_delete_device must also push force_logout and succeed even when the push fails.
+    reg2 = await http_client.post(
+        "/devices/register",
+        json={"name": "Admin-Target", "platform": "linux", "mode_hint": "normal"},
+        headers=hdr,
+    )
+    assert reg2.status_code == 200
+    dev2_id = reg2.json()["device"]["id"]
+    await device_svc.handle_presence_report(
+        authenticated_device_id=dev2_id,
+        report=PresenceReport(
+            device_id=dev2_id,
+            platform="linux",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+        ),
+    )
+
+    def _boom(method: str, _payload: dict) -> dict:
+        raise RuntimeError(f"simulated {method} error")
+
+    router_pool.admin_handlers[dev2_id] = _boom
+    router_pool.calls.clear()
+    ok = await app.state.admin_service.force_delete_device(device_id=dev2_id, admin_user_id="adm_1")
+    assert ok is True
+    admin_force_calls = [
+        c
+        for c in router_pool.calls
+        if c.device_id == dev2_id and c.service == "aa.v3.DeviceAdmin" and c.method == "force_logout"
+    ]
+    assert len(admin_force_calls) == 1
+    assert admin_force_calls[0].payload == {"reason": "admin_remote_logout"}
+    assert await device_svc.list_devices(uid) == []
