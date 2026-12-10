@@ -97,17 +97,17 @@ describe("Batch 2: Device security state, settings sections, sizes, and file lan
 
     const signedInWeb = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true, previewEnabled: true })
     expect(signedInWeb.map((s) => s.id)).toEqual([
-      "general",
-      "notifications",
-      "advanced",
-      "developer",
-      "about",
       "account",
       "providers",
       "cloudServices",
       "orches",
       "apps",
       "syncPin",
+      "general",
+      "notifications",
+      "advanced",
+      "developer",
+      "about",
     ])
     expect(signedInWeb.filter((s) => s.group === "cloud").map((s) => s.id)).toEqual([
       "account",

@@ -103,44 +103,7 @@ export interface SettingsSectionMeta {
 }
 
 export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
-  // ── Group 1: This App (client-local, always available offline & online) ──
-  {
-    id: "general",
-    group: "app",
-    label: "settings.nav.general",
-    Icon: SlidersHorizontalIcon,
-    keywords: "theme language appearance startup login silent tray queue steer detail 主题 语言 开机 静默 展开",
-  },
-  {
-    id: "notifications",
-    group: "app",
-    label: "settings.nav.notifications",
-    Icon: BellIcon,
-    keywords: "notifications alerts sound chime web push badge approval 通知 提醒 声音 推送",
-  },
-  {
-    id: "advanced",
-    group: "app",
-    label: "settings.nav.advanced",
-    Icon: WrenchIcon,
-    keywords: "advanced blur reorder onboarding vault trust keys fingerprint cache reset factory 高级 模糊 排序 信任 指纹 缓存 重置",
-  },
-  {
-    id: "developer",
-    group: "app",
-    label: "settings.nav.developer",
-    Icon: TerminalIcon,
-    keywords: "developer connector pid data dir experimental assistant sandbox controlled diagnostics 开发者 实验 连接 诊断",
-  },
-  {
-    id: "about",
-    group: "app",
-    label: "settings.nav.about",
-    Icon: InfoIcon,
-    keywords: "about version updates changelog release notes license feedback 关于 版本 更新 日志",
-  },
-
-  // ── Group 2: Account & Cloud (strictly hidden when signed out) ──
+  // ── Group 1 (when signed in): Account & Cloud (strictly hidden when signed out) ──
   {
     id: "account",
     group: "cloud",
@@ -189,6 +152,43 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     Icon: LockIcon,
     keywords: "sync encryption pin passphrase password e2ee 同步 加密 口令",
     cloudOnly: true,
+  },
+
+  // ── Group 2: This App (client-local, always available offline & online) ──
+  {
+    id: "general",
+    group: "app",
+    label: "settings.nav.general",
+    Icon: SlidersHorizontalIcon,
+    keywords: "theme language appearance startup login silent tray queue steer detail 主题 语言 开机 静默 展开",
+  },
+  {
+    id: "notifications",
+    group: "app",
+    label: "settings.nav.notifications",
+    Icon: BellIcon,
+    keywords: "notifications alerts sound chime web push badge approval 通知 提醒 声音 推送",
+  },
+  {
+    id: "advanced",
+    group: "app",
+    label: "settings.nav.advanced",
+    Icon: WrenchIcon,
+    keywords: "advanced blur reorder onboarding vault trust keys fingerprint cache reset factory 高级 模糊 排序 信任 指纹 缓存 重置",
+  },
+  {
+    id: "developer",
+    group: "app",
+    label: "settings.nav.developer",
+    Icon: TerminalIcon,
+    keywords: "developer connector pid data dir experimental assistant sandbox controlled diagnostics 开发者 实验 连接 诊断",
+  },
+  {
+    id: "about",
+    group: "app",
+    label: "settings.nav.about",
+    Icon: InfoIcon,
+    keywords: "about version updates changelog release notes license feedback 关于 版本 更新 日志",
   },
 ]
 
@@ -292,12 +292,12 @@ export function SettingsDialog({
         Icon,
         group,
         groupLabel: group === "app" ? t("settings.scope.app") : t("settings.scope.cloud"),
-        groupBadge: group === "app" ? t("settings.scope.appBadge") : t("settings.scope.cloudBadge"),
       })),
     [desktop, driveEnabled, previewEnabled, signedIn, t]
   )
 
-  const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
+  const defaultSection = sections[0]?.id ?? "general"
+  const shown = section !== null && !sections.some((x) => x.id === section) ? defaultSection : section
   return (
     <SplitDialog
       open={open}
@@ -309,7 +309,7 @@ export function SettingsDialog({
       onSection={onSection}
     >
       <SettingsBody
-        section={shown ?? "general"}
+        section={shown ?? defaultSection}
         active={open}
         driveEnabled={driveEnabled}
         previewEnabled={previewEnabled}

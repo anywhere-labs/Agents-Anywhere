@@ -9,6 +9,7 @@ import {
   settingsSectionFrom,
   visibleSettingsSections,
 } from "@/components/workbench/settings-dialog"
+import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { messages } from "@/lib/i18n"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -37,6 +38,18 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       driveEnabled: false,
       previewEnabled: false,
     })
+    expect(signedInNoCloudServices.map((s) => s.group)).toEqual([
+      "cloud",
+      "cloud",
+      "cloud",
+      "cloud",
+      "cloud",
+      "app",
+      "app",
+      "app",
+      "app",
+      "app",
+    ])
     expect(signedInNoCloudServices.filter((s) => s.group === "cloud").map((s) => s.id)).toEqual([
       "account",
       "providers",
@@ -44,6 +57,12 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "apps",
       "syncPin",
     ])
+
+    const settingsSrc = fs.readFileSync(
+      path.join(ROOT, "components/workbench/settings-dialog.tsx"),
+      "utf8"
+    )
+    expect(settingsSrc).not.toContain("groupBadge:")
 
     const signedInDriveOnly = visibleSettingsSections({
       desktop: false,
@@ -136,9 +155,23 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "utf8"
     )
     expect(enrollSrc).not.toContain("enrollRecommended")
+    expect(enrollSrc).not.toContain("enrollSectionBenefits")
+    expect(enrollSrc).not.toContain("enrollSectionProtection")
+    expect(enrollSrc).not.toContain("enrollSectionTradeoffs")
     expect(enrollSrc).toContain("useState<DeviceMode | null>(null)")
     expect(enrollSrc).toContain("desktop.enrollConfirmNormal")
     expect(enrollSrc).toContain("desktop.enrollConfirmEncrypted")
+    expect(enrollSrc).toContain("desktop.enrollNormalTradeoffUnofficial")
+    expect(enrollSrc).toContain("isOfficialCloudServer")
+
+    expect(isOfficialCloudServer("")).toBe(true)
+    expect(isOfficialCloudServer("https://v3.agents-anywhere.com/api/control")).toBe(true)
+    expect(isOfficialCloudServer("https://agents-anywhere.com")).toBe(true)
+    expect(isOfficialCloudServer("http://v3.agents-anywhere.com/api/control")).toBe(false)
+    expect(isOfficialCloudServer("https://selfhosted.example.com/api/control")).toBe(false)
+    expect(isOfficialCloudServer("http://127.0.0.1:8787")).toBe(false)
+    expect(isOfficialCloudServer("/api/control", "https://v3.agents-anywhere.com")).toBe(true)
+    expect(isOfficialCloudServer("/api/control", "https://aa.corp.internal")).toBe(false)
 
     const deviceDialogSrc = fs.readFileSync(
       path.join(ROOT, "components/workbench/device-settings-dialog.tsx"),

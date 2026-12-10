@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { getDesktopBridge, type DesktopOwnershipMode } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode } from "@/lib/types/v3"
@@ -51,6 +52,7 @@ export function shouldShowDesktopEnrollmentDialog(input: EnrollmentGateInput): b
 export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: boolean }) {
   const { t } = useI18n()
   const {
+    activeAccount,
     desktopState,
     devices,
     tunnelManager,
@@ -238,6 +240,12 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
 
   if (!showEnrollmentDialog) return null
 
+  const serverUrl = status?.server_url ?? activeAccount?.serverUrl ?? null
+  const officialServer = isOfficialCloudServer(
+    serverUrl,
+    typeof window !== "undefined" ? window.location.origin : undefined
+  )
+
   const primaryLabel =
     choice === "normal"
       ? t("desktop.enrollConfirmNormal")
@@ -301,10 +309,7 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
                   {t("desktop.enrollNormalDesc")}
                 </p>
 
-                <div className="mt-3.5 space-y-2 border-t border-border/50 pt-3">
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    {t("desktop.enrollSectionBenefits")}
-                  </p>
+                <div className="mt-3.5 border-t border-border/50 pt-3">
                   <ul className="space-y-1.5 text-xs leading-snug text-foreground">
                     {(
                       [
@@ -319,17 +324,18 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
                       </li>
                     ))}
                   </ul>
-                </div>
 
-                <div className="mt-3 space-y-1.5">
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    {t("desktop.enrollSectionTradeoffs")}
-                  </p>
-                  <ul className="space-y-1.5 text-xs leading-snug text-muted-foreground">
+                  <ul className="mt-4 space-y-1.5 text-xs leading-snug text-muted-foreground">
                     <li className="flex items-start gap-1.5">
                       <MinusIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                       <span>{t("desktop.enrollNormalTradeoff1")}</span>
                     </li>
+                    {!officialServer && (
+                      <li className="flex items-start gap-1.5">
+                        <MinusIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t("desktop.enrollNormalTradeoffUnofficial")}</span>
+                      </li>
+                    )}
                   </ul>
                 </div>
               </label>
@@ -361,10 +367,7 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
                   {t("desktop.enrollEncryptedDesc")}
                 </p>
 
-                <div className="mt-3.5 space-y-2 border-t border-border/50 pt-3">
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    {t("desktop.enrollSectionProtection")}
-                  </p>
+                <div className="mt-3.5 border-t border-border/50 pt-3">
                   <ul className="space-y-1.5 text-xs leading-snug text-foreground">
                     {(
                       [
@@ -378,13 +381,8 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
                       </li>
                     ))}
                   </ul>
-                </div>
 
-                <div className="mt-3 space-y-1.5">
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    {t("desktop.enrollSectionTradeoffs")}
-                  </p>
-                  <ul className="space-y-1.5 text-xs leading-snug text-muted-foreground">
+                  <ul className="mt-4 space-y-1.5 text-xs leading-snug text-muted-foreground">
                     {(
                       [
                         "desktop.enrollEncryptedTradeoff1",
