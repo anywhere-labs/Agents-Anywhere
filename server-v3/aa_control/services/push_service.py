@@ -5,6 +5,8 @@ import secrets
 
 from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
+    AndroidPushRoute,
+    IosPushRoute,
     MobilePushPlatform,
     PushNotificationAck,
     PushNotificationRequest,
@@ -36,16 +38,28 @@ class PushService:
         repo: ControlRepository,
         redis_store: RedisControlStore,
         vapid_public_key: str | None = None,
+        ios_route: IosPushRoute = "disabled",
+        android_route: AndroidPushRoute = "disabled",
         dedup_window_seconds: int = 5,
     ) -> None:
         self._repo = repo
         self._redis = redis_store
         self._vapid_public_key = vapid_public_key
+        self._ios_route: IosPushRoute = ios_route
+        self._android_route: AndroidPushRoute = android_route
         self._dedup_window_seconds = max(0, dedup_window_seconds)
 
     @property
     def vapid_public_key(self) -> str | None:
         return self._vapid_public_key
+
+    @property
+    def ios_route(self) -> IosPushRoute:
+        return self._ios_route
+
+    @property
+    def android_route(self) -> AndroidPushRoute:
+        return self._android_route
 
     async def register_web_push_subscription(
         self,

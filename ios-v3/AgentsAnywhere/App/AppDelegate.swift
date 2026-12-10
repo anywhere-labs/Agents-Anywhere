@@ -1,0 +1,55 @@
+import AAClientCore
+import UIKit
+import UserNotifications
+
+/// Bridges APNs / JPush remote notification callbacks into `AppModel`.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    weak var appModel: AppModel?
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func requestPushPermissionsAndRegister() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
+            guard granted else { return }
+            DispatchQueue.main.async {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        // Note: When JPush SDK is linked in a JPush build flavor, forward `deviceToken` to
+        // `JPUSHService.registerDeviceToken(deviceToken)` here and deliver its registrationID to `appModel`.
+        Task { @MainActor [weak self] in
+            await self?.appModel?.handleAPNsDeviceToken(deviceToken)
+        }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // Simulator or unsigned builds do not support APNs; no-op without breaking startup.
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .badge]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let userInfo = response.notification.request.content.userInfo
+        guard let dest = PushNotificationDestination.parse(userInfo: userInfo) else { return }
+        await MainActor.run { [weak self] in
+            self?.appModel?.handlePushDestination(dest)
+        }
+    }
+}

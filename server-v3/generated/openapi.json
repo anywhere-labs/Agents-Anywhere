@@ -4537,6 +4537,49 @@
         "title": "PublicAnnouncementView",
         "type": "object"
       },
+      "PushConfigResponse": {
+        "properties": {
+          "android_route": {
+            "enum": [
+              "jpush",
+              "disabled"
+            ],
+            "title": "Android Route",
+            "type": "string"
+          },
+          "ios_route": {
+            "enum": [
+              "apns",
+              "jpush",
+              "disabled"
+            ],
+            "title": "Ios Route",
+            "type": "string"
+          },
+          "vapid_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vapid Public Key"
+          },
+          "web_push_enabled": {
+            "title": "Web Push Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ios_route",
+          "android_route",
+          "web_push_enabled"
+        ],
+        "title": "PushConfigResponse",
+        "type": "object"
+      },
       "PutAssistantConversationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -11997,6 +12040,28 @@
         "summary": "Put User Provider",
         "tags": [
           "providers"
+        ]
+      }
+    },
+    "/push/config": {
+      "get": {
+        "description": "Return active push delivery routes (iOS APNs/JPush, Android JPush, Web Push) so clients register the matching token.",
+        "operationId": "get_push_config_push_config_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Push Config",
+        "tags": [
+          "push"
         ]
       }
     },

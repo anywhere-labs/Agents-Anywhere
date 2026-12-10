@@ -8,6 +8,7 @@ from aa_control.api.deps import current_user, get_push_service
 from aa_control.core.models import (
     DeleteMobilePushTokenResponse,
     DeleteWebPushSubscriptionResponse,
+    PushConfigResponse,
     PutMobilePushTokenRequest,
     PutMobilePushTokenResponse,
     PutWebPushSubscriptionRequest,
@@ -18,6 +19,19 @@ from aa_control.core.models import (
 from aa_control.services.push_service import PushService
 
 router = APIRouter(prefix="/push", tags=["push"])
+
+
+@router.get("/config", response_model=PushConfigResponse)
+async def get_push_config(
+    push: Annotated[PushService, Depends(get_push_service)],
+) -> PushConfigResponse:
+    """Return active push delivery routes (iOS APNs/JPush, Android JPush, Web Push) so clients register the matching token."""
+    return PushConfigResponse(
+        ios_route=push.ios_route,
+        android_route=push.android_route,
+        web_push_enabled=bool(push.vapid_public_key),
+        vapid_public_key=push.vapid_public_key,
+    )
 
 
 @router.get("/vapid-public-key", response_model=WebPushVapidKeyResponse)

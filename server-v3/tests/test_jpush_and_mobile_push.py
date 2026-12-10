@@ -491,3 +491,13 @@ async def test_mobile_push_token_http_api_and_end_to_end_jpush_delivery(
             del_again = await client.delete("/push/token", headers=h1, params={"client_id": "cli_ios_1"})
             assert del_again.status_code == 200
             assert del_again.json() == {"ok": True, "removed": False}
+
+            # GET /push/config exposes active ios_route / android_route so mobile clients register the matching token.
+            cfg_res = await client.get("/push/config")
+            assert cfg_res.status_code == 200
+            assert cfg_res.json() == {
+                "ios_route": "jpush",
+                "android_route": "jpush",
+                "web_push_enabled": False,
+                "vapid_public_key": None,
+            }

@@ -12,6 +12,8 @@ DeviceMode = Literal["normal", "encrypted"]
 DevicePlatform = Literal["macos", "linux", "windows"]
 ClientPlatform = Literal["ios", "android", "desktop", "web"]
 MobilePushPlatform = Literal["ios", "android"]
+IosPushRoute = Literal["apns", "jpush", "disabled"]
+AndroidPushRoute = Literal["jpush", "disabled"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
@@ -413,6 +415,13 @@ class PutMobilePushTokenResponse(BaseModel):
 class DeleteMobilePushTokenResponse(BaseModel):
     ok: Literal[True] = True
     removed: bool
+
+
+class PushConfigResponse(BaseModel):
+    ios_route: IosPushRoute
+    android_route: AndroidPushRoute
+    web_push_enabled: bool
+    vapid_public_key: str | None = None
 
 
 class EmptyRequest(BaseModel):

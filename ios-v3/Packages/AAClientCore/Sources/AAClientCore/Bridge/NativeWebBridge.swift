@@ -1,0 +1,533 @@
+// `aa.native/3`: Dual-channel WebView bridge shared by iOS and Android.
+//
+// Channel 1 (high-frequency push): AAP v0.1 raw frames, terminal attach frames, theme/insets, SPA route switching,
+//                                  and declarative native top-bar actions (`chrome.actions`).
+// Channel 2 (whitelisted transport & native overlay proxy): `rpc.unary`, `rpc.stream.*`, relative-path `http.request`,
+//                                  and native UI overlays (`ui.confirm`, `ui.menu`, `ui.prompt`, `ui.toast`, `ui.image_viewer`)
+//                                  so WebView content pages feel 100% native with zero web-wrapper tells.
+
+import Foundation
+import MeshCall
+
+public enum NativeBridgeProtocol {
+    public static let version = 3
+    public static let identifier = "aa.native/3"
+}
+
+// MARK: - Shared Types
+
+public struct BridgeInsets: Codable, Sendable, Hashable {
+    public var top: Double
+    public var bottom: Double
+    public var left: Double
+    public var right: Double
+
+    public init(top: Double = 0, bottom: Double = 0, left: Double = 0, right: Double = 0) {
+        self.top = top
+        self.bottom = bottom
+        self.left = left
+        self.right = right
+    }
+}
+
+public struct BridgeTheme: Codable, Sendable, Hashable {
+    public var scheme: String // "light" | "dark"
+    public var insets: BridgeInsets
+    public var fontScale: Double
+    public var reduceMotion: Bool
+    public var highContrast: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case scheme, insets
+        case fontScale = "font_scale"
+        case reduceMotion = "reduce_motion"
+        case highContrast = "high_contrast"
+    }
+
+    public init(
+        scheme: String,
+        insets: BridgeInsets = BridgeInsets(),
+        fontScale: Double = 1.0,
+        reduceMotion: Bool = false,
+        highContrast: Bool = false
+    ) {
+        self.scheme = scheme
+        self.insets = insets
+        self.fontScale = fontScale
+        self.reduceMotion = reduceMotion
+        self.highContrast = highContrast
+    }
+}
+
+public struct BridgeRoute: Codable, Sendable, Hashable {
+    public var kind: String // "chat" | "device" | "drive" | "panel"
+    public var deviceID: String?
+    public var sessionID: String?
+    public var tab: String?
+    public var path: String?
+    public var slotID: String?
+    public var terminalID: String?
+    public var readonly: Bool?
+    public var encrypted: Bool?
+    public var me: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, tab, path, readonly, encrypted, me
+        case deviceID = "device_id"
+        case sessionID = "session_id"
+        case slotID = "slot_id"
+        case terminalID = "terminal_id"
+    }
+
+    public init(
+        kind: String,
+        deviceID: String? = nil,
+        sessionID: String? = nil,
+        tab: String? = nil,
+        path: String? = nil,
+        slotID: String? = nil,
+        terminalID: String? = nil,
+        readonly: Bool? = nil,
+        encrypted: Bool? = nil,
+        me: String? = nil
+    ) {
+        self.kind = kind
+        self.deviceID = deviceID
+        self.sessionID = sessionID
+        self.tab = tab
+        self.path = path
+        self.slotID = slotID
+        self.terminalID = terminalID
+        self.readonly = readonly
+        self.encrypted = encrypted
+        self.me = me
+    }
+}
+
+/// Top-right Liquid Glass navigation bar action declared by an embedded WebView page (`chrome.actions`).
+public struct NativeBarAction: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var label: String
+    public var symbol: String
+    public var destructive: Bool?
+    public var disabled: Bool?
+
+    public init(id: String, label: String, symbol: String, destructive: Bool? = nil, disabled: Bool? = nil) {
+        self.id = id
+        self.label = label
+        self.symbol = symbol
+        self.destructive = destructive
+        self.disabled = disabled
+    }
+}
+
+public struct NativeMenuOption: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var label: String
+    public var symbol: String?
+    public var destructive: Bool?
+    public var disabled: Bool?
+
+    public init(id: String, label: String, symbol: String? = nil, destructive: Bool? = nil, disabled: Bool? = nil) {
+        self.id = id
+        self.label = label
+        self.symbol = symbol
+        self.destructive = destructive
+        self.disabled = disabled
+    }
+}
+
+// MARK: - Native → Web Messages
+
+public enum NativeToWebMessage: Sendable, Hashable {
+    case chromeTheme(BridgeTheme)
+    case chromeLocale(String)
+    case chromeRoute(BridgeRoute)
+    case chromeActionTrigger(actionID: String)
+    case aapSnapshot(deviceID: String, sessionID: String, snapshot: JSONValue)
+    case aapEvent(deviceID: String, sessionID: String, event: JSONValue)
+    case aapOlder(deviceID: String, sessionID: String, slice: JSONValue)
+    case aapCached(deviceID: String, sessionID: String, snapshot: JSONValue)
+    case scroll(to: String)
+    case termKey(key: String, ctrl: Bool, alt: Bool, shift: Bool)
+    case termFrame(type: String, payload: [String: JSONValue])
+    case rpcUnaryResult(reqID: String, ok: Bool, data: JSONValue?, errorCode: String?, errorMessage: String?)
+    case rpcStreamFrame(streamID: String, item: JSONValue)
+    case rpcStreamClose(streamID: String, errorCode: String?, errorMessage: String?)
+    case httpResponse(reqID: String, status: Int, headers: [String: String], bodyBase64: String, error: String?)
+    case uiResult(reqID: String, result: JSONValue)
+
+    public func toJSONValue() -> JSONValue {
+        var obj: [String: JSONValue] = ["v": .int(Int64(NativeBridgeProtocol.version))]
+        switch self {
+        case .chromeTheme(let theme):
+            obj["type"] = .string("chrome.theme")
+            obj["scheme"] = .string(theme.scheme)
+            obj["insets"] = .object([
+                "top": .double(theme.insets.top),
+                "bottom": .double(theme.insets.bottom),
+                "left": .double(theme.insets.left),
+                "right": .double(theme.insets.right),
+            ])
+            obj["font_scale"] = .double(theme.fontScale)
+            obj["reduce_motion"] = .bool(theme.reduceMotion)
+            obj["high_contrast"] = .bool(theme.highContrast)
+
+        case .chromeLocale(let locale):
+            obj["type"] = .string("chrome.locale")
+            obj["locale"] = .string(locale)
+
+        case .chromeRoute(let route):
+            obj["type"] = .string("chrome.route")
+            obj["kind"] = .string(route.kind)
+            if let v = route.deviceID { obj["device_id"] = .string(v) }
+            if let v = route.sessionID { obj["session_id"] = .string(v) }
+            if let v = route.tab { obj["tab"] = .string(v) }
+            if let v = route.path { obj["path"] = .string(v) }
+            if let v = route.slotID { obj["slot_id"] = .string(v) }
+            if let v = route.terminalID { obj["terminal_id"] = .string(v) }
+            if let v = route.readonly { obj["readonly"] = .bool(v) }
+            if let v = route.encrypted { obj["encrypted"] = .bool(v) }
+            if let v = route.me { obj["me"] = .string(v) }
+
+        case .chromeActionTrigger(let actionID):
+            obj["type"] = .string("chrome.action_trigger")
+            obj["action_id"] = .string(actionID)
+
+        case .aapSnapshot(let deviceID, let sessionID, let snapshot):
+            obj["type"] = .string("aap.snapshot")
+            obj["device_id"] = .string(deviceID)
+            obj["session_id"] = .string(sessionID)
+            obj["snapshot"] = snapshot
+
+        case .aapEvent(let deviceID, let sessionID, let event):
+            obj["type"] = .string("aap.event")
+            obj["device_id"] = .string(deviceID)
+            obj["session_id"] = .string(sessionID)
+            obj["event"] = event
+
+        case .aapOlder(let deviceID, let sessionID, let slice):
+            obj["type"] = .string("aap.older")
+            obj["device_id"] = .string(deviceID)
+            obj["session_id"] = .string(sessionID)
+            obj["slice"] = slice
+
+        case .aapCached(let deviceID, let sessionID, let snapshot):
+            obj["type"] = .string("aap.cached")
+            obj["device_id"] = .string(deviceID)
+            obj["session_id"] = .string(sessionID)
+            obj["snapshot"] = snapshot
+            obj["stale"] = .bool(true)
+
+        case .scroll(let to):
+            obj["type"] = .string("scroll")
+            obj["to"] = .string(to)
+
+        case .termKey(let key, let ctrl, let alt, let shift):
+            obj["type"] = .string("term.key")
+            obj["key"] = .string(key)
+            if ctrl { obj["ctrl"] = .bool(true) }
+            if alt { obj["alt"] = .bool(true) }
+            if shift { obj["shift"] = .bool(true) }
+
+        case .termFrame(let type, let payload):
+            for (k, v) in payload { obj[k] = v }
+            obj["v"] = .int(Int64(NativeBridgeProtocol.version))
+            obj["type"] = .string(type)
+
+        case .rpcUnaryResult(let reqID, let ok, let data, let errorCode, let errorMessage):
+            obj["type"] = .string("rpc.unary.result")
+            obj["req_id"] = .string(reqID)
+            obj["ok"] = .bool(ok)
+            if let data { obj["data"] = data }
+            if let errorCode { obj["error_code"] = .string(errorCode) }
+            if let errorMessage { obj["error_message"] = .string(errorMessage) }
+
+        case .rpcStreamFrame(let streamID, let item):
+            obj["type"] = .string("rpc.stream.frame")
+            obj["stream_id"] = .string(streamID)
+            obj["item"] = item
+
+        case .rpcStreamClose(let streamID, let errorCode, let errorMessage):
+            obj["type"] = .string("rpc.stream.close")
+            obj["stream_id"] = .string(streamID)
+            if let errorCode { obj["error_code"] = .string(errorCode) }
+            if let errorMessage { obj["error_message"] = .string(errorMessage) }
+
+        case .httpResponse(let reqID, let status, let headers, let bodyBase64, let error):
+            obj["type"] = .string("http.response")
+            obj["req_id"] = .string(reqID)
+            obj["status"] = .int(Int64(status))
+            obj["headers"] = .object(headers.mapValues { .string($0) })
+            obj["body_base64"] = .string(bodyBase64)
+            if let error { obj["error"] = .string(error) }
+
+        case .uiResult(let reqID, let result):
+            obj["type"] = .string("ui.result")
+            obj["req_id"] = .string(reqID)
+            obj["result"] = result
+        }
+        return .object(obj)
+    }
+}
+
+// MARK: - Web → Native Messages
+
+public enum WebToNativeMessage: Sendable, Hashable {
+    case ready(version: String, protocolName: String, capabilities: [String])
+    case scrollState(atBottom: Bool, distance: Double)
+    case haptic(kind: String)
+    case copy(text: String)
+    case chromeActions(title: String?, subtitle: String?, actions: [NativeBarAction])
+    case aapLoadOlder(deviceID: String, sessionID: String, beforeTurnSeq: Int?, epoch: String?)
+    case aapInteract(deviceID: String, sessionID: String, interactionID: String, actionID: String, input: JSONValue?)
+    case aapOpenSlot(deviceID: String, sessionID: String, slotID: String)
+    case navOpenFile(deviceID: String, path: String, line: Int?)
+    case navOpenPanel(tab: String, path: String?, slotID: String?, terminalID: String?)
+    case navOpenPreview(url: String)
+    case navOpenLink(url: String)
+    case navOpenDrive(refOrPath: String)
+    case uiConfirm(reqID: String, title: String, message: String?, confirmLabel: String, cancelLabel: String?, destructive: Bool)
+    case uiMenu(reqID: String, title: String?, options: [NativeMenuOption])
+    case uiPrompt(reqID: String, title: String, message: String?, placeholder: String?, initialValue: String?, confirmLabel: String?)
+    case uiToast(message: String, tone: String)
+    case uiImageViewer(title: String?, dataBase64: String?, path: String?, deviceID: String?)
+    case rpcUnary(reqID: String, deviceID: String, service: String, method: String, payload: JSONValue)
+    case rpcStreamOpen(streamID: String, deviceID: String, service: String, method: String, payload: JSONValue)
+    case rpcStreamCancel(streamID: String)
+    case httpRequest(reqID: String, method: String, path: String, headers: [String: String], bodyBase64: String?)
+    case termRaw(type: String, raw: JSONValue)
+    case unknown(type: String, raw: JSONValue)
+
+    public static func parse(_ raw: JSONValue) -> WebToNativeMessage? {
+        guard raw["v"]?.intValue == Int64(NativeBridgeProtocol.version),
+              let type = raw["type"]?.stringValue
+        else {
+            return nil
+        }
+
+        switch type {
+        case "ready":
+            let version = raw["version"]?.stringValue ?? ""
+            let proto = raw["protocol"]?.stringValue ?? NativeBridgeProtocol.identifier
+            let caps = raw["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return .ready(version: version, protocolName: proto, capabilities: caps)
+
+        case "scroll_state":
+            let atBottom = raw["at_bottom"]?.boolValue ?? true
+            let distance: Double = {
+                if case .double(let d) = raw["distance"] { return d }
+                if case .int(let i) = raw["distance"] { return Double(i) }
+                return 0
+            }()
+            return .scrollState(atBottom: atBottom, distance: distance)
+
+        case "haptic":
+            return .haptic(kind: raw["kind"]?.stringValue ?? "light")
+
+        case "copy":
+            return .copy(text: raw["text"]?.stringValue ?? "")
+
+        case "chrome.actions":
+            let actionsData = (try? raw["actions"]?.jsonData()) ?? Data("[]".utf8)
+            let actions = (try? JSONDecoder().decode([NativeBarAction].self, from: actionsData)) ?? []
+            return .chromeActions(
+                title: raw["title"]?.stringValue,
+                subtitle: raw["subtitle"]?.stringValue,
+                actions: actions
+            )
+
+        case "aap.load_older":
+            guard let deviceID = raw["device_id"]?.stringValue, let sessionID = raw["session_id"]?.stringValue else { return nil }
+            return .aapLoadOlder(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                beforeTurnSeq: raw["before_turn_seq"]?.intValue.map(Int.init),
+                epoch: raw["epoch"]?.stringValue
+            )
+
+        case "aap.interact":
+            guard let deviceID = raw["device_id"]?.stringValue,
+                  let sessionID = raw["session_id"]?.stringValue,
+                  let interactionID = raw["interaction_id"]?.stringValue,
+                  let actionID = raw["action_id"]?.stringValue
+            else { return nil }
+            return .aapInteract(deviceID: deviceID, sessionID: sessionID, interactionID: interactionID, actionID: actionID, input: raw["input"])
+
+        case "aap.open_slot":
+            guard let deviceID = raw["device_id"]?.stringValue,
+                  let sessionID = raw["session_id"]?.stringValue,
+                  let slotID = raw["slot_id"]?.stringValue
+            else { return nil }
+            return .aapOpenSlot(deviceID: deviceID, sessionID: sessionID, slotID: slotID)
+
+        case "nav.open_file":
+            guard let deviceID = raw["device_id"]?.stringValue, let path = raw["path"]?.stringValue else { return nil }
+            return .navOpenFile(deviceID: deviceID, path: path, line: raw["line"]?.intValue.map(Int.init))
+
+        case "nav.open_panel":
+            return .navOpenPanel(
+                tab: raw["tab"]?.stringValue ?? "files",
+                path: raw["path"]?.stringValue,
+                slotID: raw["slot_id"]?.stringValue,
+                terminalID: raw["terminal_id"]?.stringValue
+            )
+
+        case "nav.open_preview":
+            guard let url = raw["url"]?.stringValue else { return nil }
+            return .navOpenPreview(url: url)
+
+        case "nav.open_link":
+            guard let url = raw["url"]?.stringValue else { return nil }
+            return .navOpenLink(url: url)
+
+        case "nav.open_drive":
+            return .navOpenDrive(refOrPath: raw["ref"]?.stringValue ?? raw["path"]?.stringValue ?? "/")
+
+        case "ui.confirm":
+            guard let reqID = raw["req_id"]?.stringValue, let title = raw["title"]?.stringValue else { return nil }
+            return .uiConfirm(
+                reqID: reqID,
+                title: title,
+                message: raw["message"]?.stringValue,
+                confirmLabel: raw["confirm_label"]?.stringValue ?? "确认",
+                cancelLabel: raw["cancel_label"]?.stringValue,
+                destructive: raw["destructive"]?.boolValue ?? false
+            )
+
+        case "ui.menu":
+            guard let reqID = raw["req_id"]?.stringValue else { return nil }
+            let optionsData = (try? raw["options"]?.jsonData()) ?? Data("[]".utf8)
+            let options = (try? JSONDecoder().decode([NativeMenuOption].self, from: optionsData)) ?? []
+            return .uiMenu(reqID: reqID, title: raw["title"]?.stringValue, options: options)
+
+        case "ui.prompt":
+            guard let reqID = raw["req_id"]?.stringValue, let title = raw["title"]?.stringValue else { return nil }
+            return .uiPrompt(
+                reqID: reqID,
+                title: title,
+                message: raw["message"]?.stringValue,
+                placeholder: raw["placeholder"]?.stringValue,
+                initialValue: raw["initial_value"]?.stringValue,
+                confirmLabel: raw["confirm_label"]?.stringValue
+            )
+
+        case "ui.toast":
+            guard let message = raw["message"]?.stringValue else { return nil }
+            return .uiToast(message: message, tone: raw["tone"]?.stringValue ?? "default")
+
+        case "ui.image_viewer":
+            return .uiImageViewer(
+                title: raw["title"]?.stringValue,
+                dataBase64: raw["data_base64"]?.stringValue,
+                path: raw["path"]?.stringValue,
+                deviceID: raw["device_id"]?.stringValue
+            )
+
+        case "rpc.unary":
+            guard let reqID = raw["req_id"]?.stringValue,
+                  let deviceID = raw["device_id"]?.stringValue,
+                  let service = raw["service"]?.stringValue,
+                  let method = raw["method"]?.stringValue
+            else { return nil }
+            return .rpcUnary(reqID: reqID, deviceID: deviceID, service: service, method: method, payload: raw["payload"] ?? .object([:]))
+
+        case "rpc.stream.open":
+            guard let streamID = raw["stream_id"]?.stringValue,
+                  let deviceID = raw["device_id"]?.stringValue,
+                  let service = raw["service"]?.stringValue,
+                  let method = raw["method"]?.stringValue
+            else { return nil }
+            return .rpcStreamOpen(streamID: streamID, deviceID: deviceID, service: service, method: method, payload: raw["payload"] ?? .object([:]))
+
+        case "rpc.stream.cancel":
+            guard let streamID = raw["stream_id"]?.stringValue else { return nil }
+            return .rpcStreamCancel(streamID: streamID)
+
+        case "http.request":
+            guard let reqID = raw["req_id"]?.stringValue,
+                  let method = raw["method"]?.stringValue,
+                  let path = raw["path"]?.stringValue
+            else { return nil }
+            var headers: [String: String] = [:]
+            if let map = raw["headers"]?.objectValue {
+                for (k, v) in map {
+                    if let s = v.stringValue { headers[k] = s }
+                }
+            }
+            return .httpRequest(reqID: reqID, method: method, path: path, headers: headers, bodyBase64: raw["body_base64"]?.stringValue)
+
+        default:
+            if type.hasPrefix("term.") {
+                return .termRaw(type: type, raw: raw)
+            }
+            return .unknown(type: type, raw: raw)
+        }
+    }
+}
+
+// MARK: - Frame Batching Queue (Pre-ready buffering + ~16ms coalescing)
+
+/// Coalesces outbound `NativeToWebMessage` payloads into single `batch` frames and holds messages until `ready`.
+public final class BridgeOutboundQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isReady = false
+    private var pending: [JSONValue] = []
+
+    public init() {}
+
+    public func enqueue(_ message: NativeToWebMessage) {
+        lock.withLock {
+            pending.append(message.toJSONValue())
+        }
+    }
+
+    public func markReady() -> JSONValue? {
+        lock.withLock {
+            isReady = true
+            return drainLocked()
+        }
+    }
+
+    public func reset() {
+        lock.withLock {
+            isReady = false
+            pending.removeAll()
+        }
+    }
+
+    /// Returns a ready-to-deliver envelope (single message or `batch`) if the page is ready and messages exist.
+    public func flushIfReady() -> JSONValue? {
+        lock.withLock {
+            guard isReady else { return nil }
+            return drainLocked()
+        }
+    }
+
+    private func drainLocked() -> JSONValue? {
+        guard !pending.isEmpty else { return nil }
+        let items = pending
+        pending.removeAll(keepingCapacity: true)
+        if items.count == 1 {
+            return items[0]
+        }
+        return .object([
+            "v": .int(Int64(NativeBridgeProtocol.version)),
+            "type": .string("batch"),
+            "messages": .array(items),
+        ])
+    }
+
+    /// Encodes a `JSONValue` envelope as a safe `window.aa.receive(<json>)` JavaScript snippet.
+    public static func javaScriptDispatchCall(for envelope: JSONValue) throws -> String {
+        let data = try envelope.jsonData()
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "NativeBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid UTF-8 JSON"])
+        }
+        // Escape U+2028 / U+2029 for JS literal safety.
+        let safe = json
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        return "window.aa && window.aa.receive(\(safe));"
+    }
+}

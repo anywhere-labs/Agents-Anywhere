@@ -166,10 +166,20 @@ def create_app(
     vapid_public_key = (
         provider.web_push_public_key if isinstance(provider, PlatformPushProvider) else None
     )
+    ios_push_route = (
+        provider.ios_route if isinstance(provider, PlatformPushProvider) else "disabled"
+    )
+    android_push_route = (
+        ("jpush" if provider.jpush_enabled else "disabled")
+        if isinstance(provider, PlatformPushProvider)
+        else "disabled"
+    )
     push_service = PushService(
         repo=repo,
         redis_store=redis_store,
         vapid_public_key=vapid_public_key,
+        ios_route=ios_push_route,  # type: ignore[arg-type]
+        android_route=android_push_route,  # type: ignore[arg-type]
         dedup_window_seconds=cfg.push_dedup_window_seconds,
     )
     mcp_service = McpService(

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Agents Anywhere</title>
+  <style>
+    :root {
+      --aa-inset-top: 0px;
+      --aa-inset-bottom: 0px;
+      --bg: transparent;
+      --fg: #111111;
+      --muted: #6e6e73;
+      --card: rgba(120, 120, 128, 0.12);
+    }
+    html.dark {
+      --fg: #f5f5f7;
+      --muted: #98989d;
+      --card: rgba(120, 120, 128, 0.22);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    }
+    main {
+      padding: calc(var(--aa-inset-top) + 20px) 20px calc(var(--aa-inset-bottom) + 32px);
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 18px; font-weight: 600; margin: 0 0 6px; }
+    p { font-size: 14px; line-height: 1.5; color: var(--muted); margin: 0; }
+    code { font-family: ui-monospace, "SF Mono", monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <h1 id="title">等待嵌入式前端包</h1>
+      <p id="detail">当前为 M0 底座占位视图（<code>aa.native/3</code> 通道已握手）。M1 接入 <code>web-v3</code> 移动端静态导出包后，此处将直接渲染对话流、设备页与云盘。</p>
+    </div>
+    <div class="card">
+      <p id="meta">路由：—</p>
+    </div>
+  </main>
+  <script>
+    (function () {
+      const post = (msg) => {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aa) {
+          window.webkit.messageHandlers.aa.postMessage(Object.assign({ v: 3 }, msg));
+        }
+      };
+
+      const apply = (msg) => {
+        if (!msg || msg.v !== 3) return;
+        if (msg.type === "batch" && Array.isArray(msg.messages)) {
+          msg.messages.forEach(apply);
+          return;
+        }
+        if (msg.type === "chrome.theme") {
+          const dark = msg.scheme === "dark";
+          document.documentElement.classList.toggle("dark", dark);
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+          if (msg.insets) {
+            document.documentElement.style.setProperty("--aa-inset-top", msg.insets.top + "px");
+            document.documentElement.style.setProperty("--aa-inset-bottom", msg.insets.bottom + "px");
+          }
+        } else if (msg.type === "chrome.route") {
+          const title = document.getElementById("title");
+          const meta = document.getElementById("meta");
+          if (msg.kind === "device") {
+            title.textContent = "设备详情（WebView 嵌入视图）";
+            meta.textContent = "路由：device · device_id=" + (msg.device_id || "—");
+          } else if (msg.kind === "drive") {
+            title.textContent = "云盘（WebView 嵌入视图）";
+            meta.textContent = "路由：drive · path=" + (msg.path || "/");
+          } else if (msg.kind === "chat") {
+            title.textContent = "对话流（AAP v0.1 嵌入视图）";
+            meta.textContent = "路由：chat · session_id=" + (msg.session_id || "—");
+          } else {
+            title.textContent = "嵌入视图";
+            meta.textContent = "路由：" + msg.kind;
+          }
+        }
+      };
+
+      window.aa = { receive: apply };
+      post({
+        type: "ready",
+        version: "3.0.0-m0",
+        protocol: "aa.native/3",
+        capabilities: ["batch", "chrome.theme", "chrome.route", "chrome.actions", "rpc.unary", "http.request", "ui.confirm"]
+      });
+    })();
+  </script>
+</body>
+</html>
