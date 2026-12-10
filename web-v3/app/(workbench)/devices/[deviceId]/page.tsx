@@ -1959,7 +1959,7 @@ function DeviceWorkbenchPageInner() {
                     window.open(href, "_blank", "noopener,noreferrer")
                   }}
                   layout="split"
-                  className="lg:min-h-[28rem] lg:flex-1"
+                  className="h-[calc(100dvh-15rem)] min-h-[28rem]"
                 />
               </TabsContent>
 

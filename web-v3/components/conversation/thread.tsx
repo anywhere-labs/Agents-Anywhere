@@ -27,8 +27,8 @@ import { useThreadEnv } from './env'
 import { Markdown } from './markdown'
 import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
-import { replyText, segmentsOf, TurnCache, userText, type TurnData } from './turns'
-import { LazyTurn, threadMemory } from './virtual'
+import { replyText, segmentsOf, TurnCache, userText, type Segment, type TurnData } from './turns'
+import { LazyBlock, LazyTurn, threadMemory } from './virtual'
 
 const EMPTY_STRING_SET = new Set<string>()
 
@@ -159,6 +159,14 @@ function estimateHeight(t: TurnData, rem: number) {
     }
   }
   return Math.round((h + 3) * rem)
+}
+
+/** Rough pre-measure height for a single segment inside a long multi-segment turn. */
+function estimateSegmentHeight(s: Segment, rem: number): number {
+  if (s.kind === 'text') return Math.round((3 + Math.min(40, s.text.length / 24)) * rem)
+  if (s.kind === 'steps') return Math.round((2.5 + Math.min(16, s.steps.length * 1.8)) * rem)
+  if (s.kind === 'steer') return Math.round(4.5 * rem)
+  return Math.round(3 * rem)
 }
 
 /**
@@ -502,27 +510,45 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
       }}
     >
       <MessageContent className="gap-4">
-        {segments.map((s) => {
+        {segments.map((s, segIdx) => {
+          let content: React.ReactNode
+          let segPinned = false
+          let segAnchorable = true
           switch (s.kind) {
             case 'steps': {
               // The plan stays open for the whole turn (it is updated to the end); it does not keep a group running.
               const groupLive = live && (s === lastSegment || s.steps.some((m) => !m.done && m.parts[0].type !== 'plan'))
-              return (
+              segPinned =
+                groupLive ||
+                s.steps.some(
+                  (m) =>
+                    !m.done ||
+                    (m.parts[0].type === 'tool' && Boolean(ctx.requestsFor(m.parts[0], m.id).pending)) ||
+                    (m.parts[0].type === 'subagent' && m.parts[0].status === 'running'),
+                )
+              // When a step group virtualizes its own chunks (>10 steps), let its chunks serve as leaf scroll anchors.
+              segAnchorable = s.steps.length <= 10
+              content = (
                 <Trace key={s.key}>
                   <StepGroup steps={s.steps} live={groupLive} turnMs={s === lastGroup ? turnMs : undefined} ctx={ctx} />
                 </Trace>
               )
+              break
             }
             case 'text':
-              return <TextBlock key={s.key} message={s.message} text={s.text} />
+              segPinned = !s.message.done
+              content = <TextBlock key={s.key} message={s.message} text={s.text} />
+              break
             case 'compaction':
-              return <Compaction key={s.key} part={s.message.parts[0] as CompactPart} />
+              segPinned = (s.message.parts[0] as CompactPart).status === 'running'
+              content = <Compaction key={s.key} part={s.message.parts[0] as CompactPart} />
+              break
             case 'steer': {
               const steerText = userText(s.message)
               const steerFiles = s.message.parts.filter(
                 (p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file',
               )
-              return (
+              content = (
                 <Message key={s.key} align="end">
                   <MessageContent>
                     <MessageHeader className="justify-end">{t('conv.steerLabel')}</MessageHeader>
@@ -559,8 +585,24 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
                   </MessageContent>
                 </Message>
               )
+              break
             }
           }
+          if (segments.length <= 6) return content
+          const segId = `${turn.key}:seg:${s.key}`
+          const remPx = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
+          return (
+            <LazyBlock
+              key={segId}
+              id={segId}
+              pinned={segPinned || (live && segIdx === segments.length - 1)}
+              initiallyNear={segIdx < 2 || segIdx >= segments.length - 3}
+              anchorable={segAnchorable}
+              estimate={estimateSegmentHeight(s, remPx)}
+            >
+              {content}
+            </LazyBlock>
+          )
         })}
         {idleWhileRunning && (
           <Trace>

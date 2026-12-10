@@ -4,7 +4,7 @@
 // conversation can open (files, changes, terminal) and — below them — what the session holds so far: the agent's plan,
 // checklists, artifacts, command logs and background tasks. Tab kinds are the views; this page is the overview.
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   BotIcon,
   ChevronRightIcon,
@@ -29,6 +29,7 @@ import { toast } from "sonner"
 
 import { Markdown } from "@/components/conversation/markdown"
 import { ChecklistEntriesList } from "@/components/conversation/todo-pill"
+import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
@@ -233,8 +234,15 @@ export function PanelNewTab({
     }
   }, [cwd, device, tunnelManager])
 
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const getScrollRoot = useCallback(() => scrollRef.current, [])
+
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-3 pb-2", className)}>
+    <ScrollRootContext.Provider value={getScrollRoot}>
+      <div
+        ref={scrollRef}
+        className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-3 pb-2", className)}
+      >
       <label className="relative block shrink-0">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <input
@@ -314,60 +322,73 @@ export function PanelNewTab({
               hits && <span className="tabular-nums text-muted-foreground/60">{hits.entries.length}{hits.truncated ? "+" : ""}</span>
             )}
           </p>
-          <ul className="divide-y divide-border/60">
-            {hits?.entries.map((hit) => {
-              const dir = devicePathDirName(hit.path) || hit.path
-              return (
-                <li
-                  key={hit.path}
-                  onContextMenu={(e) =>
-                    openLocalPathContextMenu(e, {
-                      path: hit.path,
-                      kind: "file",
-                      isLocal: isLocalDesktop,
-                      t,
-                      buildEntries: (localEntries) => [
-                        {
-                          id: "open",
-                          label: t("contextMenu.openFile"),
-                          icon: "file",
-                          onSelect: () => onOpenPath(hit.path),
-                        },
-                        ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
-                        { type: "separator" },
-                        {
-                          id: "copy-path",
-                          label: t("panel.copyPath"),
-                          icon: "copy",
-                          onSelect: () => copyVal(hit.path),
-                        },
-                        {
-                          id: "copy-name",
-                          label: t("panel.copyName"),
-                          icon: "copy",
-                          onSelect: () => copyVal(hit.name),
-                        },
-                      ],
-                    })
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenPath(hit.path)}
-                    title={hit.path}
-                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
-                  >
-                    <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="shrink-0 max-w-[55%] truncate font-mono">{hit.name}</span>
-                    <span className="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/70">{dir}</span>
-                  </button>
-                </li>
-              )
-            })}
-            {!searching && hits && hits.entries.length === 0 && (
+          {hits && hits.entries.length > 0 ? (
+            <VirtualChunkList
+              items={hits.entries}
+              scopeKey={`panel-search:${q}`}
+              chunkSize={16}
+              threshold={20}
+              itemEstimatePx={36}
+              listElement="ul"
+              className="divide-y divide-border/60"
+              chunkClassName="divide-y divide-border/60"
+              renderChunk={(chunk) =>
+                chunk.map((hit) => {
+                  const dir = devicePathDirName(hit.path) || hit.path
+                  return (
+                    <li
+                      key={hit.path}
+                      onContextMenu={(e) =>
+                        openLocalPathContextMenu(e, {
+                          path: hit.path,
+                          kind: "file",
+                          isLocal: isLocalDesktop,
+                          t,
+                          buildEntries: (localEntries) => [
+                            {
+                              id: "open",
+                              label: t("contextMenu.openFile"),
+                              icon: "file",
+                              onSelect: () => onOpenPath(hit.path),
+                            },
+                            ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                            { type: "separator" },
+                            {
+                              id: "copy-path",
+                              label: t("panel.copyPath"),
+                              icon: "copy",
+                              onSelect: () => copyVal(hit.path),
+                            },
+                            {
+                              id: "copy-name",
+                              label: t("panel.copyName"),
+                              icon: "copy",
+                              onSelect: () => copyVal(hit.name),
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenPath(hit.path)}
+                        title={hit.path}
+                        className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                      >
+                        <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="shrink-0 max-w-[55%] truncate font-mono">{hit.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-right text-[10px] text-muted-foreground/70">{dir}</span>
+                      </button>
+                    </li>
+                  )
+                })
+              }
+            />
+          ) : !searching && hits && hits.entries.length === 0 ? (
+            <ul className="divide-y divide-border/60">
               <li className="px-3.5 py-2.5 text-xs text-muted-foreground">{t("panel.nothingMatches")}</li>
-            )}
-          </ul>
+            </ul>
+          ) : null}
         </section>
       )}
 
@@ -532,6 +553,42 @@ export function PanelNewTab({
         </section>
       )}
 
+      {cwd && (
+        <section
+          data-slot="panel-new-tab-cwd"
+          className="flex min-w-0 items-center justify-between gap-2 px-1"
+          onContextMenu={(e) =>
+            openLocalPathContextMenu(e, {
+              path: cwd,
+              kind: "folder",
+              isLocal: isLocalDesktop,
+              t,
+              buildEntries: (localEntries) => [
+                ...localEntries,
+                ...(localEntries.length > 0 ? [{ type: "separator" as const }] : []),
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  icon: "copy",
+                  onSelect: () => copyVal(cwd),
+                },
+              ],
+            })
+          }
+        >
+          <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/75" title={cwd}>
+            {cwd}
+          </p>
+          {isLocalDesktop && (
+            <LocalFolderOpenButton
+              path={cwd}
+              variant="pill"
+              label={t("localFile.openInFileManager")}
+            />
+          )}
+        </section>
+      )}
+
       {git && (
         <section className="space-y-1">
           <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
@@ -687,36 +744,8 @@ export function PanelNewTab({
         control={control}
         onOpenSubagent={onOpenSubagent}
       />
-
-      {cwd && (
-        <div
-          className="mt-auto flex min-w-0 items-center gap-1 px-1.5 pt-1"
-          onContextMenu={(e) =>
-            openLocalPathContextMenu(e, {
-              path: cwd,
-              kind: "folder",
-              isLocal: isLocalDesktop,
-              t,
-              buildEntries: (localEntries) => [
-                ...localEntries,
-                ...(localEntries.length > 0 ? [{ type: "separator" as const }] : []),
-                {
-                  id: "copy-path",
-                  label: t("panel.copyPath"),
-                  icon: "copy",
-                  onSelect: () => copyVal(cwd),
-                },
-              ],
-            })
-          }
-        >
-          <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/70" title={cwd}>
-            {cwd}
-          </p>
-          {isLocalDesktop && <LocalFolderOpenButton path={cwd} />}
-        </div>
-      )}
-    </div>
+      </div>
+    </ScrollRootContext.Provider>
   )
 }
 
@@ -943,27 +972,38 @@ function SessionOverview({
           <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
             {t("panel.planProgress", { done, total: plan.entries.length })}
           </p>
-          <ul className="flex flex-col divide-y divide-border/60">
-            {plan.entries.map((e, i) => (
-              <li key={i} className="flex items-start gap-2 px-1 py-2 text-[13px]">
-                {e.status === "completed" ? (
-                  <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                ) : e.status === "in_progress" ? (
-                  <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-                ) : (
-                  <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span
-                  className={cn(
-                    "min-w-0 leading-relaxed",
-                    e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+          <VirtualChunkList
+            items={plan.entries}
+            scopeKey={`overview-plan:${sessionId}`}
+            chunkSize={12}
+            threshold={16}
+            itemEstimatePx={36}
+            listElement="ul"
+            className="flex flex-col divide-y divide-border/60"
+            chunkClassName="flex flex-col divide-y divide-border/60"
+            isItemPinned={(e) => e.status === "in_progress"}
+            renderChunk={(chunk, startIdx) =>
+              chunk.map((e, offset) => (
+                <li key={startIdx + offset} className="flex items-start gap-2 px-1 py-2 text-[13px]">
+                  {e.status === "completed" ? (
+                    <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  ) : e.status === "in_progress" ? (
+                    <CircleDotIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+                  ) : (
+                    <CircleIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                   )}
-                >
-                  {e.content}
-                </span>
-              </li>
-            ))}
-          </ul>
+                  <span
+                    className={cn(
+                      "min-w-0 leading-relaxed",
+                      e.status === "completed" && "text-muted-foreground line-through decoration-muted-foreground/40"
+                    )}
+                  >
+                    {e.content}
+                  </span>
+                </li>
+              ))
+            }
+          />
         </section>
       )}
       {timelines.length > 0 && onOpenSubagent && (
@@ -972,30 +1012,41 @@ function SessionOverview({
             {t("panel.subagents")}
             <span className="tabular-nums text-muted-foreground/60">{timelines.length}</span>
           </p>
-          <ul className="flex flex-col divide-y divide-border/60">
-            {timelines.map((slot) => (
-              <li key={slot.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpenSubagent(slot.id, slot.title || undefined)}
-                  className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
-                >
-                  {slot.status === "running" ? (
-                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                  ) : (
-                    <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">{slot.title || t("conv.subagentFallback")}</span>
-                  {slot.summary && (
-                    <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground tabular-nums">
-                      {slot.summary}
-                    </span>
-                  )}
-                  <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                </button>
-              </li>
-            ))}
-          </ul>
+          <VirtualChunkList
+            items={timelines}
+            scopeKey={`overview-subagents:${sessionId}`}
+            chunkSize={12}
+            threshold={16}
+            itemEstimatePx={36}
+            listElement="ul"
+            className="flex flex-col divide-y divide-border/60"
+            chunkClassName="flex flex-col divide-y divide-border/60"
+            isItemPinned={(slot) => slot.status === "running"}
+            renderChunk={(chunk) =>
+              chunk.map((slot) => (
+                <li key={slot.id}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSubagent(slot.id, slot.title || undefined)}
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                  >
+                    {slot.status === "running" ? (
+                      <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                    ) : (
+                      <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{slot.title || t("conv.subagentFallback")}</span>
+                    {slot.summary && (
+                      <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground tabular-nums">
+                        {slot.summary}
+                      </span>
+                    )}
+                    <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  </button>
+                </li>
+              ))
+            }
+          />
         </section>
       )}
       <SlotGroup title={t("panel.tasks")} slots={checklists} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
@@ -1003,28 +1054,39 @@ function SessionOverview({
       {background.length > 0 && (
         <section className="space-y-1.5">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
-          <ul className="flex flex-col divide-y divide-border/60">
-            {background.map((b) => (
-              <li key={b.id} className="space-y-1.5 px-1 py-2">
-                <div className="flex items-center gap-2 text-[13px]">
-                  {b.status === "running" ? (
-                    <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                  ) : (
-                    <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <VirtualChunkList
+            items={background}
+            scopeKey={`overview-bg:${sessionId}`}
+            chunkSize={12}
+            threshold={16}
+            itemEstimatePx={44}
+            listElement="ul"
+            className="flex flex-col divide-y divide-border/60"
+            chunkClassName="flex flex-col divide-y divide-border/60"
+            isItemPinned={(b) => b.status === "running"}
+            renderChunk={(chunk) =>
+              chunk.map((b) => (
+                <li key={b.id} className="space-y-1.5 px-1 py-2">
+                  <div className="flex items-center gap-2 text-[13px]">
+                    {b.status === "running" ? (
+                      <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                    ) : (
+                      <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate font-mono">{b.title}</span>
+                    {b.exit_code != null && (
+                      <span className="text-xs tabular-nums text-muted-foreground">exit {b.exit_code}</span>
+                    )}
+                  </div>
+                  {b.output_tail && (
+                    <pre className="max-h-32 overflow-auto rounded-xl bg-card p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+                      {b.output_tail}
+                    </pre>
                   )}
-                  <span className="min-w-0 flex-1 truncate font-mono">{b.title}</span>
-                  {b.exit_code != null && (
-                    <span className="text-xs tabular-nums text-muted-foreground">exit {b.exit_code}</span>
-                  )}
-                </div>
-                {b.output_tail && (
-                  <pre className="max-h-32 overflow-auto rounded-xl bg-card p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-                    {b.output_tail}
-                  </pre>
-                )}
-              </li>
-            ))}
-          </ul>
+                </li>
+              ))
+            }
+          />
         </section>
       )}
       <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
@@ -1239,17 +1301,38 @@ function SlotGroup({
         <span className="tabular-nums text-muted-foreground/60">{slots.length}</span>
       </p>
       {isChecklist ? (
-        <div className="space-y-3">
-          {slots.map((slot) => (
-            <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
-          ))}
-        </div>
+        <VirtualChunkList
+          items={slots}
+          scopeKey={`overview-slots:${sessionId}:${slots[0]?.kind ?? "checklist"}`}
+          chunkSize={8}
+          threshold={12}
+          itemEstimatePx={96}
+          className="space-y-3"
+          chunkClassName="space-y-3"
+          isItemPinned={(slot) => slot.status === "running"}
+          renderChunk={(chunk) =>
+            chunk.map((slot) => (
+              <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+            ))
+          }
+        />
       ) : (
-        <ul className="flex flex-col divide-y divide-border/60">
-          {slots.map((slot) => (
-            <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
-          ))}
-        </ul>
+        <VirtualChunkList
+          items={slots}
+          scopeKey={`overview-slots:${sessionId}:${slots[0]?.kind ?? "slot"}`}
+          chunkSize={12}
+          threshold={16}
+          itemEstimatePx={36}
+          listElement="ul"
+          className="flex flex-col divide-y divide-border/60"
+          chunkClassName="flex flex-col divide-y divide-border/60"
+          isItemPinned={(slot) => slot.status === "running"}
+          renderChunk={(chunk) =>
+            chunk.map((slot) => (
+              <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+            ))
+          }
+        />
       )}
     </section>
   )

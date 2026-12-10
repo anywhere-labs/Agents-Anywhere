@@ -251,25 +251,48 @@ export function LocalFileOpenButton({
 }
 
 /**
- * Icon button (or compact ghost button) to open a local folder directly in Finder / File Explorer.
+ * Button to open a local folder directly in Finder / File Explorer.
+ * Supports compact `"icon"` mode (toolbar headers) and outline `"pill"` mode (overview address bars).
  */
 export function LocalFolderOpenButton({
   path,
+  variant = "icon",
+  label,
   className,
 }: {
   path: string
+  variant?: "icon" | "pill"
+  label?: string
   className?: string
 }) {
   const { t } = useI18n()
   if (!isUsableLocalPath(path)) return null
-  const label = fileManagerOpenLabel(t)
+  const resolvedLabel = label ?? fileManagerOpenLabel(t)
+  if (variant === "pill") {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        title={resolvedLabel}
+        className={cn(
+          "h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-[11px] font-normal text-foreground/85",
+          className
+        )}
+        onClick={() => void runOpenLocalPath(path, t)}
+      >
+        <FolderOpenIcon className="size-3 shrink-0 text-muted-foreground" />
+        <span>{resolvedLabel}</span>
+      </Button>
+    )
+  }
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon-xs"
-      aria-label={label}
-      title={label}
+      aria-label={resolvedLabel}
+      title={resolvedLabel}
       className={className}
       onClick={() => void runOpenLocalPath(path, t)}
     >

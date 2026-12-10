@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils'
 import { resolveDevicePath } from '@/lib/workbench/tree'
 import { computeToolDiffRows, diffCounts, isCreatedDiff } from './diff'
 import { useThreadEnv } from './env'
-import { threadMemory } from './virtual'
+import { threadMemory, VirtualChunkList } from './virtual'
 import { Markdown } from './markdown'
 import { Answered, Confirmation } from './confirmation'
 import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
@@ -51,16 +51,19 @@ export function DetailProvider({ detail, children }: { detail: DetailMode; child
   return <DetailContext.Provider value={detail}>{children}</DetailContext.Provider>
 }
 
-/** The stock open-state rule: `auto` until the reader toggles it; a tap is a light haptic on mobile. */
-function useOpen(auto: boolean) {
+/** The stock open-state rule: `auto` until the reader toggles it; persists manual toggles across virtual unmounts. */
+function useOpen(auto: boolean, memoryKey?: string) {
   const detail = useContext(DetailContext)
   const env = useThreadEnv()
-  const [open, setOpen] = useState<boolean>()
+  const [open, setOpen] = useState<boolean | undefined>(() =>
+    memoryKey ? threadMemory.opened.get(memoryKey) : undefined
+  )
   const initial = detail === "verbose" ? true : detail === "minimal" || detail === "compact" ? false : auto
   return {
     open: open ?? initial,
     onOpenChange: (v: boolean) => {
       env.haptic?.("light")
+      if (memoryKey) threadMemory.setOpened(memoryKey, v)
       setOpen(v)
     },
   }
@@ -294,9 +297,24 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={cn(FLUSH, 'flex flex-col gap-2')}>
-          {steps.map((s) => (
-            <StepRow key={s.id} step={s} ctx={ctx} />
-          ))}
+          <VirtualChunkList
+            items={steps}
+            scopeKey={`steps:${steps[0].id}`}
+            chunkSize={8}
+            threshold={10}
+            itemEstimatePx={32}
+            initialAnchor="both"
+            anchorable
+            className="flex flex-col gap-2"
+            chunkClassName="flex flex-col gap-2"
+            isItemPinned={(s, idx) =>
+              !s.done ||
+              (live && idx >= steps.length - 4) ||
+              (s.parts[0].type === 'tool' && Boolean(ctx.requestsFor(s.parts[0], s.id).pending)) ||
+              (s.parts[0].type === 'subagent' && s.parts[0].status === 'running')
+            }
+            renderChunk={(chunk) => chunk.map((s) => <StepRow key={s.id} step={s} ctx={ctx} />)}
+          />
         </TraceCollapsibleContent>
       </TraceCollapsible>
       {!shown && steps.map((s) => (s.parts[0].type === 'subagent' && s.parts[0].status === 'running' ? <StepRow key={s.id} step={s} ctx={ctx} /> : null))}
@@ -312,7 +330,7 @@ const FLUSH = 'ml-0 border-l-0 pl-0 pr-0'
 function ReasoningStep({ message, part }: { message: AssistantMessage; part: ThinkingPart }) {
   const { t } = useI18n()
   const running = !message.done
-  const state = useOpen(running)
+  const state = useOpen(running, `step:${message.id}`)
   const line = (
     <TraceLine status={running ? 'running' : undefined}>
       <TraceTitle>{running ? t('conv.thinkingNow') : t('conv.thoughtBrief')}</TraceTitle>
@@ -473,7 +491,10 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
   const fallbackSummary = useMemo(() => (natural ? '' : compactOutputCounts(output, locale)), [locale, natural, output])
   const detailText = natural ? natural.detail : fallbackSummary
   const detailMono = natural ? Boolean(natural.detailMono) : false
-  const state = useOpen(phase === 'running' && part.kind === 'execute' && Boolean(commandOf(part)) && output.length > 0)
+  const state = useOpen(
+    phase === 'running' && part.kind === 'execute' && Boolean(commandOf(part)) && output.length > 0,
+    `step:${message.id}`,
+  )
   const status = phase === 'running' ? 'running' : phase === 'failed' || phase === 'unfinished' ? 'error' : phase === 'waiting' ? 'pending' : undefined
 
   const line = (
@@ -923,7 +944,7 @@ export function PlanStep({ message, part }: { message: AssistantMessage; part: P
   const { t } = useI18n()
   const done = part.entries.filter((e) => e.status === 'completed').length
   const running = !message.done && part.entries.some((e) => e.status === 'in_progress')
-  const state = useOpen(true)
+  const state = useOpen(true, `step:${message.id}`)
   return (
     <TraceCollapsible {...state}>
       <TraceCollapsibleTrigger>
@@ -953,7 +974,7 @@ export function PlanStep({ message, part }: { message: AssistantMessage; part: P
 function SubagentStep({ part, ctx }: { part: SubagentPart; ctx: StepContext }) {
   const env = useThreadEnv()
   const opensInPanel = Boolean(env.openSubagent)
-  const state = useOpen(false)
+  const state = useOpen(false, `subagent:${part.id}`)
   const slotWatch = useSlotWatch({
     slotId: part.id,
     enabled: !opensInPanel && state.open && Boolean(env.watchSlot || env.getSlot),

@@ -17,15 +17,26 @@ export type PressureLevel = 'normal' | 'warning' | 'critical'
 /** How far from the viewport a turn keeps its DOM, in viewport heights, by memory level. */
 const NEAR = { normal: 1.5, warning: 0.5, critical: 0.1 } as const
 
-/** Maximum number of remembered step-group open flags before evicting oldest entries. */
+/** Maximum number of remembered step-group / step open flags before evicting oldest entries. */
 const MAX_OPENED_ENTRIES = 1000
+/** Maximum number of remembered block/turn heights before evicting oldest entries. */
+const MAX_HEIGHT_ENTRIES = 4000
 
-/** What is remembered about turns no longer drawn: their heights, and step groups opened by hand. */
+/** What is remembered about turns/blocks no longer drawn: their heights, and step groups/steps toggled by hand. */
 export const threadMemory = {
   level: 'normal' as PressureLevel,
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
   listeners: new Set<() => void>(),
+  setHeight(key: string, value: number) {
+    if (!(value > 0)) return
+    if (this.heights.has(key)) this.heights.delete(key)
+    this.heights.set(key, Math.round(value))
+    if (this.heights.size > MAX_HEIGHT_ENTRIES) {
+      const oldest = this.heights.keys().next().value
+      if (oldest !== undefined) this.heights.delete(oldest)
+    }
+  },
   setOpened(key: string, value: boolean) {
     if (this.opened.has(key)) this.opened.delete(key)
     this.opened.set(key, value)
@@ -107,7 +118,7 @@ function observePinnedHeight(el: Element, id: string): () => void {
       for (const e of entries) {
         const turnId = pinnedResizeIds.get(e.target)
         const h = e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height
-        if (turnId && h > 0) threadMemory.heights.set(turnId, Math.round(h))
+        if (turnId && h > 0) threadMemory.setHeight(turnId, h)
       }
     })
   }
@@ -154,7 +165,7 @@ export const LazyTurn = memo(function LazyTurn({
     if (!el || typeof IntersectionObserver === 'undefined') return
     const o = observerFor(getRoot(), level)
     o.watchers.set(el, (isNear, height) => {
-      if (!isNear && height > 0) threadMemory.heights.set(id, height)
+      if (!isNear && height > 0) threadMemory.setHeight(id, height)
       setNear(isNear)
     })
     o.io.observe(el)
@@ -183,6 +194,192 @@ export const LazyTurn = memo(function LazyTurn({
     </div>
   )
 })
+
+/**
+ * Generic viewport-virtualized block for long turns, step chunks, sidebar sections, and diff lists.
+ * Shares the exact same `IntersectionObserver` per `(scrollRoot, pressureLevel)` as `LazyTurn` so
+ * dozens of virtual blocks add zero extra observers, while unmounting off-screen React subtrees and
+ * holding their measured height cleanly.
+ */
+export const LazyBlock = memo(function LazyBlock({
+  id,
+  pinned = false,
+  initiallyNear = false,
+  estimate,
+  anchorable = true,
+  as = 'div',
+  className,
+  children,
+}: {
+  id: string
+  pinned?: boolean
+  initiallyNear?: boolean
+  estimate: number
+  /** Emit `data-virtual-anchor` for O(log N) scroll-anchor stabilization inside MessageScroller. */
+  anchorable?: boolean
+  as?: 'div' | 'li'
+  className?: string
+  children: React.ReactNode
+}) {
+  const ref = useRef<HTMLDivElement & HTMLLIElement>(null)
+  const getRoot = useContext(ScrollRootContext)
+  const level = useLevel()
+  const [near, setNear] = useState(initiallyNear)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const o = observerFor(getRoot(), level)
+    o.watchers.set(el, (isNear, height) => {
+      if (!isNear && height > 0) threadMemory.setHeight(id, height)
+      setNear(isNear)
+    })
+    o.io.observe(el)
+    return () => {
+      o.io.unobserve(el)
+      o.watchers.delete(el)
+      releaseObserver(o)
+    }
+  }, [id, getRoot, level])
+
+  useEffect(() => {
+    if (!pinned || !ref.current) return
+    return observePinnedHeight(ref.current, id)
+  }, [id, pinned])
+
+  useEffect(() => () => void threadMemory.heights.delete(id), [id])
+
+  const drawn = pinned || near
+  const props = {
+    ref,
+    'data-virtual-block': id,
+    'data-virtual-anchor': anchorable ? id : undefined,
+    className: className ? `[contain:layout_style] ${className}` : '[contain:layout_style]',
+    style: drawn ? undefined : { height: threadMemory.heights.get(id) ?? estimate },
+  }
+  if (as === 'li') {
+    return (
+      <li {...props} role="presentation">
+        {drawn ? children : null}
+      </li>
+    )
+  }
+  return <div {...props}>{drawn ? children : null}</div>
+})
+
+/** Pure helper: splits a list into stable fixed-size slices so appending items only mutates the last chunk. */
+export function chunkItems<T>(items: readonly T[], chunkSize: number): Array<{ start: number; items: T[] }> {
+  const size = Math.max(1, Math.floor(chunkSize))
+  const out: Array<{ start: number; items: T[] }> = []
+  for (let start = 0; start < items.length; start += size) {
+    out.push({ start, items: items.slice(start, start + size) })
+  }
+  return out
+}
+
+/**
+ * Chunked viewport virtualizer for arbitrarily large variable-height lists (step groups, changed files,
+ * panel task logs, sidebar session/project lists). Below `threshold`, renders items directly with zero overhead.
+ */
+export function VirtualChunkList<T>({
+  items,
+  scopeKey,
+  chunkSize = 12,
+  threshold = 20,
+  itemEstimatePx = 36,
+  initialAnchor = 'top',
+  anchorable = false,
+  listElement = 'div',
+  isItemPinned,
+  renderChunk,
+  className,
+  chunkClassName,
+  role,
+}: {
+  items: readonly T[]
+  scopeKey: string
+  chunkSize?: number
+  threshold?: number
+  itemEstimatePx?: number
+  /** Which end(s) start eagerly mounted on first paint before IntersectionObserver fires. */
+  initialAnchor?: 'top' | 'bottom' | 'both'
+  anchorable?: boolean
+  /** Render semantic `<ul>` with `<li role="presentation"><ul>...</ul></li>` chunks when rows are `<li>`. */
+  listElement?: 'div' | 'ul'
+  isItemPinned?: (item: T, index: number) => boolean
+  renderChunk: (chunk: readonly T[], startIndex: number) => React.ReactNode
+  className?: string
+  chunkClassName?: string
+  role?: React.AriaRole
+}) {
+  if (items.length <= threshold) {
+    if (listElement === 'ul') {
+      return <ul className={className}>{renderChunk(items, 0)}</ul>
+    }
+    return (
+      <div role={role} className={className}>
+        {renderChunk(items, 0)}
+      </div>
+    )
+  }
+
+  const chunks = chunkItems(items, chunkSize)
+  const body = chunks.map((chunk, chunkIdx) => {
+    const pinned = isItemPinned
+      ? chunk.items.some((item, offset) => isItemPinned(item, chunk.start + offset))
+      : false
+    const nearTop = chunkIdx < 2
+    const nearBottom = chunkIdx >= chunks.length - 2
+    const initiallyNear =
+      initialAnchor === 'both'
+        ? nearTop || nearBottom
+        : initialAnchor === 'bottom'
+          ? nearBottom
+          : nearTop
+    const blockId = `${scopeKey}:c${chunkIdx}`
+    if (listElement === 'ul') {
+      return (
+        <LazyBlock
+          key={blockId}
+          id={blockId}
+          as="li"
+          pinned={pinned}
+          initiallyNear={initiallyNear}
+          estimate={Math.max(itemEstimatePx, chunk.items.length * itemEstimatePx)}
+          anchorable={anchorable}
+        >
+          <ul className={chunkClassName ?? className}>{renderChunk(chunk.items, chunk.start)}</ul>
+        </LazyBlock>
+      )
+    }
+    return (
+      <LazyBlock
+        key={blockId}
+        id={blockId}
+        pinned={pinned}
+        initiallyNear={initiallyNear}
+        estimate={Math.max(itemEstimatePx, chunk.items.length * itemEstimatePx)}
+        anchorable={anchorable}
+        className={chunkClassName}
+      >
+        {renderChunk(chunk.items, chunk.start)}
+      </LazyBlock>
+    )
+  })
+
+  if (listElement === 'ul') {
+    return (
+      <ul data-virtual-list={scopeKey} className={className}>
+        {body}
+      </ul>
+    )
+  }
+  return (
+    <div role={role} data-virtual-list={scopeKey} className={className}>
+      {body}
+    </div>
+  )
+}
 
 /**
  * Let go of whole turns far above the reader so the store keeps about `WINDOW[level]` items. The reader's place is
