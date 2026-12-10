@@ -392,6 +392,13 @@ export interface NavPairDeviceMessage {
   device_id: string
 }
 
+export interface BridgeAnchorRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface UiConfirmMessage {
   v: 3
   type: "ui.confirm"
@@ -401,6 +408,7 @@ export interface UiConfirmMessage {
   confirm_label: string
   cancel_label?: string
   destructive: boolean
+  anchor?: BridgeAnchorRect
 }
 
 export interface UiMenuMessage {
@@ -409,6 +417,7 @@ export interface UiMenuMessage {
   req_id: string
   title?: string
   options: NativeMenuOption[]
+  anchor?: BridgeAnchorRect
 }
 
 export interface UiPromptMessage {

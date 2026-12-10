@@ -26,7 +26,6 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
-  Settings2Icon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -48,7 +47,6 @@ import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { FileBrowser } from "@/components/workbench/file-browser"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
-import { useHeaderFit } from "@/hooks/use-header-fit"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { nativeMenu } from "@/lib/mobile-embed/native-ui"
@@ -164,7 +162,7 @@ function EmbedSessionRow({
 }
 
 function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const { bridge, registerDeviceRecord } = useMobileEmbed()
   const {
     deviceProjectsMap,
@@ -276,24 +274,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
 
   const deviceName = deviceRecord?.name ?? deviceId
   const deviceColor = resolveDeviceColor(deviceId, settings?.device_color ?? device?.color ?? null)
-
-  const {
-    containerRef: headerRef,
-    titleRef: headerTitleRef,
-    nameRef: headerNameRef,
-    actionsRef: headerActionsRef,
-    mainActionRef: headerMainActionRef,
-    compact: headerCompact,
-  } = useHeaderFit(
-    [
-      deviceName,
-      online ? "online" : "offline",
-      encrypted ? "e2e" : "",
-      isUnpaired ? "unpaired" : "paired",
-      editingName !== null ? "editing" : "",
-      locale,
-    ].join("|")
-  )
 
   // Enrich synthetic device record with live `Device/info` metadata once loaded.
   useEffect(() => {
@@ -705,11 +685,11 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       data-embed-view="device"
       className="aa-mobile-embed-page mx-auto flex w-full max-w-4xl flex-col gap-6"
     >
-      {/* Full Web device header matching mobile Web `/devices/[deviceId]`, with native settings & new session */}
+      {/* Web device header: inline-renameable title, E2EE lock badge, and status/host summary.
+          The "+ New conversation" and "Device settings" icon buttons live in the native top-right Liquid Glass group. */}
       <header className="flex flex-col gap-1.5">
-        <div ref={headerRef} className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <div
-            ref={headerTitleRef}
             className={cn("flex min-w-0 items-center gap-2", editingName !== null && "flex-1")}
           >
             {editingName !== null ? (
@@ -735,7 +715,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             ) : (
               <h1 className="flex min-w-0 items-center gap-2">
                 <button
-                  ref={headerNameRef as React.RefObject<HTMLButtonElement | null>}
                   type="button"
                   title={deviceName}
                   disabled={!online || isUnpaired}
@@ -766,39 +745,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                 <E2eeLockBadge paired={!isUnpaired} compact />
               </button>
             )}
-          </div>
-
-          <div ref={headerActionsRef} className="ml-auto flex shrink-0 items-center gap-1.5">
-            {!isUnpaired && (
-              <Button
-                ref={headerMainActionRef as React.RefObject<HTMLButtonElement | null>}
-                type="button"
-                size={headerCompact ? "icon-sm" : "sm"}
-                disabled={!online || Boolean(activeTunnelError)}
-                aria-label={t("wb.newConversation")}
-                title={headerCompact ? t("wb.newConversation") : undefined}
-                onClick={() => {
-                  bridge.haptic("light")
-                  bridge.navOpenNewSession({ deviceId })
-                }}
-              >
-                <PlusIcon className={headerCompact ? "size-4" : "size-3.5"} />
-                {!headerCompact && <span>{t("wb.newConversation")}</span>}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("device.settings")}
-              title={t("device.settings")}
-              onClick={() => {
-                bridge.haptic("light")
-                bridge.navOpenDeviceSettings(deviceId, "general")
-              }}
-            >
-              <Settings2Icon className="size-4" />
-            </Button>
           </div>
         </div>
 

@@ -1209,6 +1209,7 @@ html[data-mobile-embed="true"] {
   --aa-inset-left: 0px;
   --aa-inset-right: 0px;
   --aa-font-scale: 1;
+  font-size: calc(16px * var(--aa-font-scale, 1));
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
     "Noto Sans CJK SC", sans-serif;
@@ -1257,7 +1258,6 @@ html[data-mobile-embed="true"] [data-mobile-selectable="true"] {
 html[data-mobile-embed="true"] input,
 html[data-mobile-embed="true"] textarea,
 html[data-mobile-embed="true"] select {
-  font-size: max(16px, 1em);
   -webkit-user-select: text;
   user-select: text;
 }
@@ -1301,20 +1301,40 @@ html[data-mobile-embed="true"][data-high-contrast="true"] {
 @layer components {
   .aa-mobile-embed-page {
     min-height: 100%;
-    padding-top: calc(var(--aa-inset-top, 0px) + 0.75rem);
-    padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1rem);
-    padding-left: calc(var(--aa-inset-left, 0px) + 1.25rem);
-    padding-right: calc(var(--aa-inset-right, 0px) + 1.25rem);
+    padding-top: calc(var(--aa-inset-top, 0px) + 12px);
+    padding-bottom: calc(var(--aa-inset-bottom, 0px) + 16px);
+    padding-left: calc(var(--aa-inset-left, 0px) + 20px);
+    padding-right: calc(var(--aa-inset-right, 0px) + 20px);
   }
 
   @media (min-width: 640px) {
     .aa-mobile-embed-page {
-      padding-left: calc(var(--aa-inset-left, 0px) + 1.5rem);
-      padding-right: calc(var(--aa-inset-right, 0px) + 1.5rem);
+      padding-left: calc(var(--aa-inset-left, 0px) + 24px);
+      padding-right: calc(var(--aa-inset-right, 0px) + 24px);
     }
   }
 
-  .aa-mobile-embed-sheet,
+  .aa-mobile-embed-sheet {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: var(--background);
+    color: var(--foreground);
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: var(--aa-inset-bottom, 0px);
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+
+  .aa-mobile-embed-sheet [data-slot="panel-tabbar"] {
+    touch-action: pan-x;
+  }
+
+  .aa-mobile-embed-sheet * {
+    overscroll-behavior-y: contain;
+  }
+
   .aa-mobile-embed-root {
     min-height: 100%;
     padding-top: var(--aa-inset-top, 0px);

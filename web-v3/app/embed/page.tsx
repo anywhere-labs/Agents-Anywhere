@@ -16,31 +16,33 @@ import type { MockHarnessController } from "@/lib/mobile-embed/mock-harness"
 
 function EmbedViewFallback() {
   return (
-    <div className="aa-mobile-embed-root flex min-h-48 items-center justify-center p-6 text-muted-foreground">
+    <div
+      className="aa-mobile-embed-root flex min-h-56 items-center justify-center p-6 text-muted-foreground"
+      style={{ paddingTop: "calc(var(--aa-inset-top, 0px) + 3rem)" }}
+    >
       <LoaderCircleIcon className="size-5 animate-spin" />
     </div>
   )
 }
 
-const EmbedChatView = dynamic(
-  () => import("@/components/mobile-embed/embed-chat-view"),
-  { ssr: false, loading: EmbedViewFallback }
-)
+const loadEmbedChatView = () => import("@/components/mobile-embed/embed-chat-view")
+const loadEmbedPanelView = () => import("@/components/mobile-embed/embed-panel-view")
+const loadEmbedDeviceView = () => import("@/components/mobile-embed/embed-device-view")
+const loadEmbedDriveView = () => import("@/components/mobile-embed/embed-drive-view")
 
-const EmbedPanelView = dynamic(
-  () => import("@/components/mobile-embed/embed-panel-view"),
-  { ssr: false, loading: EmbedViewFallback }
-)
+// Eagerly warm all 4 local `aa-app://` view chunks in the background as soon as the runtime boots,
+// eliminating lazy chunk waterfalls and blank frames when opening conversations or the panel sheet.
+if (typeof window !== "undefined") {
+  void loadEmbedChatView()
+  void loadEmbedPanelView()
+  void loadEmbedDeviceView()
+  void loadEmbedDriveView()
+}
 
-const EmbedDeviceView = dynamic(
-  () => import("@/components/mobile-embed/embed-device-view"),
-  { ssr: false, loading: EmbedViewFallback }
-)
-
-const EmbedDriveView = dynamic(
-  () => import("@/components/mobile-embed/embed-drive-view"),
-  { ssr: false, loading: EmbedViewFallback }
-)
+const EmbedChatView = dynamic(loadEmbedChatView, { ssr: false, loading: EmbedViewFallback })
+const EmbedPanelView = dynamic(loadEmbedPanelView, { ssr: false, loading: EmbedViewFallback })
+const EmbedDeviceView = dynamic(loadEmbedDeviceView, { ssr: false, loading: EmbedViewFallback })
+const EmbedDriveView = dynamic(loadEmbedDriveView, { ssr: false, loading: EmbedViewFallback })
 
 const ROUTE_KINDS: readonly BridgeRouteKind[] = ["chat", "panel", "device", "drive"]
 

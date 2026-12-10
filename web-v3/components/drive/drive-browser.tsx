@@ -358,12 +358,59 @@ export function DriveBrowser({
     onTabChange?.(resolved)
   }
 
-  // Keep the native top bar minimal in mobile embed mode: Web renders `<PageHeader>` (title,
-  // description, usage bar, Refresh / New Folder / Upload) in the page body, while dialogs,
-  // row menus, clipboard copy, and downloads remain bridged to native `ui.*` / `nav.*`.
+  // Sync the top-right native Liquid Glass button group (`[新建文件夹  上传]`) with the current
+  // Drive folder & write permissions in mobile embed mode, and handle native button triggers.
+  const canMutateFolder = Boolean(enabled && writable && !filePage && activeTab === "files")
   useEffect(() => {
     if (!embedMode) return
-    getMobileBridge().setChromeActions({ actions: [] })
+    getMobileBridge().setChromeActions({
+      subtitle: path,
+      actions: [
+        {
+          id: "drive.new_folder",
+          label: t("drive.newFolder"),
+          symbol: "folder.badge.plus",
+          disabled: !canMutateFolder,
+        },
+        {
+          id: "drive.upload",
+          label: t("drive.upload"),
+          symbol: "arrow.up.to.line",
+          disabled: !canMutateFolder,
+        },
+      ],
+    })
+  }, [canMutateFolder, embedMode, path, t])
+
+  const driveActionHandlersRef = useRef({
+    canMutateFolder,
+    openCreateFolder: () => nameDialog.show({ mode: "create" }),
+    openUploadPicker: () => fileInput.current?.click(),
+    reload: () => void load(),
+  })
+  useEffect(() => {
+    driveActionHandlersRef.current = {
+      canMutateFolder,
+      openCreateFolder: () => nameDialog.show({ mode: "create" }),
+      openUploadPicker: () => fileInput.current?.click(),
+      reload: () => void load(),
+    }
+  })
+
+  useEffect(() => {
+    if (!embedMode) return
+    return getMobileBridge().on("chrome.action_trigger", (msg) => {
+      if (msg.action_id === "drive.refresh") {
+        driveActionHandlersRef.current.reload()
+        return
+      }
+      if (!driveActionHandlersRef.current.canMutateFolder) return
+      if (msg.action_id === "drive.new_folder") {
+        driveActionHandlersRef.current.openCreateFolder()
+      } else if (msg.action_id === "drive.upload") {
+        driveActionHandlersRef.current.openUploadPicker()
+      }
+    })
   }, [embedMode])
 
   const dropProps = writable && !filePage && activeTab === "files"
@@ -503,7 +550,7 @@ export function DriveBrowser({
               ? t("drive.rootEmptyDesc")
               : t("drive.emptyDesc")
         }
-        action={writable ? uploadButton("outline") : undefined}
+        action={!embedMode && writable ? uploadButton("outline") : undefined}
       />
     )
   } else {
@@ -552,7 +599,7 @@ export function DriveBrowser({
               >
                 <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
               </Button>
-              {writable && !filePage && activeTab === "files" && (
+              {!embedMode && writable && !filePage && activeTab === "files" && (
                 <>
                   <Button variant="outline" size="sm" onClick={() => nameDialog.show({ mode: "create" })}>
                     <FolderPlusIcon className="size-4" />

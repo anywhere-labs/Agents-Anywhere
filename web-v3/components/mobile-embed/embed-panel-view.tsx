@@ -296,11 +296,14 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     )
   }, [])
 
-  // Clear native chrome actions: `SidePanel` lives inside the native Sheet (system grabber only)
-  // and owns its own `[+ ×]` controls; clicking `×` calls `bridge.navOpenPanel({ tab: "close" })`.
+  // Tapping native `+` dispatches `chrome.action_trigger` (`action_id: "panel.new_tab"`).
   useEffect(() => {
-    bridge.setChromeActions({ actions: [] })
-  }, [bridge])
+    return bridge.on("chrome.action_trigger", (msg) => {
+      if (msg.action_id === "panel.new_tab") {
+        openNewTab()
+      }
+    })
+  }, [bridge, openNewTab])
 
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
@@ -342,10 +345,21 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     ]
   )
 
+  const activeTabKind = useMemo(
+    () => tabs.find((tab) => tab.id === activeId)?.kind ?? "blank",
+    [activeId, tabs]
+  )
+
+  // Notify the native sheet container whenever the active tab changes inside `<SidePanel>` so
+  // `TerminalExtraKeysBar` mounts/unmounts accurately across internal tab switches.
+  useEffect(() => {
+    bridge.setChromeActions({ subtitle: activeTabKind, actions: [] })
+  }, [activeTabKind, bridge])
+
   return (
     <main
       data-embed-view="panel"
-      className="aa-mobile-embed-sheet flex h-dvh w-full flex-col"
+      className="aa-mobile-embed-sheet bg-background text-foreground flex h-dvh w-full flex-col"
     >
       <SidePanel
         tunnelManager={tunnelManager}
@@ -369,7 +383,8 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
         onTerminal={handleTerminal}
         onClose={() => bridge.navOpenPanel({ tab: "close" })}
         clearWinTitlebar={false}
-        className="min-h-0 flex-1 bg-transparent"
+        hideTopControls
+        className="min-h-0 flex-1"
       />
     </main>
   )

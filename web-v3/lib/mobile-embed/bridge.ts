@@ -30,6 +30,7 @@ import {
   MOBILE_EMBED_BUNDLE_VERSION,
   parseNativeMessage,
   validateBridgeRelativePath,
+  type BridgeAnchorRect,
   type DeviceSettingsSection,
   type HapticKind,
   type NativeBarAction,
@@ -226,7 +227,9 @@ export class MobileBridge {
   private readySent = false
   private disposed = false
   private lastScrollSent: { atBottom: boolean; distance: number } | null = null
+  private lastInteractionAnchor: { rect: BridgeAnchorRect; ts: number } | null = null
   private windowMessageHandler: ((ev: MessageEvent) => void) | null = null
+  private interactionCaptureHandler: ((ev: Event) => void) | null = null
   private androidWebMsgHandler: ((ev: { data: unknown }) => void) | null = null
 
   constructor(options: MobileBridgeOptions = {}) {
@@ -279,6 +282,43 @@ export class MobileBridge {
     this.windowMessageHandler = onWinMsg
     win.addEventListener("message", onWinMsg)
 
+    // Passively record the viewport bounding rect of the most recently interacted button/control so
+    // `ui.menu` and `ui.confirm` popovers anchor directly on the tapped control instead of screen center.
+    const onInteract = (ev: Event) => {
+      const target = ev.target as HTMLElement | null
+      const el =
+        typeof target?.closest === "function"
+          ? ((target.closest('button, a, [role="button"], [role="menuitem"], [role="tab"]') as HTMLElement | null) ??
+            target)
+          : target
+      if (el && typeof el.getBoundingClientRect === "function") {
+        const r = el.getBoundingClientRect()
+        if (r.width > 0 && r.height > 0) {
+          this.lastInteractionAnchor = {
+            rect: {
+              x: Math.round(r.left * 10) / 10,
+              y: Math.round(r.top * 10) / 10,
+              width: Math.round(r.width * 10) / 10,
+              height: Math.round(r.height * 10) / 10,
+            },
+            ts: Date.now(),
+          }
+          return
+        }
+      }
+      const mouseEv = ev as MouseEvent
+      if (typeof mouseEv.clientX === "number" && typeof mouseEv.clientY === "number") {
+        this.lastInteractionAnchor = {
+          rect: { x: mouseEv.clientX - 12, y: mouseEv.clientY - 12, width: 24, height: 24 },
+          ts: Date.now(),
+        }
+      }
+    }
+    this.interactionCaptureHandler = onInteract
+    win.addEventListener("pointerdown", onInteract, true)
+    win.addEventListener("click", onInteract, true)
+    win.addEventListener("contextmenu", onInteract, true)
+
     // Drain any early messages buffered before hydration.
     if (Array.isArray(win.__aaPendingMessages) && win.__aaPendingMessages.length > 0) {
       const queued = win.__aaPendingMessages.splice(0)
@@ -293,6 +333,12 @@ export class MobileBridge {
       if (this.windowMessageHandler) {
         this.win.removeEventListener("message", this.windowMessageHandler)
         this.windowMessageHandler = null
+      }
+      if (this.interactionCaptureHandler) {
+        this.win.removeEventListener("pointerdown", this.interactionCaptureHandler, true)
+        this.win.removeEventListener("click", this.interactionCaptureHandler, true)
+        this.win.removeEventListener("contextmenu", this.interactionCaptureHandler, true)
+        this.interactionCaptureHandler = null
       }
       const webMsg = this.win.AndroidAAWebMsg
       if (webMsg && this.androidWebMsgHandler) {
@@ -840,14 +886,43 @@ export class MobileBridge {
 
   // ── Channel 2: Native UI Overlays ────────────────────────────────────────────────────────────────────────────
 
+  private resolveAnchor(explicit?: BridgeAnchorRect): BridgeAnchorRect | undefined {
+    if (explicit && explicit.width > 0 && explicit.height > 0) {
+      return explicit
+    }
+    if (this.lastInteractionAnchor && Date.now() - this.lastInteractionAnchor.ts < 2000) {
+      return this.lastInteractionAnchor.rect
+    }
+    const active = this.win?.document?.activeElement as HTMLElement | null | undefined
+    if (
+      active &&
+      active !== this.win?.document?.body &&
+      active !== this.win?.document?.documentElement &&
+      typeof active.getBoundingClientRect === "function"
+    ) {
+      const r = active.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) {
+        return {
+          x: Math.round(r.left * 10) / 10,
+          y: Math.round(r.top * 10) / 10,
+          width: Math.round(r.width * 10) / 10,
+          height: Math.round(r.height * 10) / 10,
+        }
+      }
+    }
+    return undefined
+  }
+
   uiConfirm(params: {
     title: string
     message?: string
     confirmLabel: string
     cancelLabel?: string
     destructive?: boolean
+    anchor?: BridgeAnchorRect
   }): Promise<boolean> {
     const reqId = this.nextId("ui")
+    const anchor = this.resolveAnchor(params.anchor)
     return new Promise<boolean>((resolve, reject) => {
       this.pendingUi.set(reqId, {
         resolve: (result) => resolve(result.confirmed === true),
@@ -861,12 +936,18 @@ export class MobileBridge {
         confirm_label: params.confirmLabel,
         ...(params.cancelLabel ? { cancel_label: params.cancelLabel } : {}),
         destructive: Boolean(params.destructive),
+        ...(anchor ? { anchor } : {}),
       })
     })
   }
 
-  uiMenu(params: { title?: string; options: NativeMenuOption[] }): Promise<string | null> {
+  uiMenu(params: {
+    title?: string
+    options: NativeMenuOption[]
+    anchor?: BridgeAnchorRect
+  }): Promise<string | null> {
     const reqId = this.nextId("ui")
+    const anchor = this.resolveAnchor(params.anchor)
     return new Promise<string | null>((resolve, reject) => {
       this.pendingUi.set(reqId, {
         resolve: (result) =>
@@ -878,6 +959,7 @@ export class MobileBridge {
         req_id: reqId,
         ...(params.title ? { title: params.title } : {}),
         options: params.options,
+        ...(anchor ? { anchor } : {}),
       })
     })
   }

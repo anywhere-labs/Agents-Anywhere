@@ -113,6 +113,7 @@ export const SidePanel = memo(function SidePanel({
   deviceName,
   activeFileEditVersion = 0,
   clearWinTitlebar = true,
+  hideTopControls = false,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -152,6 +153,8 @@ export const SidePanel = memo(function SidePanel({
   activeFileEditVersion?: number
   /** Reserve right-side clearance for Windows native titleBarOverlay when docked against the window's right edge. */
   clearWinTitlebar?: boolean
+  /** Omit Web's `<GlassPillGroup>` (`[+ ×]`) when native hosts its own Liquid Glass button group aligned to `--aa-panel-tabbar-height`. */
+  hideTopControls?: boolean
   className?: string
 }) {
   const { t } = useI18n()
@@ -250,12 +253,28 @@ export const SidePanel = memo(function SidePanel({
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
       <div
         data-slot="panel-tabbar"
-        className="desktop-drag relative flex h-12 shrink-0 items-center overflow-hidden md:h-14"
+        className={cn(
+          "desktop-drag relative flex shrink-0 items-center overflow-hidden",
+          hideTopControls ? "h-[var(--aa-panel-tabbar-height,44px)]" : "h-12 md:h-14"
+        )}
       >
         <div
           role="tablist"
+          style={
+            hideTopControls
+              ? {
+                  WebkitMaskImage:
+                    "linear-gradient(to right, black calc(100% - var(--aa-panel-controls-clearance, 116px) - 24px), transparent calc(100% - var(--aa-panel-controls-clearance, 116px) + 4px))",
+                  maskImage:
+                    "linear-gradient(to right, black calc(100% - var(--aa-panel-controls-clearance, 116px) - 24px), transparent calc(100% - var(--aa-panel-controls-clearance, 116px) + 4px))",
+                }
+              : undefined
+          }
           className={cn(
-            "no-scrollbar flex h-full w-full min-w-0 items-center overflow-x-auto overscroll-x-contain scroll-pl-3 scroll-pr-24 pl-3 pr-24",
+            "no-scrollbar flex h-full w-full min-w-0 items-center overflow-x-auto overscroll-x-contain",
+            hideTopControls
+              ? "scroll-pl-4 scroll-pr-[var(--aa-panel-controls-clearance,116px)] pl-4 pr-[var(--aa-panel-controls-clearance,116px)]"
+              : "scroll-pl-3 scroll-pr-24 pl-3 pr-24",
             clearWinTitlebar && "desktop-win-tablist-end"
           )}
         >
@@ -466,7 +485,8 @@ export const SidePanel = memo(function SidePanel({
                   })
                 }}
                 className={cn(
-                  "desktop-no-drag group/tab relative flex h-8 shrink-0 items-center rounded-full transition-colors",
+                  "desktop-no-drag group/tab relative flex shrink-0 items-center rounded-full transition-colors",
+                  hideTopControls ? "h-[40px]" : "h-8",
                   active
                     ? "bg-secondary text-foreground"
                     : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
@@ -492,14 +512,17 @@ export const SidePanel = memo(function SidePanel({
                     onActivate(tab.id)
                     e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" })
                   }}
-                  className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
+                  className={cn(
+                    "flex max-w-48 items-center gap-1.5 rounded-full py-0 pr-2 pl-3.5 text-sm @max-[340px]/panel:w-8 @max-[340px]/panel:justify-center @max-[340px]/panel:px-0",
+                    hideTopControls ? "h-[40px]" : "h-8"
+                  )}
                 >
                   {tab.kind === "file" && tab.path ? (
                     <FileTypeIcon path={tab.path} className="size-3.5 shrink-0" />
                   ) : (
                     <Icon className="size-3.5 shrink-0" />
                   )}
-                  <span className="hidden truncate @min-[22.5rem]/panel:inline">{tabLabel(tab)}</span>
+                  <span className="hidden truncate @min-[340px]/panel:inline">{tabLabel(tab)}</span>
                 </button>
                 <button
                   type="button"
@@ -507,10 +530,10 @@ export const SidePanel = memo(function SidePanel({
                   aria-label={t("panel.closeTab")}
                   onClick={() => onCloseTab(tab.id)}
                   className={cn(
-                    "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground",
+                    "mr-1.5 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground",
                     active
                       ? "opacity-100"
-                      : "opacity-70 group-hover/tab:opacity-100 focus-visible:opacity-100 @max-[22.5rem]/panel:hidden"
+                      : "opacity-70 group-hover/tab:opacity-100 focus-visible:opacity-100 @max-[340px]/panel:hidden"
                   )}
                 >
                   <XIcon className="size-3" />
@@ -520,27 +543,31 @@ export const SidePanel = memo(function SidePanel({
             )
           })}
         </div>
-        <div
-          aria-hidden
-          className={cn(
-            "pointer-events-none absolute inset-y-0 right-0 z-10 w-24 bg-gradient-to-l from-background from-15% via-background/30 via-50% to-transparent",
-            clearWinTitlebar && "desktop-win-tablist-fade-end"
-          )}
-        />
-        <GlassPillGroup
-          aria-label={t("conv.togglePanel")}
-          className={cn(
-            "absolute top-1/2 right-3 z-20 -translate-y-1/2",
-            clearWinTitlebar && "desktop-win-floating-end"
-          )}
-        >
-          <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
-            <PlusIcon className="size-4" />
-          </Button>
-          <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
-            <XIcon className="size-4" />
-          </Button>
-        </GlassPillGroup>
+        {!hideTopControls && (
+          <>
+            <div
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute inset-y-0 right-0 z-10 w-24 bg-gradient-to-l from-background from-15% via-background/30 via-50% to-transparent",
+                clearWinTitlebar && "desktop-win-tablist-fade-end"
+              )}
+            />
+            <GlassPillGroup
+              aria-label={t("conv.togglePanel")}
+              className={cn(
+                "absolute top-1/2 right-3 z-20 -translate-y-1/2",
+                clearWinTitlebar && "desktop-win-floating-end"
+              )}
+            >
+              <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
+                <PlusIcon className="size-4" />
+              </Button>
+              <Button variant="ghost" size="icon-sm" aria-label={t("panel.close")} onClick={onClose}>
+                <XIcon className="size-4" />
+              </Button>
+            </GlassPillGroup>
+          </>
+        )}
       </div>
       <StatusCapsuleScope>
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">

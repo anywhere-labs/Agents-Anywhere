@@ -206,20 +206,6 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           data-embed-view="chat"
           className="aa-mobile-embed-page mx-auto w-full max-w-3xl"
         >
-          {meta.stale && (
-            <div
-              className="sticky z-10 mb-4 flex justify-center"
-              style={{ top: "calc(var(--aa-inset-top, 0px) + 0.5rem)" }}
-            >
-              <p
-                role="status"
-                className="rounded-xl bg-banner px-3 py-1.5 text-center text-xs text-banner-foreground shadow-sm"
-              >
-                {t("conv.offlineReadOnly")}
-              </p>
-            </div>
-          )}
-
           <div ref={contentRef} className="flex flex-col gap-6 py-4" data-embed-thread="">
             {state.loadingOlder && (
               <p className="flex items-center justify-center gap-2 text-xs text-muted-foreground">

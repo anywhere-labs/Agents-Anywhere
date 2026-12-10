@@ -719,4 +719,42 @@ describe("MobileNativeUiAdapter (native overlays & nav takeover)", () => {
     off()
     bridge.dispose()
   })
+
+  it("attaches tapped element anchor rect to ui.menu and ui.confirm", async () => {
+    const sent: WebToNativeMessage[] = []
+    const listeners = new Map<string, (ev: Event) => void>()
+    const fakeWin = {
+      addEventListener: vi.fn((type: string, fn: (ev: Event) => void) => {
+        listeners.set(type, fn)
+      }),
+      removeEventListener: vi.fn(),
+    } as unknown as Window
+
+    const bridge = new MobileBridge({
+      window: fakeWin,
+      transport: "ios",
+      send: (msg) => sent.push(msg),
+    })
+
+    const fakeButton = {
+      getBoundingClientRect: () => ({ left: 344, top: 612, width: 32, height: 32 }),
+    }
+    listeners.get("click")?.({ target: fakeButton } as unknown as Event)
+
+    const menuPromise = bridge.uiMenu({
+      title: "会话操作",
+      options: [{ id: "open", label: "打开对话", symbol: "bubble.left" }],
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      v: 3,
+      type: "ui.menu",
+      title: "会话操作",
+      anchor: { x: 344, y: 612, width: 32, height: 32 },
+    })
+    const reqId = (sent[0] as { req_id: string }).req_id
+    bridge.receive({ v: 3, type: "ui.result", req_id: reqId, result: { selected_id: "open" } })
+    await expect(menuPromise).resolves.toBe("open")
+    bridge.dispose()
+  })
 })
