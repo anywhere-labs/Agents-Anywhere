@@ -1033,3 +1033,19 @@ html:has([data-workbench-shell][data-mobile-shell="true"]) body {
     }
   }
 }
+
+/* Native <details> progressive height reveal for Settings › Changelog (Modern Web Guidance). */
+.aa-changelog-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.aa-changelog-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .aa-changelog-details::details-content {
+    transition: block-size 220ms cubic-bezier(0.22, 1, 0.36, 1), content-visibility 220ms ease;
+    transition-behavior: allow-discrete;
+  }
+}
