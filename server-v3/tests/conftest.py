@@ -205,7 +205,7 @@ class RecordingPushProvider:
     async def send(self, envelope: PushDeliveryEnvelope) -> None:
         if self._fail_remaining > 0:
             self._fail_remaining -= 1
-            raise RuntimeError("simulated APNs/FCM transient failure")
+            raise RuntimeError("simulated JPush/APNs transient failure")
         self.sent.append(envelope)
 
 

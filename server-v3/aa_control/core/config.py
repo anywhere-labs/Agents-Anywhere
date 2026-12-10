@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from aa_control.core.assistant import (
     DEFAULT_MAX_CONVERSATION_BYTES,
@@ -301,14 +301,16 @@ class AssistantConfig:
 
 
 ApnsEnvironment = Literal["production", "sandbox"]
+IosPushProviderChoice = Literal["auto", "apns", "jpush"]
 
 APNS_HOSTS: dict[str, str] = {
     "production": "https://api.push.apple.com",
     "sandbox": "https://api.sandbox.push.apple.com",
 }
 
-DEFAULT_GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
-DEFAULT_FCM_ENDPOINT = "https://fcm.googleapis.com"
+DEFAULT_JPUSH_ENDPOINT = "https://api.jpush.cn/v3/push"
+DEFAULT_JPUSH_ANDROID_CHANNEL_HIGH = "aa_alerts"
+DEFAULT_JPUSH_ANDROID_CHANNEL_DEFAULT = "aa_activity"
 
 
 @dataclass(frozen=True)
@@ -341,28 +343,34 @@ class ApnsConfig:
 
 
 @dataclass(frozen=True)
-class FcmConfig:
-    """FCM HTTP v1 sender authenticated with a Google service account (JWT bearer grant)."""
+class JPushConfig:
+    """JPush (极光推送) REST API v3 sender for Android and iOS via registration_id."""
 
-    project_id: str
-    client_email: str
-    private_key_pem: str = field(repr=False)
-    private_key_id: str | None = None
-    token_uri: str = DEFAULT_GOOGLE_TOKEN_URI
-    endpoint: str = DEFAULT_FCM_ENDPOINT
+    app_key: str
+    master_secret: str = field(repr=False)
+    endpoint: str = DEFAULT_JPUSH_ENDPOINT
+    apns_production: bool = True
+    android_channel_high: str = DEFAULT_JPUSH_ANDROID_CHANNEL_HIGH
+    android_channel_default: str = DEFAULT_JPUSH_ANDROID_CHANNEL_DEFAULT
+    third_party_channel: dict[str, Any] | None = None
+    classification: int | None = None
     request_timeout_seconds: float = 10.0
 
     def __post_init__(self) -> None:
-        for name in ("project_id", "client_email", "private_key_pem", "token_uri", "endpoint"):
+        for name in ("app_key", "master_secret", "endpoint", "android_channel_high", "android_channel_default"):
             value = getattr(self, name).strip()
             if not value:
-                raise ValueError(f"FCM {name} must be non-empty")
+                raise ValueError(f"JPush {name} must be non-empty")
             object.__setattr__(self, name, value)
+        if not (self.endpoint.startswith("https://") or self.endpoint.startswith("http://")):
+            raise ValueError("JPush endpoint must be a valid http(s) URL")
         object.__setattr__(self, "endpoint", self.endpoint.rstrip("/"))
-        cleaned_key_id = self.private_key_id.strip() if self.private_key_id else ""
-        object.__setattr__(self, "private_key_id", cleaned_key_id or None)
+        if self.classification is not None and self.classification not in (0, 1):
+            raise ValueError("JPush classification must be 0 or 1")
+        if self.third_party_channel is not None and not isinstance(self.third_party_channel, dict):
+            raise ValueError("JPush third_party_channel must be a JSON object")
         if self.request_timeout_seconds <= 0:
-            raise ValueError("FCM request_timeout_seconds must be > 0")
+            raise ValueError("JPush request_timeout_seconds must be > 0")
 
 
 @dataclass(frozen=True)
@@ -394,8 +402,15 @@ class PushConfig:
     """Platform push senders; a platform left unconfigured is logged and skipped."""
 
     apns: ApnsConfig | None = None
-    fcm: FcmConfig | None = None
+    jpush: JPushConfig | None = None
     web_push: WebPushConfig | None = None
+    ios_provider: IosPushProviderChoice = "auto"
+
+    def __post_init__(self) -> None:
+        if self.ios_provider not in ("auto", "apns", "jpush"):
+            raise ValueError(
+                f"AA_CONTROL_IOS_PUSH_PROVIDER must be 'auto', 'apns', or 'jpush', got {self.ios_provider!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -797,58 +812,65 @@ def _parse_apns_env() -> ApnsConfig | None:
     )
 
 
-def parse_fcm_service_account(
-    raw: str,
-    *,
-    project_id_override: str | None = None,
-    request_timeout_seconds: float = 10.0,
-) -> FcmConfig:
-    """Build an :class:`FcmConfig` from a Google service-account JSON document."""
+def parse_jpush_third_party_channel(raw: str) -> dict[str, Any]:
+    """Parse optional JPush ``options.third_party_channel`` JSON object for OEM channels."""
     try:
         data = json.loads(raw)
     except ValueError:
-        raise ValueError("FCM service account credentials are not valid JSON") from None
+        raise ValueError("AA_CONTROL_JPUSH_THIRD_PARTY_CHANNEL_JSON must be valid JSON") from None
     if not isinstance(data, dict):
-        raise ValueError("FCM service account credentials must be a JSON object")
-    account_type = data.get("type")
-    if account_type is not None and account_type != "service_account":
-        raise ValueError("FCM credentials must be a Google service account key (type=service_account)")
-    client_email = data.get("client_email")
-    private_key = data.get("private_key")
-    if not isinstance(client_email, str) or not isinstance(private_key, str):
-        raise ValueError("FCM service account credentials must contain client_email and private_key")
-    project_id = (project_id_override or "").strip() or data.get("project_id")
-    if not isinstance(project_id, str) or not project_id.strip():
-        raise ValueError("FCM project id missing: set AA_CONTROL_FCM_PROJECT_ID or use a key with project_id")
-    token_uri = data.get("token_uri")
-    private_key_id = data.get("private_key_id")
-    return FcmConfig(
-        project_id=project_id,
-        client_email=client_email,
-        private_key_pem=private_key,
-        private_key_id=private_key_id if isinstance(private_key_id, str) else None,
-        token_uri=token_uri if isinstance(token_uri, str) and token_uri.strip() else DEFAULT_GOOGLE_TOKEN_URI,
-        request_timeout_seconds=request_timeout_seconds,
-    )
+        raise ValueError("AA_CONTROL_JPUSH_THIRD_PARTY_CHANNEL_JSON must be a JSON object")
+    return data
 
 
-def _parse_fcm_env() -> FcmConfig | None:
-    raw = _read_secret_env(
-        path_var="AA_CONTROL_FCM_CREDENTIALS_PATH",
-        inline_var="AA_CONTROL_FCM_CREDENTIALS_JSON",
+def _parse_jpush_env() -> JPushConfig | None:
+    app_key = os.environ.get("AA_CONTROL_JPUSH_APP_KEY", "").strip()
+    master_secret = _read_secret_env(
+        path_var="AA_CONTROL_JPUSH_MASTER_SECRET_PATH",
+        inline_var="AA_CONTROL_JPUSH_MASTER_SECRET",
     )
-    project_id = os.environ.get("AA_CONTROL_FCM_PROJECT_ID", "").strip() or None
-    if raw is None:
-        if project_id:
-            raise ValueError(
-                "AA_CONTROL_FCM_PROJECT_ID is set but AA_CONTROL_FCM_CREDENTIALS_PATH / "
-                "AA_CONTROL_FCM_CREDENTIALS_JSON is missing"
-            )
+    if not app_key and master_secret is None:
         return None
-    return parse_fcm_service_account(
-        raw,
-        project_id_override=project_id,
-        request_timeout_seconds=float(os.environ.get("AA_CONTROL_FCM_TIMEOUT", "10")),
+    missing = [
+        name
+        for name, value in (
+            ("AA_CONTROL_JPUSH_APP_KEY", app_key),
+            ("AA_CONTROL_JPUSH_MASTER_SECRET_PATH or AA_CONTROL_JPUSH_MASTER_SECRET", master_secret),
+        )
+        if not value
+    ]
+    if missing:
+        raise ValueError(f"JPush is partially configured; missing {', '.join(missing)}")
+    assert master_secret is not None
+
+    raw_third_party = os.environ.get("AA_CONTROL_JPUSH_THIRD_PARTY_CHANNEL_JSON", "").strip()
+    third_party_channel = parse_jpush_third_party_channel(raw_third_party) if raw_third_party else None
+
+    raw_classification = os.environ.get("AA_CONTROL_JPUSH_CLASSIFICATION", "").strip()
+    classification: int | None = None
+    if raw_classification:
+        try:
+            classification = int(raw_classification)
+        except ValueError:
+            raise ValueError("AA_CONTROL_JPUSH_CLASSIFICATION must be 0 or 1") from None
+
+    return JPushConfig(
+        app_key=app_key,
+        master_secret=master_secret,
+        endpoint=os.environ.get("AA_CONTROL_JPUSH_ENDPOINT", DEFAULT_JPUSH_ENDPOINT).strip()
+        or DEFAULT_JPUSH_ENDPOINT,
+        apns_production=_env_bool("AA_CONTROL_JPUSH_APNS_PRODUCTION", default=True),
+        android_channel_high=os.environ.get(
+            "AA_CONTROL_JPUSH_ANDROID_CHANNEL_HIGH", DEFAULT_JPUSH_ANDROID_CHANNEL_HIGH
+        ).strip()
+        or DEFAULT_JPUSH_ANDROID_CHANNEL_HIGH,
+        android_channel_default=os.environ.get(
+            "AA_CONTROL_JPUSH_ANDROID_CHANNEL_DEFAULT", DEFAULT_JPUSH_ANDROID_CHANNEL_DEFAULT
+        ).strip()
+        or DEFAULT_JPUSH_ANDROID_CHANNEL_DEFAULT,
+        third_party_channel=third_party_channel,
+        classification=classification,
+        request_timeout_seconds=float(os.environ.get("AA_CONTROL_JPUSH_TIMEOUT", "10")),
     )
 
 
@@ -909,10 +931,16 @@ def _parse_web_push_env() -> WebPushConfig | None:
 
 
 def _parse_push_env() -> PushConfig:
+    raw_ios_provider = os.environ.get("AA_CONTROL_IOS_PUSH_PROVIDER", "auto").strip().lower() or "auto"
+    if raw_ios_provider not in ("auto", "apns", "jpush"):
+        raise ValueError(
+            f"AA_CONTROL_IOS_PUSH_PROVIDER must be 'auto', 'apns', or 'jpush', got {raw_ios_provider!r}"
+        )
     return PushConfig(
         apns=_parse_apns_env(),
-        fcm=_parse_fcm_env(),
+        jpush=_parse_jpush_env(),
         web_push=_parse_web_push_env(),
+        ios_provider=raw_ios_provider,  # type: ignore[arg-type]
     )
 
 

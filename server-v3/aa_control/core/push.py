@@ -31,7 +31,7 @@ DEFAULT_NORMAL_TITLES: dict[PushEventType, str] = {
     "error": "运行异常",
 }
 
-# How long APNs / FCM / Web Push keep an undelivered notice before dropping it.
+# How long APNs / JPush / Web Push keep an undelivered notice before dropping it.
 PUSH_TTL_SECONDS: dict[PushEventType, int] = {
     "approval": 24 * 3600,
     "activity": 3600,
@@ -45,6 +45,7 @@ PUSH_PAYLOAD_VERSION = 1
 
 MAX_WEB_PUSH_ENDPOINT_LEN = 1500
 MAX_WEB_PUSH_TOKEN_LEN = 2048
+MAX_MOBILE_PUSH_TOKEN_LEN = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,3 +135,13 @@ def parse_web_push_subscription_json(raw: str) -> WebPushSubscription:
     if not isinstance(p256dh, str) or not isinstance(auth, str):
         raise ValueError("Web Push subscription keys must contain p256dh and auth")
     return validate_web_push_subscription(endpoint=endpoint, p256dh=p256dh, auth=auth)
+
+
+def validate_mobile_push_token(raw: str) -> str:
+    """Validate a native mobile push token (JPush registration_id or APNs device token)."""
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > MAX_MOBILE_PUSH_TOKEN_LEN:
+        raise ValueError("push_token must be a non-empty string up to 512 characters")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise ValueError("push_token must not contain whitespace or control characters")
+    return cleaned

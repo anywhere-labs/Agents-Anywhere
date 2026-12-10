@@ -8,7 +8,7 @@ from loguru import logger
 
 @dataclass(frozen=True)
 class PushDeliveryEnvelope:
-    """Payload handed to a platform push provider (APNs / FCM / WebPush)."""
+    """Payload handed to a platform push provider (JPush / APNs / WebPush)."""
 
     job_id: str
     client_id: str
@@ -64,7 +64,7 @@ class LoggingPushProvider:
     """Headless provider that logs dispatches without exposing private bodies.
 
     Used for platforms without a configured sender (desktop, web, or iOS/Android when
-    APNs/FCM credentials are absent): the notice is logged and dropped.
+    JPush/APNs credentials are absent): the notice is logged and dropped.
     """
 
     async def send(self, envelope: PushDeliveryEnvelope) -> None:

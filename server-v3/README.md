@@ -14,7 +14,7 @@ Lightweight, privacy-preserving control plane for Agents Anywhere v3. Hosts HTTP
   - Classic-mode Redis digest cache for normal devices only (never PG, never encrypted devices).
 - **Port Previews** (`/previews*`, `/internal/frps/handler`, `/internal/previews/*`, `/admin/previews*`): 3-tier policies (global -> entitlements -> per-user admin overrides), `frps` HTTP plugin verification, and host-only `__Host-aa_preview` gateway auth.
 - **Admin Console & Analytics** (`/admin/*`, `/announcement`): Real-time KPIs (`/admin/analytics/live`), daily usage trends (`/admin/analytics/trends`), users & fleet device management, metadata-only audit logs, runtime toggles, and site-wide announcements.
-- **Cloud Drive, Portable Assistant (Orches), MCP & Push**: Presigned S3/R2 filesystem (`/Transfers` + `/Orches`), whole-conversation sync + KEK/DEK envelope + Tokens Anywhere reuse, OAuth 2.1 PKCE `/mcp` over `aap.v1.Sessions` (normal devices with `allow_mcp` only), and APNs/FCM push retry pipeline.
+- **Cloud Drive, Portable Assistant (Orches), MCP & Push**: Presigned S3/R2 filesystem (`/Transfers` + `/Orches`), whole-conversation sync + KEK/DEK envelope + Tokens Anywhere reuse, OAuth 2.1 PKCE `/mcp` over `aap.v1.Sessions` (normal devices with `allow_mcp` only), and JPush (Android/iOS), APNs, & Web Push (VAPID) retry pipeline (`/push/*`).
 
 ## Quick Start (Local Development)
 

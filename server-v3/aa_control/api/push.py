@@ -6,7 +6,10 @@ from fastapi import APIRouter, Depends, Query
 
 from aa_control.api.deps import current_user, get_push_service
 from aa_control.core.models import (
+    DeleteMobilePushTokenResponse,
     DeleteWebPushSubscriptionResponse,
+    PutMobilePushTokenRequest,
+    PutMobilePushTokenResponse,
     PutWebPushSubscriptionRequest,
     PutWebPushSubscriptionResponse,
     UserView,
@@ -46,3 +49,25 @@ async def delete_web_push_subscription(
     """Remove a browser / PWA Web Push subscription for this client."""
     removed = await push.unregister_web_push_subscription(user_id=user.id, client_id=client_id)
     return DeleteWebPushSubscriptionResponse(removed=removed)
+
+
+@router.put("/token", response_model=PutMobilePushTokenResponse)
+async def put_mobile_push_token(
+    body: PutMobilePushTokenRequest,
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+) -> PutMobilePushTokenResponse:
+    """Register or update a native Android / iOS push token (JPush registration_id or APNs token)."""
+    client_id, platform = await push.register_mobile_push_token(user_id=user.id, req=body)
+    return PutMobilePushTokenResponse(client_id=client_id, platform=platform)  # type: ignore[arg-type]
+
+
+@router.delete("/token", response_model=DeleteMobilePushTokenResponse)
+async def delete_mobile_push_token(
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+    client_id: str = Query(..., min_length=1, max_length=128),
+) -> DeleteMobilePushTokenResponse:
+    """Remove a native Android / iOS push token for this client (e.g. on sign-out or opt-out)."""
+    removed = await push.unregister_mobile_push_token(user_id=user.id, client_id=client_id)
+    return DeleteMobilePushTokenResponse(removed=removed)
