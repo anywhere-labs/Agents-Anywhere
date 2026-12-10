@@ -4,30 +4,26 @@
 //   1. Orches sidebar entry toggle + Desktop one-click `orches` CLI & Skill install
 //   2. MCP tool server mounting (Agents Anywhere `/mcp` + external Streamable HTTP MCPs)
 //   3. When Experimental Orches Browser Assistant is enabled (in Developer Options):
-//      Tokens Anywhere + saved Orches BYOK models + /Orches Drive shortcut
+//      1-line signpost to Model Credentials + /Orches Drive shortcut + Sync PIN shortcut
 //   4. Bottom cross-layer signpost to Device Settings › External Tool Control
 // Experimental feature flags live in Settings › This App › Developer Options;
+// Tokens Anywhere and custom model credentials live exclusively in Settings › Account & Cloud › Model Credentials;
 // Account Cloud Sync Passphrase (PIN) lives exclusively in Settings › Account & Cloud › Sync Encryption (PIN).
 
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
-  AlertCircleIcon,
   ArrowRightIcon,
   BookOpenIcon,
-  CheckIcon,
-  ChevronDownIcon,
   CloudIcon,
   DownloadIcon,
   ExternalLinkIcon,
-  KeyRoundIcon,
+  LayersIcon,
   LoaderCircleIcon,
   LockIcon,
   LockOpenIcon,
   PlugIcon,
   PlusIcon,
-  RefreshCwIcon,
-  SearchIcon,
   TerminalIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -36,10 +32,7 @@ import { toast } from "sonner"
 import { PasswordInput } from "@/components/auth/password-input"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyButton } from "@/components/copy-button"
-import { DropdownSelect } from "@/components/dropdown-select"
-import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
-import { TokensConnectDialog } from "@/components/orches/tokens-connect-controls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -60,26 +53,11 @@ import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
 import { provisionBuiltInAssistantMcpToken } from "@/lib/api/control-http"
 import { isLocalMcpAvailable, isOrchesLocalMcpEnabled } from "@/lib/assistant/local-mcp"
 import { resetMcpSessions } from "@/lib/assistant/mcp-client"
-import {
-  defaultThinkingForModel,
-  launchTokensAuthorize,
-  resolveAvailableTokensSites,
-  startTokensConnect,
-  tokensHostLabel,
-  type ModelFormat,
-} from "@/lib/assistant/tokens"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AssistantMcpServerConfig, AssistantModelPref, SavedByokModel } from "@/lib/storage/idb"
+import type { AssistantMcpServerConfig } from "@/lib/storage/idb"
 import type { McpScope } from "@/lib/types/v3"
-import { cn } from "@/lib/utils"
-
-const FORMAT_OPTIONS: readonly { value: ModelFormat; label: string }[] = [
-  { value: "anthropic-messages", label: "Anthropic Messages" },
-  { value: "openai-responses", label: "OpenAI Responses" },
-  { value: "openai-completions", label: "OpenAI Chat Completions" },
-]
 
 const ALL_MCP_SCOPES: { scope: McpScope; defaultChecked: boolean }[] = [
   { scope: "devices:read", defaultChecked: true },
@@ -92,10 +70,12 @@ export function OrchesSettings({
   onClose,
   driveEnabled = false,
   onOpenSyncPin,
+  onOpenProviders,
 }: {
   onClose: () => void
   driveEnabled?: boolean
   onOpenSyncPin?: () => void
+  onOpenProviders?: () => void
 }) {
   const { t } = useI18n()
   const {
@@ -124,7 +104,6 @@ export function OrchesSettings({
   const [cliBusy, setCliBusy] = useState(false)
   const [confirmUninstallCli, setConfirmUninstallCli] = useState(false)
   const [skillBusy, setSkillBusy] = useState(false)
-  const [confirmBusy, setConfirmBusy] = useState(false)
 
   const refreshCli = useCallback(async () => {
     const cliApi = getDesktopBridge()?.cli
@@ -219,60 +198,7 @@ export function OrchesSettings({
   }
   const orchesEnabled = preferences.orchesEnabled !== false
   const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
-  const {
-    encryptionEnabled,
-    encryptionUnlocked,
-    tokensStatus,
-    tokensModels,
-    enabledTokensModels,
-    tokensModelConfigs,
-    updateTokensModelConfig,
-    tokensLoading,
-    tokensError,
-    canUseDeviceFlow,
-    startTokensDeviceConnect,
-    refreshTokens,
-    disconnectTokens,
-    activeModel,
-    setActiveModel,
-    byokModels,
-    saveByokModel,
-    deleteByokModel,
-  } = useAssistant()
-
-  // BYOK add form (collapsed by default since Tokens Anywhere one-click is primary above)
-  const [byokFormOpen, setByokFormOpen] = useState(false)
-  const [byokName, setByokName] = useState("")
-  const [byokFormat, setByokFormat] = useState<ModelFormat>("openai-completions")
-  const [byokBaseUrl, setByokBaseUrl] = useState("")
-  const [byokModel, setByokModel] = useState("")
-  const [byokApiKey, setByokApiKey] = useState("")
-  const [disconnectTokensOpen, setDisconnectTokensOpen] = useState(false)
-  const [connectTokensOpen, setConnectTokensOpen] = useState(false)
-  const [modelsExpanded, setModelsExpanded] = useState(false)
-  const [modelSearch, setModelSearch] = useState("")
-
-  const thinkingOptions = useMemo<readonly { value: AssistantModelPref["thinking"]; label: string }[]>(
-    () => [
-      { value: "off", label: t("assistant.thinkingOff") },
-      { value: "minimal", label: t("assistant.thinkingMinimal") },
-      { value: "low", label: t("assistant.thinkingLow") },
-      { value: "medium", label: t("assistant.thinkingMedium") },
-      { value: "high", label: t("assistant.thinkingHigh") },
-    ],
-    [t]
-  )
-
-  const filteredTokensModels = useMemo(() => {
-    const q = modelSearch.trim().toLowerCase()
-    if (!q) return tokensModels
-    return tokensModels.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.id.toLowerCase().includes(q) ||
-        m.ownedBy.toLowerCase().includes(q)
-    )
-  }, [modelSearch, tokensModels])
+  const { encryptionEnabled, encryptionUnlocked } = useAssistant()
 
   // MCP Mount Dialog & External MCP (exclude any E2EE or locally pinned encrypted devices)
   const normalDevices = useMemo(
@@ -287,78 +213,6 @@ export function OrchesSettings({
   const [extMcpName, setExtMcpName] = useState("")
   const [extMcpUrl, setExtMcpUrl] = useState("")
   const [extMcpToken, setExtMcpToken] = useState("")
-
-  const serverTokensSites = useMemo(() => resolveAvailableTokensSites(tokensStatus), [tokensStatus])
-
-  const handleConnectTokens = async (overrideUrl?: string) => {
-    if (canUseDeviceFlow) {
-      setConnectTokensOpen(true)
-      if (overrideUrl) {
-        await startTokensDeviceConnect({ tokensUrl: overrideUrl })
-      }
-      return
-    }
-    if (serverTokensSites.length === 0 || !tokensStatus?.client_id) {
-      toast.error(t("assistant.tokensNotConfigured"))
-      return
-    }
-    if (!overrideUrl && serverTokensSites.length > 1) {
-      setConnectTokensOpen(true)
-      return
-    }
-    try {
-      const url = await startTokensConnect({
-        tokensUrl: overrideUrl || serverTokensSites[0],
-        clientId: tokensStatus.client_id,
-        returnTo: "/orches?settings=orches",
-      })
-      await launchTokensAuthorize(url)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const handleAddByok = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!byokBaseUrl.trim() || !byokModel.trim() || !byokApiKey.trim()) {
-      toast.error(t("assistant.byokFillRequired"))
-      return
-    }
-    const entry: SavedByokModel = {
-      id: `byok_${Date.now().toString(36)}`,
-      name: byokName.trim() || byokModel.trim(),
-      format: byokFormat,
-      baseUrl: byokBaseUrl.trim(),
-      model: byokModel.trim(),
-      apiKey: byokApiKey.trim(),
-    }
-    await saveByokModel(entry, true)
-    setByokName("")
-    setByokBaseUrl("")
-    setByokModel("")
-    setByokApiKey("")
-    setByokFormOpen(false)
-    toast.success(t("common.saved"))
-  }
-
-  const activateByok = async (m: SavedByokModel) => {
-    await setActiveModel({
-      source: "byok",
-      byokId: m.id,
-      format: m.format,
-      baseUrl: m.baseUrl,
-      model: m.model,
-      modelName: m.name,
-      apiKey: m.apiKey,
-      thinking: activeModel?.thinking ?? "medium",
-      webSearch: activeModel?.webSearch ?? false,
-    })
-    toast.success(t("common.saved"))
-  }
-
-  const isByokActive = (m: SavedByokModel) =>
-    activeModel?.source === "byok" &&
-    (activeModel.byokId === m.id || (activeModel.baseUrl === m.baseUrl && activeModel.model === m.model))
 
   const handleMountAaMcp = async () => {
     if (!activeAccount || mountDeviceIds.length === 0 || mountScopes.length === 0) {
@@ -626,299 +480,22 @@ export function OrchesSettings({
 
           {orchesAssistantEnabled && (
             <>
-              {/* Model Sources for Experimental Orches Browser Assistant */}
-              {(canUseDeviceFlow || activeAccount) && (
-                <Group
-                  title="Tokens Anywhere"
-                  action={
-                    tokensStatus?.connected ? (
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("common.refresh")}
-                          disabled={tokensLoading}
-                          onClick={() => void refreshTokens()}
-                        >
-                          <RefreshCwIcon className={cn("size-3.5", tokensLoading && "animate-spin")} />
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={() => setDisconnectTokensOpen(true)}>
-                          {t("common.disconnect")}
-                        </Button>
-                      </div>
-                    ) : null
-                  }
-                >
-                  <Card>
-                    {!tokensStatus?.connected ? (
-                      <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <span className="text-sm text-muted-foreground">{t("assistant.tokensNotConnected")}</span>
-                        <Button
-                          size="sm"
-                          disabled={!canUseDeviceFlow && (serverTokensSites.length === 0 || !tokensStatus?.client_id)}
-                          onClick={() => void handleConnectTokens()}
-                        >
-                          <KeyRoundIcon className="size-3.5" />
-                          {t("assistant.connectTokens")}
-                        </Button>
-                      </div>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          aria-expanded={modelsExpanded}
-                          onClick={() => setModelsExpanded((v) => !v)}
-                          className={cn(
-                            "-mx-4 flex w-[calc(100%+2rem)] items-center justify-between gap-3 rounded-t-2xl px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                            !modelsExpanded && "rounded-b-2xl"
-                          )}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden />
-                            <span className="text-sm font-medium text-foreground">
-                              {t("assistant.tokensConnectedShort")}
-                            </span>
-                            {tokensStatus.tokens_url && (
-                              <span className="truncate font-mono text-xs text-muted-foreground">
-                                {tokensHostLabel(tokensStatus.tokens_url)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                            <span className="tabular-nums">
-                              {enabledTokensModels.length === tokensModels.length
-                                ? t("assistant.tokensModelCount", { count: tokensModels.length })
-                                : t("assistant.tokensModelCountEnabled", {
-                                    enabled: enabledTokensModels.length,
-                                    total: tokensModels.length,
-                                  })}
-                            </span>
-                            <ChevronDownIcon
-                              className={cn(
-                                "size-4 transition-transform duration-150",
-                                modelsExpanded && "rotate-180"
-                              )}
-                            />
-                          </div>
-                        </button>
-
-                        {modelsExpanded && (
-                          <div className="py-1">
-                            {tokensModels.length > 10 && (
-                              <div className="relative py-2">
-                                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                                <Input
-                                  value={modelSearch}
-                                  onChange={(e) => setModelSearch(e.target.value)}
-                                  placeholder={t("assistant.tokensModelsFilterPlaceholder")}
-                                  className="h-8 pl-8 text-xs"
-                                />
-                              </div>
-                            )}
-                            {filteredTokensModels.length === 0 ? (
-                              <p className="py-3 text-xs text-muted-foreground">
-                                {t("assistant.tokensModelsEmpty")}
-                              </p>
-                            ) : (
-                              <div className="max-h-72 divide-y divide-border overflow-y-auto">
-                                {filteredTokensModels.map((m) => {
-                                  const cfg = tokensModelConfigs[m.id]
-                                  const enabled = cfg?.enabled !== false
-                                  const thinking = cfg?.thinking ?? defaultThinkingForModel(m.id)
-                                  const thinkingLabel =
-                                    thinkingOptions.find((o) => o.value === thinking)?.label ?? thinking
-                                  return (
-                                    <div
-                                      key={m.id}
-                                      className="flex items-center justify-between gap-3 py-2.5"
-                                    >
-                                      <div className="min-w-0 flex-1">
-                                        <p
-                                          className={cn(
-                                            "truncate text-sm transition-colors",
-                                            enabled ? "text-foreground" : "text-muted-foreground"
-                                          )}
-                                        >
-                                          {m.name}
-                                        </p>
-                                        <p className="truncate font-mono text-[11px] text-muted-foreground/75">
-                                          {m.id}
-                                        </p>
-                                      </div>
-                                      <div className="flex shrink-0 items-center gap-2.5">
-                                        <DropdownSelect
-                                          value={thinking}
-                                          options={thinkingOptions}
-                                          onChange={(next) =>
-                                            void updateTokensModelConfig(m.id, { thinking: next })
-                                          }
-                                          label={`${m.name} ${t("assistant.thinkingEffort")}`}
-                                          variant="ghost"
-                                          size="xs"
-                                          align="end"
-                                          disabled={!enabled}
-                                          className="text-xs text-muted-foreground hover:text-foreground"
-                                        >
-                                          {t("assistant.tokensThinkingLabel", { level: thinkingLabel })}
-                                        </DropdownSelect>
-                                        <Switch
-                                          checked={enabled}
-                                          aria-label={m.name}
-                                          onCheckedChange={(checked) =>
-                                            void updateTokensModelConfig(m.id, { enabled: checked })
-                                          }
-                                        />
-                                      </div>
-                                    </div>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {tokensError && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
-                        <div className="flex min-w-0 items-center gap-2 text-destructive">
-                          <AlertCircleIcon className="size-4 shrink-0" />
-                          <span className="break-words">
-                            {t("assistant.tokensErrorBanner", { message: tokensError.message })}
-                          </span>
-                        </div>
-                        {tokensError.isAuthError && (canUseDeviceFlow || (tokensStatus?.tokens_url && tokensStatus?.client_id)) ? (
-                          <Button
-                            size="xs"
-                            onClick={() => void handleConnectTokens(tokensStatus?.tokens_url || undefined)}
-                          >
-                            {t("assistant.tokensReconnect")}
-                          </Button>
-                        ) : (
-                          <Button variant="outline" size="xs" onClick={() => void refreshTokens()}>
-                            {t("wb.retry")}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </Card>
-                </Group>
-              )}
-
-              <Group
-                title={t("assistant.byokTitle")}
-                description={t("assistant.byokDesc")}
-                action={
-                  <Button variant="outline" size="sm" onClick={() => setByokFormOpen((v) => !v)}>
-                    {!byokFormOpen && <PlusIcon className="size-3.5" />}
-                    {byokFormOpen ? t("assistant.quickSetupCancel") : t("assistant.byokAddTitle")}
-                  </Button>
-                }
-              >
-                <Card>
-                  {byokModels.length === 0 && !byokFormOpen && (
-                    <div className="py-3 text-xs text-muted-foreground">{t("assistant.byokEmpty")}</div>
-                  )}
-                  {byokModels.map((m) => {
-                    const active = isByokActive(m)
-                    return (
-                      <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <p className="truncate text-sm font-medium text-foreground">{m.name || m.model}</p>
-                            <Badge variant="secondary" className="text-[11px]">
-                              {FORMAT_OPTIONS.find((f) => f.value === m.format)?.label ?? m.format}
-                            </Badge>
-                          </div>
-                          <p className="truncate font-mono text-xs text-muted-foreground">
-                            {m.model} · {m.baseUrl}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {active ? (
-                            <Badge variant="default" className="gap-1">
-                              <CheckIcon className="size-3" />
-                              {t("assistant.byokInUse")}
-                            </Badge>
-                          ) : (
-                            <Button variant="outline" size="xs" onClick={() => void activateByok(m)}>
-                              {t("assistant.byokUse")}
-                            </Button>
-                          )}
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t("common.delete")}
-                            onClick={() => void deleteByokModel(m.id)}
-                          >
-                            <Trash2Icon className="size-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-                    )
-                  })}
-
-                  {byokFormOpen && (
-                    <form onSubmit={handleAddByok} className="space-y-3.5 py-3.5">
-                      <div className="grid gap-3.5 sm:grid-cols-2">
-                        <Field label={t("assistant.byokName")}>
-                          <Input
-                            value={byokName}
-                            onChange={(e) => setByokName(e.target.value)}
-                            placeholder={t("assistant.byokNamePlaceholder")}
-                          />
-                        </Field>
-                        <Field label={t("assistant.protocol")}>
-                          <DropdownSelect
-                            value={byokFormat}
-                            options={FORMAT_OPTIONS}
-                            onChange={setByokFormat}
-                            label={t("assistant.protocol")}
-                          />
-                        </Field>
-                        <Field label={t("assistant.modelId")}>
-                          <Input
-                            value={byokModel}
-                            onChange={(e) => setByokModel(e.target.value)}
-                            placeholder="claude-sonnet-4-5 / gpt-4.1"
-                          />
-                        </Field>
-                        <Field label={t("assistant.baseUrl")}>
-                          <Input
-                            value={byokBaseUrl}
-                            onChange={(e) => setByokBaseUrl(e.target.value)}
-                            placeholder="https://api.example.com/v1"
-                          />
-                        </Field>
-                      </div>
-                      <Field label={t("assistant.apiKey")}>
-                        <PasswordInput
-                          value={byokApiKey}
-                          onChange={(e) => setByokApiKey(e.target.value)}
-                          placeholder="sk-..."
-                          showLabel={t("common.showPassword")}
-                          hideLabel={t("common.hidePassword")}
-                        />
-                      </Field>
-                      <div className="flex items-center gap-2">
-                        <Button type="submit" size="sm">
-                          {t("common.save")}
-                        </Button>
-                        {byokModels.length > 0 && (
-                          <Button type="button" variant="ghost" size="sm" onClick={() => setByokFormOpen(false)}>
-                            {t("common.cancel")}
-                          </Button>
-                        )}
-                      </div>
-                    </form>
-                  )}
-                </Card>
-              </Group>
-
-              {activeAccount && (driveEnabled || onOpenSyncPin) && (
+              {(onOpenProviders || (activeAccount && (driveEnabled || onOpenSyncPin))) && (
                 <Group>
                   <Card>
-                    {driveEnabled && (
+                    {onOpenProviders && (
+                      <Row
+                        label={t("providers.orchesSignpostLabel")}
+                        hint={t("providers.orchesSignpostHint")}
+                      >
+                        <Button variant="outline" size="sm" onClick={onOpenProviders}>
+                          <LayersIcon className="size-3.5" aria-hidden="true" />
+                          {t("providers.orchesSignpostAction")}
+                          <ArrowRightIcon data-icon="inline-end" className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </Row>
+                    )}
+                    {activeAccount && driveEnabled && (
                       <Row label="/Orches" hint={t("assistant.openOrchesFiles")}>
                         <Button
                           variant="outline"
@@ -932,7 +509,7 @@ export function OrchesSettings({
                         </Button>
                       </Row>
                     )}
-                    {onOpenSyncPin && (
+                    {activeAccount && onOpenSyncPin && (
                       <Row
                         label={t("settings.nav.syncPin")}
                         hint={
@@ -1035,12 +612,6 @@ export function OrchesSettings({
         </DialogContent>
       </Dialog>
 
-      <TokensConnectDialog
-        open={connectTokensOpen}
-        onOpenChange={setConnectTokensOpen}
-        returnTo="/orches?settings=orches"
-      />
-
       <ConfirmDialog
         open={confirmUninstallCli}
         onOpenChange={(next) => {
@@ -1053,31 +624,6 @@ export function OrchesSettings({
         destructive
         pending={cliBusy}
         onConfirm={() => void handleUninstallCli()}
-      />
-
-      <ConfirmDialog
-        open={disconnectTokensOpen}
-        onOpenChange={(next) => {
-          if (!confirmBusy) setDisconnectTokensOpen(next)
-        }}
-        title={t("assistant.disconnectTokensTitle")}
-        description={t("assistant.tokensSharedNote")}
-        confirmLabel={t("common.disconnect")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={confirmBusy}
-        onConfirm={async () => {
-          setConfirmBusy(true)
-          try {
-            await disconnectTokens()
-            setDisconnectTokensOpen(false)
-            toast.success(t("common.saved"))
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err))
-          } finally {
-            setConfirmBusy(false)
-          }
-        }}
       />
     </>
   )
