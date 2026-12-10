@@ -493,6 +493,8 @@ class ControlRpcService:
         """Register or update a mobile or desktop push notification token for this client."""
         client = _require_client(ctx)
         try:
+            if client_id != client.client_id:
+                raise ForbiddenError("client_id does not match authenticated client")
             req = RegisterClientPushRequest(
                 client_id=client_id,
                 platform=platform,

@@ -366,11 +366,36 @@ class FcmConfig:
 
 
 @dataclass(frozen=True)
+class WebPushConfig:
+    """Web Push (RFC 8291 aes128gcm + RFC 8292 VAPID ES256) sender configuration."""
+
+    vapid_private_key: str = field(repr=False)
+    vapid_subject: str
+    vapid_public_key: str | None = None
+    request_timeout_seconds: float = 10.0
+
+    def __post_init__(self) -> None:
+        priv = self.vapid_private_key.strip()
+        if not priv:
+            raise ValueError("Web Push vapid_private_key must be non-empty")
+        object.__setattr__(self, "vapid_private_key", priv)
+        subj = self.vapid_subject.strip()
+        if not subj or not (subj.startswith("mailto:") or subj.startswith("https://")):
+            raise ValueError("Web Push vapid_subject must start with 'mailto:' or 'https://'")
+        object.__setattr__(self, "vapid_subject", subj)
+        pub = self.vapid_public_key.strip() if self.vapid_public_key else ""
+        object.__setattr__(self, "vapid_public_key", pub or None)
+        if self.request_timeout_seconds <= 0:
+            raise ValueError("Web Push request_timeout_seconds must be > 0")
+
+
+@dataclass(frozen=True)
 class PushConfig:
     """Platform push senders; a platform left unconfigured is logged and skipped."""
 
     apns: ApnsConfig | None = None
     fcm: FcmConfig | None = None
+    web_push: WebPushConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -456,6 +481,7 @@ class ControlSettings:
     tunnel_open_rate_limit_per_min: int = 120
     push_max_attempts: int = 5
     push_base_backoff_seconds: float = 5.0
+    push_dedup_window_seconds: int = 5
     mcp_access_token_ttl_seconds: int = 3600
     mcp_auth_code_ttl_seconds: int = 300
     password_iterations: int = 120_000
@@ -556,6 +582,7 @@ class ControlSettings:
             tunnel_open_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TUNNEL_RATE_LIMIT", "120")),
             push_max_attempts=max(1, int(os.environ.get("AA_CONTROL_PUSH_MAX_ATTEMPTS", "5"))),
             push_base_backoff_seconds=max(0.1, float(os.environ.get("AA_CONTROL_PUSH_BASE_BACKOFF", "5.0"))),
+            push_dedup_window_seconds=max(0, int(os.environ.get("AA_CONTROL_PUSH_DEDUP_WINDOW_SECONDS", "5"))),
             password_iterations=password_iterations,
             cors_origins=cors_origins,
             oauth_provider=oauth_provider,
@@ -849,8 +876,44 @@ def parse_desktop_update_env() -> DesktopUpdateConfig:
     )
 
 
+def _parse_web_push_env() -> WebPushConfig | None:
+    private_key = _read_secret_env(
+        path_var="AA_CONTROL_WEB_PUSH_VAPID_PRIVATE_KEY_PATH",
+        inline_var="AA_CONTROL_WEB_PUSH_VAPID_PRIVATE_KEY",
+        unescape_newlines=True,
+    )
+    public_key = os.environ.get("AA_CONTROL_WEB_PUSH_VAPID_PUBLIC_KEY", "").strip() or None
+    subject = os.environ.get("AA_CONTROL_WEB_PUSH_VAPID_SUBJECT", "").strip()
+    if private_key is None and not (public_key or subject):
+        return None
+    missing = [
+        name
+        for name, value in (
+            (
+                "AA_CONTROL_WEB_PUSH_VAPID_PRIVATE_KEY_PATH or AA_CONTROL_WEB_PUSH_VAPID_PRIVATE_KEY",
+                private_key,
+            ),
+            ("AA_CONTROL_WEB_PUSH_VAPID_SUBJECT", subject),
+        )
+        if not value
+    ]
+    if missing:
+        raise ValueError(f"Web Push is partially configured; missing {', '.join(missing)}")
+    assert private_key is not None
+    return WebPushConfig(
+        vapid_private_key=private_key,
+        vapid_subject=subject,
+        vapid_public_key=public_key,
+        request_timeout_seconds=float(os.environ.get("AA_CONTROL_WEB_PUSH_TIMEOUT", "10")),
+    )
+
+
 def _parse_push_env() -> PushConfig:
-    return PushConfig(apns=_parse_apns_env(), fcm=_parse_fcm_env())
+    return PushConfig(
+        apns=_parse_apns_env(),
+        fcm=_parse_fcm_env(),
+        web_push=_parse_web_push_env(),
+    )
 
 
 def _parse_analytics_env() -> AnalyticsConfig:

@@ -40,7 +40,11 @@ import { PreviewManager, type FrpcRunner } from "../runtime/preview/preview-mana
 import { AGENT_CATALOG } from "../runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../runtime/agents/cc-switch.js";
-import { MultiAgentAapHub, type MultiAgentAapHubOptions } from "../runtime/agents/multi-agent-aap-hub.js";
+import {
+  MultiAgentAapHub,
+  type MultiAgentAapHubOptions,
+  type SessionNotificationEvent,
+} from "../runtime/agents/multi-agent-aap-hub.js";
 import { getCurrentCaller, type CallerIdentity } from "../common/caller.js";
 import {
   AAP_MESHCALL_AGENTS_SERVICE,
@@ -94,7 +98,16 @@ import {
   type PairedClientRecord,
   type ProfileRecord,
 } from "../storage/state-db.js";
-import { CloudClient, CloudHttpError, isDeviceIdConflict, PresenceLoop, type RouterTokenEntry, type PresenceSnapshot } from "./cloud-client.js";
+import {
+  CONTROL_SERVICE,
+  CloudClient,
+  CloudHttpError,
+  isDeviceIdConflict,
+  isMethodNotFound,
+  PresenceLoop,
+  type RouterTokenEntry,
+  type PresenceSnapshot,
+} from "./cloud-client.js";
 import { LocalRouterHost } from "./local-router-host.js";
 
 import { CONNECTOR_VERSION } from "../common/version.js";
@@ -106,6 +119,8 @@ const ACCESS_TOKEN_REFRESH_MARGIN_MS = 60_000;
 const REMOTE_RETRY_INITIAL_MS = 2_000;
 const REMOTE_RETRY_MAX_MS = 60_000;
 const DEFAULT_REMOTE_LINK_MONITOR_INTERVAL_MS = 2_000;
+const DEFAULT_NOTIFY_PUSH_COOLDOWN_MS = 4_000;
+const NOTIFY_PUSH_TIMEOUT_MS = 5_000;
 
 export interface ConnectorHostOptions {
   dataDir: string;
@@ -139,6 +154,8 @@ export interface ConnectorHostOptions {
   presenceIntervalMs?: number;
   /** Override remote router link health check cadence (tests). */
   remoteLinkMonitorIntervalMs?: number;
+  /** Per-session push notification cooldown in ms (default 4000; 0 disables). */
+  notifyPushCooldownMs?: number;
 }
 
 export interface ConnectorReadyPayload {
@@ -288,6 +305,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #remoteGeneration = 0;
   #presence: PresenceLoop | null = null;
   #routerToken: { token: string; expiresAtMs: number } | null = null;
+  #pushCooldowns = new Map<string, number>();
+  #pushMethodMissingLogged = false;
 
   #connection: Connection = "offline";
   #lastError: string | null = null;
@@ -416,6 +435,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           logStore: this.#logStore,
           ccSwitch: this.#ccSwitch,
           catalog: AGENT_CATALOG,
+          onSessionNotification: (event) => {
+            void this.#handleSessionNotification(event);
+          },
           ...(this.options.agentHandlerFactory ? { handlerFactory: this.options.agentHandlerFactory } : {}),
           ...(this.options.hubOptions ?? {}),
         });
@@ -1656,6 +1678,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           limit: 50,
         });
         return {
+          summary: this.#hub.getPresenceSummary(),
           projects: this.#stateDb.listProjects().map((p) => ({ id: p.id, cwd: p.cwd, name: p.name, updated_at: p.updated_at })),
           sessions: sessions.map((s) => ({ id: s.id, agent_id: s.agent_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at })),
         } as PresenceSnapshot;
@@ -1667,6 +1690,61 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       log: (level, message) => this.#log(level, message),
     });
     this.#presence.start();
+  }
+
+  async #handleSessionNotification(event: SessionNotificationEvent): Promise<void> {
+    if (this.#stopping) return;
+    const profile = this.#activeProfile();
+    const binding = profile?.binding;
+    const mesh = this.#remoteMesh;
+    if (!binding || !mesh || !this.remoteConnected) return;
+
+    const now = Date.now();
+    const cooldownMs = this.options.notifyPushCooldownMs ?? DEFAULT_NOTIFY_PUSH_COOLDOWN_MS;
+    if (cooldownMs > 0) {
+      const key = `${event.sessionId}:${event.eventType}`;
+      const prev = this.#pushCooldowns.get(key);
+      if (prev !== undefined && now - prev < cooldownMs) return;
+      this.#pushCooldowns.set(key, now);
+      if (this.#pushCooldowns.size > 200) {
+        for (const [k, ts] of this.#pushCooldowns) {
+          if (now - ts >= cooldownMs) this.#pushCooldowns.delete(k);
+        }
+      }
+    }
+
+    const deviceName = this.#activeDeviceName();
+    const payload: Record<string, unknown> =
+      binding.mode === "encrypted"
+        ? {
+            // Encrypted-mode redline: never send session_id, title, or body off the device.
+            device_id: binding.deviceId,
+            event_type: event.eventType,
+          }
+        : {
+            device_id: binding.deviceId,
+            event_type: event.eventType,
+            session_id: event.sessionId,
+            title: formatSessionPushTitle(event),
+            body: `${event.agentName} · ${deviceName}`.slice(0, 512),
+          };
+
+    if (event.eventType === "approval") {
+      this.#presence?.reportNow();
+    }
+
+    try {
+      await mesh.unary(CONTROL_SERVICE, "notify_push", payload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
+    } catch (error) {
+      if (isMethodNotFound(error)) {
+        if (!this.#pushMethodMissingLogged) {
+          this.#pushMethodMissingLogged = true;
+          this.#log("warn", `control plane does not implement ${CONTROL_SERVICE}/notify_push yet`);
+        }
+        return;
+      }
+      this.#log("warn", `push notification dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async #disconnectRemoteInternal(): Promise<void> {
@@ -1849,6 +1927,17 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       release_url: null,
     };
   }
+}
+
+function formatSessionPushTitle(event: SessionNotificationEvent): string {
+  const cleanTitle = event.title.trim().replace(/\s+/gu, " ").slice(0, 120);
+  const prefix =
+    event.eventType === "approval"
+      ? "等待审批"
+      : event.eventType === "error"
+        ? "运行出错"
+        : "回复已完成";
+  return cleanTitle ? `${prefix} · ${cleanTitle}`.slice(0, 160) : prefix;
 }
 
 function isRevokedDeviceCredentialsError(err: unknown): boolean {

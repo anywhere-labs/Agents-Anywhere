@@ -1183,6 +1183,13 @@ class ControlRepository:
     # Clients (installations + push tokens)
     # ------------------------------------------------------------------
 
+    async def get_client(self, client_id: str) -> ClientRow | None:
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(select(schema.clients).where(schema.clients.c.id == client_id))
+            ).mappings().first()
+            return _to_client(row) if row else None
+
     async def upsert_client(
         self,
         *,
@@ -1220,6 +1227,9 @@ class ControlRepository:
                     values["label"] = label
                 if update_push_token:
                     values["push_token"] = push_token
+                elif existing["user_id"] != user_id:
+                    # Never let a different account inherit a previous user's push subscription.
+                    values["push_token"] = None
                 await conn.execute(update(schema.clients).where(schema.clients.c.id == client_id).values(**values))
             row = (await conn.execute(select(schema.clients).where(schema.clients.c.id == client_id))).mappings().one()
             return _to_client(row)
@@ -1244,6 +1254,20 @@ class ControlRepository:
                 .where(
                     schema.clients.c.id == client_id,
                     schema.clients.c.push_token == push_token,
+                )
+                .values(push_token=None)
+            )
+            return res.rowcount > 0
+
+    async def clear_client_push_token_for_user(self, *, user_id: str, client_id: str) -> bool:
+        """Clear a client's push subscription when requested by the owning user."""
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(schema.clients)
+                .where(
+                    schema.clients.c.id == client_id,
+                    schema.clients.c.user_id == user_id,
+                    schema.clients.c.push_token.is_not(None),
                 )
                 .values(push_token=None)
             )

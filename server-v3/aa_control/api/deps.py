@@ -13,6 +13,7 @@ from aa_control.services.device_service import DeviceService
 from aa_control.services.drive_service import DriveCaller, DriveService
 from aa_control.services.mcp_service import McpService
 from aa_control.services.preview_service import PreviewService
+from aa_control.services.push_service import PushService
 
 
 def get_auth_service(request: Request) -> AuthService:
@@ -41,6 +42,10 @@ def get_preview_service(request: Request) -> PreviewService:
 
 def get_admin_service(request: Request) -> AdminService:
     return request.app.state.admin_service
+
+
+def get_push_service(request: Request) -> PushService:
+    return request.app.state.push_service
 
 
 def bearer_token(authorization: str | None) -> str:

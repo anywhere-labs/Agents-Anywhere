@@ -514,6 +514,9 @@ class DeviceService:
         user_id: str,
         req: RegisterClientPushRequest,
     ) -> None:
+        existing = await self._repo.get_client(req.client_id)
+        if existing is not None and existing.user_id != user_id:
+            raise ForbiddenError("client_id belongs to another account")
         await self._repo.upsert_client(
             client_id=req.client_id,
             user_id=user_id,
