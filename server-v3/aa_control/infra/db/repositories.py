@@ -282,6 +282,7 @@ class AssistantTokensConnectionRow:
     created_at: str
     updated_at: str
     tokens_url: str | None = None
+    model_overrides_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -304,6 +305,11 @@ class UserModelProviderRow:
     nonce: str | None
     ciphertext: str | None
     server_updated_at: str
+    schema_version: int = 1
+    model_mode: str | None = None
+    endpoints_json: str | None = None
+    models_meta_json: str | None = None
+    models_fetched_at: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -2499,6 +2505,7 @@ class ControlRepository:
         *,
         user_id: str,
         provider_id: str,
+        schema_version: int = 1,
         encrypted: bool,
         updated_at: int,
         content_hash: str,
@@ -2509,6 +2516,10 @@ class ControlRepository:
         api_key_enc: str | None,
         model: str | None,
         models_json: str | None,
+        model_mode: str | None = None,
+        endpoints_json: str | None = None,
+        models_meta_json: str | None = None,
+        models_fetched_at: int | None = None,
         key_version: int | None,
         dek_epoch: int | None,
         nonce: str | None,
@@ -2519,6 +2530,7 @@ class ControlRepository:
         tbl = schema.user_model_providers
         now = utc_now_iso()
         values = {
+            "schema_version": schema_version,
             "encrypted": 1 if encrypted else 0,
             "deleted": 0,
             "updated_at": updated_at,
@@ -2530,6 +2542,10 @@ class ControlRepository:
             "api_key_enc": api_key_enc,
             "model": model,
             "models_json": models_json,
+            "model_mode": model_mode,
+            "endpoints_json": endpoints_json,
+            "models_meta_json": models_meta_json,
+            "models_fetched_at": models_fetched_at,
             "key_version": key_version,
             "dek_epoch": dek_epoch,
             "nonce": nonce,
@@ -2602,6 +2618,7 @@ class ControlRepository:
         tbl = schema.user_model_providers
         now = utc_now_iso()
         values = {
+            "schema_version": 1,
             "encrypted": 0,
             "deleted": 1,
             "updated_at": updated_at,
@@ -2613,6 +2630,10 @@ class ControlRepository:
             "api_key_enc": None,
             "model": None,
             "models_json": None,
+            "model_mode": None,
+            "endpoints_json": None,
+            "models_meta_json": None,
+            "models_fetched_at": None,
             "key_version": None,
             "dek_epoch": None,
             "nonce": None,
@@ -2789,6 +2810,30 @@ class ControlRepository:
                 update(tbl).where(tbl.c.user_id == user_id).values(**values)
             )
             return res.rowcount > 0
+
+    async def update_assistant_tokens_overrides(
+        self,
+        *,
+        user_id: str,
+        model_overrides_json: str | None,
+    ) -> AssistantTokensConnectionRow | None:
+        tbl = schema.assistant_tokens_connections
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(tbl.c.user_id == user_id)
+                .values(
+                    model_overrides_json=model_overrides_json,
+                    updated_at=now,
+                )
+            )
+            if res.rowcount == 0:
+                return None
+            row = (
+                await conn.execute(select(tbl).where(tbl.c.user_id == user_id))
+            ).mappings().first()
+            return _to_assistant_tokens(row) if row else None
 
     async def delete_assistant_tokens(
         self,
@@ -3362,6 +3407,7 @@ def _to_assistant_tokens(row: Any) -> AssistantTokensConnectionRow:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         tokens_url=row["tokens_url"],
+        model_overrides_json=row["model_overrides_json"],
     )
 
 
@@ -3369,6 +3415,7 @@ def _to_user_model_provider(row: Any) -> UserModelProviderRow:
     return UserModelProviderRow(
         user_id=str(row["user_id"]),
         provider_id=str(row["provider_id"]),
+        schema_version=int(row["schema_version"]) if row["schema_version"] is not None else 1,
         encrypted=bool(row["encrypted"]),
         deleted=bool(row["deleted"]),
         updated_at=int(row["updated_at"]),
@@ -3380,6 +3427,10 @@ def _to_user_model_provider(row: Any) -> UserModelProviderRow:
         api_key_enc=row["api_key_enc"],
         model=row["model"],
         models_json=row["models_json"],
+        model_mode=row["model_mode"],
+        endpoints_json=row["endpoints_json"],
+        models_meta_json=row["models_meta_json"],
+        models_fetched_at=int(row["models_fetched_at"]) if row["models_fetched_at"] is not None else None,
         key_version=int(row["key_version"]) if row["key_version"] is not None else None,
         dek_epoch=int(row["dek_epoch"]) if row["dek_epoch"] is not None else None,
         nonce=row["nonce"],
