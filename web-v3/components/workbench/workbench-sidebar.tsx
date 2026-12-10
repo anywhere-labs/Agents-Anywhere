@@ -32,6 +32,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   LaptopIcon,
+  ListFilterIcon,
   LoaderCircleIcon,
   LockIcon,
   LogOutIcon,
@@ -187,24 +188,53 @@ function SessionStatus({ state, unread }: { state: SessionSummary["state"]; unre
   return null
 }
 
-function SectionTrigger({ label, open }: { label: string; open: boolean }) {
+function SectionHeader({
+  label,
+  open,
+  leftExtra,
+  actions,
+}: {
+  label: string
+  open: boolean
+  leftExtra?: React.ReactNode
+  actions?: React.ReactNode
+}) {
   return (
-    <CollapsibleTrigger
-      render={
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
-        />
-      }
-    >
-      <span className="truncate">{label}</span>
-      <ChevronRightIcon
-        className={cn(
-          "size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-          open && "rotate-90"
-        )}
-      />
-    </CollapsibleTrigger>
+    <SidebarGroupLabel className="flex items-center justify-between gap-1 pr-1">
+      <div className="flex min-w-0 items-center gap-1">
+        <CollapsibleTrigger
+          render={
+            <button
+              type="button"
+              className="flex min-w-0 items-center rounded-md text-left outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            />
+          }
+        >
+          <span className="truncate">{label}</span>
+        </CollapsibleTrigger>
+        {leftExtra}
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {actions}
+        <CollapsibleTrigger
+          render={
+            <button
+              type="button"
+              aria-label={label}
+              data-slot="section-collapse-toggle"
+              className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+            />
+          }
+        >
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+              open && "rotate-90"
+            )}
+          />
+        </CollapsibleTrigger>
+      </div>
+    </SidebarGroupLabel>
   )
 }
 
@@ -1603,20 +1633,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const devicesSection = (assistantMode: boolean) => (
     <SidebarGroup>
       <Collapsible open={devicesSectionOpen} onOpenChange={(open) => setPrefs({ devicesSectionOpen: open })}>
-        <SidebarGroupLabel className="flex items-center justify-between pr-1">
-          <SectionTrigger label={t("shell.navDevices")} open={devicesSectionOpen} />
-          {activeAccount && (
-            <button
-              type="button"
-              aria-label={t("wb.addDevice")}
-              title={t("wb.addDevice")}
-              onClick={() => openRegisterDevice()}
-              className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-            >
-              <PlusIcon className="size-3.5" />
-            </button>
-          )}
-        </SidebarGroupLabel>
+        <SectionHeader
+          label={t("shell.navDevices")}
+          open={devicesSectionOpen}
+          actions={
+            activeAccount ? (
+              <button
+                type="button"
+                aria-label={t("wb.addDevice")}
+                title={t("wb.addDevice")}
+                onClick={() => openRegisterDevice()}
+                className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            ) : null
+          }
+        />
         <CollapsibleContent className="-mx-1 px-1">
           <SidebarGroupContent className="py-1">
             <SidebarMenu>
@@ -2185,9 +2218,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {devHasPinned && (
               <SidebarGroup>
                 <Collapsible open={pinnedSectionOpen} onOpenChange={(open) => setPrefs({ pinnedSectionOpen: open })}>
-                  <SidebarGroupLabel>
-                    <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
-                  </SidebarGroupLabel>
+                  <SectionHeader label={t("shell.navPinned")} open={pinnedSectionOpen} />
                   <CollapsibleContent className="-mx-1 px-1">
                     <SidebarGroupContent className="py-1">
                       <SidebarMenu>
@@ -2204,26 +2235,29 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
             <SidebarGroup>
               <Collapsible open={projectsSectionOpen} onOpenChange={(open) => setPrefs({ projectsSectionOpen: open })}>
-                <SidebarGroupLabel className="flex items-center justify-between pr-1">
-                  <SectionTrigger label={t("shell.navProjects")} open={projectsSectionOpen} />
-                  {online && (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-label={t("projects.createTitle")}
-                            onClick={() => openCreateProject(dev.id)}
-                            className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                          />
-                        }
-                      >
-                        <PlusIcon className="size-3.5" />
-                      </TooltipTrigger>
-                      <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
-                    </Tooltip>
-                  )}
-                </SidebarGroupLabel>
+                <SectionHeader
+                  label={t("shell.navProjects")}
+                  open={projectsSectionOpen}
+                  actions={
+                    online ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={t("projects.createTitle")}
+                              onClick={() => openCreateProject(dev.id)}
+                              className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                            />
+                          }
+                        >
+                          <PlusIcon className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
+                      </Tooltip>
+                    ) : null
+                  }
+                />
                 <CollapsibleContent className="-mx-1 px-1">
                   <SidebarGroupContent className="py-1">
                     <SidebarMenu>
@@ -2263,28 +2297,31 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   open={recentSectionOpen}
                   onOpenChange={(open) => setPrefs({ recentSectionOpen: open })}
                 >
-                  <SidebarGroupLabel className="flex items-center justify-between pr-1">
-                    <SectionTrigger label={t("shell.navRecent")} open={recentSectionOpen} />
-                    {devRecentUnread && (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <button
-                              type="button"
-                              aria-label={t("wb.markAllRead")}
-                              onClick={() =>
-                                void markAllRead(devSections.recentSessions.filter((s) => s.unread))
-                              }
-                              className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                            />
-                          }
-                        >
-                          <CheckCheckIcon className="size-3.5" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </SidebarGroupLabel>
+                  <SectionHeader
+                    label={t("shell.navRecent")}
+                    open={recentSectionOpen}
+                    actions={
+                      devRecentUnread ? (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <button
+                                type="button"
+                                aria-label={t("wb.markAllRead")}
+                                onClick={() =>
+                                  void markAllRead(devSections.recentSessions.filter((s) => s.unread))
+                                }
+                                className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                              />
+                            }
+                          >
+                            <CheckCheckIcon className="size-3.5" />
+                          </TooltipTrigger>
+                          <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
+                        </Tooltip>
+                      ) : null
+                    }
+                  />
                   <CollapsibleContent className="-mx-1 px-1">
                     <SidebarGroupContent className="py-1">
                       <SidebarMenu>
@@ -2360,9 +2397,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       {hasPinnedItems && (
         <SidebarGroup>
           <Collapsible open={pinnedSectionOpen} onOpenChange={(open) => setPrefs({ pinnedSectionOpen: open })}>
-            <SidebarGroupLabel>
-              <SectionTrigger label={t("shell.navPinned")} open={pinnedSectionOpen} />
-            </SidebarGroupLabel>
+            <SectionHeader label={t("shell.navPinned")} open={pinnedSectionOpen} />
             <CollapsibleContent className="-mx-1 px-1">
               <SidebarGroupContent className="py-1">
                 <SidebarMenu>
@@ -2378,23 +2413,34 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
       <SidebarGroup>
         <Collapsible open={projectsSectionOpen} onOpenChange={(open) => setPrefs({ projectsSectionOpen: open })}>
-          <SidebarGroupLabel className="flex items-center justify-between pr-1">
-            <div className="flex min-w-0 items-center gap-1">
-              <SectionTrigger label={t("shell.navProjects")} open={projectsSectionOpen} />
+          <SectionHeader
+            label={t("shell.navProjects")}
+            open={projectsSectionOpen}
+            leftExtra={
               <DropdownMenu open={filterMenuOpen} onOpenChange={setFilterMenuOpen}>
                 <DropdownMenuTrigger
                   render={
                     <button
                       type="button"
                       aria-label={t("filters.buttonAria")}
+                      title={t("filters.buttonAria")}
+                      data-slot="sidebar-projects-filter"
                       className={cn(
-                        "flex size-5 items-center justify-center rounded-full transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
-                        filterActive ? "text-foreground" : "text-muted-foreground"
+                        "relative flex size-5 items-center justify-center rounded-full transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
+                        filterActive
+                          ? "bg-sidebar-accent text-sidebar-foreground"
+                          : "text-muted-foreground"
                       )}
                     />
                   }
                 >
-                  <ChevronRightIcon className={cn("size-3.5 transition-transform", filterMenuOpen && "rotate-90")} />
+                  <ListFilterIcon className="size-3.5" />
+                  {filterActive && (
+                    <span
+                      aria-hidden
+                      className="absolute top-0 right-0 size-1.5 rounded-full bg-foreground ring-[1.5px] ring-sidebar"
+                    />
+                  )}
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" side="right" className="w-56">
                   <DropdownMenuGroup>
@@ -2456,23 +2502,25 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-            </div>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t("projects.createTitle")}
-                    onClick={() => openCreateProject()}
-                    className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                  />
-                }
-              >
-                <PlusIcon className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
-            </Tooltip>
-          </SidebarGroupLabel>
+            }
+            actions={
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={t("projects.createTitle")}
+                      onClick={() => openCreateProject()}
+                      className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                    />
+                  }
+                >
+                  <PlusIcon className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
+              </Tooltip>
+            }
+          />
           <CollapsibleContent className="-mx-1 px-1">
             <SidebarGroupContent className="py-1">
               <SidebarMenu>
@@ -2524,26 +2572,29 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             open={recentSectionOpen}
             onOpenChange={(open) => setPrefs({ recentSectionOpen: open })}
           >
-            <SidebarGroupLabel className="flex items-center justify-between pr-1">
-              <SectionTrigger label={t("shell.navRecent")} open={recentSectionOpen} />
-              {recentHasUnread && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label={t("wb.markAllRead")}
-                        onClick={() => void markAllRead(recentSessions.filter((s) => s.unread))}
-                        className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                      />
-                    }
-                  >
-                    <CheckCheckIcon className="size-3.5" />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
-                </Tooltip>
-              )}
-            </SidebarGroupLabel>
+            <SectionHeader
+              label={t("shell.navRecent")}
+              open={recentSectionOpen}
+              actions={
+                recentHasUnread ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={t("wb.markAllRead")}
+                          onClick={() => void markAllRead(recentSessions.filter((s) => s.unread))}
+                          className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                        />
+                      }
+                    >
+                      <CheckCheckIcon className="size-3.5" />
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
+                  </Tooltip>
+                ) : null
+              }
+            />
             <CollapsibleContent className="-mx-1 px-1">
               <SidebarGroupContent className="py-1">
                 <SidebarMenu>

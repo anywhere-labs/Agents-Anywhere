@@ -114,8 +114,11 @@ describe("WorkbenchSidebar active project actions & smooth section disclosure", 
     expect(sidebarSrc).toContain('keepActionsVisible && "pointer-events-auto opacity-100"')
   })
 
-  it("rotates a single chevron in SectionTrigger instead of icon swapping", () => {
+  it("rotates a single chevron in SectionHeader next to section actions and uses ListFilterIcon for project filters", () => {
     expect(sidebarSrc).not.toContain("ChevronDownIcon")
     expect(sidebarSrc).toContain('open && "rotate-90"')
+    expect(sidebarSrc).toContain('data-slot="section-collapse-toggle"')
+    expect(sidebarSrc).toContain('data-slot="sidebar-projects-filter"')
+    expect(sidebarSrc).toContain("<ListFilterIcon")
   })
 })
