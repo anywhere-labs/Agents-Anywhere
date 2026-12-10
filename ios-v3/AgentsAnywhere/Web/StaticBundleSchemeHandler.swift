@@ -7,7 +7,8 @@ import WebKit
 /// `http.request` channel via Swift `URLSession`, avoiding WKURLSchemeHandler POST-body and CORS pitfalls.
 final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "aa-app"
-    static let entryURL = URL(string: "aa-app://app/index.html")!
+    /// Matches Next.js `AA_MOBILE_EMBED=1` static export route `/embed/index.html`; falls back cleanly to `/index.html`.
+    static let entryURL = URL(string: "aa-app://app/embed/index.html")!
 
     private let bundleRoot: URL
 

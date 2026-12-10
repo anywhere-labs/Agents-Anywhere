@@ -206,9 +206,7 @@ struct SidebarView: View {
     private var bottomGlassBar: some View {
         HStack(spacing: 10) {
             AppGlassButton("新对话", systemImage: "square.and.pencil", style: .prominent, maxWidth: nil) {
-                if let onlineDevice = model.devices.first(where: { $0.presence == "online" }) {
-                    onSelectDestination(.device(deviceID: onlineDevice.id))
-                }
+                model.showingNewConversation = true
             }
             Spacer(minLength: 10)
             AppGlassButton(systemImage: "gearshape") {

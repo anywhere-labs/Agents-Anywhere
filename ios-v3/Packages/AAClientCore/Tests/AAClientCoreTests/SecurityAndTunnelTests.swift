@@ -92,3 +92,19 @@ private struct FakeTunnelIssuer: TunnelIssuer {
         }
     }
 }
+
+@Test func attachmentCryptoRoundTripMatchesConnectorLayout() throws {
+    let plaintext = Data("Hello Agents Anywhere E2EE attachment payload 🚀".utf8)
+    let sealed = try AttachmentCrypto.sealOneTime(plaintext)
+    #expect(Base64URL.decode(sealed.keyBase64URL)?.count == 32)
+    #expect(Base64URL.decode(sealed.ivBase64URL)?.count == 12)
+    #expect(sealed.ciphertextAndTag.count == plaintext.count + 16)
+    #expect(sealed.sha256Hex.count == 64)
+
+    let opened = try AttachmentCrypto.openOneTime(
+        sealed.ciphertextAndTag,
+        keyBase64URL: sealed.keyBase64URL,
+        ivBase64URL: sealed.ivBase64URL
+    )
+    #expect(opened == plaintext)
+}

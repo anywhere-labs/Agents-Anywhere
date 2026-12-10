@@ -1,7 +1,11 @@
 // Universal embedded-page container hosting `web-v3` body views (Chat / Device / Drive) underneath
-// a 100% native Liquid Glass `UINavigationBar` with `setContentScrollView` scroll-edge penetration,
-// declarative `chrome.actions` top-right glass buttons, whitelisted `rpc.*` / `http.request` proxying,
-// and native UIKit overlay takeover (`ui.confirm`, `ui.menu`, `ui.prompt`, `ui.toast`, `SFSafariViewController`).
+// a 100% native Liquid Glass `UINavigationBar` with `setContentScrollView` scroll-edge penetration:
+// - For `.conversation`: mounts sibling `ChromeLayerView` + `ConversationChromeOverlay` (ApprovalDock,
+//   Liquid Glass `ChatComposer`, Queue strip, Scroll-to-bottom pill) pinned to `keyboardLayoutGuide`,
+//   plus native top-right Side Panel & Session Menu buttons, driving real AAP v0.1 streams.
+// - For `.device` / `.drive`: removes chat chrome, hosts full-bleed `web-v3` body with dynamic native
+//   Liquid Glass top-right `chrome.actions` buttons and native UIKit overlay takeover (`ui.confirm`,
+//   `ui.menu`, `ui.prompt`, `ui.toast`, `SFSafariViewController`).
 
 import AAClientCore
 import MeshCall
@@ -22,6 +26,13 @@ final class EmbeddedWebPageViewController: UIViewController {
     private var activeStreams: [String: Task<Void, Never>] = [:]
     private var emptyHosting: UIHostingController<EmptyHomeView>?
 
+    // Conversation-specific native chrome layer (sibling above WKWebView)
+    private var conversationModel: ConversationModel?
+    private let editorController = ComposerEditorController()
+    private let chromeLayer = ChromeLayerView()
+    private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
+    private var chromeBottomInset: CGFloat = 0
+
     init(model: AppModel, webHost: NativeWebViewHost) {
         self.model = model
         self.webHost = webHost
@@ -34,6 +45,7 @@ final class EmbeddedWebPageViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        setupChromeLayer()
         bindBridge()
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
@@ -57,18 +69,38 @@ final class EmbeddedWebPageViewController: UIViewController {
         pushThemeAndInsets()
     }
 
+    private func setupChromeLayer() {
+        chromeLayer.translatesAutoresizingMaskIntoConstraints = false
+        chromeLayer.backgroundColor = .clear
+        chromeLayer.isHidden = true
+        view.addSubview(chromeLayer)
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            chromeLayer.topAnchor.constraint(equalTo: guide.topAnchor),
+            chromeLayer.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            chromeLayer.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            chromeLayer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+    }
+
     func configure(for destination: MainDestination, showsMenuButton: Bool) {
+        let destinationChanged = (currentDestination != destination)
         self.currentDestination = destination
         self.showsMenuButton = showsMenuButton
-        self.dynamicActions = []
-
-        updateNavigationBar()
+        if destinationChanged {
+            self.dynamicActions = []
+        }
 
         switch destination {
         case .empty:
+            teardownConversationChrome()
             showEmptyPlaceholder(true)
+
         case .conversation(let deviceID, let sessionID):
             showEmptyPlaceholder(false)
+            if destinationChanged || conversationModel?.deviceID != deviceID || conversationModel?.sessionID != sessionID {
+                mountConversationChrome(deviceID: deviceID, sessionID: sessionID)
+            }
             let device = model.devices.first(where: { $0.id == deviceID })
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "chat",
@@ -77,7 +109,9 @@ final class EmbeddedWebPageViewController: UIViewController {
                 encrypted: device?.modeHint == "encrypted",
                 me: model.currentUser?.label
             )))
+
         case .device(let deviceID):
+            teardownConversationChrome()
             showEmptyPlaceholder(false)
             let device = model.devices.first(where: { $0.id == deviceID })
             webHost.send(.chromeRoute(BridgeRoute(
@@ -85,11 +119,112 @@ final class EmbeddedWebPageViewController: UIViewController {
                 deviceID: deviceID,
                 encrypted: device?.modeHint == "encrypted"
             )))
+
         case .drive(let path):
+            teardownConversationChrome()
             showEmptyPlaceholder(false)
             webHost.send(.chromeRoute(BridgeRoute(kind: "drive", path: path)))
         }
+
+        updateNavigationBar()
         pushThemeAndInsets()
+    }
+
+    // MARK: - Conversation Native Chrome Mount / Teardown
+
+    private func mountConversationChrome(deviceID: String, sessionID: String) {
+        teardownConversationChrome()
+
+        let conv = ConversationModel(deviceID: deviceID, sessionID: sessionID, appModel: model, webHost: webHost)
+        self.conversationModel = conv
+
+        let overlay = ConversationChromeOverlay(
+            conversation: conv,
+            editor: editorController,
+            onSend: { [weak self] delivery in
+                self?.triggerSend(delivery: delivery)
+            },
+            onStop: { [weak conv] in
+                guard let conv else { return }
+                Task { await conv.interrupt() }
+            },
+            onOpenOptions: { [weak self, weak conv] in
+                guard let self, let conv else { return }
+                let sheet = UIHostingController(rootView: ComposerOptionsSheet(conversation: conv))
+                self.present(sheet, animated: true)
+            },
+            onScrollToBottom: { [weak self] in
+                self?.webHost.send(.scroll(to: "bottom"))
+            },
+            onOpenURL: { [weak self] url in
+                self?.presentSafari(url: url)
+            },
+            onRegionsChanged: { [weak self] regions, bottomHeight in
+                guard let self else { return }
+                self.chromeLayer.regions = regions
+                if abs(self.chromeBottomInset - bottomHeight) > 0.5 {
+                    self.chromeBottomInset = bottomHeight
+                    self.pushThemeAndInsets()
+                }
+            }
+        )
+
+        let host = UIHostingController(rootView: overlay)
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        chromeLayer.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: chromeLayer.topAnchor),
+            host.view.leadingAnchor.constraint(equalTo: chromeLayer.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: chromeLayer.trailingAnchor),
+            host.view.bottomAnchor.constraint(equalTo: chromeLayer.bottomAnchor),
+        ])
+        host.didMove(toParent: self)
+        chromeHosting = host
+        chromeLayer.isHidden = false
+        view.bringSubviewToFront(chromeLayer)
+
+        conv.start()
+        observeConversationTitle(conv)
+    }
+
+    private func observeConversationTitle(_ conv: ConversationModel) {
+        withObservationTracking {
+            _ = conv.session?.title
+            _ = conv.isStreaming
+        } onChange: { [weak self, weak conv] in
+            DispatchQueue.main.async {
+                guard let self, let conv, self.conversationModel === conv else { return }
+                self.updateNavigationBar()
+                self.observeConversationTitle(conv)
+            }
+        }
+    }
+
+    private func teardownConversationChrome() {
+        conversationModel?.stopWatching()
+        conversationModel = nil
+        if let host = chromeHosting {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            chromeHosting = nil
+        }
+        chromeLayer.regions = []
+        chromeLayer.isHidden = true
+        chromeBottomInset = 0
+    }
+
+    private func triggerSend(delivery: String) {
+        guard let conv = conversationModel else { return }
+        Task { [weak self, weak conv] in
+            guard let self, let conv else { return }
+            guard let committed = await self.editorController.committedTextForSend() else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            await conv.send(committedText: committed, delivery: delivery)
+        }
     }
 
     // MARK: - Native Liquid Glass Navigation Bar
@@ -113,8 +248,11 @@ final class EmbeddedWebPageViewController: UIViewController {
             case .empty:
                 navigationItem.title = "Agents Anywhere"
             case .conversation(let deviceID, _):
-                let devName = model.devices.first(where: { $0.id == deviceID })?.name ?? "对话"
-                navigationItem.title = devName
+                if let title = conversationModel?.session?.title, !title.isEmpty {
+                    navigationItem.title = title
+                } else {
+                    navigationItem.title = model.devices.first(where: { $0.id == deviceID })?.name ?? "对话"
+                }
             case .device(let deviceID):
                 navigationItem.title = model.devices.first(where: { $0.id == deviceID })?.name ?? "设备"
             case .drive:
@@ -122,9 +260,31 @@ final class EmbeddedWebPageViewController: UIViewController {
             }
         }
 
-        if dynamicActions.isEmpty {
-            navigationItem.rightBarButtonItems = nil
-        } else {
+        if case .conversation(let deviceID, let sessionID) = currentDestination {
+            let panelButton = UIBarButtonItem(
+                image: UIImage(systemName: "sidebar.right"),
+                primaryAction: UIAction(title: "文件与终端") { [weak self] _ in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self?.presentPanelSheet(PanelSheetRequest(
+                        deviceID: deviceID,
+                        sessionID: sessionID,
+                        initialTab: "files",
+                        path: nil,
+                        slotID: nil,
+                        terminalID: nil
+                    ))
+                }
+            )
+            let menuButton = UIBarButtonItem(
+                image: UIImage(systemName: "ellipsis.circle"),
+                menu: UIMenu(children: [
+                    UIDeferredMenuElement.uncached { [weak self] completion in
+                        completion(self?.conversationMenuItems(deviceID: deviceID, sessionID: sessionID) ?? [])
+                    }
+                ])
+            )
+            navigationItem.rightBarButtonItems = [menuButton, panelButton]
+        } else if !dynamicActions.isEmpty {
             navigationItem.rightBarButtonItems = dynamicActions.map { action in
                 let item = UIBarButtonItem(
                     image: UIImage(systemName: action.symbol) ?? UIImage(systemName: "ellipsis.circle"),
@@ -137,11 +297,109 @@ final class EmbeddedWebPageViewController: UIViewController {
                 item.accessibilityLabel = action.label
                 return item
             }
+        } else {
+            navigationItem.rightBarButtonItems = nil
         }
+    }
+
+    private func conversationMenuItems(deviceID: String, sessionID: String) -> [UIMenuElement] {
+        var items: [UIMenuElement] = [
+            UIAction(title: "重命名对话", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                self?.promptRenameSession()
+            },
+            UIAction(title: "分叉对话", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
+                guard let self, let conv = self.conversationModel else { return }
+                Task {
+                    if let forked = await conv.forkSession() {
+                        self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
+                        self.configure(for: self.model.destination, showsMenuButton: self.showsMenuButton)
+                    }
+                }
+            },
+            UIAction(title: "查看所属设备", image: UIImage(systemName: "laptopcomputer")) { [weak self] _ in
+                guard let self else { return }
+                self.model.destination = .device(deviceID: deviceID)
+                self.configure(for: self.model.destination, showsMenuButton: self.showsMenuButton)
+            },
+            UIAction(title: "复制会话 ID", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                UIPasteboard.general.string = sessionID
+                self?.presentNativeToast(message: "已复制会话 ID")
+            },
+        ]
+
+        var danger: [UIMenuElement] = []
+        if conversationModel?.isStreaming == true {
+            danger.append(UIAction(title: "停止执行", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { [weak self] _ in
+                guard let conv = self?.conversationModel else { return }
+                Task { await conv.interrupt() }
+            })
+        }
+        danger.append(UIAction(title: "删除对话", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            self?.confirmDeleteSession()
+        })
+        items.append(UIMenu(options: .displayInline, children: danger))
+        return items
+    }
+
+    private func promptRenameSession() {
+        let alert = UIAlertController(title: "重命名对话", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = self.conversationModel?.session?.title
+            field.placeholder = "输入新标题"
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let title = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty,
+                  let conv = self?.conversationModel
+            else { return }
+            Task { await conv.rename(title: title) }
+        })
+        present(alert, animated: true)
+    }
+
+    private func confirmDeleteSession() {
+        let alert = UIAlertController(title: "删除对话", message: "将永久删除该对话及其设备端附件目录。", preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self, let conv = self.conversationModel else { return }
+            Task {
+                if await conv.deleteSession() {
+                    self.model.destination = .empty
+                    self.configure(for: .empty, showsMenuButton: self.showsMenuButton)
+                    self.model.refreshSessionLists()
+                }
+            }
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = alert.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        present(alert, animated: true)
+    }
+
+    private func presentPanelSheet(_ request: PanelSheetRequest) {
+        let vc = ConversationPanelViewController(model: model, request: request)
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .large
+            sheet.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
+    }
+
+    private func presentSafari(url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        let safari = SFSafariViewController(url: url)
+        safari.modalPresentationStyle = .pageSheet
+        present(safari, animated: true)
     }
 
     @objc private func menuButtonPressed() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        editorController.finishEditing()
         onMenuTapped?()
     }
 
@@ -150,15 +408,14 @@ final class EmbeddedWebPageViewController: UIViewController {
     private func attachWebViewIfNeeded() {
         guard webView == nil, view.window != nil else { return }
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let insets = currentInsets()
-        let wv = webHost.ensureWebView(initialScheme: scheme, initialInsets: insets)
+        let wv = webHost.ensureWebView(initialScheme: scheme, initialInsets: currentInsets())
         wv.frame = view.bounds
         wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         wv.alpha = webHost.isReady ? 1 : 0
         view.insertSubview(wv, at: 0)
         self.webView = wv
 
-        // Critical for native Liquid Glass feel: top navigation bar scroll edge blur reacts directly to WebView scroll.
+        // Native Liquid Glass scroll-edge blur reacts directly to WebView document scroll.
         setContentScrollView(wv.scrollView, for: .top)
         pushThemeAndInsets()
     }
@@ -166,7 +423,7 @@ final class EmbeddedWebPageViewController: UIViewController {
     private func currentInsets() -> BridgeInsets {
         BridgeInsets(
             top: Double(view.safeAreaInsets.top),
-            bottom: Double(view.safeAreaInsets.bottom),
+            bottom: Double(view.safeAreaInsets.bottom + chromeBottomInset),
             left: Double(view.safeAreaInsets.left),
             right: Double(view.safeAreaInsets.right)
         )
@@ -227,6 +484,9 @@ final class EmbeddedWebPageViewController: UIViewController {
         case .ready:
             break
 
+        case .scrollState(let atBottom, _):
+            conversationModel?.isAtBottom = atBottom
+
         case .haptic(let kind):
             switch kind {
             case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -244,11 +504,55 @@ final class EmbeddedWebPageViewController: UIViewController {
             self.dynamicActions = actions
             self.updateNavigationBar(customTitle: title)
 
+        case .aapLoadOlder(_, _, let beforeSeq, let epoch):
+            guard let conv = conversationModel else { return }
+            Task { await conv.loadOlder(beforeTurnSeq: beforeSeq, requestedEpoch: epoch) }
+
+        case .aapInteract(_, _, let interactionID, let actionID, let input):
+            guard let conv = conversationModel else { return }
+            Task { await conv.interact(interactionID: interactionID, actionID: actionID, input: input) }
+
+        case .aapOpenSlot(let deviceID, let sessionID, let slotID):
+            presentPanelSheet(PanelSheetRequest(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                initialTab: "slot",
+                path: nil,
+                slotID: slotID,
+                terminalID: nil
+            ))
+
+        case .navOpenFile(let deviceID, let path, _):
+            presentPanelSheet(PanelSheetRequest(
+                deviceID: deviceID,
+                sessionID: conversationModel?.sessionID,
+                initialTab: "files",
+                path: path,
+                slotID: nil,
+                terminalID: nil
+            ))
+
+        case .navOpenPanel(let tab, let path, let slotID, let terminalID):
+            let activeDeviceID: String? = {
+                switch currentDestination {
+                case .conversation(let d, _), .device(let d): return d
+                default: return nil
+                }
+            }()
+            if let deviceID = activeDeviceID {
+                presentPanelSheet(PanelSheetRequest(
+                    deviceID: deviceID,
+                    sessionID: conversationModel?.sessionID,
+                    initialTab: tab,
+                    path: path,
+                    slotID: slotID,
+                    terminalID: terminalID
+                ))
+            }
+
         case .navOpenPreview(let urlString), .navOpenLink(let urlString):
-            if let url = URL(string: urlString), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                let safari = SFSafariViewController(url: url)
-                safari.modalPresentationStyle = .pageSheet
-                present(safari, animated: true)
+            if let url = URL(string: urlString) {
+                presentSafari(url: url)
             }
 
         case .navOpenDrive(let refOrPath):
@@ -377,7 +681,7 @@ final class EmbeddedWebPageViewController: UIViewController {
             label.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
             label.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
             blur.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            blur.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+            blur.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -(24 + chromeBottomInset)),
             blur.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -40),
         ])
 

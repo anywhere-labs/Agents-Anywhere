@@ -39,6 +39,9 @@ private struct RootContainerView: View {
                             appDelegate.requestPushPermissionsAndRegister()
                         })
                     }
+                    .sheet(isPresented: $model.showingNewConversation) {
+                        NewConversationSheet(model: model)
+                    }
                     .sheet(item: $model.pairingDeviceTarget) { device in
                         SASPairingView(model: model, device: device)
                     }

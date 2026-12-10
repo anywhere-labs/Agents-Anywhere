@@ -42,6 +42,7 @@ final class AppModel {
 
     var destination: MainDestination = .empty
     var showingSettings = false
+    var showingNewConversation = false
     var pairingDeviceTarget: ListDevicesResponseDeviceRecord?
     var pushState = PushSyncState()
     var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true
@@ -169,6 +170,14 @@ final class AppModel {
 
     func clearCache() async {
         await cache?.clear()
+    }
+
+    func loadCachedSnapshot(deviceID: String, sessionID: String) async -> CachedAAPSnapshot? {
+        await cache?.conversationSnapshot(deviceID: deviceID, sessionID: sessionID)
+    }
+
+    func saveCachedSnapshot(_ snapshot: CachedAAPSnapshot) async {
+        await cache?.saveConversationSnapshot(snapshot)
     }
 
     // MARK: - Live Streams & Offline Hydration
