@@ -30,7 +30,7 @@ class DrivePolicyDefaults:
     max_file_bytes: int = 2048 * MIB
     default_ttl_seconds: int = 7 * DAY_SECONDS
     max_ttl_seconds: int = 30 * DAY_SECONDS
-    rpc_direct_max_bytes: int = 8 * MIB
+    rpc_direct_max_bytes: int = 10 * MIB
 
 
 @dataclass(frozen=True)

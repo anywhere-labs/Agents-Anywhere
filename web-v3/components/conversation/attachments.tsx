@@ -78,8 +78,8 @@ export function useTransferPorts(
   const serverUrl = activeAccount?.serverUrl
   if (!manager || !device) return null
   return {
-    saveAttachment: (payload) => manager.saveAttachment(device, payload),
-    fetchDriveFile: (payload) => manager.fetchDriveFile(device, payload),
+    saveAttachment: (payload, options) => manager.saveAttachment(device, payload, options),
+    fetchDriveFile: (payload, options) => manager.fetchDriveFile(device, payload, options),
     ...(serverUrl
       ? {
           createUpload: async (payload) => createDriveUpload(serverUrl, await getFreshAccessToken(), payload),
@@ -117,6 +117,7 @@ export function useDraftAttachments(opts: {
     itemsRef.current = items
   }, [items])
   const live = useRef(new Map<string, Promise<AttachmentRef | null>>())
+  const controllers = useRef(new Map<string, AbortController>())
   const optsRef = useRef(opts)
   useEffect(() => {
     optsRef.current = opts
@@ -134,6 +135,8 @@ export function useDraftAttachments(opts: {
       if (d.ref) return Promise.resolve(d.ref)
       if (d.route.kind === "reject") return Promise.resolve(null)
       const route = d.route
+      const controller = new AbortController()
+      controllers.current.set(d.id, controller)
       const job = (async () => {
         const { ports, encrypted, cwd } = optsRef.current
         if (!ports) {
@@ -148,12 +151,17 @@ export function useDraftAttachments(opts: {
             cwd,
             encrypted,
             ports,
+            signal: controller.signal,
             onProgress: (p) => set(d.id, { status: p.phase, sent: p.sent }),
           })
+          if (controller.signal.aborted) return null
           if (d.preview) rememberPreview(ref.path, d.preview)
           set(d.id, { status: "ready", sent: d.file.size, ref })
           return ref
         } catch (err) {
+          if (controller.signal.aborted || (err instanceof TransferError && err.code === "aborted")) {
+            return null
+          }
           const message =
             err instanceof TransferError && err.code === "unimplemented"
               ? t("attach.unimplemented", { limit: limitText })
@@ -162,6 +170,7 @@ export function useDraftAttachments(opts: {
           return null
         } finally {
           live.current.delete(d.id)
+          if (controllers.current.get(d.id) === controller) controllers.current.delete(d.id)
         }
       })()
       live.current.set(d.id, job)
@@ -218,7 +227,7 @@ export function useDraftAttachments(opts: {
         if (!mountedRef.current) return
 
         const rejectedFolders: string[] = []
-        const { rpcMaxBytes, quota, sessionId } = optsRef.current
+        const { rpcMaxBytes, quota, sessionId, encrypted } = optsRef.current
         const existingRefPaths = new Set(
           itemsRef.current
             .filter((x) => x.ref?.isFileRef)
@@ -275,7 +284,7 @@ export function useDraftAttachments(opts: {
           const image = isImageAttachmentFile(file)
           const id = Math.random().toString(36).slice(2, 10)
           const preview = image ? URL.createObjectURL(file) : undefined
-          const route = planTransfer(file.size, { rpcMaxBytes, quota })
+          const route = planTransfer(file.size, { rpcMaxBytes, quota, encrypted })
           const base = { id, file, image, preview, route, sent: 0 }
           if (room <= 0) {
             added.push({
@@ -319,6 +328,11 @@ export function useDraftAttachments(opts: {
   )
 
   const remove = useCallback((id: string) => {
+    const ctrl = controllers.current.get(id)
+    if (ctrl) {
+      ctrl.abort()
+      controllers.current.delete(id)
+    }
     const d = itemsRef.current.find((x) => x.id === id)
     if (d?.preview && !d.ref) URL.revokeObjectURL(d.preview)
     setItems((all) => all.filter((x) => x.id !== id))
@@ -328,17 +342,27 @@ export function useDraftAttachments(opts: {
   const clear = useCallback((ids?: string[]) => {
     const drop = ids ? new Set(ids) : null
     for (const d of itemsRef.current) {
-      if ((!drop || drop.has(d.id)) && d.preview && !d.ref) {
-        URL.revokeObjectURL(d.preview)
+      if (!drop || drop.has(d.id)) {
+        const ctrl = controllers.current.get(d.id)
+        if (ctrl) {
+          ctrl.abort()
+          controllers.current.delete(d.id)
+        }
+        if (d.preview && !d.ref) {
+          URL.revokeObjectURL(d.preview)
+        }
       }
     }
     setItems((all) => (drop ? all.filter((x) => !drop.has(x.id)) : []))
     itemsRef.current = drop ? itemsRef.current.filter((x) => !drop.has(x.id)) : []
   }, [])
 
-  // Revoke any unattached draft previews when the composer unmounts.
+  // Abort in-flight uploads and revoke any unattached draft previews when the composer unmounts.
   useEffect(() => {
+    const activeControllers = controllers.current
     return () => {
+      for (const ctrl of activeControllers.values()) ctrl.abort()
+      activeControllers.clear()
       for (const d of itemsRef.current) {
         if (d.preview && !d.ref) URL.revokeObjectURL(d.preview)
       }

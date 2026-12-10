@@ -99,11 +99,11 @@ export function toDeviceMeshCallError(err: unknown): MeshCallError {
   throw err;
 }
 
-export const MAX_FS_READ_BYTES = 5 * 1024 * 1024; // 5 MiB
+export const MAX_FS_READ_BYTES = 5 * 1024 * 1024; // 5 MiB per fs_read chunk
 export const MAX_FS_WRITE_BYTES = 8 * 1024 * 1024; // 8 MiB
-export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MiB direct RPC attachment cap
 export const DEFAULT_MAX_DRIVE_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB fallback for downloads
-export const DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS = 5 * 60_000; // 5 minutes per drive transfer
+export const DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS = 30 * 60_000; // 30 minutes upper bound per drive transfer
 export const DEFAULT_FS_LIST_MAX_ENTRIES = 5000;
 export const DEFAULT_GIT_DIFF_MAX_BYTES = 512 * 1024; // 512 KiB
 

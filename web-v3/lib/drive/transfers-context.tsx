@@ -15,7 +15,7 @@ import { toast } from "sonner"
 import { driveErrorMessage, driveUploadRejection } from "@/components/drive/drive-labels"
 import { useI18n } from "@/components/i18n-provider"
 import { completeDriveUpload, createDriveUpload, deleteDriveFile } from "@/lib/api/control-http"
-import { TransferError } from "@/lib/attachments/transfer"
+import { computeDeviceDriveTimeoutMs, TransferError } from "@/lib/attachments/transfer"
 import { planDriveUpload } from "@/lib/drive/entries"
 import { DRIVE_ROOT, driveFileHref, driveTransfersHref } from "@/lib/drive/paths"
 import { uploadBytesToDrive, uploadToDrive } from "@/lib/drive/upload"
@@ -76,10 +76,7 @@ export const DEVICE_DRIVE_UPLOAD_MAX = LEGACY_DEVICE_DRIVE_UPLOAD_MAX
 const DEVICE_STAT_TIMEOUT_MS = 120_000
 
 /** Bounded RPC deadline for `Device/push_drive_file` (2 min min, +2s/MiB, 30 min max). */
-export function computeDevicePushTimeoutMs(sizeBytes: number): number {
-  const mib = Math.max(0, Math.ceil(sizeBytes / (1024 * 1024)))
-  return Math.max(120_000, Math.min(1_800_000, 120_000 + mib * 2_000))
-}
+export const computeDevicePushTimeoutMs = computeDeviceDriveTimeoutMs
 
 const MIME_BY_EXT: Record<string, string> = {
   png: "image/png",

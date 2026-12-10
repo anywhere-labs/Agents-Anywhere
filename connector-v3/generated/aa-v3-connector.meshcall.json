@@ -11167,7 +11167,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
+          "description": "Save a base64-encoded attachment (up to 10 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
