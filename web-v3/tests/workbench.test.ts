@@ -18,7 +18,7 @@ import {
   splitAgents,
   type ListedAgent,
 } from "@/lib/workbench/agents"
-import { rememberStart, toggleIn, updateLocalPrefs } from "@/lib/workbench/local-prefs"
+import { rememberStart, rememberStartSelection, toggleIn, updateLocalPrefs } from "@/lib/workbench/local-prefs"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { changedPicks, withPicks } from "@/lib/workbench/prepared-agent"
@@ -456,6 +456,59 @@ describe("local workbench preferences", () => {
     expect(second.cwdByDevice).toEqual({ d1: "/x" })
     // Starting in the home directory makes it the default again.
     expect(rememberStart(second, "d1", "pi", null).cwdByDevice).toEqual({})
+  })
+
+  it("immediately persists individual /new picks (device, agent, directory, and config options) without creating a session", () => {
+    const s1 = rememberStartSelection(null, { deviceId: "d1" })
+    expect(s1.deviceId).toBe("d1")
+
+    const s2 = rememberStartSelection(s1, { deviceId: "d1", agent: "claude" })
+    expect(s2.agentByDevice).toEqual({ d1: "claude" })
+
+    const s3 = rememberStartSelection(s2, { deviceId: "d1", cwd: "/repo/app" })
+    expect(s3.cwdByDevice).toEqual({ d1: "/repo/app" })
+
+    const s4 = rememberStartSelection(s3, {
+      deviceId: "d1",
+      agent: "claude",
+      configPatch: { model: "claude-opus-4-6" },
+    })
+    const s5 = rememberStartSelection(s4, {
+      deviceId: "d1",
+      agent: "claude",
+      configPatch: { effort: "high", mode: "acceptEdits" },
+    })
+    expect(s5.configByDeviceAgent).toEqual({
+      "d1:claude": { model: "claude-opus-4-6", effort: "high", mode: "acceptEdits" },
+    })
+
+    // Switching device keeps d1's agent, cwd, and config intact.
+    const s6 = rememberStartSelection(s5, { deviceId: "d2", agent: "codex", configPatch: { model: "gpt-5.4" } })
+    expect(s6.deviceId).toBe("d2")
+    expect(s6.agentByDevice).toEqual({ d1: "claude", d2: "codex" })
+    expect(s6.cwdByDevice).toEqual({ d1: "/repo/app" })
+    expect(s6.configByDeviceAgent).toEqual({
+      "d1:claude": { model: "claude-opus-4-6", effort: "high", mode: "acceptEdits" },
+      "d2:codex": { model: "gpt-5.4" },
+    })
+
+    // Clearing directory to null persists temporary chat mode without losing config picks.
+    const s7 = rememberStartSelection(s6, { deviceId: "d1", cwd: null })
+    expect(s7.cwdByDevice).toEqual({})
+    expect(s7.configByDeviceAgent?.["d1:claude"]).toEqual({
+      model: "claude-opus-4-6",
+      effort: "high",
+      mode: "acceptEdits",
+    })
+
+    // Full rememberStart preserves previously saved configByDeviceAgent.
+    const s8 = rememberStart(s7, "d1", "claude", "/repo/next")
+    expect(s8.cwdByDevice).toEqual({ d1: "/repo/next" })
+    expect(s8.configByDeviceAgent?.["d1:claude"]).toEqual({
+      model: "claude-opus-4-6",
+      effort: "high",
+      mode: "acceptEdits",
+    })
   })
 })
 
