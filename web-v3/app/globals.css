@@ -1150,3 +1150,45 @@ html:has([data-workbench-shell][data-mobile-shell="true"]) body {
     transition-behavior: allow-discrete;
   }
 }
+
+/* Mobile model/config picker drill-down directional crossfade + zero-jitter bottom anchor while morphing. */
+[data-aa-morph-anchor="top"] {
+  position: fixed !important;
+  top: auto !important;
+  right: auto !important;
+  left: var(--aa-morph-left) !important;
+  bottom: var(--aa-morph-bottom) !important;
+  transform: none !important;
+}
+@keyframes aa-picker-slide-forward {
+  from {
+    opacity: 0;
+    translate: 10px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes aa-picker-slide-back {
+  from {
+    opacity: 0;
+    translate: -10px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+.aa-picker-view-forward {
+  animation: aa-picker-slide-forward 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.aa-picker-view-back {
+  animation: aa-picker-slide-back 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aa-picker-view-forward,
+  .aa-picker-view-back {
+    animation: none;
+  }
+}

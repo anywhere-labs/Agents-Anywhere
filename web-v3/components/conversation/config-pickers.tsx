@@ -5,7 +5,7 @@
 // chip — an icon for how much the agent may do unasked (amber when it asks nothing) and the mode's name. Each choice
 // goes through set_config (before the conversation exists: kept and passed to create).
 import type * as React from "react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ChevronLeftIcon,
@@ -789,6 +789,36 @@ function EffortSlider({
  * `place="model"`: the model / thinking / other options chip on the left; `place="mode"`: the permission chip on the
  * right. `loading`: the agent has not reported its options yet.
  */
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
+
+export function shouldAnimateMobilePickerMorph(
+  fromHeight: number | null,
+  toHeight: number,
+  reducedMotion: boolean
+): boolean {
+  if (fromHeight === null || reducedMotion) return false
+  return Math.abs(toHeight - fromHeight) >= 2
+}
+
+export function calibrateMorphBottomPin(input: {
+  initLeft: number
+  initBottom: number
+  targetLeft: number
+  targetBottom: number
+  actualLeft: number
+  actualBottom: number
+}): { left: number; bottom: number; adjusted: boolean } {
+  const dy = input.actualBottom - input.targetBottom
+  const dx = input.targetLeft - input.actualLeft
+  const adjustY = Math.abs(dy) > 0.25
+  const adjustX = Math.abs(dx) > 0.25
+  return {
+    left: adjustX ? input.initLeft + dx : input.initLeft,
+    bottom: adjustY ? input.initBottom + dy : input.initBottom,
+    adjusted: adjustX || adjustY,
+  }
+}
+
 export function ConfigPickers({
   config,
   agent,
@@ -813,20 +843,165 @@ export function ConfigPickers({
   const phone = useIsMobile()
   const [open, setOpen] = useState(false)
   const [openSubId, setOpenSubId] = useState<string | null>(null)
+  const [morphDir, setMorphDir] = useState<"forward" | "back" | null>(null)
   const [hoverEffortIndex, setHoverEffortIndex] = useState<number | null>(null)
   const [menuCardEl, setMenuCardEl] = useState<HTMLDivElement | null>(null)
   const menuContentRef = useRef<HTMLDivElement>(null)
+  const morphFromHeightRef = useRef<number | null>(null)
+  const morphAnchorRef = useRef<{ left: number; bottom: number } | null>(null)
+
+  const navigateMobileSub = (nextSubId: string | null) => {
+    const contentEl = menuContentRef.current
+    if (phone && contentEl && nextSubId !== openSubId) {
+      morphFromHeightRef.current = contentEl.getBoundingClientRect().height
+      const popupEl = contentEl.closest<HTMLElement>('[data-slot="dropdown-menu-content"]')
+      const positionerEl = popupEl?.parentElement ?? null
+      if (popupEl?.dataset.side === "top" && positionerEl) {
+        const rect = positionerEl.getBoundingClientRect()
+        morphAnchorRef.current = { left: rect.left, bottom: rect.bottom }
+      } else {
+        morphAnchorRef.current = null
+      }
+      setMorphDir(nextSubId ? "forward" : "back")
+    }
+    setOpenSubId(nextSubId)
+  }
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen)
     if (!nextOpen) {
+      morphFromHeightRef.current = null
+      morphAnchorRef.current = null
+      setMorphDir(null)
       setOpenSubId(null)
       setHoverEffortIndex(null)
     }
   }
 
+  // Smoothly animate the mobile popover height when drilling into / returning from the model list or sub-options.
+  // While morphing a top-anchored popup (`side="top"`), lock the Floating UI positioner to its exact bottom edge so
+  // the card stretches purely upward (and contracts purely downward) with zero 1-frame ResizeObserver jitter.
+  useIsomorphicLayoutEffect(() => {
+    const el = menuContentRef.current
+    const popupEl = el?.closest<HTMLElement>('[data-slot="dropdown-menu-content"]') ?? null
+    const positionerEl = popupEl?.parentElement ?? null
+    const releasePositionerPin = () => {
+      if (!positionerEl) return
+      delete positionerEl.dataset.aaMorphAnchor
+      positionerEl.style.removeProperty("--aa-morph-left")
+      positionerEl.style.removeProperty("--aa-morph-bottom")
+    }
+
+    if (!open || !phone || !el) {
+      morphFromHeightRef.current = null
+      morphAnchorRef.current = null
+      releasePositionerPin()
+      if (el) {
+        el.style.height = ""
+        el.style.transition = ""
+        el.style.overflowY = ""
+      }
+      return
+    }
+    const fromHeight = morphFromHeightRef.current
+    const anchorRect = morphAnchorRef.current
+    morphFromHeightRef.current = null
+    morphAnchorRef.current = null
+    if (fromHeight === null) return
+
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
+    // Measure the natural target height (already clamped by CSS max-h) before starting the height transition.
+    el.style.transition = ""
+    el.style.height = ""
+    el.style.overflowY = ""
+    const toHeight = el.getBoundingClientRect().height
+
+    // Pre-align scroll offset to the checked option using target height so it never jumps at animation end.
+    const checked = el.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
+    if (checked && checked.offsetTop > toHeight * 0.6) {
+      el.scrollTop = Math.max(0, checked.offsetTop - toHeight / 2 + checked.offsetHeight / 2)
+    } else {
+      el.scrollTop = 0
+    }
+
+    if (!shouldAnimateMobilePickerMorph(fromHeight, toHeight, reducedMotion)) {
+      releasePositionerPin()
+      return
+    }
+
+    el.style.height = `${fromHeight}px`
+    el.style.overflowY = "hidden"
+
+    const pinnedTop = Boolean(positionerEl && popupEl?.dataset.side === "top" && anchorRect)
+    if (pinnedTop && positionerEl && anchorRect) {
+      const initBottom = document.documentElement.clientHeight - anchorRect.bottom
+      positionerEl.style.setProperty("--aa-morph-left", `${anchorRect.left}px`)
+      positionerEl.style.setProperty("--aa-morph-bottom", `${initBottom}px`)
+      positionerEl.dataset.aaMorphAnchor = "top"
+      // Self-calibrate against any visualViewport, scrollbar, or containing-block offset before first paint.
+      const actual = positionerEl.getBoundingClientRect()
+      const calibrated = calibrateMorphBottomPin({
+        initLeft: anchorRect.left,
+        initBottom,
+        targetLeft: anchorRect.left,
+        targetBottom: anchorRect.bottom,
+        actualLeft: actual.left,
+        actualBottom: actual.bottom,
+      })
+      if (calibrated.adjusted) {
+        positionerEl.style.setProperty("--aa-morph-bottom", `${calibrated.bottom}px`)
+        positionerEl.style.setProperty("--aa-morph-left", `${calibrated.left}px`)
+      }
+    } else {
+      void el.offsetHeight
+    }
+
+    el.style.transition = "height 240ms cubic-bezier(0.22, 1, 0.36, 1)"
+    el.style.height = `${toHeight}px`
+
+    let finished = false
+    let releaseFrame1 = 0
+    let releaseFrame2 = 0
+    const finishMorph = () => {
+      if (finished) return
+      finished = true
+      el.removeEventListener("transitionend", onEnd)
+      window.clearTimeout(timer)
+      el.style.height = ""
+      el.style.transition = ""
+      el.style.overflowY = ""
+      if (pinnedTop) {
+        // Wait two frames while still bottom-pinned so Floating UI's async ResizeObserver commits final coordinates.
+        releaseFrame1 = requestAnimationFrame(() => {
+          releaseFrame2 = requestAnimationFrame(() => {
+            releasePositionerPin()
+          })
+        })
+      }
+    }
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === el && ev.propertyName === "height") finishMorph()
+    }
+    el.addEventListener("transitionend", onEnd)
+    const timer = window.setTimeout(finishMorph, 300)
+    return () => {
+      el.removeEventListener("transitionend", onEnd)
+      window.clearTimeout(timer)
+      if (releaseFrame1) cancelAnimationFrame(releaseFrame1)
+      if (releaseFrame2) cancelAnimationFrame(releaseFrame2)
+      el.style.height = ""
+      el.style.transition = ""
+      el.style.overflowY = ""
+      releasePositionerPin()
+    }
+  }, [open, openSubId, phone])
+
   useEffect(() => {
-    if (!open) return
+    if (!open || phone) return
     const frame = requestAnimationFrame(() => {
       const el = menuContentRef.current
       if (!el) return
@@ -838,7 +1013,7 @@ export function ConfigPickers({
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [open, openSubId])
+  }, [open, openSubId, phone])
 
   const { options, mode, model, thought, rest } = partitionConfigOptions(config)
   if (place === "mode") {
@@ -899,7 +1074,7 @@ export function ConfigPickers({
           title={tip}
           data-slot="picker-sub-trigger"
           data-option-id={opt.id}
-          onClick={() => setOpenSubId(subKey)}
+          onClick={() => navigateMobileSub(subKey)}
           className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[18px] px-3 py-2 text-left text-sm transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
         >
           <span className="shrink-0 text-xs text-muted-foreground">{opt.name}</span>
@@ -992,10 +1167,15 @@ export function ConfigPickers({
           className="aa-picker-scroll max-h-[min(36rem,calc(var(--available-height)-12px))] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5"
         >
           {mobileSubOption ? (
-            <div data-slot="picker-mobile-subview">
+            <div
+              key={`sub:${openSubId}`}
+              data-slot="picker-mobile-subview"
+              data-morph-dir={morphDir ?? undefined}
+              className={morphDir === "forward" ? "aa-picker-view-forward" : undefined}
+            >
               <button
                 type="button"
-                onClick={() => setOpenSubId(null)}
+                onClick={() => navigateMobileSub(null)}
                 className="mb-1 flex w-full cursor-pointer items-center gap-1.5 rounded-[18px] px-2.5 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none"
               >
                 <ChevronLeftIcon className="size-3.5 shrink-0" />
@@ -1013,16 +1193,22 @@ export function ConfigPickers({
                   onChange={onChange}
                   closeOnClick={false}
                   onPicked={() => {
-                    setOpenSubId(null)
                     if (!thought && !usageActive && rest.length === 0) {
-                      setOpen(false)
+                      handleOpenChange(false)
+                    } else {
+                      navigateMobileSub(null)
                     }
                   }}
                 />
               )}
             </div>
           ) : (
-            <>
+            <div
+              key="root"
+              data-slot="picker-mobile-root"
+              data-morph-dir={morphDir ?? undefined}
+              className={morphDir === "back" ? "aa-picker-view-back" : undefined}
+            >
               {/* Combined single-row Model trigger + Effort readout (Codex-style compact card) */}
               {(model || thought) && (
                 <div data-slot="picker-model-effort" className="space-y-0.5">
@@ -1033,7 +1219,7 @@ export function ConfigPickers({
                             type="button"
                             disabled={model.disabled}
                             title={model.disabled_reason ?? name}
-                            onClick={() => setOpenSubId("__model__")}
+                            onClick={() => navigateMobileSub("__model__")}
                             data-slot="picker-model-trigger"
                             className={cn(
                               "flex min-w-0 cursor-pointer items-center gap-1 rounded-full px-2 py-1.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring/30 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
@@ -1153,7 +1339,7 @@ export function ConfigPickers({
                   })}
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       </DropdownMenuContent>
