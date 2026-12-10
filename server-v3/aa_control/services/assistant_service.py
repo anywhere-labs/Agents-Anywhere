@@ -7,6 +7,8 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from aa_control.core.assistant import (
+    DEFAULT_MAX_PROVIDER_CIPHERTEXT_BYTES,
+    DEFAULT_MAX_USER_PROVIDERS,
     TokensDecryptError,
     decrypt_tokens_secret,
     encrypt_tokens_secret,
@@ -18,6 +20,7 @@ from aa_control.core.assistant import (
     validate_b64_token,
     validate_conversation_id,
     validate_key_envelope_input,
+    validate_provider_id,
     validate_tokens_api_key,
 )
 from aa_control.core.config import ControlSettings
@@ -36,11 +39,14 @@ from aa_control.core.models import (
     AssistantTokensView,
     DeleteAssistantTokensResponse,
     ListAssistantConversationsResponse,
+    ListUserProvidersResponse,
     PutAssistantConversationRequest,
     PutAssistantKeyEnvelopeRequest,
     PutAssistantTokensRequest,
+    PutUserProviderRequest,
     ResetAssistantEncryptionRequest,
     ResetAssistantEncryptionResponse,
+    UserProviderRecordView,
 )
 from aa_control.core.utc import unix_ms_to_iso
 from aa_control.infra.db.repositories import (
@@ -49,6 +55,7 @@ from aa_control.infra.db.repositories import (
     AssistantKeyEnvelopeRow,
     AssistantTokensConnectionRow,
     ControlRepository,
+    UserModelProviderRow,
 )
 from aa_control.infra.redis_store import AssistantEventSubscription, RedisControlStore
 from aa_control.infra.tokens_client import TokensAnywhereClientPort
@@ -462,7 +469,7 @@ class AssistantService:
                 "wrapped_dek": validated.wrapped_dek,
             }
 
-        row, wiped_conversations = await self._repo.reset_assistant_encryption(
+        row, wiped_conversations, wiped_providers = await self._repo.reset_assistant_encryption(
             user_id=user_id,
             new_envelope=new_env_dict,
         )
@@ -483,6 +490,7 @@ class AssistantService:
                 "dek_epoch": row.dek_epoch if row is not None else None,
                 "wiped_conversations": wiped_conversations,
                 "wiped_drive_files": wiped_drive_files,
+                "wiped_providers": wiped_providers,
             },
         )
         await self._redis.publish_assistant_event(
@@ -503,6 +511,7 @@ class AssistantService:
             envelope=_envelope_view(row) if row is not None else None,
             wiped_conversations=wiped_conversations,
             wiped_drive_files=wiped_drive_files,
+            wiped_providers=wiped_providers,
         )
 
     async def delete_encryption(
@@ -515,14 +524,15 @@ class AssistantService:
     ) -> ResetAssistantEncryptionResponse:
         if not confirm_wipe:
             enc_convs = await self._repo.count_encrypted_assistant_conversations(user_id)
+            enc_provs = await self._repo.count_encrypted_user_providers(user_id)
             enc_files = (
                 len(await self._repo.list_account_dek_drive_files(user_id))
                 if wipe_drive_vfs and self._drive is not None
                 else 0
             )
-            if enc_convs > 0 or enc_files > 0:
+            if enc_convs > 0 or enc_provs > 0 or enc_files > 0:
                 raise ConflictError(
-                    "encrypted conversations or cloud VFS files still exist; pass confirm_wipe=true to remove them",
+                    "encrypted conversations, providers, or cloud VFS files still exist; pass confirm_wipe=true to remove them",
                     code="encrypted_data_exists",
                 )
         return await self.reset_encryption(
@@ -772,3 +782,226 @@ class AssistantService:
             return fresh
         finally:
             await self._redis.release_lock(lock_name, lock_token)
+
+    # ------------------------------------------------------------------
+    # 4. Account-level synced model providers (local-first + optional shared E2EE)
+    # ------------------------------------------------------------------
+
+    def _provider_view(self, row: UserModelProviderRow) -> UserProviderRecordView:
+        if row.deleted:
+            return UserProviderRecordView(
+                id=row.provider_id,
+                encrypted=False,
+                deleted=True,
+                updated_at=row.updated_at,
+                hash=row.content_hash,
+                device=row.device,
+                has_key=False,
+            )
+        if row.encrypted:
+            return UserProviderRecordView(
+                id=row.provider_id,
+                encrypted=True,
+                deleted=False,
+                updated_at=row.updated_at,
+                hash=row.content_hash,
+                device=row.device,
+                has_key=False,
+                key_version=row.key_version,
+                dek_epoch=row.dek_epoch,
+                nonce=row.nonce,
+                ciphertext=row.ciphertext,
+            )
+        raw_api_key: str | None = None
+        if row.api_key_enc:
+            try:
+                raw_api_key = decrypt_tokens_secret(self._tokens_secret(), row.api_key_enc)
+            except TokensDecryptError:
+                raw_api_key = None
+        models = json.loads(row.models_json) if row.models_json else []
+        return UserProviderRecordView(
+            id=row.provider_id,
+            encrypted=False,
+            deleted=False,
+            updated_at=row.updated_at,
+            hash=row.content_hash,
+            device=row.device,
+            name=row.name,
+            base_url=row.base_url,
+            api_format=row.api_format,  # type: ignore[arg-type]
+            api_key=raw_api_key,
+            has_key=bool(raw_api_key),
+            model=row.model,
+            models=models,
+        )
+
+    async def list_providers(self, user_id: str) -> ListUserProvidersResponse:
+        rows = await self._repo.list_user_providers(user_id)
+        return ListUserProvidersResponse(
+            providers=[self._provider_view(r) for r in rows],
+            max_providers=DEFAULT_MAX_USER_PROVIDERS,
+        )
+
+    async def put_provider(
+        self,
+        *,
+        user_id: str,
+        provider_id: str,
+        req: PutUserProviderRequest,
+    ) -> UserProviderRecordView:
+        pid = validate_provider_id(provider_id)
+        envelope = await self._repo.get_assistant_key_envelope(user_id)
+
+        name: str | None = None
+        base_url: str | None = None
+        api_format: str | None = None
+        api_key_enc: str | None = None
+        model: str | None = None
+        models_json: str | None = None
+        key_version: int | None = None
+        dek_epoch: int | None = None
+        nonce: str | None = None
+        ciphertext: str | None = None
+
+        if req.encrypted:
+            if envelope is None:
+                raise ValidationError(
+                    "account encryption is not enabled for this account",
+                    code="encryption_not_enabled",
+                )
+            if any(
+                val is not None
+                for val in (req.name, req.base_url, req.api_format, req.api_key, req.model, req.models)
+            ):
+                raise ValidationError(
+                    "encrypted providers must not include plaintext fields",
+                    code="plaintext_not_allowed",
+                )
+            if not req.nonce or not req.ciphertext:
+                raise ValidationError("encrypted providers require nonce and ciphertext")
+            if req.key_version is None:
+                raise ValidationError("encrypted providers require key_version")
+            if req.key_version > envelope.key_version:
+                raise ValidationError(
+                    f"key_version {req.key_version} exceeds active envelope key_version {envelope.key_version}"
+                )
+            resolved_epoch = req.dek_epoch if req.dek_epoch is not None else envelope.dek_epoch
+            if resolved_epoch != envelope.dek_epoch:
+                raise ConflictError(
+                    f"dek_epoch mismatch (got {resolved_epoch}, active {envelope.dek_epoch}); refresh key envelope",
+                    code="dek_epoch_mismatch",
+                )
+            nonce = validate_b64_token(req.nonce, field_name="nonce", min_len=12, max_len=64)
+            ciphertext = validate_b64_token(
+                req.ciphertext,
+                field_name="ciphertext",
+                min_len=16,
+                max_len=DEFAULT_MAX_PROVIDER_CIPHERTEXT_BYTES,
+            )
+            key_version = req.key_version
+            dek_epoch = resolved_epoch
+        else:
+            if envelope is not None:
+                raise ConflictError(
+                    "account encryption is enabled; plaintext provider uploads are rejected",
+                    code="encryption_required",
+                )
+            if any(val is not None for val in (req.key_version, req.dek_epoch, req.nonce, req.ciphertext)):
+                raise ValidationError("plaintext providers must not include encryption fields")
+            cleaned_name = (req.name or "").strip()
+            cleaned_url = (req.base_url or "").strip()
+            if not cleaned_name:
+                raise ValidationError("provider name is required", code="provider_invalid")
+            if not (cleaned_url.startswith("http://") or cleaned_url.startswith("https://")):
+                raise ValidationError("provider base_url must start with http:// or https://", code="provider_invalid")
+            if req.api_format is None:
+                raise ValidationError("provider api_format is required", code="provider_invalid")
+            name = cleaned_name[:120]
+            base_url = cleaned_url[:2048]
+            api_format = req.api_format
+            raw_key = (req.api_key or "").strip()
+            if raw_key:
+                api_key_enc = encrypt_tokens_secret(self._tokens_secret(), raw_key)
+            cleaned_model = (req.model or "").strip()
+            model = cleaned_model[:256] if cleaned_model else None
+            deduped_models: list[str] = []
+            seen: set[str] = set()
+            if model:
+                seen.add(model)
+                deduped_models.append(model)
+            for item in req.models or []:
+                trimmed = item.strip()[:256]
+                if trimmed and trimmed not in seen:
+                    seen.add(trimmed)
+                    deduped_models.append(trimmed)
+            models_json = serialize_json_compact(deduped_models)
+
+        saved = await self._repo.upsert_user_provider(
+            user_id=user_id,
+            provider_id=pid,
+            encrypted=req.encrypted,
+            updated_at=req.updated_at,
+            content_hash=req.hash.strip(),
+            device=req.device.strip()[:64],
+            name=name,
+            base_url=base_url,
+            api_format=api_format,
+            api_key_enc=api_key_enc,
+            model=model,
+            models_json=models_json,
+            key_version=key_version,
+            dek_epoch=dek_epoch,
+            nonce=nonce,
+            ciphertext=ciphertext,
+            max_providers=DEFAULT_MAX_USER_PROVIDERS,
+        )
+        if saved is None:
+            raise PayloadTooLargeError(
+                f"account provider limit ({DEFAULT_MAX_USER_PROVIDERS}) reached",
+                code="max_providers_exceeded",
+            )
+
+        await self._redis.publish_assistant_event(
+            user_id,
+            AssistantStreamEvent(
+                event="providers",
+                payload={
+                    "provider_id": pid,
+                    "hash": saved.content_hash,
+                    "deleted": False,
+                    "updated_at": saved.updated_at,
+                    "device": saved.device,
+                },
+            ),
+        )
+        return self._provider_view(saved)
+
+    async def delete_provider(
+        self,
+        *,
+        user_id: str,
+        provider_id: str,
+        device: str = "",
+        updated_at: int | None = None,
+    ) -> None:
+        pid = validate_provider_id(provider_id)
+        ts = updated_at if updated_at is not None and updated_at >= 0 else int(time.time() * 1000)
+        row = await self._repo.tombstone_user_provider(
+            user_id=user_id,
+            provider_id=pid,
+            updated_at=ts,
+            device=device.strip()[:64],
+        )
+        await self._redis.publish_assistant_event(
+            user_id,
+            AssistantStreamEvent(
+                event="providers",
+                payload={
+                    "provider_id": pid,
+                    "hash": "deleted",
+                    "deleted": True,
+                    "updated_at": row.updated_at,
+                    "device": row.device,
+                },
+            ),
+        )

@@ -17,6 +17,8 @@ DAY_SECONDS = 86_400
 
 DEFAULT_MAX_CONVERSATION_BYTES = 20 * MIB
 DEFAULT_MAX_CONVERSATIONS = 100
+DEFAULT_MAX_USER_PROVIDERS = 100
+DEFAULT_MAX_PROVIDER_CIPHERTEXT_BYTES = 64 * 1024
 DEFAULT_MAX_ENCRYPTED_META_BYTES = 16 * 1024
 DEFAULT_SSE_HEARTBEAT_SECONDS = 25.0
 DEFAULT_MAX_SSE_CONNECTIONS_PER_USER = 16
@@ -69,6 +71,15 @@ def validate_conversation_id(conversation_id: str) -> str:
             code="invalid_conversation_id",
         )
     return conversation_id
+
+
+def validate_provider_id(provider_id: str) -> str:
+    if not CONVERSATION_ID_RE.match(provider_id):
+        raise ValidationError(
+            "provider_id must be 1-64 characters of [A-Za-z0-9_-]",
+            code="invalid_provider_id",
+        )
+    return provider_id
 
 
 def validate_b64_token(

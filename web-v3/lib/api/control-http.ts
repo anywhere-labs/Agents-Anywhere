@@ -29,12 +29,14 @@ import type {
   DriveQuotaView,
   DriveResolveResponse,
   ListAssistantConversationsResponse,
+  ListUserProvidersResponse,
   McpAuthorizeApproveResponse,
   McpConsentPreview,
   McpGrantView,
   McpScope,
   PresignedHttpTarget,
   RegisterDeviceResponse,
+  UserProviderRecordView,
   UserView,
 } from "@/lib/types/v3"
 import { clientPlatform, controlFetchUrl, ensureDesktopAllowedOrigin } from "@/lib/platform/desktop"
@@ -1194,6 +1196,7 @@ export function resetAssistantEncryption(
   envelope: AssistantKeyEnvelopeView | null
   wiped_conversations: number
   wiped_drive_files: number
+  wiped_providers?: number
 }> {
   return requestJson(serverUrl, "/assistant/encryption/reset", {
     method: "POST",
@@ -1211,10 +1214,55 @@ export function deleteAssistantEncryption(
   envelope: AssistantKeyEnvelopeView | null
   wiped_conversations: number
   wiped_drive_files: number
+  wiped_providers?: number
 }> {
   return requestJson(
     serverUrl,
     `/assistant/encryption?confirm_wipe=${confirmWipe ? "true" : "false"}`,
+    {
+      method: "DELETE",
+      token,
+    }
+  )
+}
+
+export function listUserProviders(
+  serverUrl: string,
+  token: string
+): Promise<ListUserProvidersResponse> {
+  return requestJson<ListUserProvidersResponse>(serverUrl, "/providers", { token })
+}
+
+export function putUserProvider(
+  serverUrl: string,
+  token: string,
+  providerId: string,
+  payload: Record<string, unknown>
+): Promise<UserProviderRecordView> {
+  return requestJson<UserProviderRecordView>(
+    serverUrl,
+    `/providers/${encodeURIComponent(providerId)}`,
+    {
+      method: "PUT",
+      token,
+      body: JSON.stringify(payload),
+    }
+  )
+}
+
+export function deleteUserProvider(
+  serverUrl: string,
+  token: string,
+  providerId: string,
+  options?: { device?: string; updatedAt?: number }
+): Promise<{ ok: boolean }> {
+  const params = new URLSearchParams()
+  if (options?.device) params.set("device", options.device)
+  if (options?.updatedAt !== undefined) params.set("updated_at", String(options.updatedAt))
+  const qs = params.toString() ? `?${params.toString()}` : ""
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/providers/${encodeURIComponent(providerId)}${qs}`,
     {
       method: "DELETE",
       token,

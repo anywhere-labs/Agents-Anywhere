@@ -384,7 +384,7 @@ export const zhCN: Messages = {
   "assistant.tokensInvalidUrl": "请输入有效的 http:// 或 https:// 站点地址。",
   "assistant.e2eeChangePassword": "修改加密密码",
   "assistant.e2eeReset": "忘记密码并重置",
-  "assistant.e2eeResetConfirm": "无法找回旧密码，重置会清空云端已加密的对话和工作区文件。",
+  "assistant.e2eeResetConfirm": "无法找回旧密码，重置会清空云端已加密的对话、工作区文件和模型供应商。",
   "assistant.e2eeLockedBanner": "这个账号的 Orches 对话已加密。输入加密密码后才能在设备之间同步。",
   "assistant.conflictTitle": "检测到跨端同步冲突",
   "assistant.conflictDesc": "该对话在本机与云端同时发生了变更。",

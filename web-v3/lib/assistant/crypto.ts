@@ -8,7 +8,7 @@
 
 import { sha256HexOfBytes } from "@/lib/crypto/sha256"
 import { requireSubtleCrypto } from "@/lib/crypto/webcrypto"
-import type { AssistantKeyEnvelopeView } from "@/lib/types/v3"
+import type { AssistantKeyEnvelopeView, ProviderApiFormat } from "@/lib/types/v3"
 
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000
 
@@ -351,4 +351,78 @@ export async function computeConversationHash(
   buf.set(raw)
   const full = await sha256Hex(buf)
   return full.slice(0, 32)
+}
+
+// ---------------------------------------------------------------------------
+// Account-level Model Provider encryption (`account_dek`)
+// ---------------------------------------------------------------------------
+
+export interface ProviderPlainPayload {
+  name: string
+  base_url: string
+  api_format: ProviderApiFormat
+  api_key: string
+  model?: string
+  models: string[]
+}
+
+function providerAad(userId: string, providerId: string): Uint8Array<ArrayBuffer> {
+  const raw = new TextEncoder().encode(`${userId}:provider:${providerId}`)
+  const out = new Uint8Array(new ArrayBuffer(raw.byteLength))
+  out.set(raw)
+  return out
+}
+
+export async function computeProviderHash(payload: ProviderPlainPayload): Promise<string> {
+  const canonical = {
+    name: payload.name.trim(),
+    base_url: payload.base_url.trim(),
+    api_format: payload.api_format,
+    api_key: payload.api_key.trim(),
+    model: payload.model?.trim() || "",
+    models: payload.models.map((m) => m.trim()).filter(Boolean),
+  }
+  const raw = new TextEncoder().encode(JSON.stringify(canonical))
+  const buf = new Uint8Array(new ArrayBuffer(raw.byteLength))
+  buf.set(raw)
+  const full = await sha256Hex(buf)
+  return full.slice(0, 32)
+}
+
+export async function encryptProvider(
+  dek: Uint8Array<ArrayBuffer>,
+  userId: string,
+  providerId: string,
+  payload: ProviderPlainPayload
+): Promise<{ nonce: string; ciphertext: string }> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
+  const key = await importAesKey(dek)
+  const aad = providerAad(userId, providerId)
+  const nonce = randomNonce()
+  const plainBytes = new TextEncoder().encode(JSON.stringify(payload))
+  const ciphertext = new Uint8Array(
+    await subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, key, plainBytes)
+  )
+  return {
+    nonce: bytesToBase64Url(nonce),
+    ciphertext: bytesToBase64Url(ciphertext),
+  }
+}
+
+export async function decryptProvider(
+  dek: Uint8Array<ArrayBuffer>,
+  userId: string,
+  providerId: string,
+  nonceB64: string,
+  ciphertextB64: string
+): Promise<ProviderPlainPayload> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
+  const key = await importAesKey(dek)
+  const aad = providerAad(userId, providerId)
+  const plainBuf = await subtle.decrypt(
+    { name: "AES-GCM", iv: base64UrlToBytes(nonceB64), additionalData: aad },
+    key,
+    base64UrlToBytes(ciphertextB64)
+  )
+  return JSON.parse(new TextDecoder().decode(plainBuf)) as ProviderPlainPayload
 }

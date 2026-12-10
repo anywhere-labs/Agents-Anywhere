@@ -14,12 +14,13 @@ import { clientTrustTier, forgetSecret, openSecret, sealSecret } from "@/lib/pla
 import type {
   AuthMode,
   ClientDeviceTrustRecord,
+  ProviderApiFormat,
   SessionListPayload,
   UserView,
 } from "@/lib/types/v3"
 
 const DB_NAME = "aa-v3-vault"
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 const STORES = [
   "meta",
@@ -29,6 +30,7 @@ const STORES = [
   "assistant_conversations",
   "assistant_keys",
   "assistant_vfs",
+  "account_providers",
 ] as const
 
 type StoreName = (typeof STORES)[number]
@@ -74,6 +76,23 @@ export interface LocalAssistantConversation {
   encrypted: boolean
   messages: Record<string, unknown>[]
   settings: Record<string, unknown> | null
+}
+
+export interface LocalAccountProvider {
+  key: string
+  accountId: string
+  id: string
+  name: string
+  baseUrl: string
+  apiFormat: ProviderApiFormat
+  apiKey: string
+  model?: string
+  models: string[]
+  updatedAt: number
+  deleted?: boolean
+  hash: string
+  syncedHash: string | null
+  encrypted: boolean
 }
 
 export interface CachedAssistantDek {
@@ -375,6 +394,7 @@ const byokModelApiKeySecret = (id: string) => `preferences.byok.${id}.api_key`
 const mcpServerTokenSecret = (serverId: string) => `preferences.mcp.${serverId}.token`
 const localTokensKeySecret = (accountId: string) => `assistant.${accountId}.tokens.key`
 const localTokensRefreshSecret = (accountId: string) => `assistant.${accountId}.tokens.refresh`
+const accountProviderKeySecret = (accountId: string, id: string) => `account_provider.${accountId}.${id}.api_key`
 
 async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> {
   const privateKey = (await sealSecret(CLIENT_KEY_SECRET, record.privateKey)) ?? record.privateKey
@@ -614,6 +634,60 @@ export const vault = {
     }
   },
 
+  // ── Local-first account model providers (OS keychain-sealed API keys on Desktop) ──
+
+  async listAccountProviders(accountId: string, includeDeleted = false): Promise<LocalAccountProvider[]> {
+    const all = await backend.listAll<LocalAccountProvider>("account_providers")
+    const filtered = all.filter((p) => p.accountId === accountId && (includeDeleted || !p.deleted))
+    const opened = await Promise.all(
+      filtered.map(async (row) => {
+        if (row.deleted || !row.apiKey) return { ...row, apiKey: "" }
+        const apiKey =
+          (await openSecret(accountProviderKeySecret(row.accountId, row.id), row.apiKey).catch(() => "")) ?? ""
+        return { ...row, apiKey }
+      })
+    )
+    return opened.sort((a, b) => b.updatedAt - a.updatedAt)
+  },
+
+  async getAccountProvider(accountId: string, id: string): Promise<LocalAccountProvider | null> {
+    const row = await backend.get<LocalAccountProvider>("account_providers", `${accountId}::${id}`)
+    if (!row) return null
+    if (row.deleted || !row.apiKey) return { ...row, apiKey: "" }
+    const apiKey =
+      (await openSecret(accountProviderKeySecret(row.accountId, row.id), row.apiKey).catch(() => "")) ?? ""
+    return { ...row, apiKey }
+  },
+
+  async saveAccountProvider(provider: LocalAccountProvider): Promise<void> {
+    const secretKey = accountProviderKeySecret(provider.accountId, provider.id)
+    let storedApiKey = ""
+    if (!provider.deleted && provider.apiKey) {
+      storedApiKey = (await sealSecret(secretKey, provider.apiKey)) ?? provider.apiKey
+    } else {
+      await forgetSecret(secretKey)
+    }
+    await backend.put("account_providers", `${provider.accountId}::${provider.id}`, {
+      ...provider,
+      key: `${provider.accountId}::${provider.id}`,
+      apiKey: storedApiKey,
+    })
+  },
+
+  async deleteAccountProviderRecord(accountId: string, id: string): Promise<void> {
+    await backend.del("account_providers", `${accountId}::${id}`)
+    await forgetSecret(accountProviderKeySecret(accountId, id))
+  },
+
+  async clearEncryptedAccountProviders(accountId: string): Promise<void> {
+    const all = await backend.listAll<LocalAccountProvider>("account_providers")
+    for (const item of all) {
+      if (item.accountId === accountId && item.encrypted) {
+        await this.deleteAccountProviderRecord(accountId, item.id)
+      }
+    }
+  },
+
   // ── Cached unlocked assistant DEK ──
 
   async getCachedAssistantDek(accountId: string): Promise<CachedAssistantDek | null> {
@@ -813,9 +887,11 @@ export const vault = {
     await forgetSecret(CLIENT_KEY_SECRET)
     await forgetSecret(ASSISTANT_MODEL_API_KEY_SECRET)
     const saved = await backend.get<Partial<UserPreferences>>("meta", "preferences").catch(() => null)
+    const savedProviders = await backend.listAll<LocalAccountProvider>("account_providers").catch(() => [])
     await Promise.all([
       ...(saved?.assistantByokModels ?? []).map((m) => forgetSecret(byokModelApiKeySecret(m.id))),
       ...(saved?.assistantMcpServers ?? []).map((s) => forgetSecret(mcpServerTokenSecret(s.id))),
+      ...savedProviders.map((p) => forgetSecret(accountProviderKeySecret(p.accountId, p.id))),
       forgetSecret(localTokensKeySecret("local::offline")),
       forgetSecret(localTokensRefreshSecret("local::offline")),
     ])

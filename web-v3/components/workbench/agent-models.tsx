@@ -5,15 +5,17 @@
 // agent's real native config or launch environment).
 
 import { useCallback, useEffect, useState } from "react"
-import { CheckIcon, LoaderCircleIcon, PencilIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
+import { CheckIcon, DownloadIcon, LoaderCircleIcon, LockIcon, PencilIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
+import { PasswordInput } from "@/components/auth/password-input"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -21,6 +23,9 @@ import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { applyAccountProviderToDevice } from "@/lib/providers/sync"
+import { useOptionalAssistant } from "@/lib/state/assistant-context"
+import type { LocalAccountProvider } from "@/lib/storage/idb"
 import type {
   AgentEntry,
   DeviceRecord,
@@ -400,10 +405,12 @@ function ProvidersGroup({
   onSwitched: (providerId: string | null) => void
 }) {
   const { t } = useI18n()
+  const assistant = useOptionalAssistant()
   const [list, setList] = useState<ProviderList | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [switching, setSwitching] = useState<string | null>(null)
   const [editing, setEditing] = useState<Editing>(null)
+  const [importOpen, setImportOpen] = useState(false)
   const [removing, setRemoving] = useState<ModelProvider | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -505,13 +512,28 @@ function ProvidersGroup({
     </div>
   )
 
+  const canImportFromLibrary = Boolean(
+    assistant &&
+      (assistant.accountProviders.length > 0 ||
+        assistant.lockedCloudProvidersCount > 0 ||
+        (assistant.encryptionEnabled && !assistant.encryptionUnlocked))
+  )
+
   return (
     <Group
       title={entry.usage ? t("models.providers") : undefined}
       action={
-        <Button variant="ghost" size="xs" disabled={!online} onClick={() => setEditing({ provider: null })}>
-          {t("models.add")}
-        </Button>
+        <div className="flex items-center gap-1">
+          {canImportFromLibrary && (
+            <Button variant="ghost" size="xs" disabled={!online} onClick={() => setImportOpen(true)}>
+              <DownloadIcon data-icon="inline-start" />
+              {t("providers.importAction")}
+            </Button>
+          )}
+          <Button variant="ghost" size="xs" disabled={!online} onClick={() => setEditing({ provider: null })}>
+            {t("models.add")}
+          </Button>
+        </div>
       }
     >
       <Card>
@@ -602,6 +624,33 @@ function ProvidersGroup({
           }
         }}
       />
+      {assistant && (
+        <ImportAccountProviderDialog
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          capabilities={capabilities}
+          providers={assistant.accountProviders}
+          encryptionLocked={assistant.encryptionEnabled && !assistant.encryptionUnlocked}
+          lockedCount={assistant.lockedCloudProvidersCount}
+          onUnlock={assistant.unlockEncryption}
+          onImport={async (provider, switchAfter) => {
+            if (!tunnelManager || !device) return
+            const res = await applyAccountProviderToDevice(tunnelManager, device, agentId, provider, {
+              switchAfter,
+              fallbackCapabilities: capabilities,
+              existingProviders: list?.providers,
+            })
+            await load()
+            if (res.switched) onSwitched(res.providerId)
+            toast.success(
+              res.switched
+                ? t("providers.importedAndSwitched", { name: provider.name })
+                : t("providers.imported", { name: provider.name })
+            )
+            setImportOpen(false)
+          }}
+        />
+      )}
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => {
@@ -845,6 +894,156 @@ export function ProviderDialog({
           <DialogDescription className="sr-only">{provider ? t("models.editTitle") : t("models.addTitle")}</DialogDescription>
         </DialogHeader>
         <ProviderForm provider={provider} capabilities={capabilities} onClose={onClose} save={save} />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ImportAccountProviderDialog({
+  open,
+  onClose,
+  capabilities,
+  providers,
+  encryptionLocked,
+  lockedCount,
+  onUnlock,
+  onImport,
+}: {
+  open: boolean
+  onClose: () => void
+  capabilities: ProviderCapabilities
+  providers: readonly LocalAccountProvider[]
+  encryptionLocked: boolean
+  lockedCount: number
+  onUnlock: (password: string) => Promise<void>
+  onImport: (provider: LocalAccountProvider, switchAfter: boolean) => Promise<void>
+}) {
+  const { t } = useI18n()
+  const [switchAfter, setSwitchAfter] = useState(true)
+  const [importingId, setImportingId] = useState<string | null>(null)
+  const [password, setPassword] = useState("")
+  const [unlocking, setUnlocking] = useState(false)
+
+  const compatible = providers.filter((p) => capabilities.supported_formats.includes(p.apiFormat))
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && !importingId && onClose()}>
+      <DialogContent scrollable className="max-h-[85dvh] sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("providers.importTitle")}</DialogTitle>
+          <DialogDescription>{t("providers.importDesc")}</DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-4">
+          {encryptionLocked && (
+            <div className="flex flex-col gap-2.5 rounded-2xl bg-card p-3.5">
+              <div className="flex items-start gap-2 text-xs text-warning">
+                <LockIcon className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {lockedCount > 0
+                    ? t("providers.lockedNotice", { count: lockedCount })
+                    : t("providers.lockedNoticeZero")}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <PasswordInput
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={t("signIn.passwordPlaceholder")}
+                    showLabel={t("common.showPassword")}
+                    hideLabel={t("common.hidePassword")}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  disabled={!password || unlocking}
+                  onClick={async () => {
+                    setUnlocking(true)
+                    try {
+                      await onUnlock(password)
+                      setPassword("")
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : String(err))
+                    } finally {
+                      setUnlocking(false)
+                    }
+                  }}
+                >
+                  {unlocking && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
+                  {t("providers.unlockAction")}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {compatible.length === 0 ? (
+            <p className="py-2 text-sm text-muted-foreground">{t("providers.importEmpty")}</p>
+          ) : (
+            <div className="divide-y divide-border rounded-2xl bg-card px-3">
+              {compatible.map((provider) => {
+                const missingRequiredModel = capabilities.requires_model && !provider.model?.trim()
+                const summary = formatProviderSummary({
+                  base_url: provider.baseUrl,
+                  model: provider.model,
+                  models: provider.models,
+                })
+                const busy = importingId === provider.id
+                return (
+                  <div key={provider.id} className="flex items-center gap-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-foreground">{provider.name}</span>
+                        <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                          {shortFormatLabel(provider.apiFormat)}
+                        </Badge>
+                      </div>
+                      {summary && <p className="truncate text-xs text-muted-foreground">{summary}</p>}
+                      {missingRequiredModel && (
+                        <p className="mt-0.5 text-xs text-warning">{t("providers.importNeedModel")}</p>
+                      )}
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={missingRequiredModel || importingId !== null}
+                      onClick={async () => {
+                        setImportingId(provider.id)
+                        try {
+                          await onImport(provider, switchAfter)
+                        } catch (err) {
+                          toast.error(providerError(err, t))
+                        } finally {
+                          setImportingId(null)
+                        }
+                      }}
+                    >
+                      {busy && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
+                      {t("providers.importSubmit")}
+                    </Button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {compatible.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm text-foreground">
+              <Checkbox
+                checked={switchAfter}
+                disabled={importingId !== null}
+                onCheckedChange={(v) => setSwitchAfter(Boolean(v))}
+              />
+              <span>{t("providers.importSwitchNow")}</span>
+            </label>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={importingId !== null} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )
