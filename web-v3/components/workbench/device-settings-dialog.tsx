@@ -4,8 +4,8 @@
 // - General: name, idle sleep, sidebar sort mode, default workspace folder, hardware info, delete/unbind
 // - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
 // - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
-import { useCallback, useEffect, useState } from "react"
-import { FolderIcon, LockIcon, LockOpenIcon, LogOutIcon, ShieldIcon, SlidersHorizontalIcon } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { FolderIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, LogOutIcon, ShieldIcon, SlidersHorizontalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -22,12 +22,12 @@ import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
+import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
-import { cn } from "@/lib/utils"
 import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence" | "color">
@@ -90,12 +90,17 @@ export function DeviceSettingsDialog({
     : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
+  const [renaming, setRenaming] = useState(false)
   const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
+  const [unpinning, setUnpinning] = useState(false)
   const [confirmMode, setConfirmMode] = useState<"encrypted" | "normal" | null>(null)
   const [switchingMode, setSwitchingMode] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
+  const [revoking, setRevoking] = useState(false)
   const [pairedClients, setPairedClients] = useState<PairedClientEntry[]>([])
+  const [clientFingerprints, setClientFingerprints] = useState<Record<string, string>>({})
+  const clientFpRequestedRef = useRef(new Set<string>())
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
     setWasOpen(open)
@@ -106,7 +111,7 @@ export function DeviceSettingsDialog({
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(!encrypted && settings ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ShieldIcon }] : []),
+    ...(!encrypted ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ShieldIcon }] : []),
     { id: "encryption", label: t("settings.nav.encryption"), Icon: encrypted ? LockIcon : LockOpenIcon },
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
@@ -197,13 +202,37 @@ export function DeviceSettingsDialog({
     }
   }, [loadPaired, open, shown])
 
+  useEffect(() => {
+    let alive = true
+    for (const client of pairedClients) {
+      const key = client.client_pub
+      if (!key || clientFpRequestedRef.current.has(key)) continue
+      clientFpRequestedRef.current.add(key)
+      void formatKeyFingerprint(key)
+        .then((fp) => {
+          if (alive) {
+            setClientFingerprints((prev) => (prev[key] === fp ? prev : { ...prev, [key]: fp }))
+          } else {
+            clientFpRequestedRef.current.delete(key)
+          }
+        })
+        .catch(() => {
+          clientFpRequestedRef.current.delete(key)
+        })
+    }
+    return () => {
+      alive = false
+    }
+  }, [pairedClients])
+
   const saveName = () => {
     const next = draftName.trim()
     if (!next || next === name) {
       setDraftName(name)
       return
     }
-    void call(() => onRename(next), t("common.saved"))
+    setRenaming(true)
+    void call(() => onRename(next), t("common.saved")).finally(() => setRenaming(false))
   }
 
   const idleSleepLabel = (seconds: number | null) => {
@@ -245,18 +274,26 @@ export function DeviceSettingsDialog({
               <Group>
                 <Card>
                   <div className="space-y-1.5 py-3">
-                    <label className="text-sm text-foreground" htmlFor="device-name">
-                      {t("devices.deviceName")}
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm text-foreground" htmlFor="device-name">
+                        {t("devices.deviceName")}
+                      </label>
+                      {renaming && <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />}
+                    </div>
                     <Input
                       id="device-name"
                       value={draftName}
-                      maxLength={128}
+                      maxLength={120}
+                      disabled={renaming}
                       onChange={(e) => setDraftName(e.target.value)}
                       onBlur={saveName}
                       onKeyDown={(e) => {
                         if (isImeComposing(e)) return
                         if (e.key === "Enter") {
+                          e.currentTarget.blur()
+                        } else if (e.key === "Escape") {
+                          e.stopPropagation()
+                          setDraftName(name)
                           e.currentTarget.blur()
                         }
                       }}
@@ -277,7 +314,7 @@ export function DeviceSettingsDialog({
                       />
                     </Row>
                   )}
-                  {settings && (
+                  {settings ? (
                     <>
                       <Row label={t("device.idleSleep")} hint={t("device.idleSleepHint")}>
                         <DropdownSelect
@@ -352,6 +389,8 @@ export function DeviceSettingsDialog({
                         </div>
                       </Row>
                     </>
+                  ) : (
+                    <Note>{online ? t("common.loading") : t("device.settingsOffline")}</Note>
                   )}
                 </Card>
               </Group>
@@ -378,10 +417,12 @@ export function DeviceSettingsDialog({
             </>
           )}
 
-          {shown === "permissions" && settings && (
+          {shown === "permissions" && (
             <Group>
               <Card>
-                {isLocal && bridge ? (
+                {!settings ? (
+                  <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
+                ) : isLocal && bridge ? (
                   <LocalMcpRows
                     bridge={bridge}
                     allowMcp={settings.allow_mcp}
@@ -476,7 +517,7 @@ export function DeviceSettingsDialog({
                       label={t("device.removePin")}
                       hint={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
                     >
-                      <Button variant="outline" size="sm" onClick={() => setUnpinOpen(true)}>
+                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpinOpen(true)}>
                         {t("common.delete")}
                       </Button>
                     </Row>
@@ -509,18 +550,23 @@ export function DeviceSettingsDialog({
                     ) : pairedClients.length === 0 ? (
                       <Note>{t("devices.noPairedClients")}</Note>
                     ) : (
-                      pairedClients.map((client) => (
-                        <Row key={client.client_pub} label={client.label || client.platform} hint={client.client_pub}>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={!localBridge && !online}
-                            onClick={() => setRevokeTarget(client)}
-                          >
-                            {t("e2ee.revoke")}
-                          </Button>
-                        </Row>
-                      ))
+                      pairedClients.map((client) => {
+                        const fp = clientFingerprints[client.client_pub]
+                        const keyPreview = fp ? `${t("settings.fingerprint")} ${fp}` : `${client.client_pub.slice(0, 20)}…`
+                        return (
+                          <Row key={client.client_pub} label={client.label || client.platform} hint={keyPreview}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="text-destructive hover:text-destructive"
+                              disabled={!localBridge && !online}
+                              onClick={() => setRevokeTarget(client)}
+                            >
+                              {t("e2ee.revoke")}
+                            </Button>
+                          </Row>
+                        )
+                      })
                     )}
                   </Card>
                 </Group>
@@ -547,16 +593,26 @@ export function DeviceSettingsDialog({
 
       <ConfirmDialog
         open={unpinOpen}
-        onOpenChange={setUnpinOpen}
+        onOpenChange={(next) => {
+          if (!unpinning) setUnpinOpen(next)
+        }}
         title={t("device.removePin")}
         description={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={unpinning}
         onConfirm={async () => {
-          await onUnpin()
-          setUnpinOpen(false)
-          toast.success(t("common.saved"))
+          setUnpinning(true)
+          try {
+            await onUnpin()
+            setUnpinOpen(false)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setUnpinning(false)
+          }
         }}
       />
       <ConfirmDialog
@@ -587,7 +643,7 @@ export function DeviceSettingsDialog({
       <ConfirmDialog
         open={Boolean(revokeTarget)}
         onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null)
+          if (!open && !revoking) setRevokeTarget(null)
         }}
         title={t("desktop.revokeClientConfirmTitle", {
           name: revokeTarget?.label || revokeTarget?.platform || "",
@@ -596,19 +652,25 @@ export function DeviceSettingsDialog({
         confirmLabel={t("e2ee.revoke")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={revoking}
         onConfirm={async () => {
           if (!revokeTarget) return
           const target = revokeTarget
-          await call(async () => {
-            if (localBridge) {
-              await localBridge.pairings.revokeClient(target.client_pub)
-              await refreshDesktopState()
-            } else if (tunnelManager && device) {
-              await tunnelManager.revokePairedClient(device, target.client_pub)
-            }
-            setPairedClients((prev) => prev.filter((c) => c.client_pub !== target.client_pub))
-          }, t("common.saved"))
-          setRevokeTarget(null)
+          setRevoking(true)
+          try {
+            await call(async () => {
+              if (localBridge) {
+                await localBridge.pairings.revokeClient(target.client_pub)
+                await refreshDesktopState()
+              } else if (tunnelManager && device) {
+                await tunnelManager.revokePairedClient(device, target.client_pub)
+              }
+              setPairedClients((prev) => prev.filter((c) => c.client_pub !== target.client_pub))
+            }, t("common.saved"))
+            setRevokeTarget(null)
+          } finally {
+            setRevoking(false)
+          }
         }}
       />
     </>

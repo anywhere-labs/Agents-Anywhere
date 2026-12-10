@@ -30,6 +30,7 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { fetchAuthConfig, fetchDriveQuota, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
@@ -148,10 +149,11 @@ function sizeOrUnlimited(bytes: number | null | undefined, unlimited: string): s
   return bytes && bytes > 0 ? formatSize(bytes) : unlimited
 }
 
-const SCOPE_LABELS: Partial<Record<string, MessageKey>> = {
+export const MCP_SCOPE_LABELS: Partial<Record<string, MessageKey>> = {
   "devices:read": "settings.scope.devicesRead",
   "sessions:read": "settings.scope.sessionsRead",
   "sessions:write": "settings.scope.sessionsWrite",
+  "approvals:answer": "settings.scope.approvalsAnswer",
 }
 
 export function SettingsDialog({
@@ -267,56 +269,69 @@ function SettingsBody({
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
   const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
   const [fingerprints, setFingerprints] = useState<Record<string, string>>({})
   const fingerprintsRequestedRef = useRef(new Set<string>())
   const activeAccountId = activeAccount?.accountId ?? null
   const activeServerUrl = activeAccount?.serverUrl ?? null
 
-  const load = useCallback(async () => {
-    if (!activeAccountId || !activeServerUrl) return
-    setLoading(true)
-    setDriveError(null)
-    setMcpGrantsError(null)
-    try {
-      const tok = await getFreshAccessToken()
-      const [, cfgRes, quotaRes, grantsRes] = await Promise.allSettled([
-        refreshAccountProfile(true),
-        fetchAuthConfig(activeServerUrl),
-        fetchDriveQuota(activeServerUrl, tok),
-        listMcpGrants(activeServerUrl, tok),
-      ])
-      if (cfgRes.status === "fulfilled") {
-        setOidcIssuer(cfgRes.value?.oidc?.issuer ?? null)
+  const loadForSection = useCallback(
+    async (targetSection: SettingsSection) => {
+      if (!activeAccountId || !activeServerUrl) return
+      const needsAccount = targetSection === "account"
+      const needsDrive = targetSection === "drive" || targetSection === "account"
+      const needsApps = targetSection === "apps"
+      if (!needsAccount && !needsDrive && !needsApps) return
+      setLoading(true)
+      if (needsDrive) setDriveError(null)
+      if (needsApps) setMcpGrantsError(null)
+      try {
+        const tok = await getFreshAccessToken()
+        const [cfgRes, quotaRes, grantsRes] = await Promise.allSettled([
+          needsAccount
+            ? Promise.all([refreshAccountProfile(true), fetchAuthConfig(activeServerUrl)]).then(([, cfg]) => cfg)
+            : Promise.resolve(undefined),
+          needsDrive ? fetchDriveQuota(activeServerUrl, tok) : Promise.resolve(undefined),
+          needsApps ? listMcpGrants(activeServerUrl, tok) : Promise.resolve(undefined),
+        ])
+        if (needsAccount && cfgRes.status === "fulfilled" && cfgRes.value !== undefined) {
+          setOidcIssuer(cfgRes.value?.oidc?.issuer ?? null)
+        }
+        if (needsDrive) {
+          if (quotaRes.status === "fulfilled" && quotaRes.value !== undefined) {
+            setFreshDriveQuotaState({ accountId: activeAccountId, quota: quotaRes.value })
+          } else if (quotaRes.status === "rejected") {
+            setDriveError(quotaRes.reason instanceof Error ? quotaRes.reason.message : String(quotaRes.reason))
+          }
+        }
+        if (needsApps) {
+          if (grantsRes.status === "fulfilled" && grantsRes.value !== undefined) {
+            setMcpGrants(grantsRes.value)
+          } else if (grantsRes.status === "rejected") {
+            setMcpGrantsError(grantsRes.reason instanceof Error ? grantsRes.reason.message : String(grantsRes.reason))
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (needsDrive) setDriveError(msg)
+        if (needsApps) setMcpGrantsError(msg)
+      } finally {
+        setLoading(false)
       }
-      if (quotaRes.status === "fulfilled") {
-        setFreshDriveQuotaState({ accountId: activeAccountId, quota: quotaRes.value })
-      } else {
-        setDriveError(quotaRes.reason instanceof Error ? quotaRes.reason.message : String(quotaRes.reason))
-      }
-      if (grantsRes.status === "fulfilled") {
-        setMcpGrants(grantsRes.value)
-      } else {
-        setMcpGrantsError(grantsRes.reason instanceof Error ? grantsRes.reason.message : String(grantsRes.reason))
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setDriveError(msg)
-      setMcpGrantsError(msg)
-    } finally {
-      setLoading(false)
-    }
-  }, [activeAccountId, activeServerUrl, getFreshAccessToken, refreshAccountProfile])
+    },
+    [activeAccountId, activeServerUrl, getFreshAccessToken, refreshAccountProfile]
+  )
 
   useEffect(() => {
     if (!active) return
     let alive = true
     queueMicrotask(() => {
-      if (alive) void load()
+      if (alive) void loadForSection(section)
     })
     return () => {
       alive = false
     }
-  }, [active, load])
+  }, [active, loadForSection, section])
 
   // Key fingerprints (this browser's and each paired device's), computed once per key.
   const trusts = useMemo(() => Object.values(deviceTrusts), [deviceTrusts])
@@ -377,124 +392,142 @@ function SettingsBody({
       .catch(() => toast.error(t("common.copyFailed")))
 
   return (
-    <div className="space-y-8 pt-1">
+    <div className="space-y-6 pt-1">
       {section === "general" && (
-        <Group>
-          <Card>
-            <Row label={t("settings.theme")}>
-              <div className="flex gap-1 rounded-full bg-background p-1">
-                {[
-                  { id: "light", label: t("common.themeLight"), Icon: SunIcon },
-                  { id: "dark", label: t("common.themeDark"), Icon: MoonIcon },
-                  { id: "system", label: t("common.themeSystem"), Icon: MonitorIcon },
-                ].map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={theme === id}
-                    onClick={() => setTheme(id)}
-                    className={cn(
-                      "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm transition-colors",
-                      theme === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    <Icon className="size-3.5" />
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </Row>
-            <Row label={t("common.language")}>
-              <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
-            </Row>
-            <Row label={t("settings.chatDetail")} hint={t("settings.chatDetailDesc")}>
-              <div className="flex gap-1 rounded-full bg-background p-1">
-                {DETAIL_OPTIONS.map(({ id, label }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={detail === id}
-                    onClick={() => setLocalPrefs({ detail: id })}
-                    className={cn(
-                      "flex h-7 items-center rounded-full px-3 text-sm transition-colors",
-                      detail === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-            </Row>
-            <Row label={t("settings.sendWhileRunning")} hint={t("settings.sendWhileRunningDesc")}>
-              <div className="flex gap-1 rounded-full bg-background p-1">
-                {SEND_WHILE_RUNNING_OPTIONS.map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={sendWhileRunning === id}
-                    onClick={() => setLocalPrefs({ sendWhileRunning: id })}
-                    className={cn(
-                      "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm transition-colors",
-                      sendWhileRunning === id
-                        ? "bg-secondary font-medium text-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    <Icon className="size-3.5" />
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-            </Row>
-            <Row label={t("settings.headerBlur")} hint={t("settings.headerBlurDesc")}>
-              <Switch
-                checked={headerBlur}
-                onCheckedChange={(checked) => setLocalPrefs({ headerBlur: Boolean(checked) })}
-              />
-            </Row>
-            <Row
-              label={t("settings.autoReorderSessionOnSend")}
-              hint={t("settings.autoReorderSessionOnSendDesc")}
-            >
-              <Switch
-                checked={autoReorderSessionOnSend}
-                onCheckedChange={(checked) => setLocalPrefs({ autoReorderSessionOnSend: Boolean(checked) })}
-              />
-            </Row>
-            <Row
-              label={t("settings.autoReorderProjectOnSend")}
-              hint={t("settings.autoReorderProjectOnSendDesc")}
-            >
-              <Switch
-                checked={autoReorderProjectOnSend}
-                onCheckedChange={(checked) => setLocalPrefs({ autoReorderProjectOnSend: Boolean(checked) })}
-              />
-            </Row>
-            {isMobileWeb && (
-              <Row label={t("settings.pinMobileAddressBar")} hint={t("settings.pinMobileAddressBarDesc")}>
+        <>
+          <Group title={t("settings.group.appearance")}>
+            <Card>
+              <Row label={t("settings.theme")}>
+                <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
+                  {[
+                    { id: "light", label: t("common.themeLight"), Icon: SunIcon },
+                    { id: "dark", label: t("common.themeDark"), Icon: MoonIcon },
+                    { id: "system", label: t("common.themeSystem"), Icon: MonitorIcon },
+                  ].map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={theme === id}
+                      onClick={() => setTheme(id)}
+                      className={cn(
+                        "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                        theme === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      <Icon className="size-3.5 shrink-0" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row label={t("common.language")}>
+                <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
+              </Row>
+              <Row label={t("settings.headerBlur")} hint={t("settings.headerBlurDesc")}>
                 <Switch
-                  checked={pinMobileAddressBar}
-                  onCheckedChange={(checked) => setLocalPrefs({ pinMobileAddressBar: Boolean(checked) })}
+                  checked={headerBlur}
+                  aria-label={t("settings.headerBlur")}
+                  onCheckedChange={(checked) => setLocalPrefs({ headerBlur: Boolean(checked) })}
                 />
               </Row>
-            )}
-            {isDesktopApp() && (
-              <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    onClose()
-                    openOnboarding()
-                  }}
-                >
-                  {t("onboarding.replayAction")}
-                </Button>
+            </Card>
+          </Group>
+
+          <Group title={t("settings.group.conversation")}>
+            <Card>
+              <Row label={t("settings.chatDetail")} hint={t("settings.chatDetailDesc")}>
+                <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
+                  {DETAIL_OPTIONS.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={detail === id}
+                      onClick={() => setLocalPrefs({ detail: id })}
+                      className={cn(
+                        "flex h-7 items-center rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                        detail === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
               </Row>
-            )}
-          </Card>
-        </Group>
+              <Row label={t("settings.sendWhileRunning")} hint={t("settings.sendWhileRunningDesc")}>
+                <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
+                  {SEND_WHILE_RUNNING_OPTIONS.map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={sendWhileRunning === id}
+                      onClick={() => setLocalPrefs({ sendWhileRunning: id })}
+                      className={cn(
+                        "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                        sendWhileRunning === id
+                          ? "bg-secondary font-medium text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      <Icon className="size-3.5 shrink-0" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row
+                label={t("settings.autoReorderSessionOnSend")}
+                hint={t("settings.autoReorderSessionOnSendDesc")}
+              >
+                <Switch
+                  checked={autoReorderSessionOnSend}
+                  aria-label={t("settings.autoReorderSessionOnSend")}
+                  onCheckedChange={(checked) => setLocalPrefs({ autoReorderSessionOnSend: Boolean(checked) })}
+                />
+              </Row>
+              <Row
+                label={t("settings.autoReorderProjectOnSend")}
+                hint={t("settings.autoReorderProjectOnSendDesc")}
+              >
+                <Switch
+                  checked={autoReorderProjectOnSend}
+                  aria-label={t("settings.autoReorderProjectOnSend")}
+                  onCheckedChange={(checked) => setLocalPrefs({ autoReorderProjectOnSend: Boolean(checked) })}
+                />
+              </Row>
+            </Card>
+          </Group>
+
+          {(isMobileWeb || isDesktopApp()) && (
+            <Group title={t("settings.group.system")}>
+              <Card>
+                {isMobileWeb && (
+                  <Row label={t("settings.pinMobileAddressBar")} hint={t("settings.pinMobileAddressBarDesc")}>
+                    <Switch
+                      checked={pinMobileAddressBar}
+                      aria-label={t("settings.pinMobileAddressBar")}
+                      onCheckedChange={(checked) => setLocalPrefs({ pinMobileAddressBar: Boolean(checked) })}
+                    />
+                  </Row>
+                )}
+                {isDesktopApp() && (
+                  <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        onClose()
+                        openOnboarding()
+                      }}
+                    >
+                      {t("onboarding.replayAction")}
+                    </Button>
+                  </Row>
+                )}
+              </Card>
+            </Group>
+          )}
+        </>
       )}
 
       {section === "local" && <DesktopThisComputer />}
@@ -503,24 +536,9 @@ function SettingsBody({
 
       {section === "account" && activeAccount && (
         <>
-          <Group
-            action={
-              (activeAccount.authMode === "oidc" || activeAccount.authMode === "desktop_sso") &&
-              oidcIssuer ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  nativeButton={false}
-                  render={<a href={oidcIssuer} target="_blank" rel="noopener noreferrer" />}
-                >
-                  <ExternalLinkIcon className="size-3.5" />
-                  {t("settings.manageAtIdp")}
-                </Button>
-              ) : undefined
-            }
-          >
+          <Group>
             <Card>
-              <div className="flex items-center gap-3 py-3.5">
+              <div className="flex flex-wrap items-center gap-3 py-3.5">
                 <UserAvatar user={activeAccount.user} className="size-10 text-sm" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-foreground">
@@ -530,13 +548,18 @@ function SettingsBody({
                     <div className="truncate text-xs text-muted-foreground">{activeAccount.user.email}</div>
                   )}
                 </div>
+                {(activeAccount.authMode === "oidc" || activeAccount.authMode === "desktop_sso") && oidcIssuer && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    nativeButton={false}
+                    render={<a href={oidcIssuer} target="_blank" rel="noopener noreferrer" />}
+                  >
+                    <ExternalLinkIcon className="size-3.5" />
+                    {t("settings.manageAtIdp")}
+                  </Button>
+                )}
               </div>
-              <Row label={t("settings.accountName")}>
-                <span className="text-sm text-muted-foreground">{activeAccount.user.display_name || "—"}</span>
-              </Row>
-              <Row label={t("settings.accountEmail")}>
-                <span className="text-sm text-muted-foreground">{activeAccount.user.email ?? "—"}</span>
-              </Row>
               <Row label={t("settings.role")}>
                 <span className="text-sm text-muted-foreground">
                   {activeAccount.user.role === "admin" ? t("shell.adminLabel") : t("shell.memberLabel")}
@@ -569,12 +592,21 @@ function SettingsBody({
                 <span className="min-w-0 flex-1 text-destructive">
                   {t("settings.driveLoadFailed")} ({driveError})
                 </span>
-                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void load()}>
+                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void loadForSection("drive")}>
                   {t("wb.retry")}
                 </Button>
               </div>
+            ) : loading && !driveQuota ? (
+              <div role="status" aria-busy="true" className="space-y-3 py-3.5">
+                <span className="sr-only">{t("common.loading")}</span>
+                <div aria-hidden="true" className="flex items-center justify-between gap-4">
+                  <Skeleton className="h-4 w-28 rounded-full bg-foreground/10" />
+                  <Skeleton className="h-8 w-24 rounded-full bg-foreground/10" />
+                </div>
+                <Skeleton aria-hidden="true" className="h-2 w-full rounded-full bg-foreground/10" />
+              </div>
             ) : !driveQuota?.enabled ? (
-              <Note>{loading ? t("common.loading") : t("settings.driveDisabled")}</Note>
+              <Note>{t("settings.driveDisabled")}</Note>
             ) : (
               <div className="space-y-3 py-3.5">
                 <div className="flex items-center justify-between gap-4">
@@ -598,12 +630,25 @@ function SettingsBody({
                 <span className="min-w-0 flex-1 text-destructive">
                   {t("settings.mcpGrantsLoadFailed")} ({mcpGrantsError})
                 </span>
-                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void load()}>
+                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void loadForSection("apps")}>
                   {t("wb.retry")}
                 </Button>
               </div>
+            ) : loading && mcpGrants.length === 0 ? (
+              <div role="status" aria-busy="true" className="divide-y divide-border">
+                <span className="sr-only">{t("common.loading")}</span>
+                {[1, 2].map((i) => (
+                  <div key={i} aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
+                    <div className="space-y-1.5">
+                      <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
+                      <Skeleton className="h-5 w-44 rounded-full bg-foreground/10" />
+                    </div>
+                    <Skeleton className="h-8 w-16 rounded-full bg-foreground/10" />
+                  </div>
+                ))}
+              </div>
             ) : mcpGrants.length === 0 ? (
-              <Note>{loading ? t("common.loading") : t("settings.mcpGrantsEmpty")}</Note>
+              <Note>{t("settings.mcpGrantsEmpty")}</Note>
             ) : (
               mcpGrants.map((grant) => (
                 <div key={grant.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -611,7 +656,7 @@ function SettingsBody({
                     <p className="text-sm text-foreground">{grant.client_name}</p>
                     <div className="flex flex-wrap gap-1.5">
                       {grant.scopes.map((scope) => {
-                        const label = SCOPE_LABELS[scope]
+                        const label = MCP_SCOPE_LABELS[scope]
                         return (
                           <Badge key={scope} variant="secondary">
                             {label ? t(label) : scope}
@@ -620,7 +665,7 @@ function SettingsBody({
                       })}
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => setRevokeTarget(grant)}>
+                  <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setRevokeTarget(grant)}>
                     {t("settings.mcpRevoke")}
                   </Button>
                 </div>
@@ -634,7 +679,7 @@ function SettingsBody({
         <>
           <Group description={t(isDesktopApp() ? "settings.vaultDescDesktop" : "settings.vaultDesc")}>
             <Card>
-              {clientIdentity && (
+              {clientIdentity ? (
                 <Row
                   label={t(isDesktopApp() ? "settings.appKey" : "settings.browserKey")}
                   hint={fingerprints[clientIdentity.publicKey] ? `${t("settings.fingerprint")} ${fingerprints[clientIdentity.publicKey]}` : undefined}
@@ -643,6 +688,12 @@ function SettingsBody({
                     {t("settings.copyPublicKey")}
                   </Button>
                 </Row>
+              ) : (
+                <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
+                  <span className="sr-only">{t("common.loading")}</span>
+                  <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
+                  <Skeleton className="h-8 w-24 rounded-full bg-foreground/10" />
+                </div>
               )}
             </Card>
           </Group>
@@ -657,7 +708,7 @@ function SettingsBody({
                     label={trust.device_name_hint || trust.device_id}
                     hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
                   >
-                    <Button variant="outline" size="sm" onClick={() => setUnpairTarget(trust)}>
+                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpairTarget(trust)}>
                       {t("settings.unpairDevice")}
                     </Button>
                   </Row>
@@ -685,51 +736,77 @@ function SettingsBody({
       <ConfirmDialog
         open={Boolean(revokeTarget)}
         onOpenChange={(o) => {
-          if (!o) setRevokeTarget(null)
+          if (!o && !confirmBusy) setRevokeTarget(null)
         }}
         title={revokeTarget?.client_name ?? ""}
         description={t("settings.mcpRevokeConfirm")}
         confirmLabel={t("settings.mcpRevoke")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={confirmBusy}
         onConfirm={async () => {
           if (!activeAccount || !revokeTarget) return
-          const tok = await getFreshAccessToken()
-          await revokeMcpGrant(activeAccount.serverUrl, tok, revokeTarget.id)
-          setRevokeTarget(null)
-          await load()
-          toast.success(t("common.saved"))
+          setConfirmBusy(true)
+          try {
+            const tok = await getFreshAccessToken()
+            await revokeMcpGrant(activeAccount.serverUrl, tok, revokeTarget.id)
+            setRevokeTarget(null)
+            await loadForSection("apps")
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setConfirmBusy(false)
+          }
         }}
       />
       <ConfirmDialog
         open={Boolean(unpairTarget)}
         onOpenChange={(o) => {
-          if (!o) setUnpairTarget(null)
+          if (!o && !confirmBusy) setUnpairTarget(null)
         }}
         title={t("device.removePin")}
         description={t(isDesktopApp() ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
         confirmLabel={t("settings.unpairDevice")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={confirmBusy}
         onConfirm={async () => {
           if (!unpairTarget) return
-          await removeLocalDeviceTrust(unpairTarget.device_id)
-          setUnpairTarget(null)
-          toast.success(t("common.saved"))
+          setConfirmBusy(true)
+          try {
+            await removeLocalDeviceTrust(unpairTarget.device_id)
+            setUnpairTarget(null)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setConfirmBusy(false)
+          }
         }}
       />
       <ConfirmDialog
         open={resetOpen}
-        onOpenChange={setResetOpen}
+        onOpenChange={(o) => {
+          if (!confirmBusy) setResetOpen(o)
+        }}
         title={t("settings.resetVault")}
         description={t(isDesktopApp() ? "settings.resetVaultConfirmDesktop" : "settings.resetVaultConfirm")}
         confirmLabel={t("settings.resetVaultAction")}
         cancelLabel={t("common.cancel")}
         destructive
+        pending={confirmBusy}
         onConfirm={async () => {
-          await resetBrowserVault()
-          setResetOpen(false)
-          toast.success(t("common.saved"))
+          setConfirmBusy(true)
+          try {
+            await resetBrowserVault()
+            setResetOpen(false)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setConfirmBusy(false)
+          }
         }}
       />
     </div>

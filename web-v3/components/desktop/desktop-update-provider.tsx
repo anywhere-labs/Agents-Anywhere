@@ -475,7 +475,7 @@ export function DesktopUpdateSettingsGroup() {
         </Row>
 
         {state.status === "downloading" && (
-          <div className="px-4 pb-3.5">
+          <div className="py-3">
             <Progress value={state.progressPercent} />
           </div>
         )}

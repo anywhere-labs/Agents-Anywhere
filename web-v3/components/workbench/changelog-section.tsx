@@ -67,9 +67,7 @@ export function ChangelogSection({
           data-slot="changelog-empty"
           className="flex flex-col items-center justify-center rounded-2xl bg-card px-6 py-10 text-center"
         >
-          <div className="mb-3 flex size-10 items-center justify-center rounded-full bg-secondary text-muted-foreground">
-            <HistoryIcon className="size-4.5" aria-hidden />
-          </div>
+          <HistoryIcon className="mb-3 size-6 text-muted-foreground" aria-hidden />
           <p className="text-sm font-medium text-foreground">{t("settings.changelog.emptyTitle")}</p>
           <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-balance text-muted-foreground">
             {t("settings.changelog.emptyDesc")}
@@ -98,7 +96,7 @@ export function ChangelogSection({
                     v{entry.version}
                   </span>
                   {isCurrent && (
-                    <Badge variant="secondary" className="h-5 px-2 text-[11px] font-medium">
+                    <Badge variant="secondary" className="h-5 px-2 text-xs font-medium">
                       {t("settings.changelog.currentBadge")}
                     </Badge>
                   )}

@@ -3,6 +3,7 @@
 // The large dialog settings use (设置, an agent's settings, a device's settings): its own section list on the left,
 // the open section on the right with its title and a close button, an optional footer under the section (a save
 // button). Phones get it full screen: the section list first, a section opens as its own page with a back button.
+import { useEffect, useRef } from "react"
 import type * as React from "react"
 import { ArrowLeftIcon, ChevronRightIcon, XIcon } from "lucide-react"
 
@@ -48,8 +49,15 @@ export function SplitDialog<Id extends string>({
 }) {
   const { t } = useI18n()
   const phone = useIsMobile()
+  const scrollRef = useRef<HTMLDivElement>(null)
   const shown = sections.find((s) => s.id === section) ?? sections[0]
   const showList = phone && section === null
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0
+    }
+  }, [open, section, showList])
 
   const nav = (
     <nav aria-label={title} className={cn("flex flex-col gap-0.5", phone ? "px-4 pt-4 pb-8" : "px-3 pb-4")}>
@@ -98,7 +106,7 @@ export function SplitDialog<Id extends string>({
         <DialogDescription className="sr-only">{description}</DialogDescription>
         {phone ? (
           <div className="flex min-w-0 flex-1 flex-col" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-            <header className="flex h-14 shrink-0 items-center gap-1 px-2">
+            <header className="flex min-h-14 shrink-0 items-center gap-1 px-2 py-2">
               {showList ? (
                 <DialogTitle className="min-w-0 flex-1 truncate px-2 text-base font-semibold">{heading ?? title}</DialogTitle>
               ) : (
@@ -111,7 +119,7 @@ export function SplitDialog<Id extends string>({
               )}
               {close}
             </header>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+            <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
               {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,env(safe-area-inset-bottom))]">{children}</div>}
             </div>
             {!showList && footer && (
@@ -129,7 +137,7 @@ export function SplitDialog<Id extends string>({
                 <h2 className="flex-1 truncate text-base font-semibold">{shown?.label}</h2>
                 {close}
               </header>
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]">
+              <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]">
                 <div className="mx-auto w-full max-w-2xl px-8 pb-10">{children}</div>
               </div>
               {footer && <div className="shrink-0 border-t border-border px-8 py-3">{footer}</div>}
