@@ -39,20 +39,25 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord } from "@/lib/types/v3"
+import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus } from "@/lib/types/v3"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
+import { subscriptionUsageCache } from "@/lib/workbench/subscription-usage"
 import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
 export function isBuiltInLaunchCustomized(
   entry: Pick<AgentEntry, "custom" | "customized"> | null,
-  loaded: Pick<GeneratedAgentSettings, "command" | "args" | "env_keys"> | null
+  loaded: Pick<GeneratedAgentSettings, "command" | "args" | "supports_args" | "env_keys"> | null
 ): boolean {
   if (!entry || entry.custom) return false
   if (loaded) {
-    return loaded.command !== null || loaded.args !== null || loaded.env_keys.length > 0
+    return (
+      loaded.command !== null ||
+      (loaded.supports_args && loaded.args !== null && loaded.args.length > 0) ||
+      loaded.env_keys.length > 0
+    )
   }
   return Boolean(entry.customized)
 }
@@ -154,6 +159,14 @@ function AgentSettingsBody({
   const targetSettingsKey = open && managed && tunnelManager && device && online ? `${device.id}:${agent.id}:${settingsRetryNonce}` : null
   const [loadedSettingsKey, setLoadedSettingsKey] = useState<string | null>(null)
   const loadingSettings = targetSettingsKey !== null && loadedSettingsKey !== targetSettingsKey
+  const [authStatus, setAuthStatus] = useState<AgentAuthStatus | null>(null)
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [authRetryNonce, setAuthRetryNonce] = useState(0)
+  const targetAuthKey = open && managed && tunnelManager && device && online ? `${device.id}:${agent.id}:${authRetryNonce}` : null
+  const [loadedAuthKey, setLoadedAuthKey] = useState<string | null>(null)
+  const loadingAuth = targetAuthKey !== null && loadedAuthKey !== targetAuthKey
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const [form, setForm] = useState(() => buildLaunchForm(entry))
   const [env, setEnv] = useState(NO_ENV_CHANGES)
   const [newScratchDir, setNewScratchDir] = useState("")
@@ -170,7 +183,7 @@ function AgentSettingsBody({
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const [section, setSection] = useState<AgentSection | null>(null)
 
-  // Hydrate persisted overrides (command, args, env_keys, provider_id) from `aa.v3.Agents/get_settings`.
+  // Hydrate persisted overrides (command, args, env_keys, supports_args, base_args) from `aa.v3.Agents/get_settings`.
   useEffect(() => {
     if (!targetSettingsKey || !tunnelManager || !device) return
     let alive = true
@@ -195,7 +208,32 @@ function AgentSettingsBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent.id, device, targetSettingsKey, tunnelManager])
 
+  // On-demand read-only sign-in status check (`aa.v3.Agents/auth_status`).
+  useEffect(() => {
+    if (!targetAuthKey || !tunnelManager || !device) return
+    let alive = true
+    void tunnelManager
+      .getAgentAuthStatus(device, agent.id)
+      .then((res) => {
+        if (!alive) return
+        setAuthError(null)
+        setAuthStatus(res)
+      })
+      .catch((err) => {
+        if (!alive) return
+        setAuthError(inspectRpcError(err).message)
+      })
+      .finally(() => {
+        if (alive) setLoadedAuthKey(targetAuthKey)
+      })
+    return () => {
+      alive = false
+    }
+  }, [agent.id, device, targetAuthKey, tunnelManager])
+
   const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
+  const supportsArgs = loadedSettings ? loadedSettings.supports_args : (entry?.custom === true || agent.id !== "claude")
+  const baseArgs = loadedSettings?.base_args ?? []
   const savedCommandOverride =
     loadedSettings !== null
       ? (loadedSettings.command ?? "")
@@ -214,16 +252,13 @@ function AgentSettingsBody({
     effectiveScratchDirs.length !== defaultScratchDirs.length ||
     effectiveScratchDirs.some((dir, idx) => dir !== defaultScratchDirs[idx])
   const launchCustomized = isBuiltInLaunchCustomized(entry, loadedSettings)
-  const customized = Boolean(
-    !entry?.custom &&
-      (launchCustomized || (loadedSettings ? loadedSettings.provider_id !== null : entry?.customized))
-  )
+  const customized = launchCustomized
 
   const dirty =
     entry !== null &&
     ((entry.custom === true && form.name.trim() !== entry.name) ||
       form.commandOverride.trim() !== savedCommandOverride ||
-      joinArgs(splitArgs(form.args)) !== joinArgs(savedArgs) ||
+      (supportsArgs && joinArgs(splitArgs(form.args)) !== joinArgs(savedArgs)) ||
       hasEnvChanges(env))
 
   const handleDialogOpenChange = (nextOpen: boolean) => {
@@ -260,7 +295,9 @@ function AgentSettingsBody({
                 ? t("addAgent.commandNotFound", { command: patch.command ?? "" })
                 : info.reason === "scratch_dir_too_broad"
                   ? t("agent.scratchDirsTooBroad")
-                  : info.message
+                  : info.reason === "args_unsupported"
+                    ? t("agent.argsUnsupported")
+                    : info.message
       )
       return null
     }
@@ -319,7 +356,7 @@ function AgentSettingsBody({
     const res = await update({
       ...(entry.custom && form.name.trim() !== entry.name ? { name: form.name.trim() } : {}),
       ...(nextCmd !== savedCommandOverride ? { command: nextCmd ? nextCmd : null } : {}),
-      ...(joinArgs(nextArgs) !== joinArgs(savedArgs)
+      ...(supportsArgs && joinArgs(nextArgs) !== joinArgs(savedArgs)
         ? { args: nextArgs.length > 0 ? nextArgs : null }
         : {}),
       ...(Object.keys(envPatch).length ? { env: envPatch } : {}),
@@ -369,7 +406,45 @@ function AgentSettingsBody({
     }
   }
 
+  const signOut = async () => {
+    if (!tunnelManager || !device) return
+    setSigningOut(true)
+    try {
+      await tunnelManager.signOutAgent(device, agent.id)
+      setConfirmSignOut(false)
+      subscriptionUsageCache.invalidate(tunnelManager, device.id, agent.id)
+      setAuthRetryNonce((n) => n + 1)
+      toast.success(t("agent.signedOut", { agent: name }))
+      void tunnelManager
+        .listAgents(device)
+        .then((res) => {
+          const updated = res.agents.find((item) => item.id === agent.id)
+          if (updated) onEntry(updated)
+        })
+        .catch(() => undefined)
+      onStopped()
+    } catch (err) {
+      toast.error(inspectRpcError(err).message)
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
   const signInMethods = entry?.sign_in ?? []
+  const canSignIn = signInMethods.length > 0 || Boolean(authStatus?.can_sign_in)
+  const canSignOut = Boolean(authStatus?.can_sign_out && authStatus.status === "authenticated")
+  const authHint =
+    authError && !authStatus
+      ? t("agent.authLoadFailed")
+      : authStatus?.status === "authenticated"
+        ? authStatus.account_label
+          ? t("agent.authSignedInAs", { account: authStatus.account_label })
+          : t("agent.authSignedIn")
+        : authStatus?.status === "unauthenticated"
+          ? t("agent.authSignedOut")
+          : !loadingAuth && !canSignIn
+            ? t("agent.authExternal")
+            : undefined
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
@@ -504,10 +579,48 @@ function AgentSettingsBody({
                       </div>
                     </div>
                   )}
-                  <Row label={t("agentSignIn.row")}>
-                    <Button variant="outline" size="sm" disabled={!online} onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}>
-                      {t("agentSignIn.action")}
-                    </Button>
+                  <Row label={t("agentSignIn.row")} hint={authHint}>
+                    {loadingAuth && !authStatus && signInMethods.length === 0 ? (
+                      <Skeleton className="h-7 w-16 rounded-full bg-foreground/10" />
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {authError && !authStatus && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={!online}
+                            onClick={() => {
+                              setAuthError(null)
+                              setAuthRetryNonce((n) => n + 1)
+                            }}
+                          >
+                            {t("wb.retry")}
+                          </Button>
+                        )}
+                        {canSignOut && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-destructive hover:text-destructive"
+                            disabled={!online || signingOut}
+                            onClick={() => setConfirmSignOut(true)}
+                          >
+                            {signingOut && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                            {t("agent.signOut")}
+                          </Button>
+                        )}
+                        {canSignIn && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!online}
+                            onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}
+                          >
+                            {t("agentSignIn.action")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   </Row>
                   {entry?.website && (
                     <Row label={t("agent.docs")}>
@@ -675,6 +788,7 @@ function AgentSettingsBody({
               entry={entry}
               online={online}
               onProviderSwitched={(providerId) => {
+                setAuthRetryNonce((n) => n + 1)
                 onEntry({
                   ...entry,
                   provider_id: providerId,
@@ -689,7 +803,7 @@ function AgentSettingsBody({
                 })
                 onStopped()
               }}
-              onSignIn={() => setSignIn({ id: agent.id, name, methods: signInMethods })}
+              onSignIn={canSignIn ? () => setSignIn({ id: agent.id, name, methods: signInMethods }) : undefined}
             />
           )}
 
@@ -767,18 +881,26 @@ function AgentSettingsBody({
                         spellCheck={false}
                       />
                     </div>
-                    <div className="space-y-1.5 py-3">
-                      <label className="text-sm text-foreground" htmlFor="agent-args">
-                        {t("agent.args")}
-                      </label>
-                      <Input
-                        id="agent-args"
-                        value={form.args}
-                        onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
-                        className="font-mono text-sm"
-                        spellCheck={false}
-                      />
-                    </div>
+                    {supportsArgs && (
+                      <div className="space-y-1.5 py-3">
+                        <label className="text-sm text-foreground" htmlFor="agent-args">
+                          {entry.custom || baseArgs.length === 0 ? t("agent.args") : t("agent.extraArgs")}
+                        </label>
+                        <Input
+                          id="agent-args"
+                          value={form.args}
+                          onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
+                          placeholder={!entry.custom && baseArgs.length > 0 ? t("agent.extraArgsPlaceholder") : undefined}
+                          className="font-mono text-sm"
+                          spellCheck={false}
+                        />
+                        {!entry.custom && baseArgs.length > 0 && (
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {t("agent.extraArgsHint", { base: joinArgs(baseArgs) })}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <EnvEditor saved={savedEnvKeys} draft={env} onDraft={setEnv} />
                   </>
                 )}
@@ -802,6 +924,8 @@ function AgentSettingsBody({
         device={device}
         onSignedIn={() => {
           if (!tunnelManager || !device) return
+          subscriptionUsageCache.invalidate(tunnelManager, device.id, agent.id)
+          setAuthRetryNonce((n) => n + 1)
           void tunnelManager
             .listAgents(device)
             .then((res) => {
@@ -810,6 +934,19 @@ function AgentSettingsBody({
             })
             .catch(() => undefined)
         }}
+      />
+      <ConfirmDialog
+        open={confirmSignOut}
+        onOpenChange={(next) => {
+          if (!next && !signingOut) setConfirmSignOut(false)
+        }}
+        title={t("agent.signOutTitle", { agent: name })}
+        description={t("agent.signOutDesc", { agent: name })}
+        confirmLabel={t("agent.signOut")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={signingOut}
+        onConfirm={() => void signOut()}
       />
       <ConfirmDialog
         open={confirmRemove}

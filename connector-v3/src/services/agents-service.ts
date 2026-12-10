@@ -10,6 +10,9 @@ import type { CacheDb } from "../storage/cache-db.js";
 import type { AgyAppDataDir, StateDb } from "../storage/state-db.js";
 import {
   AGENT_ID_PATTERN,
+  agentCanSignOut,
+  agentSupportsArgs,
+  baseArgsForAgent,
   findCatalogAgent,
   installMethods,
   type AgentInstallMethod,
@@ -17,6 +20,13 @@ import {
   type AgentScanEntry,
   type CatalogAgent,
 } from "../runtime/agents/agent-catalog.js";
+import {
+  readAgentAuthStatus,
+  runAgentSignOut,
+  type AgentAuthStatus,
+  type ReadAgentAuthStatusOptions,
+  type RunAgentSignOutOptions,
+} from "../runtime/agents/agent-auth.js";
 import { CcSwitchError, ccSwitchAppOf, type CcSwitchApp, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
@@ -36,11 +46,14 @@ export const AgentSettingsSchema = z
     enabled: z.boolean(),
     /** Builtin agents: the override (`null`: the catalog's own command). Custom agents: the command. */
     command: z.string().nullable(),
+    /** Builtin agents: extra CLI arguments appended after `base_args` (`null`: none). Custom agents: full args. */
     args: z.array(z.string()).nullable(),
+    /** Builtin agents: whether extra CLI launch arguments are supported (`false` for Claude Code SDK). */
+    supports_args: z.boolean(),
+    /** Read-only base arguments automatically passed for builtin agents (`[]` for custom agents and Claude). */
+    base_args: z.array(z.string()),
     /** Names only: the values never leave the device. */
     env_keys: z.array(z.string()),
-    gateway: z.string().nullable(),
-    provider_id: z.string().nullable(),
     /** Effective temporary conversation subdirectories (resolved absolute paths on this device). */
     scratch_dirs: z.array(z.string()),
     /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
@@ -56,6 +69,8 @@ export const AgentInstallMethodSchema = z
     id: z.enum(["script", "npm", "brew", "winget", "uv"]),
     command: z.string(),
     needs: z.string().nullable(),
+    /** True when the required installer program (`needs`) is available on this device. */
+    available: z.boolean(),
   })
   .meta({ id: "AgentInstallMethod" });
 
@@ -76,10 +91,16 @@ export const AgentInfoSchema = z
     session_count: z.number().int().nonnegative(),
     installed: z.boolean(),
     program: z.string().nullable(),
+    /** Required launcher missing on PATH even though the agent binary itself is installed (e.g. `npx`). */
+    missing: z.string().nullable(),
     version: z.string().nullable(),
     website: z.string().nullable(),
     login: z.array(z.string()).nullable(),
     install_methods: z.array(AgentInstallMethodSchema),
+    /** True for built-in agents that have local launch overrides (command, args, or env vars). */
+    customized: z.boolean(),
+    /** True when the agent supports non-interactive sign-out on this device. */
+    can_sign_out: z.boolean(),
     /** Effective temporary conversation subdirectories (resolved absolute paths on this device). */
     scratch_dirs: z.array(z.string()),
     /** Built-in catalog default temporary conversation subdirectories (`[]` for custom agents). */
@@ -158,6 +179,27 @@ export const CancelSignInResponseSchema = z
   })
   .meta({ id: "CancelSignInResponse" });
 
+export const AgentAuthStatusSchema = z
+  .object({
+    agent_id: z.string(),
+    status: z.enum(["authenticated", "unauthenticated", "unknown"]),
+    account_label: z.string().nullable(),
+    auth_method: z.string().nullable(),
+    can_sign_in: z.boolean(),
+    can_sign_out: z.boolean(),
+    error: z.string().nullable(),
+  })
+  .meta({ id: "AgentAuthStatus" });
+
+export const SignOutResultSchema = z
+  .object({
+    agent_id: z.string(),
+    signed_out: z.boolean(),
+    restarted: z.boolean(),
+    message: z.string().nullable(),
+  })
+  .meta({ id: "SignOutResult" });
+
 export const CcSwitchProviderInfoSchema = z
   .object({
     id: z.string(),
@@ -209,6 +251,14 @@ export const SubscriptionUsageResponseSchema = z
         windows: z.array(
           z.object({ name: z.string(), used_percent: z.number(), resets_at: z.string().nullable() }),
         ),
+        extra: z
+          .object({
+            enabled: z.boolean(),
+            monthly_limit: z.number().nullable(),
+            used: z.number().nullable(),
+            currency: z.string().nullable(),
+          })
+          .nullable(),
         credits: z.number().nullable(),
         error: z.string().nullable(),
         queried_at: z.number(),
@@ -322,6 +372,10 @@ export interface AgentsServiceOptions {
   installRunner?: InstallRunner;
   /** Reads Claude / Codex / Antigravity subscription usage (default: the agent's own sign-in on this device). */
   usageReader?: (agent: UsageAgent) => Promise<SubscriptionUsage>;
+  /** On-demand read-only auth status probe (injectable for tests). */
+  authStatusReader?: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
+  /** On-demand sign-out runner (injectable for tests). */
+  signOutRunner?: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   platform?: AgentPlatform;
   now?: () => number;
 }
@@ -384,6 +438,8 @@ export class AgentsService {
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
+  private readonly authStatusReader: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
+  private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly installing = new Set<string>();
@@ -396,6 +452,8 @@ export class AgentsService {
     this.ccSwitch = options.ccSwitch;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
+    this.authStatusReader = options.authStatusReader ?? readAgentAuthStatus;
+    this.signOutRunner = options.signOutRunner ?? runAgentSignOut;
     this.usageReader =
       options.usageReader ??
       ((agent) => {
@@ -406,7 +464,12 @@ export class AgentsService {
             undefined;
           return readSubscriptionUsage(agent, agyCommand ? { agyCommand } : {});
         }
-        return readSubscriptionUsage(agent);
+        if (agent === "claude") {
+          const claudeDir = this.stateDb.getAgentConfig("claude")?.env?.CLAUDE_CONFIG_DIR?.trim();
+          return readSubscriptionUsage(agent, claudeDir ? { claudeDir } : {});
+        }
+        const codexHome = this.stateDb.getAgentConfig("codex")?.env?.CODEX_HOME?.trim();
+        return readSubscriptionUsage(agent, codexHome ? { codexHome } : {});
       });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
@@ -426,6 +489,16 @@ export class AgentsService {
     }
   }
 
+  private isBuiltInCustomized(agentId: string): boolean {
+    if (this.stateDb.getCustomAgent(agentId)) return false;
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    if (!cfg) return false;
+    const hasArgs =
+      agentSupportsArgs(this.catalog, agentId, null) && cfg.args !== null && cfg.args.length > 0;
+    const hasEnv = cfg.env !== null && Object.keys(cfg.env).length > 0;
+    return cfg.command !== null || hasArgs || hasEnv;
+  }
+
   private infoOf(
     agentId: string,
     scan: readonly AgentScanEntry[],
@@ -434,27 +507,31 @@ export class AgentsService {
     const runtime = this.hub.runtimeInfo(agentId);
     const entry = scan.find((e) => e.agent_id === agentId);
     const ccApp = ccSwitchAppOf(agentId);
-    let currentProviderId = runtime.provider_id;
+    let currentProviderId: string | null = null;
     if (ccApp) {
       if (ccProviderIds !== undefined) {
-        currentProviderId = ccProviderIds[ccApp] ?? runtime.provider_id;
+        currentProviderId = ccProviderIds[ccApp] ?? null;
       } else {
         try {
-          currentProviderId = this.ccSwitch.currentId(ccApp) ?? runtime.provider_id;
+          currentProviderId = this.ccSwitch.currentId(ccApp) ?? null;
         } catch {
-          // Keep runtime value if CC Switch DB is temporarily unreadable.
+          currentProviderId = null;
         }
       }
     }
+    const installed = entry?.installed ?? false;
     return {
       ...runtime,
       provider_id: currentProviderId,
-      installed: entry?.installed ?? false,
+      installed,
       program: entry?.program ?? null,
+      missing: entry?.missing ?? null,
       version: entry?.version ?? null,
       website: entry?.website ?? null,
       login: entry?.login ?? null,
       install_methods: entry?.install_methods ?? [],
+      customized: this.isBuiltInCustomized(agentId),
+      can_sign_out: installed && agentCanSignOut(this.catalog, agentId),
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
@@ -474,9 +551,9 @@ export class AgentsService {
         enabled: custom.enabled,
         command: custom.command,
         args: custom.args,
+        supports_args: true,
+        base_args: [] as string[],
         env_keys: Object.keys(custom.env).sort(),
-        gateway: custom.gateway,
-        provider_id: custom.providerId,
         scratch_dirs: this.hub.effectiveScratchDirs(agentId),
         default_scratch_dirs: [],
         agy_app_data_dir: null,
@@ -485,6 +562,7 @@ export class AgentsService {
     }
     const catalogAgent = findCatalogAgent(this.catalog, agentId);
     const config = this.stateDb.getAgentConfig(agentId);
+    const supportsArgs = agentSupportsArgs(this.catalog, agentId, null);
     return {
       agent_id: agentId,
       kind: "builtin" as const,
@@ -492,10 +570,10 @@ export class AgentsService {
       protocol: catalogAgent?.protocol ?? ("acp" as const),
       enabled: config?.enabled ?? false,
       command: config?.command ?? null,
-      args: config?.args ?? null,
+      args: supportsArgs ? (config?.args ?? null) : null,
+      supports_args: supportsArgs,
+      base_args: baseArgsForAgent(this.catalog, agentId, null),
       env_keys: Object.keys(config?.env ?? {}).sort(),
-      gateway: config?.gateway ?? null,
-      provider_id: config?.providerId ?? null,
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
@@ -608,7 +686,7 @@ export class AgentsService {
   // ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @query({
-    description: "Read an agent's local settings: command / args overrides, environment variable names (never values), gateway and selected CC Switch provider.",
+    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
     input: { agent_id: z.string().min(1) },
     output: AgentSettingsSchema,
   })
@@ -620,7 +698,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -629,8 +707,6 @@ export class AgentsService {
       args: z.array(z.string()).nullable().optional(),
       env_set: z.record(z.string(), z.string()).optional(),
       env_remove: z.array(z.string()).optional(),
-      gateway: z.string().nullable().optional(),
-      provider_id: z.string().min(1).nullable().optional(),
       restart_if_running: z.boolean().optional(),
       scratch_dirs: z.array(z.string()).nullable().optional(),
       agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
@@ -644,8 +720,6 @@ export class AgentsService {
     args: string[] | null | undefined,
     env_set: Record<string, string> | undefined,
     env_remove: string[] | undefined,
-    gateway: string | null | undefined,
-    provider_id: string | null | undefined,
     restart_if_running: boolean | undefined,
     scratch_dirs: string[] | null | undefined,
     agy_app_data_dir: AgyAppDataDir | null | undefined,
@@ -653,8 +727,9 @@ export class AgentsService {
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
-    if (provider_id && ccSwitchAppOf(agent_id) === undefined) {
-      throw invalid(`${agent_id} cannot use a CC Switch provider`, "provider_unsupported");
+    const custom = this.stateDb.getCustomAgent(agent_id);
+    if (!agentSupportsArgs(this.catalog, agent_id, custom) && args !== undefined && args !== null && args.length > 0) {
+      throw invalid(`${agent_id} does not support custom CLI arguments`, "args_unsupported");
     }
     if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
@@ -682,7 +757,6 @@ export class AgentsService {
       }
     }
     try {
-      const custom = this.stateDb.getCustomAgent(agent_id);
       const touchesEnv = env_set !== undefined || env_remove !== undefined;
       const mergeEnv = (current: Record<string, string> | null | undefined): Record<string, string> => {
         const next = { ...(current ?? {}), ...(env_set ?? {}) };
@@ -698,8 +772,6 @@ export class AgentsService {
           command: command ?? custom.command,
           args: args === undefined ? custom.args : (args ?? []),
           env: touchesEnv ? mergeEnv(custom.env) : custom.env,
-          gateway: gateway === undefined ? custom.gateway : gateway,
-          providerId: provider_id === undefined ? custom.providerId : provider_id,
           scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
           enabled: custom.enabled,
         });
@@ -709,8 +781,6 @@ export class AgentsService {
           ...(command !== undefined ? { command } : {}),
           ...(args !== undefined ? { args } : {}),
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
-          ...(gateway !== undefined ? { gateway } : {}),
-          ...(provider_id !== undefined ? { providerId: provider_id } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
         });
@@ -721,12 +791,12 @@ export class AgentsService {
       if (agy_app_data_dir !== undefined) {
         this.hub.applyAgyAppDataDir(agent_id);
       }
-      const launchChanged = command !== undefined || args !== undefined || touchesEnv || gateway !== undefined || provider_id !== undefined;
-      if (provider_id !== undefined) this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      const launchChanged = command !== undefined || args !== undefined || touchesEnv;
+      if (touchesEnv) this.cacheDb.invalidateSubscriptionUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (!launchChanged && (normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined)) {
+      if (launchChanged || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
@@ -747,8 +817,6 @@ export class AgentsService {
       command: z.string().min(1),
       args: z.array(z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
-      gateway: z.string().optional(),
-      provider_id: z.string().min(1).optional(),
       enabled: z.boolean().optional(),
     },
     output: AgentInfoSchema,
@@ -760,8 +828,6 @@ export class AgentsService {
     command: string,
     args: string[] | undefined,
     env: Record<string, string> | undefined,
-    gateway: string | undefined,
-    provider_id: string | undefined,
     enabled: boolean | undefined,
     ctx: RpcContext,
   ) {
@@ -770,7 +836,6 @@ export class AgentsService {
     if (this.hub.isKnownAgent(agent_id)) {
       throw new MeshCallError("failed_precondition", `An agent with id ${agent_id} already exists`, { retryable: false, details: { reason: "agent_exists", agent_id } });
     }
-    if (provider_id && ccSwitchAppOf(agent_id) === undefined) throw invalid("a custom agent cannot use a CC Switch provider", "provider_unsupported");
     this.stateDb.upsertCustomAgent({
       agentId: agent_id,
       name,
@@ -778,8 +843,6 @@ export class AgentsService {
       command,
       args: args ?? [],
       env: env ?? {},
-      gateway: gateway ?? null,
-      providerId: provider_id ?? null,
       enabled: false,
     });
     this.cacheDb.invalidateAgentsScan();
@@ -917,7 +980,11 @@ export class AgentsService {
       if (wantsProgram) {
         if (!catalogAgent?.login) throw invalid(`${agent_id} has no sign-in command`, "no_login_command");
         const scan = await this.hub.scan(false);
-        const program = scan.find((e) => e.agent_id === agent_id)?.program ?? catalogAgent.programs[0] ?? agent_id;
+        const program =
+          this.stateDb.getAgentConfig(agent_id)?.command ??
+          scan.find((e) => e.agent_id === agent_id)?.program ??
+          catalogAgent.programs[0] ??
+          agent_id;
         return { status: "terminal" as const, terminal: { command: program, args: [...catalogAgent.login] } };
       }
       if (!method_id) throw invalid("method_id is required", "method_required");
@@ -1003,6 +1070,110 @@ export class AgentsService {
     return { agent_id, cancelled: true };
   }
 
+  @query({
+    description:
+      "Read an agent's current sign-in status on this device (read-only: never exposes tokens or secrets, and only probed on demand).",
+    input: { agent_id: z.string().min(1) },
+    output: AgentAuthStatusSchema,
+  })
+  async auth_status(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const catalogAgent = findCatalogAgent(this.catalog, agent_id);
+    const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+    const scanEntry = scan.find((e) => e.agent_id === agent_id);
+    const config = this.stateDb.getAgentConfig(agent_id);
+    const custom = this.stateDb.getCustomAgent(agent_id);
+    const program = config?.command ?? custom?.command ?? scanEntry?.program ?? null;
+    const env = custom?.env ?? config?.env ?? undefined;
+    const installed = Boolean(scanEntry?.installed || config?.command);
+    const cachedUsageRow = this.cacheDb.getSubscriptionUsage<SubscriptionUsage>(agent_id);
+    const cachedUsage =
+      cachedUsageRow && this.now() - Date.parse(cachedUsageRow.updatedAt) < USAGE_TTL_MS
+        ? cachedUsageRow.data
+        : undefined;
+    try {
+      return await this.authStatusReader({
+        agentId: agent_id,
+        catalogAgent,
+        installed,
+        program,
+        env,
+        runtimeDescriptor: this.hub.lastDescriptor(agent_id),
+        cachedUsage,
+        signal: ctx.signal,
+      });
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Sign out of an agent on this device using its native CLI logout command or ACP logout. Invalidates cached subscription usage and restarts the agent if running.",
+    destructive: true,
+    input: { agent_id: z.string().min(1) },
+    output: SignOutResultSchema,
+  })
+  async sign_out(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const catalogAgent = findCatalogAgent(this.catalog, agent_id);
+    if (!agentCanSignOut(this.catalog, agent_id)) {
+      throw new MeshCallError("failed_precondition", `${agent_id} does not support sign-out`, {
+        retryable: false,
+        details: { reason: "sign_out_unsupported", agent_id },
+      });
+    }
+    const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+    const scanEntry = scan.find((e) => e.agent_id === agent_id);
+    const config = this.stateDb.getAgentConfig(agent_id);
+    const program = config?.command ?? scanEntry?.program ?? null;
+    const env = config?.env ?? undefined;
+    try {
+      const result = await this.signOutRunner({
+        agentId: agent_id,
+        catalogAgent,
+        program,
+        env,
+        acpLogout:
+          agent_id === "antigravity"
+            ? async (signal) => {
+                await this.hub.ensureStarted(agent_id);
+                await this.hub.authenticate({ agent: agent_id, method_id: "logout" }, { ...(signal ? { signal } : {}) });
+              }
+            : undefined,
+        signal: ctx.signal,
+      });
+      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      this.cacheDb.invalidateAgentCaps(agent_id);
+      let restarted = false;
+      if (this.hub.runtimeInfo(agent_id).status === "running") {
+        await this.hub.restartAgent(agent_id).catch(() => undefined);
+        restarted = true;
+      }
+      this.hub.notifyAgentChanged(agent_id);
+      return {
+        agent_id,
+        signed_out: true,
+        restarted,
+        message: result.message,
+      };
+    } catch (err) {
+      const reason =
+        err && typeof err === "object" && "reason" in err && typeof (err as { reason?: unknown }).reason === "string"
+          ? (err as { reason: string }).reason
+          : undefined;
+      if (reason === "sign_out_unsupported" || reason === "program_not_found") {
+        throw new MeshCallError("failed_precondition", err instanceof Error ? err.message : String(err), {
+          retryable: false,
+          details: { reason },
+        });
+      }
+      throw toMeshError(err);
+    }
+  }
+
   // ── CC Switch providers ────────────────────────────────────────────────────────────────────────────────────────
 
   private providerInfo(p: {
@@ -1032,17 +1203,6 @@ export class AgentsService {
     const app = ccSwitchAppOf(agentId);
     if (!app) throw invalid(`${agentId} cannot use CC Switch providers`, "provider_unsupported");
     return app;
-  }
-
-  /** Agents that selected a provider: their launch settings changed under them. */
-  private async providerChanged(app: string, providerId: string): Promise<void> {
-    for (const id of this.hub.knownAgentIds()) {
-      if (ccSwitchAppOf(id) !== app) continue;
-      const selected = this.stateDb.getCustomAgent(id)?.providerId ?? this.stateDb.getAgentConfig(id)?.providerId;
-      if (selected !== providerId) continue;
-      this.cacheDb.invalidateSubscriptionUsage(id);
-      await this.hub.onAgentSettingsChanged(id);
-    }
   }
 
   @query({
@@ -1148,12 +1308,9 @@ export class AgentsService {
         { name, baseUrl: base_url, ...(api_key !== undefined ? { apiKey: api_key } : {}), ...(model !== undefined ? { model } : {}) },
         provider_id,
       );
-      if (provider_id) {
-        if (saved.current) {
-          this.cacheDb.invalidateSubscriptionUsage(agent_id);
-          await this.hub.onAgentSettingsChanged(agent_id, { force: true });
-        }
-        await this.providerChanged(app, provider_id);
+      if (provider_id && saved.current) {
+        this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        await this.hub.onAgentSettingsChanged(agent_id, { force: true });
       }
       return this.providerInfo(saved);
     } catch (err) {
@@ -1163,7 +1320,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses; agents that had selected it fall back to their own sign-in (restart_required).",
+      "Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.",
     destructive: true,
     input: { agent_id: z.string().min(1), provider_id: z.string().min(1) },
     output: RemoveProviderResponseSchema,
@@ -1173,18 +1330,6 @@ export class AgentsService {
     const app = this.requireProviderApp(agent_id);
     try {
       const { removed } = this.ccSwitch.remove(app, provider_id);
-      if (removed) {
-        for (const id of this.hub.knownAgentIds()) {
-          if (ccSwitchAppOf(id) !== app) continue;
-          const custom = this.stateDb.getCustomAgent(id);
-          const selected = custom?.providerId ?? this.stateDb.getAgentConfig(id)?.providerId;
-          if (selected !== provider_id) continue;
-          if (custom) this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
-          else this.stateDb.upsertAgentConfig(id, { providerId: null });
-          this.cacheDb.invalidateSubscriptionUsage(id);
-          await this.hub.onAgentSettingsChanged(id);
-        }
-      }
       return { provider_id, removed };
     } catch (err) {
       throw toMeshError(err);
@@ -1209,6 +1354,14 @@ export class AgentsService {
       status: u.status,
       plan: u.plan ?? null,
       windows: u.windows.map((w) => ({ name: w.name, used_percent: w.usedPercent, resets_at: w.resetsAt ?? null })),
+      extra: u.extra
+        ? {
+            enabled: u.extra.enabled,
+            monthly_limit: u.extra.monthlyLimit ?? null,
+            used: u.extra.used ?? null,
+            currency: u.extra.currency ?? null,
+          }
+        : null,
       credits: u.credits ?? null,
       error: u.error ?? null,
       queried_at: u.queriedAt,

@@ -233,9 +233,12 @@ function mapGeneratedAgentToEntry(
     command: settings?.command ?? info.program ?? info.agent_id,
     args: settings?.args ?? [],
     env_keys: settings?.env_keys ?? [],
-    customized: Boolean(
-      settings && (settings.command !== null || settings.args !== null || settings.env_keys.length > 0 || settings.gateway !== null)
-    ),
+    customized: settings
+      ? info.kind === "builtin" &&
+        (settings.command !== null ||
+          (settings.supports_args && settings.args !== null && settings.args.length > 0) ||
+          settings.env_keys.length > 0)
+      : info.customized,
     ...(signIn ? { sign_in: signIn } : {}),
     running: info.status === "running" && !info.sleeping ? 1 : 0,
     busy: 0,
@@ -243,6 +246,7 @@ function mapGeneratedAgentToEntry(
     ...(info.kind === "custom" ? { custom: true as const } : {}),
     installed: info.installed,
     ...(info.program ? { program: info.program } : {}),
+    ...(info.missing ? { missing: info.missing } : {}),
     ...(info.website ? { website: info.website } : {}),
     ...(info.kind === "builtin" || info.install_methods.length > 0
       ? {
@@ -250,7 +254,7 @@ function mapGeneratedAgentToEntry(
             methods: info.install_methods.map((m) => ({
               id: m.id,
               command: m.command,
-              available: true,
+              available: m.available,
               ...(m.needs ? { needs: m.needs } : {}),
             })),
           },
@@ -265,6 +269,7 @@ function mapGeneratedAgentToEntry(
         }
       : {}),
     ...(supportsUsage ? { usage: true } : {}),
+    can_sign_out: info.can_sign_out,
     status: info.status,
     sleeping: info.sleeping,
     restart_required: info.restart_required,
@@ -1869,8 +1874,6 @@ export class DeviceTunnelManager {
         agent.command,
         agent.args,
         agent.env,
-        undefined,
-        undefined,
         agent.enabled ?? false
       )
       return mapGeneratedAgentToEntry(info)
@@ -1902,7 +1905,7 @@ export class DeviceTunnelManager {
         const existingKeys =
           update.existing_env_keys ??
           (await client.get_settings(update.id).then((s) => s.env_keys).catch(() => []))
-        // Reset only launch overrides (command, args, env_keys); never wipe gateway, CC Switch provider, or scratch dirs.
+        // Reset only launch overrides (command, args, env_keys); never wipe CC Switch provider or scratch dirs.
         const res = await client.update_settings(
           update.id,
           undefined,
@@ -1910,8 +1913,6 @@ export class DeviceTunnelManager {
           null,
           undefined,
           existingKeys.length > 0 ? existingKeys : undefined,
-          undefined,
-          undefined,
           update.restart_if_running ?? true,
           undefined
         )
@@ -1929,8 +1930,6 @@ export class DeviceTunnelManager {
           update.name !== undefined ||
           update.command !== undefined ||
           update.args !== undefined ||
-          update.gateway !== undefined ||
-          update.provider !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
           Object.keys(envSet).length > 0 ||
@@ -1944,8 +1943,6 @@ export class DeviceTunnelManager {
             update.args,
             Object.keys(envSet).length > 0 ? envSet : undefined,
             envRemove.length > 0 ? envRemove : undefined,
-            update.gateway ? (update.gateway.base_url || null) : undefined,
-            update.provider !== undefined ? (update.provider || null) : undefined,
             update.restart_if_running ?? false,
             update.scratch_dirs,
             update.agy_app_data_dir
@@ -1997,6 +1994,24 @@ export class DeviceTunnelManager {
     id: string
   ): Promise<{ agent_id: string; cancelled: boolean }> {
     return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).cancel_sign_in(id))
+  }
+
+  async getAgentAuthStatus(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    id: string
+  ) {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).auth_status(id, { timeoutMs: 15_000 })
+    )
+  }
+
+  async signOutAgent(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    id: string
+  ) {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).sign_out(id, { timeoutMs: 30_000 })
+    )
   }
 
   async signInTerminal(
@@ -2128,6 +2143,16 @@ export class DeviceTunnelManager {
           used_percent: w.used_percent,
           ...(w.resets_at ? { resets_at: w.resets_at } : {}),
         })),
+        ...(res.usage.extra
+          ? {
+              extra: {
+                enabled: res.usage.extra.enabled,
+                ...(res.usage.extra.monthly_limit != null ? { monthly_limit: res.usage.extra.monthly_limit } : {}),
+                ...(res.usage.extra.used != null ? { used: res.usage.extra.used } : {}),
+                ...(res.usage.extra.currency ? { currency: res.usage.extra.currency } : {}),
+              },
+            }
+          : {}),
         ...(res.usage.credits != null ? { credits: res.usage.credits } : {}),
         ...(res.usage.error ? { error: res.usage.error } : {}),
         queried_at: res.usage.queried_at,

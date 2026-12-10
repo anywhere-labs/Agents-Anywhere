@@ -187,10 +187,12 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
     }
     if (spec.native === "claude") {
       // Claude Code runs per session inside the SDK, so there is no long-lived child to watch: onExit never fires.
+      const claudeExecutable =
+        spec.env.CLAUDE_CODE_EXECUTABLE ?? (spec.command && spec.command !== "claude" ? spec.command : undefined);
       const adapter = await ClaudeAgentAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
-        ...(spec.env.CLAUDE_CODE_EXECUTABLE ? { claudeExecutable: spec.env.CLAUDE_CODE_EXECUTABLE } : {}),
+        ...(claudeExecutable ? { claudeExecutable } : {}),
         defaultCwd,
         env: childEnv(spec),
         onStderr,
@@ -208,10 +210,13 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
     }
     if (spec.native === "codex") {
       const exit = createExitChannel();
+      const codexExecutable =
+        spec.env.CODEX_PATH ?? (spec.command && spec.command !== "codex" ? spec.command : undefined);
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
-        ...(spec.env.CODEX_PATH ? { codexExecutable: spec.env.CODEX_PATH } : {}),
+        ...(codexExecutable ? { codexExecutable } : {}),
+        ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
         defaultCwd,
         env: childEnv(spec),
         onStderr,

@@ -21,10 +21,13 @@ export interface AgentsListResponseAgentInfo {
   session_count: number;
   installed: boolean;
   program: string | null;
+  missing: string | null;
   version: string | null;
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  customized: boolean;
+  can_sign_out: boolean;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
@@ -36,6 +39,7 @@ export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
   command: string;
   needs: string | null;
+  available: boolean;
 }
 
 export interface AgentsListResponse {
@@ -138,6 +142,12 @@ export const AgentsListResponseSchema: JsonSchema = {
             "null"
           ]
         },
+        "missing": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "version": {
           "type": [
             "string",
@@ -168,6 +178,12 @@ export const AgentsListResponseSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/AgentInstallMethod"
           }
+        },
+        "customized": {
+          "type": "boolean"
+        },
+        "can_sign_out": {
+          "type": "boolean"
         },
         "scratch_dirs": {
           "type": "array",
@@ -218,10 +234,13 @@ export const AgentsListResponseSchema: JsonSchema = {
         "session_count",
         "installed",
         "program",
+        "missing",
         "version",
         "website",
         "login",
         "install_methods",
+        "customized",
+        "can_sign_out",
         "scratch_dirs",
         "default_scratch_dirs",
         "agy_app_data_dir",
@@ -250,12 +269,16 @@ export const AgentsListResponseSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "available": {
+          "type": "boolean"
         }
       },
       "required": [
         "id",
         "command",
-        "needs"
+        "needs",
+        "available"
       ]
     }
   }
@@ -376,6 +399,12 @@ export const AgentsEventSchema: JsonSchema = {
             "null"
           ]
         },
+        "missing": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "version": {
           "type": [
             "string",
@@ -406,6 +435,12 @@ export const AgentsEventSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/AgentInstallMethod"
           }
+        },
+        "customized": {
+          "type": "boolean"
+        },
+        "can_sign_out": {
+          "type": "boolean"
         },
         "scratch_dirs": {
           "type": "array",
@@ -456,10 +491,13 @@ export const AgentsEventSchema: JsonSchema = {
         "session_count",
         "installed",
         "program",
+        "missing",
         "version",
         "website",
         "login",
         "install_methods",
+        "customized",
+        "can_sign_out",
         "scratch_dirs",
         "default_scratch_dirs",
         "agy_app_data_dir",
@@ -488,12 +526,16 @@ export const AgentsEventSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "available": {
+          "type": "boolean"
         }
       },
       "required": [
         "id",
         "command",
-        "needs"
+        "needs",
+        "available"
       ]
     }
   }
@@ -548,9 +590,9 @@ export interface AgentSettings {
   enabled: boolean;
   command: string | null;
   args: Array<string> | null;
+  supports_args: boolean;
+  base_args: Array<string>;
   env_keys: Array<string>;
-  gateway: string | null;
-  provider_id: string | null;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
@@ -602,23 +644,20 @@ export const AgentSettingsSchema: JsonSchema = {
         }
       ]
     },
-    "env_keys": {
+    "supports_args": {
+      "type": "boolean"
+    },
+    "base_args": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "gateway": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "provider_id": {
-      "type": [
-        "string",
-        "null"
-      ]
+    "env_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "scratch_dirs": {
       "type": "array",
@@ -661,9 +700,9 @@ export const AgentSettingsSchema: JsonSchema = {
     "enabled",
     "command",
     "args",
+    "supports_args",
+    "base_args",
     "env_keys",
-    "gateway",
-    "provider_id",
     "scratch_dirs",
     "default_scratch_dirs",
     "agy_app_data_dir",
@@ -678,8 +717,6 @@ export interface AgentsServiceUpdateSettingsRequest {
   args?: Array<string> | null;
   env_set?: Record<string, string>;
   env_remove?: Array<string>;
-  gateway?: string | null;
-  provider_id?: string | null;
   restart_if_running?: boolean;
   scratch_dirs?: Array<string> | null;
   agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
@@ -693,9 +730,9 @@ export interface AgentSettingsResultAgentSettings {
   enabled: boolean;
   command: string | null;
   args: Array<string> | null;
+  supports_args: boolean;
+  base_args: Array<string>;
   env_keys: Array<string>;
-  gateway: string | null;
-  provider_id: string | null;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
@@ -772,23 +809,20 @@ export const AgentSettingsResultSchema: JsonSchema = {
             }
           ]
         },
-        "env_keys": {
+        "supports_args": {
+          "type": "boolean"
+        },
+        "base_args": {
           "type": "array",
           "items": {
             "type": "string"
           }
         },
-        "gateway": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "provider_id": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "env_keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "scratch_dirs": {
           "type": "array",
@@ -831,9 +865,9 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "enabled",
         "command",
         "args",
+        "supports_args",
+        "base_args",
         "env_keys",
-        "gateway",
-        "provider_id",
         "scratch_dirs",
         "default_scratch_dirs",
         "agy_app_data_dir",
@@ -850,8 +884,6 @@ export interface AgentsServiceAddCustomRequest {
   command: string;
   args?: Array<string>;
   env?: Record<string, string>;
-  gateway?: string;
-  provider_id?: string;
   enabled?: boolean;
 }
 
@@ -871,10 +903,13 @@ export interface AgentInfo {
   session_count: number;
   installed: boolean;
   program: string | null;
+  missing: string | null;
   version: string | null;
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  customized: boolean;
+  can_sign_out: boolean;
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
@@ -964,6 +999,12 @@ export const AgentInfoSchema: JsonSchema = {
         "null"
       ]
     },
+    "missing": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "version": {
       "type": [
         "string",
@@ -994,6 +1035,12 @@ export const AgentInfoSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/AgentInstallMethod"
       }
+    },
+    "customized": {
+      "type": "boolean"
+    },
+    "can_sign_out": {
+      "type": "boolean"
     },
     "scratch_dirs": {
       "type": "array",
@@ -1044,10 +1091,13 @@ export const AgentInfoSchema: JsonSchema = {
     "session_count",
     "installed",
     "program",
+    "missing",
     "version",
     "website",
     "login",
     "install_methods",
+    "customized",
+    "can_sign_out",
     "scratch_dirs",
     "default_scratch_dirs",
     "agy_app_data_dir",
@@ -1076,12 +1126,16 @@ export const AgentInfoSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "available": {
+          "type": "boolean"
         }
       },
       "required": [
         "id",
         "command",
-        "needs"
+        "needs",
+        "available"
       ]
     }
   }
@@ -1278,6 +1332,108 @@ export const CancelSignInResponseSchema: JsonSchema = {
   "required": [
     "agent_id",
     "cancelled"
+  ]
+};
+
+export interface AgentsServiceAuthStatusRequest {
+  agent_id: string;
+}
+
+export interface AgentAuthStatus {
+  agent_id: string;
+  status: "authenticated" | "unauthenticated" | "unknown";
+  account_label: string | null;
+  auth_method: string | null;
+  can_sign_in: boolean;
+  can_sign_out: boolean;
+  error: string | null;
+}
+
+export const AgentAuthStatusSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "authenticated",
+        "unauthenticated",
+        "unknown"
+      ]
+    },
+    "account_label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "auth_method": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "can_sign_in": {
+      "type": "boolean"
+    },
+    "can_sign_out": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "agent_id",
+    "status",
+    "account_label",
+    "auth_method",
+    "can_sign_in",
+    "can_sign_out",
+    "error"
+  ]
+};
+
+export interface AgentsServiceSignOutRequest {
+  agent_id: string;
+}
+
+export interface SignOutResult {
+  agent_id: string;
+  signed_out: boolean;
+  restarted: boolean;
+  message: string | null;
+}
+
+export const SignOutResultSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "signed_out": {
+      "type": "boolean"
+    },
+    "restarted": {
+      "type": "boolean"
+    },
+    "message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "agent_id",
+    "signed_out",
+    "restarted",
+    "message"
   ]
 };
 
@@ -1532,6 +1688,7 @@ export interface SubscriptionUsageResponseUsage {
   status: "ok" | "signed_out" | "expired" | "refresh_pending" | "error";
   plan: string | null;
   windows: Array<SubscriptionUsageResponseUsageWindowsItem>;
+  extra: SubscriptionUsageResponseUsageExtra | null;
   credits: number | null;
   error: string | null;
   queried_at: number;
@@ -1541,6 +1698,13 @@ export interface SubscriptionUsageResponseUsageWindowsItem {
   name: string;
   used_percent: number;
   resets_at: string | null;
+}
+
+export interface SubscriptionUsageResponseUsageExtra {
+  enabled: boolean;
+  monthly_limit: number | null;
+  used: number | null;
+  currency: string | null;
 }
 
 export interface SubscriptionUsageResponse {
@@ -1608,6 +1772,45 @@ export const SubscriptionUsageResponseSchema: JsonSchema = {
                 ]
               }
             },
+            "extra": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "monthly_limit": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "used": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "monthly_limit",
+                    "used",
+                    "currency"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "credits": {
               "type": [
                 "number",
@@ -1628,6 +1831,7 @@ export const SubscriptionUsageResponseSchema: JsonSchema = {
             "status",
             "plan",
             "windows",
+            "extra",
             "credits",
             "error",
             "queried_at"
@@ -1721,7 +1925,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read an agent's local settings: command / args overrides, environment variable names (never values), gateway and selected CC Switch provider.
+   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.
    */
   public get_settings(
     agent_id: string,
@@ -1738,7 +1942,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -1747,8 +1951,6 @@ export class AgentsClient {
     args?: Array<string> | null,
     env_set?: Record<string, string>,
     env_remove?: Array<string>,
-    gateway?: string | null,
-    provider_id?: string | null,
     restart_if_running?: boolean,
     scratch_dirs?: Array<string> | null,
     agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
@@ -1764,8 +1966,6 @@ export class AgentsClient {
         args: args,
         env_set: env_set,
         env_remove: env_remove,
-        gateway: gateway,
-        provider_id: provider_id,
         restart_if_running: restart_if_running,
         scratch_dirs: scratch_dirs,
         agy_app_data_dir: agy_app_data_dir,
@@ -1784,8 +1984,6 @@ export class AgentsClient {
     command: string,
     args?: Array<string>,
     env?: Record<string, string>,
-    gateway?: string,
-    provider_id?: string,
     enabled?: boolean,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentInfo> {
@@ -1799,8 +1997,6 @@ export class AgentsClient {
         command: command,
         args: args,
         env: env,
-        gateway: gateway,
-        provider_id: provider_id,
         enabled: enabled,
       },
       { ...options, instance: this.#instance, responseSchema: AgentInfoSchema },
@@ -1933,6 +2129,40 @@ export class AgentsClient {
   }
 
   /**
+   * Read an agent's current sign-in status on this device (read-only: never exposes tokens or secrets, and only probed on demand).
+   */
+  public auth_status(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<AgentAuthStatus> {
+    return this.rpc.unary<AgentsServiceAuthStatusRequest, AgentAuthStatus>(
+      "aa.v3.Agents",
+      "auth_status",
+      {
+        agent_id: agent_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentAuthStatusSchema },
+    );
+  }
+
+  /**
+   * Sign out of an agent on this device using its native CLI logout command or ACP logout. Invalidates cached subscription usage and restarts the agent if running.
+   */
+  public sign_out(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<SignOutResult> {
+    return this.rpc.unary<AgentsServiceSignOutRequest, SignOutResult>(
+      "aa.v3.Agents",
+      "sign_out",
+      {
+        agent_id: agent_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: SignOutResultSchema },
+    );
+  }
+
+  /**
    * List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.
    */
   public list_providers(
@@ -1998,7 +2228,7 @@ export class AgentsClient {
   }
 
   /**
-   * Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses; agents that had selected it fall back to their own sign-in (restart_required).
+   * Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.
    */
   public remove_provider(
     agent_id: string,

@@ -910,7 +910,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   // strict contract: described, typed, unique schema ids
   assert.equal(contractWarnings(AgentsService).length, 0);
   const contract = renderContract([svc]);
-  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "list_providers", "switch_provider", "save_provider", "remove_provider", "subscription_usage"]) {
+  for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "auth_status", "sign_out", "list_providers", "switch_provider", "save_provider", "remove_provider", "subscription_usage"]) {
     assert.ok(contract.includes(`"${method}"`), `contract lacks ${method}`);
   }
 
@@ -950,30 +950,43 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   await unary<ListResponse>(clientMesh, "refresh_scan");
   assert.ok(h.probeCalls.n > probesBeforeForce, "refresh_scan always scans");
 
-  // settings: env values are write-only
+  // settings: env values are write-only; claude rejects CLI args (`supports_args: false`), codex appends extra args
+  await expectCode(
+    unary(clientMesh, "update_settings", { agent_id: "claude", args: ["--flag"] }),
+    "invalid_argument",
+    "args_unsupported",
+  );
   const updated = await unary<{ settings: Record<string, unknown>; restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", {
     agent_id: "claude",
-    args: ["--flag"],
+    command: "/opt/custom/claude",
     env_set: { SECRET_TOKEN: ENV_SECRET, OTHER: "1" },
-    gateway: "my-gw",
   });
   assert.deepEqual(updated.settings.env_keys, ["OTHER", "SECRET_TOKEN"]);
+  assert.equal(updated.settings.supports_args, false);
+  assert.deepEqual(updated.settings.base_args, []);
   assert.equal(updated.restart_required, false, "not running");
   const settings = await unary<Record<string, unknown>>(clientMesh, "get_settings", { agent_id: "claude" });
-  assert.equal(settings.gateway, "my-gw");
-  assert.deepEqual(settings.args, ["--flag"]);
+  assert.equal(settings.command, "/opt/custom/claude");
+  assert.equal(settings.args, null);
+  assert.equal((await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.customized, true);
   assert.ok(!JSON.stringify([updated, settings, await unary(clientMesh, "list")]).includes(ENV_SECRET));
   const edited = await unary<{ settings: Record<string, unknown> }>(clientMesh, "update_settings", { agent_id: "claude", env_remove: ["OTHER"] });
   assert.deepEqual(edited.settings.env_keys, ["SECRET_TOKEN"]);
-  // the value is what the process gets, and not in the logs
+  // the value is what the process gets, and command override reaches CLAUDE_CODE_EXECUTABLE
   const resolved = await h.hub.resolveSpec("claude");
   assert.ok(resolved.ok);
   if (resolved.ok) {
     assert.equal(resolved.spec.env.SECRET_TOKEN, ENV_SECRET);
-    assert.equal(resolved.spec.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude");
-    assert.deepEqual(resolved.spec.args, ["--flag"]);
+    assert.equal(resolved.spec.command, "/opt/custom/claude");
+    assert.equal(resolved.spec.env.CLAUDE_CODE_EXECUTABLE, "/opt/custom/claude");
+    assert.deepEqual(resolved.spec.args, []);
   }
-  await unary(clientMesh, "update_settings", { agent_id: "claude", args: null });
+  await unary(clientMesh, "update_settings", { agent_id: "claude", command: null });
+  const resolvedDefault = await h.hub.resolveSpec("claude");
+  assert.ok(resolvedDefault.ok);
+  if (resolvedDefault.ok) {
+    assert.equal(resolvedDefault.spec.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude");
+  }
 
   // enable answers at once (`starting`) and starts in the background; list / watch show when it runs
   const enabled = await unary<Record<string, unknown>>(clientMesh, "enable", { agent_id: "claude" });
@@ -984,7 +997,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
     return info.status === "running" ? info : null;
   }, "claude running after enable");
   assert.equal(h.instances.claude!.length, 1, "one process, not one per call");
-  const needs = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", args: ["--new-flag"] });
+  const needs = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", env_set: { EXTRA: "1" } });
   assert.equal(needs.restart_required, true);
   assert.equal((await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.restart_required, true);
   const startsBefore = h.instances.claude!.length;
@@ -992,7 +1005,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(restarted.status, "running");
   assert.equal(restarted.restart_required, false);
   assert.equal(h.instances.claude!.length, startsBefore + 1);
-  const immediate = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", args: ["--again"], restart_if_running: true });
+  const immediate = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", env_set: { EXTRA: "2" }, restart_if_running: true });
   assert.equal(immediate.restarted, true);
   assert.equal(h.instances.claude!.length, startsBefore + 2);
   await expectCode(unary(clientMesh, "restart", { agent_id: "codex" }), "invalid_argument");
@@ -1064,10 +1077,12 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   // sign-in
   const terminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "codex" });
   assert.deepEqual(terminal, { status: "terminal", terminal: { command: "/usr/local/bin/codex", args: ["login"] } });
+  const claudeTerminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "claude" });
+  assert.deepEqual(claudeTerminal, { status: "terminal", terminal: { command: "/usr/local/bin/claude", args: ["auth", "login"] } });
   const viaAgent = await unary<{ status: string }>(clientMesh, "sign_in", { agent_id: "claude", method_id: "mock-login" });
   assert.equal(viaAgent.status, "authenticated");
   assert.equal(h.instances.claude!.at(-1)!.callsOf("authenticate").at(-1)!.methodId, "mock-login");
-  await expectCode(unary(clientMesh, "sign_in", { agent_id: "claude" }), "invalid_argument", "method_required");
+  await expectCode(unary(clientMesh, "sign_in", { agent_id: "pi" }), "invalid_argument", "method_required");
 
   // subscription usage: 60s TTL in cache.db
   const u1 = await unary<{ supported: boolean; cached: boolean; usage: { plan: string; windows: Array<{ used_percent: number }> } | null }>(clientMesh, "subscription_usage", { agent_id: "claude" });
@@ -1080,9 +1095,6 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   await unary(clientMesh, "subscription_usage", { agent_id: "claude", refresh: true });
   assert.deepEqual(usageCalls, ["claude", "claude"]);
   assert.deepEqual(await unary(clientMesh, "subscription_usage", { agent_id: "pi" }), { agent_id: "pi", supported: false, cached: false, usage: null });
-  // a provider change invalidates it
-  await unary(clientMesh, "update_settings", { agent_id: "claude", provider_id: "gw-1" });
-  assert.equal(h.cacheDb.getSubscriptionUsage("claude"), null);
 
   // ── CC Switch providers ──
   const dbPath = path.join(h.ccDir, "cc-switch.db");
@@ -1102,16 +1114,6 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.ok(!JSON.stringify(providers).includes(PROVIDER_KEY));
   assert.equal((await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "pi" })).supported, false);
 
-  // the provider only reaches processes AA starts
-  const withProvider = await h.hub.resolveSpec("claude");
-  assert.ok(withProvider.ok);
-  if (withProvider.ok) {
-    assert.equal(withProvider.spec.env.ANTHROPIC_BASE_URL, "https://gw.example.com");
-    assert.equal(withProvider.spec.env.ANTHROPIC_AUTH_TOKEN, PROVIDER_KEY);
-    assert.equal(withProvider.spec.env.ANTHROPIC_MODEL, "gw-model");
-    assert.equal(withProvider.spec.env.API_TIMEOUT_MS, "99");
-    assert.equal(withProvider.spec.env.ANTHROPIC_API_KEY, "");
-  }
   assert.ok(!rawDbBytes(h.stateDb.dbPath).includes(PROVIDER_KEY), "no key copied into state.db");
   assert.ok(h.logStore.list({ limit: 1000 }).entries.every((e) => !JSON.stringify(e).includes(PROVIDER_KEY) && !JSON.stringify(e).includes(ENV_SECRET)), "no env value in logs");
 
@@ -1137,15 +1139,15 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   await expectCode(unary(clientMesh, "remove_provider", { agent_id: "claude", provider_id: "official-claude" }), "failed_precondition", "provider_current");
   const rm = await unary<{ removed: boolean }>(clientMesh, "remove_provider", { agent_id: "claude", provider_id: String(newProvider.id) });
   assert.equal(rm.removed, true);
-  // the edit of the selected provider flagged a restart of the running agent
-  assert.equal(h.hub.runtimeInfo("claude").restart_required, true);
-  // switch_provider switches CC Switch globally (is_current + live settings) and clears legacy AA override
+  // switch_provider switches CC Switch globally (is_current + live settings), invalidates usage cache, and flags restart
   const switchedToGw = await unary<{ agent_id: string; provider_id: string | null; restart_required: boolean; restarted: boolean }>(
     clientMesh,
     "switch_provider",
     { agent_id: "claude", provider_id: "gw-1" },
   );
   assert.equal(switchedToGw.provider_id, "gw-1");
+  assert.equal(switchedToGw.restart_required, true);
+  assert.equal(h.cacheDb.getSubscriptionUsage("claude"), null);
   assert.equal(h.stateDb.getAgentConfig("claude")!.providerId, null);
   assert.equal((await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" })).selected_provider_id, "gw-1");
   const switchedBack = await unary<{ provider_id: string | null }>(clientMesh, "switch_provider", {
@@ -1164,12 +1166,6 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.deepEqual(after.settings, before.settings);
   assert.deepEqual(after.current.map((r) => [r.id, r.is_current]), [["official-claude", 1]]);
 
-  // a provider that vanished stops the agent from starting, with a reason
-  await unary(clientMesh, "update_settings", { agent_id: "codex", provider_id: "ghost" });
-  const codexGhost = await unary<Record<string, unknown>>(clientMesh, "restart", { agent_id: "codex" });
-  assert.equal(codexGhost.status, "error");
-  assert.match(String(codexGhost.last_error), /cannot|gone|CC Switch/);
-
   // ── access control: MCP and control plane are refused, clients are not ──
   for (const who of [MCP, CONTROL_PLANE]) {
     callerRef.current = who;
@@ -1177,7 +1173,9 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
       ["list", {}],
       ["enable", { agent_id: "claude" }],
       ["list_providers", { agent_id: "claude" }],
-      ["update_settings", { agent_id: "claude", args: ["x"] }],
+      ["update_settings", { agent_id: "codex", args: ["x"] }],
+      ["auth_status", { agent_id: "claude" }],
+      ["sign_out", { agent_id: "claude" }],
     ] as const) {
       const err = await expectCode(unary(clientMesh, method, { ...args }), "permission_denied", "mcp_forbidden");
       assert.ok(err instanceof MeshCallError);
@@ -1227,7 +1225,7 @@ test("hub: refusals say why in `reason`, and an agent that wants signing in list
   assert.match(needed.details.agent_message, /Authentication required/);
   const ids = needed.details.auth_methods.map((m) => `${m.kind}:${m.id}`);
   assert.ok(ids.includes("agent:mock-login"), `the agent's own way is offered: ${ids.join(",")}`);
-  assert.deepEqual(ids, ["agent:mock-login"], "Claude has no login program of its own, so no terminal way is made up");
+  assert.deepEqual(ids, ["agent:mock-login", "terminal:aa:program"], "Claude offers both its runtime auth method and `claude auth login`");
 });
 
 // ── 5. CC Switch store on its own ─────────────────────────────────────────────────────────────────────────────────
@@ -1280,43 +1278,100 @@ test("CcSwitchStore: missing database lists nothing, save creates a compatible 0
   assert.deepEqual(store.list("codex").providers, []);
 });
 
-test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, and a stable fingerprint", () => {
+test("launch spec: catalog → agent_configs / custom_agents, native executable wiring, extra-args append, and stable fingerprint", () => {
   const base = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
   assert.ok(base.ok);
   if (!base.ok) return;
-  assert.equal(base.spec.command, "npx");
-  assert.deepEqual(base.spec.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
+  assert.equal(base.spec.command, "/bin/claude");
+  assert.deepEqual(base.spec.args, []);
   assert.equal(base.spec.env.CLAUDE_CODE_EXECUTABLE, "/bin/claude");
+  assert.equal(base.spec.native, "claude");
+  assert.equal(base.spec.protocol, "aap");
+  // claude command override maps directly into CLAUDE_CODE_EXECUTABLE and ignores CLI args
+  const claudeOverride = resolveAgentLaunchSpec({
+    agentId: "claude",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "claude", enabled: true, command: "/custom/claude", args: ["--ignored"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    custom: null,
+    program: "/bin/claude",
+  });
+  assert.ok(claudeOverride.ok);
+  assert.equal(claudeOverride.spec.command, "/custom/claude");
+  assert.equal(claudeOverride.spec.env.CLAUDE_CODE_EXECUTABLE, "/custom/claude");
+  assert.deepEqual(claudeOverride.spec.args, []);
+
   const pi = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: null });
-  assert.ok(pi.ok && pi.spec.args.includes("--quiet-startup"));
+  assert.ok(pi.ok && pi.spec.args.includes("--quiet-startup") && pi.spec.native === null);
+  // extra args on pi append after `-y @openma/pi-acp --quiet-startup` when command is not overridden
+  const piExtra = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "pi", enabled: true, command: null, args: ["--debug"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    custom: null,
+    program: null,
+  });
+  assert.ok(piExtra.ok && piExtra.spec.args.includes("@openma/pi-acp") && piExtra.spec.args.at(-1) === "--debug");
+
   const agy = resolveAgentLaunchSpec({ agentId: "antigravity", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/agy" });
   assert.ok(agy.ok && agy.spec.command === "/bin/agy" && agy.spec.args[0] === "acp");
-  // antigravity is driven by the native AAP adapter; it still speaks ACP, so `protocol` stays `acp`
+  // antigravity is driven by the native AAP adapter; it speaks ACP (`agy acp`), so `protocol` stays `acp`
   assert.ok(agy.ok && agy.spec.native === "agy" && agy.spec.protocol === "acp");
-  // claude and codex are driven by their own native AAP adapters too, and still speak ACP
-  assert.equal(base.spec.native, "claude");
-  assert.equal(base.spec.protocol, "acp");
+
   const codexSpec = resolveAgentLaunchSpec({ agentId: "codex", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/codex" });
-  assert.ok(codexSpec.ok && codexSpec.spec.native === "codex" && codexSpec.spec.protocol === "acp");
-  assert.ok(codexSpec.ok && codexSpec.spec.env.CODEX_PATH === "/bin/codex");
-  const pi2 = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: null });
-  assert.ok(pi2.ok && pi2.spec.native === null);
+  assert.ok(codexSpec.ok && codexSpec.spec.native === "codex" && codexSpec.spec.protocol === "aap");
+  assert.equal(codexSpec.spec.command, "/bin/codex");
+  assert.deepEqual(codexSpec.spec.args, ["app-server"]);
+  assert.equal(codexSpec.spec.env.CODEX_PATH, "/bin/codex");
+  const codexOverride = resolveAgentLaunchSpec({
+    agentId: "codex",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "codex", enabled: true, command: "/custom/codex", args: ["-c", "model=\"o3\""], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    custom: null,
+    program: "/bin/codex",
+  });
+  assert.ok(codexOverride.ok);
+  assert.equal(codexOverride.spec.command, "/custom/codex");
+  assert.equal(codexOverride.spec.env.CODEX_PATH, "/custom/codex");
+  assert.deepEqual(codexOverride.spec.args, ["app-server", "-c", "model=\"o3\""]);
+
   const minimax = resolveAgentLaunchSpec({ agentId: "minimax", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/mcode" });
   assert.ok(minimax.ok && minimax.spec.protocol === "acp" && minimax.spec.native === null);
   assert.equal(minimax.spec.command, "/bin/mcode");
   assert.deepEqual(minimax.spec.args, ["acp"]);
+  // direct-CLI ACP extra args append after `acp` without duplicating a legacy leading `acp`
+  const minimaxExtra = resolveAgentLaunchSpec({
+    agentId: "minimax",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "minimax", enabled: true, command: null, args: ["--profile", "work"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    custom: null,
+    program: "/bin/mcode",
+  });
+  assert.ok(minimaxExtra.ok);
+  assert.deepEqual(minimaxExtra.spec.args, ["acp", "--profile", "work"]);
+  const minimaxLegacy = resolveAgentLaunchSpec({
+    agentId: "minimax",
+    catalog: AGENT_CATALOG,
+    config: { agentId: "minimax", enabled: true, command: null, args: ["acp", "--profile", "work"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    custom: null,
+    program: "/bin/mcode",
+  });
+  assert.ok(minimaxLegacy.ok);
+  assert.deepEqual(minimaxLegacy.spec.args, ["acp", "--profile", "work"]);
+
   const minimaxEntry = AGENT_CATALOG.find((a) => a.id === "minimax");
   assert.ok(minimaxEntry);
   assert.deepEqual(minimaxEntry.programs, ["mcode"]);
   assert.deepEqual(minimaxEntry.login, ["login"]);
+  assert.deepEqual(minimaxEntry.logout, ["logout"]);
   assert.deepEqual(minimaxEntry.scratchDirs, ["~/.minimax"]);
   assert.ok(minimaxEntry.folders?.includes("~/.minimax-code/bin"));
+
   const again = resolveAgentLaunchSpec({ agentId: "claude", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/claude" });
   assert.ok(again.ok && again.spec.fingerprint === base.spec.fingerprint);
   const changed = resolveAgentLaunchSpec({
     agentId: "claude",
     catalog: AGENT_CATALOG,
-    config: { agentId: "claude", enabled: true, command: null, args: ["--x"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "claude", enabled: true, command: null, args: null, env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
     custom: null,
     program: "/bin/claude",
   });
@@ -1330,14 +1385,6 @@ test("launch spec: catalog → agent_configs / custom_agents → CC Switch env, 
   assert.ok(custom.ok && custom.spec.protocol === "aap" && custom.spec.command === "/bin/mine");
   assert.ok(custom.ok && custom.spec.native === null);
   assert.equal(resolveAgentLaunchSpec({ agentId: "nope", catalog: AGENT_CATALOG, config: null, custom: null }).ok, false);
-  // a provider on an agent that cannot use one is an error, not a silent no-op
-  const bad = resolveAgentLaunchSpec({
-    agentId: "pi",
-    catalog: AGENT_CATALOG,
-    config: { agentId: "pi", enabled: true, command: null, args: null, env: null, gateway: null, providerId: "p", scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
-    custom: null,
-  });
-  assert.equal(bad.ok, false);
 });
 
 test("Pi launch passes the scanned Windows npm package directory to the ACP adapter", (t) => {

@@ -158,7 +158,6 @@ test("AgentProcess.stop during in-flight start closes the late-resolving handle 
     command: "slow",
     args: [],
     env: {},
-    providerId: null,
     fingerprint: "fp-1",
   });
   // Attach rejection handler since stop() cancels start().

@@ -34,11 +34,28 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
     sessions: info.session_count,
     installed: info.installed,
     program: info.program ?? undefined,
+    missing: info.missing ?? undefined,
     version: info.version,
     protocol: info.protocol,
     provider_id: info.provider_id,
+    customized: info.customized,
+    can_sign_out: info.can_sign_out,
     scratch_dirs: info.scratch_dirs,
     default_scratch_dirs: info.default_scratch_dirs,
+    agy_app_data_dir: info.agy_app_data_dir,
+    ...(info.kind === "builtin" || info.install_methods.length > 0
+      ? {
+          install: {
+            ...entry.install,
+            methods: info.install_methods.map((m) => ({
+              id: m.id,
+              command: m.command,
+              available: m.available,
+              ...(m.needs ? { needs: m.needs } : {}),
+            })),
+          },
+        }
+      : {}),
     ...(info.cc_switch_supported
       ? {
           cc_switch: {

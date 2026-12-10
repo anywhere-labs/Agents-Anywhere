@@ -3962,6 +3962,12 @@
                         "null"
                       ]
                     },
+                    "missing": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "version": {
                       "type": [
                         "string",
@@ -3992,6 +3998,12 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "customized": {
+                      "type": "boolean"
+                    },
+                    "can_sign_out": {
+                      "type": "boolean"
                     },
                     "scratch_dirs": {
                       "type": "array",
@@ -4042,10 +4054,13 @@
                     "session_count",
                     "installed",
                     "program",
+                    "missing",
                     "version",
                     "website",
                     "login",
                     "install_methods",
+                    "customized",
+                    "can_sign_out",
                     "scratch_dirs",
                     "default_scratch_dirs",
                     "agy_app_data_dir",
@@ -4074,12 +4089,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -4223,6 +4242,12 @@
                         "null"
                       ]
                     },
+                    "missing": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "version": {
                       "type": [
                         "string",
@@ -4253,6 +4278,12 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "customized": {
+                      "type": "boolean"
+                    },
+                    "can_sign_out": {
+                      "type": "boolean"
                     },
                     "scratch_dirs": {
                       "type": "array",
@@ -4303,10 +4334,13 @@
                     "session_count",
                     "installed",
                     "program",
+                    "missing",
                     "version",
                     "website",
                     "login",
                     "install_methods",
+                    "customized",
+                    "can_sign_out",
                     "scratch_dirs",
                     "default_scratch_dirs",
                     "agy_app_data_dir",
@@ -4335,12 +4369,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -4470,6 +4508,12 @@
                         "null"
                       ]
                     },
+                    "missing": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "version": {
                       "type": [
                         "string",
@@ -4500,6 +4544,12 @@
                       "items": {
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
+                    },
+                    "customized": {
+                      "type": "boolean"
+                    },
+                    "can_sign_out": {
+                      "type": "boolean"
                     },
                     "scratch_dirs": {
                       "type": "array",
@@ -4550,10 +4600,13 @@
                     "session_count",
                     "installed",
                     "program",
+                    "missing",
                     "version",
                     "website",
                     "login",
                     "install_methods",
+                    "customized",
+                    "can_sign_out",
                     "scratch_dirs",
                     "default_scratch_dirs",
                     "agy_app_data_dir",
@@ -4582,12 +4635,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -4740,23 +4797,20 @@
                     }
                   ]
                 },
-                "env_keys": {
+                "supports_args": {
+                  "type": "boolean"
+                },
+                "base_args": {
                   "type": "array",
                   "items": {
                     "type": "string"
                   }
                 },
-                "gateway": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "provider_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                "env_keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "scratch_dirs": {
                   "type": "array",
@@ -4799,9 +4853,9 @@
                 "enabled",
                 "command",
                 "args",
+                "supports_args",
+                "base_args",
                 "env_keys",
-                "gateway",
-                "provider_id",
                 "scratch_dirs",
                 "default_scratch_dirs",
                 "agy_app_data_dir",
@@ -4815,7 +4869,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read an agent's local settings: command / args overrides, environment variable names (never values), gateway and selected CC Switch provider.",
+          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -4881,23 +4935,6 @@
                     "type": "string"
                   }
                 },
-                "gateway": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "provider_id": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "restart_if_running": {
                   "type": "boolean"
                 },
@@ -4941,8 +4978,6 @@
             "args",
             "env_set",
             "env_remove",
-            "gateway",
-            "provider_id",
             "restart_if_running",
             "scratch_dirs",
             "agy_app_data_dir"
@@ -5014,23 +5049,20 @@
                         }
                       ]
                     },
-                    "env_keys": {
+                    "supports_args": {
+                      "type": "boolean"
+                    },
+                    "base_args": {
                       "type": "array",
                       "items": {
                         "type": "string"
                       }
                     },
-                    "gateway": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "provider_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
+                    "env_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "scratch_dirs": {
                       "type": "array",
@@ -5073,9 +5105,9 @@
                     "enabled",
                     "command",
                     "args",
+                    "supports_args",
+                    "base_args",
                     "env_keys",
-                    "gateway",
-                    "provider_id",
                     "scratch_dirs",
                     "default_scratch_dirs",
                     "agy_app_data_dir",
@@ -5091,7 +5123,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / gateway / provider_id / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -5145,13 +5177,6 @@
                     "type": "string"
                   }
                 },
-                "gateway": {
-                  "type": "string"
-                },
-                "provider_id": {
-                  "type": "string",
-                  "minLength": 1
-                },
                 "enabled": {
                   "type": "boolean"
                 }
@@ -5171,8 +5196,6 @@
             "command",
             "args",
             "env",
-            "gateway",
-            "provider_id",
             "enabled"
           ],
           "response": {
@@ -5260,6 +5283,12 @@
                     "null"
                   ]
                 },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "version": {
                   "type": [
                     "string",
@@ -5290,6 +5319,12 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "customized": {
+                  "type": "boolean"
+                },
+                "can_sign_out": {
+                  "type": "boolean"
                 },
                 "scratch_dirs": {
                   "type": "array",
@@ -5340,10 +5375,13 @@
                 "session_count",
                 "installed",
                 "program",
+                "missing",
                 "version",
                 "website",
                 "login",
                 "install_methods",
+                "customized",
+                "can_sign_out",
                 "scratch_dirs",
                 "default_scratch_dirs",
                 "agy_app_data_dir",
@@ -5372,12 +5410,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -5561,6 +5603,12 @@
                     "null"
                   ]
                 },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "version": {
                   "type": [
                     "string",
@@ -5591,6 +5639,12 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "customized": {
+                  "type": "boolean"
+                },
+                "can_sign_out": {
+                  "type": "boolean"
                 },
                 "scratch_dirs": {
                   "type": "array",
@@ -5641,10 +5695,13 @@
                 "session_count",
                 "installed",
                 "program",
+                "missing",
                 "version",
                 "website",
                 "login",
                 "install_methods",
+                "customized",
+                "can_sign_out",
                 "scratch_dirs",
                 "default_scratch_dirs",
                 "agy_app_data_dir",
@@ -5673,12 +5730,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -5806,6 +5867,12 @@
                     "null"
                   ]
                 },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "version": {
                   "type": [
                     "string",
@@ -5836,6 +5903,12 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "customized": {
+                  "type": "boolean"
+                },
+                "can_sign_out": {
+                  "type": "boolean"
                 },
                 "scratch_dirs": {
                   "type": "array",
@@ -5886,10 +5959,13 @@
                 "session_count",
                 "installed",
                 "program",
+                "missing",
                 "version",
                 "website",
                 "login",
                 "install_methods",
+                "customized",
+                "can_sign_out",
                 "scratch_dirs",
                 "default_scratch_dirs",
                 "agy_app_data_dir",
@@ -5918,12 +5994,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -6051,6 +6131,12 @@
                     "null"
                   ]
                 },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "version": {
                   "type": [
                     "string",
@@ -6081,6 +6167,12 @@
                   "items": {
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
+                },
+                "customized": {
+                  "type": "boolean"
+                },
+                "can_sign_out": {
+                  "type": "boolean"
                 },
                 "scratch_dirs": {
                   "type": "array",
@@ -6131,10 +6223,13 @@
                 "session_count",
                 "installed",
                 "program",
+                "missing",
                 "version",
                 "website",
                 "login",
                 "install_methods",
+                "customized",
+                "can_sign_out",
                 "scratch_dirs",
                 "default_scratch_dirs",
                 "agy_app_data_dir",
@@ -6163,12 +6258,16 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "available": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "id",
                     "command",
-                    "needs"
+                    "needs",
+                    "available"
                   ]
                 }
               }
@@ -6444,6 +6543,163 @@
             "idempotent": true,
             "read_only": false,
             "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "auth_status",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceAuthStatusRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "agent_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "AgentAuthStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "authenticated",
+                    "unauthenticated",
+                    "unknown"
+                  ]
+                },
+                "account_label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "auth_method": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "can_sign_in": {
+                  "type": "boolean"
+                },
+                "can_sign_out": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "agent_id",
+                "status",
+                "account_label",
+                "auth_method",
+                "can_sign_in",
+                "can_sign_out",
+                "error"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Read an agent's current sign-in status on this device (read-only: never exposes tokens or secrets, and only probed on demand).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "sign_out",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceSignOutRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "agent_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "SignOutResult",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "signed_out": {
+                  "type": "boolean"
+                },
+                "restarted": {
+                  "type": "boolean"
+                },
+                "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "agent_id",
+                "signed_out",
+                "restarted",
+                "message"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Sign out of an agent on this device using its native CLI logout command or ACP logout. Invalidates cached subscription usage and restarts the agent if running.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
           },
           "deprecated": null,
           "duplex_reason": null
@@ -6825,7 +7081,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses; agents that had selected it fall back to their own sign-in (restart_required).",
+          "description": "Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -6921,6 +7177,45 @@
                             ]
                           }
                         },
+                        "extra": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "monthly_limit": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "used": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "currency": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "monthly_limit",
+                                "used",
+                                "currency"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "credits": {
                           "type": [
                             "number",
@@ -6941,6 +7236,7 @@
                         "status",
                         "plan",
                         "windows",
+                        "extra",
                         "credits",
                         "error",
                         "queried_at"
