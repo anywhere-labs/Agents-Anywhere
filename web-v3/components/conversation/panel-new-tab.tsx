@@ -561,15 +561,6 @@ export function PanelNewTab({
         </section>
       )}
 
-      <SessionOverview
-        tunnelManager={tunnelManager}
-        device={device}
-        sessionId={sessionId}
-        messages={messages}
-        control={control}
-        onOpenSubagent={onOpenSubagent}
-      />
-
       {edits && edits.length > 0 && (
         <section className="space-y-1.5">
           <p className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
@@ -602,6 +593,15 @@ export function PanelNewTab({
           </ul>
         </section>
       )}
+
+      <SessionOverview
+        tunnelManager={tunnelManager}
+        device={device}
+        sessionId={sessionId}
+        messages={messages}
+        control={control}
+        onOpenSubagent={onOpenSubagent}
+      />
 
       {cwd && (
         <p
@@ -895,7 +895,6 @@ function SessionOverview({
       )}
       <SlotGroup title={t("panel.tasks")} slots={checklists} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
       <SlotGroup title={t("panel.artifacts")} slots={documents} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
-      <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
       {background.length > 0 && (
         <section className="space-y-1.5">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
@@ -923,6 +922,7 @@ function SessionOverview({
           </ul>
         </section>
       )}
+      <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
     </>
   )
 }

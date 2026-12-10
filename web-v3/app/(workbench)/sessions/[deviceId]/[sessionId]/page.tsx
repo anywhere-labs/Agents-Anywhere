@@ -2247,6 +2247,7 @@ export default function SessionWorkspacePage() {
                     <ConversationFloatingBottomRow
                       key={`${deviceId}:${sessionId}`}
                       slots={control?.slots}
+                      sessionRunning={running}
                       tunnelManager={tunnelManager}
                       device={tunnelDevice}
                       sessionId={sessionId}

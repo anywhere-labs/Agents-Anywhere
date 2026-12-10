@@ -145,6 +145,7 @@ export function ChecklistEntriesList({
 
 export function ConversationFloatingBottomRow({
   slots,
+  sessionRunning = true,
   tunnelManager,
   device,
   sessionId,
@@ -152,6 +153,8 @@ export function ConversationFloatingBottomRow({
   className,
 }: {
   slots: readonly SlotSummary[] | undefined
+  /** Only display the floating checklist pill above the Composer while the session is actively running. */
+  sessionRunning?: boolean
   tunnelManager: DeviceTunnelManager | null
   device: (Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string }) | null
   sessionId: string
@@ -183,7 +186,7 @@ export function ConversationFloatingBottomRow({
 
   const { snapshot, error, reconnecting } = useSlotWatch({
     slotId: slot?.id ?? "",
-    enabled: Boolean(slot && open && watchSlotFn),
+    enabled: Boolean(sessionRunning && slot && open && watchSlotFn),
     watchSlot: watchSlotFn,
     getSlot: getSlotFn,
     resetKey: `${device?.id ?? ""}:${sessionId}:${slot?.id ?? ""}:${retryNonce}`,
@@ -193,7 +196,7 @@ export function ConversationFloatingBottomRow({
     () => (slot ? readChecklistSlotProgress(slot, snapshot) : null),
     [slot, snapshot]
   )
-  const hasTodo = Boolean(slot && progress && (progress.total > 0 || slot.status === "running"))
+  const hasTodo = Boolean(sessionRunning && slot && progress && (progress.total > 0 || slot.status === "running"))
   const isOpen = open && hasTodo
 
   useEffect(() => {

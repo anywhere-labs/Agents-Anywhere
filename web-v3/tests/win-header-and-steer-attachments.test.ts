@@ -24,10 +24,12 @@ describe("Windows titlebar clearance & steer attachments regressions", () => {
     expect(orchesWs).toContain("clearWinTitlebar={!isMobile}")
 
     const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanel).toContain('clearWinTitlebar && "desktop-win-header-end"')
+    expect(sidePanel).toContain('clearWinTitlebar && "desktop-win-tablist-end"')
+    expect(sidePanel).toContain('clearWinTitlebar && "desktop-win-floating-end"')
 
     const orchesSidePanel = readFileSync(path.join(root, "components/orches/orches-side-panel.tsx"), "utf8")
-    expect(orchesSidePanel).toContain('clearWinTitlebar && "desktop-win-header-end"')
+    expect(orchesSidePanel).toContain('clearWinTitlebar && "desktop-win-tablist-end"')
+    expect(orchesSidePanel).toContain('clearWinTitlebar && "desktop-win-floating-end"')
   })
 
   it("renders attachments on steered messages and omits empty text bubbles for attachment-only steers", () => {
