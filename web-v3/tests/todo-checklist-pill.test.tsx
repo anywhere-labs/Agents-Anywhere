@@ -195,6 +195,19 @@ describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () 
     expect(html).toContain('data-test="scroll-btn"')
     expect(html).not.toContain('role="region"')
 
+    const idleHtml = renderToStaticMarkup(
+      <ConversationFloatingBottomRow
+        slots={[slot]}
+        sessionRunning={false}
+        tunnelManager={null}
+        device={null}
+        sessionId="antigravity:s1"
+        scrollButton={<button type="button" data-test="scroll-btn">scroll</button>}
+      />
+    )
+    expect(idleHtml).not.toContain('data-slot="todo-pill-trigger"')
+    expect(idleHtml).toContain('data-test="scroll-btn"')
+
     const entries: ChecklistEntry[] = [
       { id: "1", text: "Done step", status: "completed" },
       { id: "2", text: "Active step", status: "in_progress" },
@@ -210,12 +223,29 @@ describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () 
     expect(listHtml).toContain("text-destructive")
   })
 
-  it("subscribes to timeline and checklist slots in device-tunnel and mounts ConversationFloatingBottomRow in session page", () => {
+  it("wires sessionRunning into ConversationFloatingBottomRow, moves panel taskLogs to the bottom, and keeps tab close buttons always visible", () => {
     const tunnel = readFileSync(path.join(root, "lib/mesh/device-tunnel.ts"), "utf8")
     expect(tunnel).toContain('slot_kinds: ["timeline", "checklist"]')
 
     const page = readFileSync(path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"), "utf8")
     expect(page).toContain("<ConversationFloatingBottomRow")
+    expect(page).toContain("sessionRunning={running}")
     expect(page).toContain('<MessageScrollerButton direction="end" inline />')
+
+    const panelNewTab = readFileSync(path.join(root, "components/conversation/panel-new-tab.tsx"), "utf8")
+    expect(panelNewTab.indexOf('t("panel.conversationEdits")')).toBeLessThan(
+      panelNewTab.indexOf("<SessionOverview")
+    )
+    expect(panelNewTab.indexOf('t("panel.background")')).toBeLessThan(
+      panelNewTab.indexOf('t("panel.taskLogs")')
+    )
+
+    for (const rel of ["components/conversation/side-panel.tsx", "components/orches/orches-side-panel.tsx"]) {
+      const src = readFileSync(path.join(root, rel), "utf8")
+      expect(src).toContain('data-slot="panel-tabbar"')
+      expect(src).toContain("scroll-pl-3 scroll-pr-24 pl-3 pr-24")
+      expect(src).toContain("opacity-70 group-hover/tab:opacity-100")
+      expect(src).not.toContain('opacity-0 group-hover/tab:opacity-100')
+    }
   })
 })

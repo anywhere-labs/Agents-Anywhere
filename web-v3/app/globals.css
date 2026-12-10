@@ -581,6 +581,43 @@ html[data-desktop-platform="win32"] .desktop-win-floating-end {
   right: 10rem;
 }
 
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-floating-end {
+  right: 0.75rem;
+}
+
+/* Full-bleed SidePanel tab strip clearance on Windows (native titleBarOverlay + floating +/x pill). */
+html[data-desktop-platform="win32"] .desktop-win-tablist-end {
+  padding-right: 15.25rem;
+  scroll-padding-right: 15.25rem;
+}
+
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-tablist-end {
+  padding-right: 6rem;
+  scroll-padding-right: 6rem;
+}
+
+html[data-desktop-platform="win32"] .desktop-win-tablist-fade-end {
+  width: 15.25rem;
+  background-image: linear-gradient(
+    to left,
+    var(--background) 0%,
+    var(--background) 62%,
+    color-mix(in oklab, var(--background) 35%, transparent) 82%,
+    transparent 100%
+  );
+}
+
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-tablist-fade-end {
+  width: 6rem;
+  background-image: linear-gradient(
+    to left,
+    var(--background) 0%,
+    var(--background) 15%,
+    color-mix(in oklab, var(--background) 30%, transparent) 50%,
+    transparent 100%
+  );
+}
+
 /* Keep right-edge floating drawers & sheets below Windows' 56px native titleBarOverlay (— □ ×). */
 html[data-desktop-platform="win32"] [data-orches-sheet][data-swipe-direction="right"] {
   top: 3.5rem;

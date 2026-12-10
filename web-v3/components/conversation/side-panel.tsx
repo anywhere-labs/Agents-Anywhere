@@ -216,12 +216,16 @@ export const SidePanel = memo(function SidePanel({
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
       <div
-        className={cn(
-          "desktop-drag flex h-12 shrink-0 items-center gap-1 px-3 md:h-14",
-          clearWinTitlebar && "desktop-win-header-end"
-        )}
+        data-slot="panel-tabbar"
+        className="desktop-drag relative flex h-12 shrink-0 items-center overflow-hidden md:h-14"
       >
-        <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain">
+        <div
+          role="tablist"
+          className={cn(
+            "no-scrollbar flex h-full w-full min-w-0 items-center overflow-x-auto overscroll-x-contain scroll-pl-3 scroll-pr-24 pl-3 pr-24",
+            clearWinTitlebar && "desktop-win-tablist-end"
+          )}
+        >
           {tabs.map((tab, i) => {
             const Icon = TAB_ICON[tab.kind]
             const active = tab.id === activeId
@@ -384,8 +388,10 @@ export const SidePanel = memo(function SidePanel({
                   aria-label={t("panel.closeTab")}
                   onClick={() => onCloseTab(tab.id)}
                   className={cn(
-                    "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground",
-                    active ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 @max-[22.5rem]/panel:hidden"
+                    "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground",
+                    active
+                      ? "opacity-100"
+                      : "opacity-70 group-hover/tab:opacity-100 focus-visible:opacity-100 @max-[22.5rem]/panel:hidden"
                   )}
                 >
                   <XIcon className="size-3" />
@@ -395,7 +401,20 @@ export const SidePanel = memo(function SidePanel({
             )
           })}
         </div>
-        <GlassPillGroup aria-label={t("conv.togglePanel")} className="ml-1">
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-y-0 right-0 z-10 w-24 bg-gradient-to-l from-background from-15% via-background/30 via-50% to-transparent",
+            clearWinTitlebar && "desktop-win-tablist-fade-end"
+          )}
+        />
+        <GlassPillGroup
+          aria-label={t("conv.togglePanel")}
+          className={cn(
+            "absolute top-1/2 right-3 z-20 -translate-y-1/2",
+            clearWinTitlebar && "desktop-win-floating-end"
+          )}
+        >
           <Button variant="ghost" size="icon-sm" aria-label={t("panel.addTab")} onClick={onNewTab}>
             <PlusIcon className="size-4" />
           </Button>
