@@ -92,9 +92,9 @@ describe("Batch 2: Device security state, settings sections, sizes, and file lan
 
   it("computes visible settings sections consistently for desktop/web and signed-in/offline", () => {
     const offlineDesktop = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
-    expect(offlineDesktop.map((s) => s.id)).toEqual(["general", "notifications", "local", "orches", "encryption", "changelog"])
+    expect(offlineDesktop.map((s) => s.id)).toEqual(["general", "notifications", "local", "providers", "orches", "encryption", "changelog"])
     const signedInWeb = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true })
-    expect(signedInWeb.map((s) => s.id)).toEqual(["general", "notifications", "orches", "account", "drive", "apps", "encryption", "changelog"])
+    expect(signedInWeb.map((s) => s.id)).toEqual(["general", "notifications", "providers", "orches", "account", "drive", "apps", "encryption", "changelog"])
   })
 
   it("formats gigabytes in formatBytes and unifies language detection", () => {

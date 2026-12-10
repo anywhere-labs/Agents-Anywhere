@@ -284,6 +284,28 @@ class AssistantTokensConnectionRow:
     tokens_url: str | None = None
 
 
+@dataclass(frozen=True)
+class UserModelProviderRow:
+    user_id: str
+    provider_id: str
+    encrypted: bool
+    deleted: bool
+    updated_at: int
+    content_hash: str
+    device: str
+    name: str | None
+    base_url: str | None
+    api_format: str | None
+    api_key_enc: str | None
+    model: str | None
+    models_json: str | None
+    key_version: int | None
+    dek_epoch: int | None
+    nonce: str | None
+    ciphertext: str | None
+    server_updated_at: str
+
+
 # ---------------------------------------------------------------------------
 # Drive filesystem bookkeeping shared by the path-changing repository methods
 # ---------------------------------------------------------------------------
@@ -2354,9 +2376,10 @@ class ControlRepository:
         *,
         user_id: str,
         new_envelope: dict[str, Any] | None,
-    ) -> tuple[AssistantKeyEnvelopeRow | None, int]:
-        """Destructively wipe encrypted conversations and either install a fresh DEK envelope or disable encryption."""
+    ) -> tuple[AssistantKeyEnvelopeRow | None, int, int]:
+        """Destructively wipe encrypted conversations + encrypted providers and rotate/remove the DEK envelope."""
         conv_tbl = schema.assistant_conversations
+        prov_tbl = schema.user_model_providers
         env_tbl = schema.assistant_key_envelopes
         now = utc_now_iso()
         async with self._engine.begin() as conn:
@@ -2366,7 +2389,14 @@ class ControlRepository:
                     conv_tbl.c.encrypted == 1,
                 )
             )
-            wiped = int(del_res.rowcount or 0)
+            wiped_convs = int(del_res.rowcount or 0)
+            prov_res = await conn.execute(
+                delete(prov_tbl).where(
+                    prov_tbl.c.user_id == user_id,
+                    prov_tbl.c.encrypted == 1,
+                )
+            )
+            wiped_provs = int(prov_res.rowcount or 0)
             existing = (
                 await conn.execute(select(env_tbl).where(env_tbl.c.user_id == user_id))
             ).mappings().first()
@@ -2374,7 +2404,7 @@ class ControlRepository:
             if new_envelope is None:
                 if existing is not None:
                     await conn.execute(delete(env_tbl).where(env_tbl.c.user_id == user_id))
-                return None, wiped
+                return None, wiped_convs, wiped_provs
 
             next_version = int(existing["key_version"]) + 1 if existing is not None else 1
             next_epoch = int(existing["dek_epoch"]) + 1 if existing is not None else 1
@@ -2414,7 +2444,229 @@ class ControlRepository:
             row = (
                 await conn.execute(select(env_tbl).where(env_tbl.c.user_id == user_id))
             ).mappings().one()
-            return _to_assistant_key_envelope(row), wiped
+            return _to_assistant_key_envelope(row), wiped_convs, wiped_provs
+
+    # ------------------------------------------------------------------
+    # Account-level synced model providers (Step 3B)
+    # ------------------------------------------------------------------
+
+    async def list_user_providers(self, user_id: str) -> list[UserModelProviderRow]:
+        tbl = schema.user_model_providers
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(tbl)
+                    .where(tbl.c.user_id == user_id)
+                    .order_by(tbl.c.updated_at.desc(), tbl.c.provider_id.asc())
+                )
+            ).mappings().all()
+            return [_to_user_model_provider(r) for r in rows]
+
+    async def get_user_provider(
+        self,
+        *,
+        user_id: str,
+        provider_id: str,
+    ) -> UserModelProviderRow | None:
+        tbl = schema.user_model_providers
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(tbl).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.provider_id == provider_id,
+                    )
+                )
+            ).mappings().first()
+            return _to_user_model_provider(row) if row else None
+
+    async def count_encrypted_user_providers(self, user_id: str) -> int:
+        tbl = schema.user_model_providers
+        async with self._engine.connect() as conn:
+            res = await conn.execute(
+                select(func.count())
+                .select_from(tbl)
+                .where(
+                    tbl.c.user_id == user_id,
+                    tbl.c.encrypted == 1,
+                    tbl.c.deleted == 0,
+                )
+            )
+            return int(res.scalar_one())
+
+    async def upsert_user_provider(
+        self,
+        *,
+        user_id: str,
+        provider_id: str,
+        encrypted: bool,
+        updated_at: int,
+        content_hash: str,
+        device: str,
+        name: str | None,
+        base_url: str | None,
+        api_format: str | None,
+        api_key_enc: str | None,
+        model: str | None,
+        models_json: str | None,
+        key_version: int | None,
+        dek_epoch: int | None,
+        nonce: str | None,
+        ciphertext: str | None,
+        max_providers: int,
+    ) -> UserModelProviderRow | None:
+        """Upsert an active user provider. Returns None if creating a new row would exceed max_providers."""
+        tbl = schema.user_model_providers
+        now = utc_now_iso()
+        values = {
+            "encrypted": 1 if encrypted else 0,
+            "deleted": 0,
+            "updated_at": updated_at,
+            "content_hash": content_hash,
+            "device": device,
+            "name": name,
+            "base_url": base_url,
+            "api_format": api_format,
+            "api_key_enc": api_key_enc,
+            "model": model,
+            "models_json": models_json,
+            "key_version": key_version,
+            "dek_epoch": dek_epoch,
+            "nonce": nonce,
+            "ciphertext": ciphertext,
+            "server_updated_at": now,
+        }
+        async with self._engine.begin() as conn:
+            existing = (
+                await conn.execute(
+                    select(tbl.c.provider_id, tbl.c.deleted).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.provider_id == provider_id,
+                    )
+                )
+            ).mappings().first()
+            if existing is None or int(existing["deleted"]) == 1:
+                active_count = int(
+                    (
+                        await conn.execute(
+                            select(func.count())
+                            .select_from(tbl)
+                            .where(tbl.c.user_id == user_id, tbl.c.deleted == 0)
+                        )
+                    ).scalar_one()
+                )
+                if active_count >= max_providers:
+                    return None
+            if existing is not None:
+                await conn.execute(
+                    update(tbl)
+                    .where(tbl.c.user_id == user_id, tbl.c.provider_id == provider_id)
+                    .values(**values)
+                )
+            else:
+                try:
+                    async with conn.begin_nested():
+                        await conn.execute(
+                            insert(tbl).values(
+                                user_id=user_id,
+                                provider_id=provider_id,
+                                **values,
+                            )
+                        )
+                except IntegrityError:
+                    await conn.execute(
+                        update(tbl)
+                        .where(tbl.c.user_id == user_id, tbl.c.provider_id == provider_id)
+                        .values(**values)
+                    )
+            row = (
+                await conn.execute(
+                    select(tbl).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.provider_id == provider_id,
+                    )
+                )
+            ).mappings().one()
+            return _to_user_model_provider(row)
+
+    async def tombstone_user_provider(
+        self,
+        *,
+        user_id: str,
+        provider_id: str,
+        updated_at: int,
+        device: str,
+        max_tombstones: int = 200,
+    ) -> UserModelProviderRow:
+        """Mark a provider deleted (tombstone) and wipe all secret/plaintext/ciphertext columns."""
+        tbl = schema.user_model_providers
+        now = utc_now_iso()
+        values = {
+            "encrypted": 0,
+            "deleted": 1,
+            "updated_at": updated_at,
+            "content_hash": "deleted",
+            "device": device,
+            "name": None,
+            "base_url": None,
+            "api_format": None,
+            "api_key_enc": None,
+            "model": None,
+            "models_json": None,
+            "key_version": None,
+            "dek_epoch": None,
+            "nonce": None,
+            "ciphertext": None,
+            "server_updated_at": now,
+        }
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(tbl.c.user_id == user_id, tbl.c.provider_id == provider_id)
+                .values(**values)
+            )
+            if res.rowcount == 0:
+                try:
+                    async with conn.begin_nested():
+                        await conn.execute(
+                            insert(tbl).values(
+                                user_id=user_id,
+                                provider_id=provider_id,
+                                **values,
+                            )
+                        )
+                except IntegrityError:
+                    await conn.execute(
+                        update(tbl)
+                        .where(tbl.c.user_id == user_id, tbl.c.provider_id == provider_id)
+                        .values(**values)
+                    )
+            stale_tombstones = list(
+                (
+                    await conn.execute(
+                        select(tbl.c.provider_id)
+                        .where(tbl.c.user_id == user_id, tbl.c.deleted == 1)
+                        .order_by(tbl.c.updated_at.desc(), tbl.c.provider_id.desc())
+                        .offset(max_tombstones)
+                    )
+                ).scalars().all()
+            )
+            if stale_tombstones:
+                await conn.execute(
+                    delete(tbl).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.provider_id.in_(stale_tombstones),
+                    )
+                )
+            row = (
+                await conn.execute(
+                    select(tbl).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.provider_id == provider_id,
+                    )
+                )
+            ).mappings().one()
+            return _to_user_model_provider(row)
 
     async def delete_assistant_key_envelope(self, user_id: str) -> bool:
         tbl = schema.assistant_key_envelopes
@@ -3110,4 +3362,27 @@ def _to_assistant_tokens(row: Any) -> AssistantTokensConnectionRow:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         tokens_url=row["tokens_url"],
+    )
+
+
+def _to_user_model_provider(row: Any) -> UserModelProviderRow:
+    return UserModelProviderRow(
+        user_id=str(row["user_id"]),
+        provider_id=str(row["provider_id"]),
+        encrypted=bool(row["encrypted"]),
+        deleted=bool(row["deleted"]),
+        updated_at=int(row["updated_at"]),
+        content_hash=str(row["content_hash"]),
+        device=str(row["device"]),
+        name=row["name"],
+        base_url=row["base_url"],
+        api_format=row["api_format"],
+        api_key_enc=row["api_key_enc"],
+        model=row["model"],
+        models_json=row["models_json"],
+        key_version=int(row["key_version"]) if row["key_version"] is not None else None,
+        dek_epoch=int(row["dek_epoch"]) if row["dek_epoch"] is not None else None,
+        nonce=row["nonce"],
+        ciphertext=row["ciphertext"],
+        server_updated_at=str(row["server_updated_at"]),
     )

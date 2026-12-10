@@ -75,9 +75,18 @@ import { resetMcpSessions } from "@/lib/assistant/mcp-client"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
+  buildLocalAccountProvider,
+  pushAllLocalProvidersToCloud,
+  pushProviderToCloud,
+  reconcileAccountProviders,
+  type AccountProviderInput,
+  type ProviderSyncContext,
+} from "@/lib/providers/sync"
+import {
   vault,
   type AssistantMcpServerConfig,
   type AssistantModelPref,
+  type LocalAccountProvider,
   type LocalAssistantConversation,
   type OrchesConnection,
   type OrchesConversationSettings,
@@ -189,8 +198,19 @@ export interface AssistantContextValue {
   unlockEncryption: (password: string) => Promise<void>
   lockEncryption: () => Promise<void>
   changeEncryptionPassword: (newPassword: string) => Promise<void>
-  resetEncryption: (newPassword?: string) => Promise<{ wipedConversations: number; wipedDriveFiles: number }>
+  resetEncryption: (
+    newPassword?: string
+  ) => Promise<{ wipedConversations: number; wipedDriveFiles: number; wipedProviders: number }>
   disableEncryption: (confirmWipe: boolean) => Promise<void>
+  // Account-level local-first model providers (shared encryption envelope)
+  accountProviders: LocalAccountProvider[]
+  providersHydrated: boolean
+  lockedCloudProvidersCount: number
+  providersSyncing: boolean
+  providersSyncError: string | null
+  saveAccountProvider: (input: AccountProviderInput) => Promise<LocalAccountProvider | null>
+  deleteAccountProvider: (id: string) => Promise<void>
+  syncProvidersNow: () => Promise<void>
   // Tokens Anywhere, BYOK & Models
   tokensStatus: AssistantTokensView | null
   tokensSource: TokensConnectionSource
@@ -366,6 +386,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const [vfsFiles, setVfsFiles] = useState<VfsFileView[]>([])
   const [vfsSyncing, setVfsSyncing] = useState(false)
+
+  const [accountProviders, setAccountProviders] = useState<LocalAccountProvider[]>([])
+  const [providersHydrated, setProvidersHydrated] = useState(false)
+  const [lockedCloudProvidersCount, setLockedCloudProvidersCount] = useState(0)
+  const [providersSyncing, setProvidersSyncing] = useState(false)
+  const [providersSyncError, setProvidersSyncError] = useState<string | null>(null)
+  const accountProvidersRef = useRef<LocalAccountProvider[]>([])
+  useEffect(() => {
+    accountProvidersRef.current = accountProviders
+  }, [accountProviders])
 
   const conversationsRef = useRef<LocalAssistantConversation[]>([])
   const runsRef = useRef<Record<string, ConversationRunState>>({})
@@ -866,6 +896,107 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [makeSyncCtx])
 
+  const syncProvidersNow = useCallback(async () => {
+    const ctx = makeSyncCtx() as ProviderSyncContext | null
+    if (!ctx) {
+      if (effectiveAccountId) {
+        const local = await vault.listAccountProviders(effectiveAccountId, false)
+        setAccountProviders(local)
+      }
+      setLockedCloudProvidersCount(0)
+      setProvidersSyncError(null)
+      return
+    }
+    setProvidersSyncing(true)
+    try {
+      const res = await reconcileAccountProviders(ctx, {
+        localCopySuffix: t("providers.localCopySuffix"),
+      })
+      setAccountProviders(res.providers)
+      setLockedCloudProvidersCount(res.lockedCount)
+      setProvidersSyncError(null)
+    } catch (err) {
+      // Gracefully keep local-first providers when older control plane does not expose /providers yet.
+      if (err instanceof ControlApiError && (err.status === 404 || err.status === 501)) {
+        const local = await vault.listAccountProviders(ctx.accountId, false)
+        setAccountProviders(local)
+        setLockedCloudProvidersCount(0)
+        setProvidersSyncError(null)
+      } else {
+        setProvidersSyncError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      setProvidersSyncing(false)
+    }
+  }, [effectiveAccountId, makeSyncCtx, t])
+
+  const saveAccountProvider = useCallback(
+    async (input: AccountProviderInput): Promise<LocalAccountProvider | null> => {
+      if (!effectiveAccountId) return null
+      const existing = input.id
+        ? (accountProvidersRef.current.find((p) => p.id === input.id) ??
+          (await vault.getAccountProvider(effectiveAccountId, input.id)))
+        : null
+      const record = await buildLocalAccountProvider(effectiveAccountId, input, existing)
+      await vault.saveAccountProvider(record)
+      setAccountProviders((prev) =>
+        [record, ...prev.filter((p) => p.id !== record.id)].sort((a, b) => b.updatedAt - a.updatedAt)
+      )
+
+      const ctx = makeSyncCtx() as ProviderSyncContext | null
+      if (ctx && (!encryptionEnabledRef.current || dekRef.current)) {
+        void pushProviderToCloud(ctx, record)
+          .then((synced) => {
+            setProvidersSyncError(null)
+            setAccountProviders((prev) =>
+              prev.map((p) => (p.id === synced.id && p.hash === synced.hash ? synced : p))
+            )
+          })
+          .catch((err) => {
+            if (!(err instanceof ControlApiError && (err.status === 404 || err.status === 501))) {
+              setProvidersSyncError(err instanceof Error ? err.message : String(err))
+            }
+          })
+      }
+      return record
+    },
+    [effectiveAccountId, makeSyncCtx]
+  )
+
+  const deleteAccountProvider = useCallback(
+    async (id: string): Promise<void> => {
+      if (!effectiveAccountId) return
+      const existing =
+        accountProvidersRef.current.find((p) => p.id === id) ??
+        (await vault.getAccountProvider(effectiveAccountId, id))
+      setAccountProviders((prev) => prev.filter((p) => p.id !== id))
+
+      const ctx = makeSyncCtx() as ProviderSyncContext | null
+      if (!ctx || !existing?.syncedHash) {
+        await vault.deleteAccountProviderRecord(effectiveAccountId, id)
+        return
+      }
+      const tombstone: LocalAccountProvider = {
+        ...existing,
+        apiKey: "",
+        deleted: true,
+        hash: "deleted",
+        updatedAt: Date.now(),
+      }
+      await vault.saveAccountProvider(tombstone)
+      void pushProviderToCloud(ctx, tombstone)
+        .then(() => {
+          setProvidersSyncError(null)
+        })
+        .catch((err) => {
+          if (!(err instanceof ControlApiError && (err.status === 404 || err.status === 501))) {
+            setProvidersSyncError(err instanceof Error ? err.message : String(err))
+          }
+        })
+    },
+    [effectiveAccountId, makeSyncCtx]
+  )
+
   // Keep latest callbacks in refs so the long-lived SSE subscription effect does not tear down
   // and reconnect whenever unrelated state (e.g. encryption, tokens, conversations) refreshes.
   const activeAccountRef = useRef(activeAccount)
@@ -873,48 +1004,39 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const makeVfsRef = useRef(makeVfs)
   const refreshTokensRef = useRef(refreshTokens)
   const syncNowRef = useRef(syncNow)
+  const syncProvidersNowRef = useRef(syncProvidersNow)
+  const orchesEnabled = preferences.orchesEnabled !== false && Boolean(preferences.orchesAssistantEnabled)
+  const orchesEnabledRef = useRef(orchesEnabled)
   useEffect(() => {
     activeAccountRef.current = activeAccount
     getFreshAccessTokenRef.current = getFreshAccessToken
     makeVfsRef.current = makeVfs
     refreshTokensRef.current = refreshTokens
     syncNowRef.current = syncNow
-  }, [activeAccount, getFreshAccessToken, makeVfs, refreshTokens, syncNow])
+    syncProvidersNowRef.current = syncProvidersNow
+    orchesEnabledRef.current = orchesEnabled
+  }, [activeAccount, getFreshAccessToken, makeVfs, orchesEnabled, refreshTokens, syncNow, syncProvidersNow])
 
-  // Hydrate account (or Local-First Desktop offline) assistant data + optional SSE cross-device stream
-  // Only hydrate & provision assistant MCP when the user has explicitly opted into Orches Assistant.
-  const orchesEnabled = preferences.orchesEnabled !== false && Boolean(preferences.orchesAssistantEnabled)
+  // Hydrate shared account encryption, local-first model providers, and shared SSE stream
+  // (always active regardless of whether experimental Orches Assistant is opted in).
   const activeAccountId = activeAccount?.accountId ?? null
   const activeServerUrl = activeAccount?.serverUrl ?? null
   useEffect(() => {
     const abort = new AbortController()
     const acct = activeAccountRef.current
-    abortAllRunsAndPendingConfirms()
     if (!effectiveAccountId) {
       queueMicrotask(() => {
         if (abort.signal.aborted) return
-        setHydrated(true)
-        setConversations([])
-        setActiveConversationId(null)
-        setRunsById({})
-        setDraftError(null)
+        setAccountProviders([])
+        setProvidersHydrated(true)
+        setLockedCloudProvidersCount(0)
+        setProvidersSyncError(null)
         setEnvelope(null)
+        envelopeRef.current = null
         setEncryptionEnabled(false)
+        encryptionEnabledRef.current = false
         setDekBytes(null)
-        setTokensStatus(null)
-        setTokensSource(null)
-        setTokensModels([])
-        setTokensError(null)
-        setTokensDeviceFlow(null)
-        setVfsFiles([])
-      })
-      return () => {
-        abort.abort()
-      }
-    }
-    if (!orchesEnabled) {
-      queueMicrotask(() => {
-        if (!abort.signal.aborted) setHydrated(true)
+        dekRef.current = null
       })
       return () => {
         abort.abort()
@@ -922,42 +1044,31 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
 
     queueMicrotask(() => {
-      if (!abort.signal.aborted) setHydrated(false)
+      if (!abort.signal.aborted) setProvidersHydrated(false)
     })
 
     ;(async () => {
-      const [localConvs, cachedDek] = await Promise.all([
-        vault.listAssistantConversations(effectiveAccountId),
+      const [localProvs, cachedDek] = await Promise.all([
+        vault.listAccountProviders(effectiveAccountId, false),
         acct ? vault.getCachedAssistantDek(effectiveAccountId) : Promise.resolve(null),
       ])
       if (abort.signal.aborted) return
+      setAccountProviders(localProvs)
+      setProvidersHydrated(true)
 
-      // Prune legacy empty never-synced placeholder conversations ("New chat") cleanly on startup.
-      const staleEmpty = localConvs.filter((c) => c.messages.length === 0 && !c.syncedHash)
-      if (staleEmpty.length > 0) {
-        void Promise.all(
-          staleEmpty.map((c) => vault.deleteAssistantConversation(effectiveAccountId, c.id).catch(() => undefined))
-        )
-      }
-      const validConvs = localConvs.filter((c) => c.messages.length > 0 || Boolean(c.syncedHash))
-      setConversations(validConvs)
-      setHydrated(true)
-
-      const vfs = makeVfsRef.current()
-      if (vfs) setVfsFiles(await vfs.listFiles())
-
-      // Desktop Local-First offline mode: local conversations, local Tokens Anywhere, BYOK & VFS work with zero cloud calls.
       if (!acct) {
         setEnvelope(null)
+        envelopeRef.current = null
         setEncryptionEnabled(false)
         encryptionEnabledRef.current = false
         setDekBytes(null)
         dekRef.current = null
-        await refreshTokensRef.current()
+        setLockedCloudProvidersCount(0)
+        setProvidersSyncError(null)
         return
       }
 
-      // Decoupled hydration: encryption, Tokens Anywhere, and sync succeed or fail independently.
+      // Hydrate shared account encryption envelope & cached DEK.
       try {
         const token = await getFreshAccessTokenRef.current()
         const enc = await fetchAssistantEncryption(acct.serverUrl, token)
@@ -982,15 +1093,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           dekRef.current = null
         }
       } catch {
-        // Control plane may not expose /assistant/encryption yet; keep Tokens & local chats working.
+        // Control plane may not expose /assistant/encryption yet; keep local providers working.
       }
 
       if (abort.signal.aborted) return
-      await Promise.allSettled([refreshTokensRef.current(), syncNowRef.current()])
+      await syncProvidersNowRef.current()
+      if (orchesEnabledRef.current && !abort.signal.aborted) {
+        void syncNowRef.current()
+      }
 
-      // Live SSE stream from server-v3 Redis Pub/Sub.
-      // Always back off after EVERY exit (including clean EOF when the server evicts an
-      // older stream above the per-user cap) so evicted tabs never spin a 0 ms hot loop.
+      // Live SSE stream from server-v3 Redis Pub/Sub (shared for encryption, providers, and Orches).
       const HEALTHY_SSE_RESET_MS = 10_000
       let sseAttempt = 0
       while (!abort.signal.aborted) {
@@ -1001,8 +1113,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             acct.serverUrl,
             token,
             (msg) => {
-              if (msg.event === "assistant") {
+              if (msg.event === "providers") {
                 if (msg.data.device === deviceTabId.current) return
+                void syncProvidersNowRef.current()
+              } else if (msg.event === "assistant") {
+                if (!orchesEnabledRef.current || msg.data.device === deviceTabId.current) return
                 void syncNowRef.current()
               } else if (msg.event === "assistant_encryption") {
                 if (msg.data.reset) {
@@ -1017,8 +1132,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   encryptionEnabledRef.current = fresh.enabled
                   setEnvelope(fresh.envelope)
                   envelopeRef.current = fresh.envelope
+                  await syncProvidersNowRef.current()
+                  if (orchesEnabledRef.current) await syncNowRef.current()
                 })().catch(() => undefined)
               } else if (msg.event === "assistant_tokens") {
+                if (!orchesEnabledRef.current) return
                 void refreshTokensRef.current()
               }
             },
@@ -1046,6 +1164,75 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         if (outcome === "aborted") break
         if (outcome === "woken") sseAttempt = 0
       }
+    })()
+
+    return () => {
+      abort.abort()
+    }
+  }, [effectiveAccountId, activeAccountId, activeServerUrl])
+
+  // Hydrate Orches Assistant conversations, VFS & Tokens Anywhere only when opted in.
+  useEffect(() => {
+    const abort = new AbortController()
+    const acct = activeAccountRef.current
+    abortAllRunsAndPendingConfirms()
+    if (!effectiveAccountId) {
+      queueMicrotask(() => {
+        if (abort.signal.aborted) return
+        setHydrated(true)
+        setConversations([])
+        setActiveConversationId(null)
+        setRunsById({})
+        setDraftError(null)
+        setTokensStatus(null)
+        setTokensSource(null)
+        setTokensModels([])
+        setTokensError(null)
+        setTokensDeviceFlow(null)
+        setVfsFiles([])
+      })
+      return () => {
+        abort.abort()
+      }
+    }
+    if (!orchesEnabled) {
+      queueMicrotask(() => {
+        if (!abort.signal.aborted) setHydrated(true)
+      })
+      return () => {
+        abort.abort()
+      }
+    }
+
+    queueMicrotask(() => {
+      if (!abort.signal.aborted) setHydrated(false)
+    })
+
+    ;(async () => {
+      const localConvs = await vault.listAssistantConversations(effectiveAccountId)
+      if (abort.signal.aborted) return
+
+      // Prune legacy empty never-synced placeholder conversations ("New chat") cleanly on startup.
+      const staleEmpty = localConvs.filter((c) => c.messages.length === 0 && !c.syncedHash)
+      if (staleEmpty.length > 0) {
+        void Promise.all(
+          staleEmpty.map((c) => vault.deleteAssistantConversation(effectiveAccountId, c.id).catch(() => undefined))
+        )
+      }
+      const validConvs = localConvs.filter((c) => c.messages.length > 0 || Boolean(c.syncedHash))
+      setConversations(validConvs)
+      setHydrated(true)
+
+      const vfs = makeVfsRef.current()
+      if (vfs) setVfsFiles(await vfs.listFiles())
+
+      if (!acct) {
+        await refreshTokensRef.current()
+        return
+      }
+
+      if (abort.signal.aborted) return
+      await Promise.allSettled([refreshTokensRef.current(), syncNowRef.current()])
     })()
 
     return () => {
@@ -1866,9 +2053,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           unlockedAt: new Date().toISOString(),
         })
       }
-      await syncNow()
+      const pCtx = makeSyncCtx() as ProviderSyncContext | null
+      if (pCtx) {
+        await pushAllLocalProvidersToCloud(pCtx)
+          .then((updated) => {
+            setAccountProviders(updated)
+            setLockedCloudProvidersCount(0)
+          })
+          .catch(() => undefined)
+      }
+      if (orchesEnabledRef.current) await syncNow()
     },
-    [activeAccount, getFreshAccessToken, syncNow]
+    [activeAccount, getFreshAccessToken, makeSyncCtx, syncNow]
   )
 
   const unlockEncryption = useCallback(
@@ -1884,9 +2080,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         dekEpoch: envelopeRef.current.dek_epoch,
         unlockedAt: new Date().toISOString(),
       })
-      await syncNow()
+      await syncProvidersNow()
+      if (orchesEnabledRef.current) await syncNow()
     },
-    [activeAccount, syncNow]
+    [activeAccount, syncNow, syncProvidersNow]
   )
 
   const lockEncryption = useCallback(async () => {
@@ -1925,7 +2122,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const resetEncryption = useCallback(
     async (newPassword?: string) => {
-      if (!activeAccount) return { wipedConversations: 0, wipedDriveFiles: 0 }
+      if (!activeAccount) return { wipedConversations: 0, wipedDriveFiles: 0, wipedProviders: 0 }
       const token = await getFreshAccessToken()
       let newDek: Uint8Array<ArrayBuffer> | null = null
       let wrapped: Awaited<ReturnType<typeof wrapDekWithPassword>> | null = null
@@ -1939,7 +2136,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         wipe_drive_vfs: true,
         device: deviceTabId.current,
       })
-      await vault.clearEncryptedAssistantConversations(activeAccount.accountId)
+      await Promise.all([
+        vault.clearEncryptedAssistantConversations(activeAccount.accountId),
+        vault.clearEncryptedAccountProviders(activeAccount.accountId),
+      ])
       setEncryptionEnabled(res.enabled)
       encryptionEnabledRef.current = res.enabled
       setEnvelope(res.envelope)
@@ -1959,11 +2159,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setDekBytes(null)
         dekRef.current = null
       }
+      setLockedCloudProvidersCount(0)
+      setAccountProviders(await vault.listAccountProviders(activeAccount.accountId, false))
       setConversations(await vault.listAssistantConversations(activeAccount.accountId))
       await refreshVfs()
       return {
         wipedConversations: res.wiped_conversations,
         wipedDriveFiles: res.wiped_drive_files,
+        wipedProviders: res.wiped_providers ?? 0,
       }
     },
     [activeAccount, getFreshAccessToken, refreshVfs]
@@ -1975,13 +2178,20 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       const token = await getFreshAccessToken()
       await deleteAssistantEncryption(activeAccount.serverUrl, token, confirmWipe)
       await vault.clearCachedAssistantDek(activeAccount.accountId)
-      if (confirmWipe) await vault.clearEncryptedAssistantConversations(activeAccount.accountId)
+      if (confirmWipe) {
+        await Promise.all([
+          vault.clearEncryptedAssistantConversations(activeAccount.accountId),
+          vault.clearEncryptedAccountProviders(activeAccount.accountId),
+        ])
+      }
       setEncryptionEnabled(false)
       encryptionEnabledRef.current = false
       setEnvelope(null)
       envelopeRef.current = null
       setDekBytes(null)
       dekRef.current = null
+      setLockedCloudProvidersCount(0)
+      setAccountProviders(await vault.listAccountProviders(activeAccount.accountId, false))
       setConversations(await vault.listAssistantConversations(activeAccount.accountId))
     },
     [activeAccount, getFreshAccessToken]
@@ -2267,6 +2477,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       changeEncryptionPassword,
       resetEncryption,
       disableEncryption,
+      accountProviders,
+      providersHydrated,
+      lockedCloudProvidersCount,
+      providersSyncing,
+      providersSyncError,
+      saveAccountProvider,
+      deleteAccountProvider,
+      syncProvidersNow,
       tokensStatus,
       tokensSource,
       tokensModels,
@@ -2334,6 +2552,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       changeEncryptionPassword,
       resetEncryption,
       disableEncryption,
+      accountProviders,
+      providersHydrated,
+      lockedCloudProvidersCount,
+      providersSyncing,
+      providersSyncError,
+      saveAccountProvider,
+      deleteAccountProvider,
+      syncProvidersNow,
       tokensStatus,
       tokensSource,
       tokensModels,
@@ -2374,4 +2600,8 @@ export function useAssistant(): AssistantContextValue {
   const ctx = useContext(AssistantContext)
   if (!ctx) throw new Error("useAssistant must be used inside AssistantProvider")
   return ctx
+}
+
+export function useOptionalAssistant(): AssistantContextValue | null {
+  return useContext(AssistantContext)
 }

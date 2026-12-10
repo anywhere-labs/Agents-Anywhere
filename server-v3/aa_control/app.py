@@ -22,6 +22,7 @@ from aa_control.api import drive as drive_api
 from aa_control.api import health as health_api
 from aa_control.api import mcp as mcp_api
 from aa_control.api import previews as previews_api
+from aa_control.api import providers as providers_api
 from aa_control.api import push as push_api
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ControlError
@@ -373,6 +374,7 @@ def create_app(
     app.include_router(previews_api.router)
     app.include_router(drive_api.router)
     app.include_router(assistant_api.router)
+    app.include_router(providers_api.router)
     app.include_router(mcp_api.router)
     app.include_router(push_api.router)
     app.include_router(admin_api.router)

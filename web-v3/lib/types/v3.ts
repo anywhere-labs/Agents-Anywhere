@@ -1155,6 +1155,31 @@ export interface AssistantEncryptionStatusResponse {
   envelope: AssistantKeyEnvelopeView | null
 }
 
+export interface UserProviderRecordView {
+  id: string
+  encrypted: boolean
+  deleted: boolean
+  updated_at: number
+  hash: string
+  device: string
+  name?: string | null
+  base_url?: string | null
+  api_format?: ProviderApiFormat | null
+  api_key?: string | null
+  has_key?: boolean
+  model?: string | null
+  models?: string[] | null
+  key_version?: number | null
+  dek_epoch?: number | null
+  nonce?: string | null
+  ciphertext?: string | null
+}
+
+export interface ListUserProvidersResponse {
+  providers: UserProviderRecordView[]
+  max_providers: number
+}
+
 export interface AssistantConversationMeta {
   id: string
   encrypted: boolean

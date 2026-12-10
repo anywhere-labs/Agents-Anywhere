@@ -383,7 +383,7 @@ export const en = {
   "assistant.tokensInvalidUrl": "Enter a valid http:// or https:// site URL.",
   "assistant.e2eeChangePassword": "Change password",
   "assistant.e2eeReset": "Forgot password & reset",
-  "assistant.e2eeResetConfirm": "Old passwords cannot be recovered. Resetting clears encrypted cloud chats and workspace files.",
+  "assistant.e2eeResetConfirm": "Old passwords cannot be recovered. Resetting clears encrypted cloud chats, workspace files, and model providers.",
   "assistant.e2eeLockedBanner": "This account's Orches chats are encrypted. Enter your password to sync them between devices.",
   "assistant.conflictTitle": "Sync conflict detected",
   "assistant.conflictDesc": "This chat changed both locally and on another device.",

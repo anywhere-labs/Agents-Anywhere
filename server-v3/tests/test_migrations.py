@@ -86,4 +86,19 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert "color" in {col["name"] for col in inspect(conn).get_columns("devices")}
 
+        # Incremental v3_6 -> v3_7 -> v3_6 -> head check (user_model_providers table).
+        command.downgrade(cfg, "v3_6")
+        assert "user_model_providers" not in set(inspect(conn).get_table_names())
+
+        command.upgrade(cfg, "v3_7")
+        assert "user_model_providers" in set(inspect(conn).get_table_names())
+        prov_cols = {col["name"] for col in inspect(conn).get_columns("user_model_providers")}
+        assert {"user_id", "provider_id", "encrypted", "deleted", "api_key_enc", "nonce", "ciphertext"} <= prov_cols
+
+        command.downgrade(cfg, "v3_6")
+        assert "user_model_providers" not in set(inspect(conn).get_table_names())
+
+        command.upgrade(cfg, "head")
+        assert "user_model_providers" in set(inspect(conn).get_table_names())
+
     sync_engine.dispose()

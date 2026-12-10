@@ -360,6 +360,31 @@ assistant_tokens_connections = Table(
     Column("updated_at", Text, nullable=False),
 )
 
+user_model_providers = Table(
+    "user_model_providers",
+    metadata,
+    Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("provider_id", Text, nullable=False),
+    Column("encrypted", Integer, nullable=False, server_default="0"),
+    Column("deleted", Integer, nullable=False, server_default="0"),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("device", Text, nullable=False),
+    Column("name", Text),
+    Column("base_url", Text),
+    Column("api_format", Text),
+    Column("api_key_enc", Text),
+    Column("model", Text),
+    Column("models_json", Text),
+    Column("key_version", Integer),
+    Column("dek_epoch", Integer),
+    Column("nonce", Text),
+    Column("ciphertext", Text),
+    Column("server_updated_at", Text, nullable=False),
+    PrimaryKeyConstraint("user_id", "provider_id"),
+    Index("idx_user_providers_user_updated", "user_id", "updated_at"),
+)
+
 # ---------------------------------------------------------------------------
 # Pre-aggregated daily analytics rollups (metadata & counts ONLY)
 # ---------------------------------------------------------------------------

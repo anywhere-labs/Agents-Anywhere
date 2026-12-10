@@ -16,6 +16,7 @@ import {
   MonitorIcon,
   MoonIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   SunIcon,
   UserIcon,
   ZapIcon,
@@ -45,6 +46,7 @@ import { formatSize } from "@/lib/workbench/time"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { AccountProvidersSettings } from "@/components/workbench/account-providers-settings"
 import { ChangelogSection } from "@/components/workbench/changelog-section"
 import { DesktopThisComputer } from "@/components/desktop/this-computer"
 import { NotificationsSettingsSection } from "@/components/workbench/notifications-settings"
@@ -57,6 +59,7 @@ export type SettingsSection =
   | "general"
   | "notifications"
   | "local"
+  | "providers"
   | "orches"
   | "account"
   | "drive"
@@ -83,6 +86,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     Icon: LaptopIcon,
     keywords: "local computer connector pid data dir offline cloud",
     desktopOnly: true,
+  },
+  {
+    id: "providers",
+    label: "settings.nav.providers",
+    Icon: SparklesIcon,
+    keywords: "providers models api key byok sync e2ee pin openai anthropic gemini",
   },
   {
     id: "orches",
@@ -123,6 +132,7 @@ const LEGACY_SECTIONS: Record<string, SettingsSection> = {
   alerts: "notifications",
   push: "notifications",
   assistant: "orches",
+  models: "providers",
   mcp: "apps",
   vault: "encryption",
   about: "changelog",
@@ -543,6 +553,8 @@ function SettingsBody({
       {section === "notifications" && <NotificationsSettingsSection active={active} />}
 
       {section === "local" && <DesktopThisComputer />}
+
+      {section === "providers" && <AccountProvidersSettings />}
 
       {section === "orches" && <OrchesSettings onClose={onClose} driveEnabled={driveEnabled} />}
 

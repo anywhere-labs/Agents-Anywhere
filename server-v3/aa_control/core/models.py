@@ -925,7 +925,13 @@ class AdminDrivePolicyResponse(BaseModel):
 
 AssistantKdf = Literal["pbkdf2-sha256", "argon2id"]
 AssistantWrapAlg = Literal["AES-256-GCM"]
-AssistantEventType = Literal["assistant", "assistant_encryption", "assistant_tokens"]
+AssistantEventType = Literal["assistant", "assistant_encryption", "assistant_tokens", "providers"]
+ProviderApiFormat = Literal[
+    "anthropic-messages",
+    "openai-completions",
+    "openai-responses",
+    "google-generative-ai",
+]
 
 
 class PutAssistantConversationRequest(BaseModel):
@@ -1026,6 +1032,53 @@ class ResetAssistantEncryptionResponse(BaseModel):
     envelope: AssistantKeyEnvelopeView | None = None
     wiped_conversations: int
     wiped_drive_files: int
+    wiped_providers: int = 0
+
+
+class PutUserProviderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    encrypted: bool = False
+    updated_at: int = Field(ge=0)
+    hash: str = Field(min_length=1, max_length=64)
+    device: str = Field(min_length=1, max_length=64)
+    # Non-E2EE sync payload (api_key is still encrypted at rest on the server)
+    name: str | None = Field(default=None, max_length=120)
+    base_url: str | None = Field(default=None, max_length=2048)
+    api_format: ProviderApiFormat | None = None
+    api_key: str | None = Field(default=None, max_length=4096)
+    model: str | None = Field(default=None, max_length=256)
+    models: list[str] | None = Field(default=None, max_length=200)
+    # E2EE sync payload (encrypted client-side with account DEK)
+    key_version: int | None = Field(default=None, ge=1)
+    dek_epoch: int | None = Field(default=None, ge=1)
+    nonce: str | None = Field(default=None, max_length=64)
+    ciphertext: str | None = Field(default=None, max_length=90_000)
+
+
+class UserProviderRecordView(BaseModel):
+    id: str
+    encrypted: bool = False
+    deleted: bool = False
+    updated_at: int
+    hash: str
+    device: str
+    name: str | None = None
+    base_url: str | None = None
+    api_format: ProviderApiFormat | None = None
+    api_key: str | None = None
+    has_key: bool = False
+    model: str | None = None
+    models: list[str] | None = None
+    key_version: int | None = None
+    dek_epoch: int | None = None
+    nonce: str | None = None
+    ciphertext: str | None = None
+
+
+class ListUserProvidersResponse(BaseModel):
+    providers: list[UserProviderRecordView]
+    max_providers: int
 
 
 class PutAssistantTokensRequest(BaseModel):
