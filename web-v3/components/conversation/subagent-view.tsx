@@ -268,7 +268,7 @@ export function SubagentPanelView({
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", className)}>
-      <div className="flex shrink-0 items-start gap-2.5 px-2 pb-3">
+      <div className="flex shrink-0 items-start gap-2.5 border-b border-border/60 px-3 py-2">
         {running ? (
           <LoaderCircleIcon className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden />
         ) : (
@@ -306,7 +306,7 @@ export function SubagentPanelView({
           <MessageScroller isolated className="min-h-0 flex-1">
             <MessageScrollerViewport
               ref={scrollRef}
-              className="overscroll-contain [scrollbar-gutter:stable] px-2 pb-6"
+              className="overscroll-contain [scrollbar-gutter:stable] px-3 pt-3 pb-6"
             >
               <MessageScrollerContent className="gap-4 px-0 py-0">
                 {!loaded && displayedMessages.length === 0 ? (

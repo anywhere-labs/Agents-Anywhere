@@ -241,7 +241,7 @@ export function PanelNewTab({
     <ScrollRootContext.Provider value={getScrollRoot}>
       <div
         ref={scrollRef}
-        className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-3 pb-2", className)}
+        className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-1.5 pb-4", className)}
       >
       <label className="relative block shrink-0">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />

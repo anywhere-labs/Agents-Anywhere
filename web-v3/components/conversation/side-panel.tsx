@@ -447,7 +447,7 @@ export const SidePanel = memo(function SidePanel({
         </GlassPillGroup>
       </div>
       <StatusCapsuleScope>
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <ScopedStatusCapsule className="top-2" />
         {tabs.map((tab) => {
           const active = tab.id === activeId
@@ -507,6 +507,7 @@ export const SidePanel = memo(function SidePanel({
                   onOpenFile={onOpenPath}
                   onMissingInitialPath={onMissingCwd}
                   layout="stack"
+                  flush
                   className="min-h-0 flex-1"
                 />
               </div>
@@ -531,6 +532,7 @@ export const SidePanel = memo(function SidePanel({
                   targetLine={tab.line}
                   lineNonce={tab.lineNonce}
                   changeVersion={active ? activeFileEditVersion : 0}
+                  flush
                   className="min-h-0 flex-1"
                 />
               </div>
@@ -573,7 +575,7 @@ export const SidePanel = memo(function SidePanel({
           <button
             type="button"
             onClick={onNewTab}
-            className="flex min-h-0 w-full flex-1 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl text-muted-foreground transition-colors hover:bg-surface-hover/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+            className="flex min-h-0 w-full flex-1 cursor-pointer flex-col items-center justify-center gap-2 text-muted-foreground transition-colors hover:bg-surface-hover/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset focus-visible:outline-none"
           >
             <PlusIcon className="size-6 stroke-[1.5]" aria-hidden />
             <span className="text-xs">{t("panel.noTabs")}</span>
@@ -1152,7 +1154,7 @@ function ChangesTab({
     <ScrollRootContext.Provider value={getScrollRoot}>
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+        className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-3 pt-1.5 pb-4"
       >
         {edits.length > 0 && (
           <section className="space-y-2">
@@ -1608,7 +1610,7 @@ function ConversationTerminal({
     )
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
       <TerminalView
         key={info.id}
         info={info}
@@ -1624,7 +1626,7 @@ function ConversationTerminal({
         className="min-h-0 flex-1"
       />
       {exited && (
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2 text-xs text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-card px-3 py-2 text-xs text-muted-foreground">
           <span>{t("panel.terminalExited")}</span>
           <Button size="xs" variant="outline" disabled={busy} onClick={() => void reopen()}>
             {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}

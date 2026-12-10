@@ -402,6 +402,7 @@ export function FilePreview({
   changeVersion = 0,
   onSaved,
   onOpenInNewTab,
+  flush = false,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -420,6 +421,8 @@ export function FilePreview({
   changeVersion?: number
   onSaved?: () => void
   onOpenInNewTab?: () => void
+  /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
+  flush?: boolean
   className?: string
 }) {
   const { t } = useI18n()
@@ -839,15 +842,16 @@ export function FilePreview({
         initialPath={path}
         onOpenInNewTab={onOpenInNewTab}
         layout="stack"
+        flush={flush}
         className={className}
       />
     )
   }
 
   return (
-    <div className={cn("flex min-h-0 flex-col gap-2.5", className)}>
+    <div className={cn("flex min-h-0 flex-col", flush ? "gap-0" : "gap-2.5", className)}>
       {/* Header row: file icon, name + relative parent path, size, and compact actions */}
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className={cn("flex min-w-0 items-center gap-1.5", flush && "border-b border-border/60 px-3 py-1.5")}>
         <FileTypeIcon path={path} className="size-4 shrink-0 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-baseline gap-1.5">
@@ -1068,7 +1072,12 @@ export function FilePreview({
 
       {/* Non-destructive disk change notification while editing */}
       {diskChanged && (
-        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-1.5 text-xs">
+        <div
+          className={cn(
+            "flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-1.5 text-xs",
+            flush && "mx-2 mt-1.5"
+          )}
+        >
           <span className="text-muted-foreground">{t("preview.diskChanged")}</span>
           <Button
             type="button"
@@ -1088,7 +1097,7 @@ export function FilePreview({
       )}
 
       {/* Main preview surface */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", flush && "[&>*]:rounded-none")}>
         {editing ? (
           <textarea
             aria-label={name}
@@ -1102,7 +1111,12 @@ export function FilePreview({
               }
             }}
             spellCheck={false}
-            className="h-full min-h-64 w-full flex-1 resize-none rounded-2xl border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+            className={cn(
+              "h-full min-h-64 w-full flex-1 resize-none bg-background font-mono text-xs leading-relaxed text-foreground outline-none",
+              flush
+                ? "rounded-none border-0 px-3.5 py-3"
+                : "rounded-2xl border border-border p-4 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+            )}
           />
         ) : error && !payload ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
@@ -1233,6 +1247,7 @@ export function FileBrowser({
   onOpenInNewTab,
   onMissingInitialPath,
   layout = "split",
+  flush = false,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -1252,6 +1267,8 @@ export function FileBrowser({
   /** Fired when `initialPath` itself no longer exists on the device (e.g. a deleted git worktree). */
   onMissingInitialPath?: (path: string) => void
   layout?: "split" | "stack"
+  /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
+  flush?: boolean
   className?: string
 }) {
   const { t } = useI18n()
@@ -1786,8 +1803,8 @@ export function FileBrowser({
   const showDrivesShortcut = isWindowsPath(listing?.path)
 
   const list = (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex min-w-0 items-center gap-1">
+    <div className={cn("flex min-h-0 flex-1 flex-col", flush ? "gap-0" : "gap-2")}>
+      <div className={cn("flex min-w-0 items-center gap-1", flush && "border-b border-border/60 px-2 py-1.5")}>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -1868,7 +1885,13 @@ export function FileBrowser({
         </Button>
       </div>
       {!hasStatusScope && error && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-destructive">
+        <div
+          role="alert"
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2 text-xs text-destructive",
+            flush ? "px-3 pt-2" : "px-1"
+          )}
+        >
           <span className="min-w-0 flex-1 break-words">{error}</span>
           <Button
             type="button"
@@ -1883,7 +1906,7 @@ export function FileBrowser({
         </div>
       )}
       {missingPath && !listing && (
-        <div role="alert" className="space-y-3 rounded-2xl bg-card p-4">
+        <div role="alert" className={cn("space-y-3 rounded-2xl bg-card p-4", flush && "mx-3 mt-2")}>
           <div className="flex items-start gap-2.5">
             <FolderXIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
             <div className="min-w-0 space-y-1">
@@ -1908,7 +1931,13 @@ export function FileBrowser({
           )}
         </div>
       )}
-      <div ref={treeScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+      <div
+        ref={treeScrollRef}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]",
+          flush && "px-2 py-1.5"
+        )}
+      >
         {!listing && loading && !error && !missingPath && (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -1941,8 +1970,8 @@ export function FileBrowser({
     return (
       <div className={cn("flex min-h-0 flex-1 flex-col", className)}>
         {!onOpenFile && file ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div>
+          <div className={cn("flex min-h-0 flex-1 flex-col", flush ? "gap-0" : "gap-2")}>
+            <div className={cn(flush && "border-b border-border/60 px-2 py-1")}>
               <Button variant="ghost" size="xs" onClick={() => setFile(null)}>
                 <ArrowLeftIcon className="size-3.5" />
                 {t("panel.back")}
@@ -1953,6 +1982,7 @@ export function FileBrowser({
               device={device}
               path={file}
               mtime={activeMtime}
+              flush={flush}
               onSaved={() => void load(listing?.path ?? initialPath)}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
               className="flex-1"
