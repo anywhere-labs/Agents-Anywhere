@@ -43,6 +43,12 @@ export function DesktopThisComputer() {
   const [busy, setBusy] = useState<string | null>(null)
   const [preferEncrypted, setPreferEncrypted] = useState(true)
   const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
+  const [startupLoaded, setStartupLoaded] = useState(false)
+  const [openAtLogin, setOpenAtLogin] = useState(false)
+  const [silentLaunch, setSilentLaunch] = useState(true)
+  const [loginItemSupported, setLoginItemSupported] = useState(true)
+  const [loginItemRequiresApproval, setLoginItemRequiresApproval] = useState(false)
+  const [startupBusy, setStartupBusy] = useState(false)
   const [pairedClients, setPairedClients] = useState<PairedClientsListResponse["clients"]>([])
   const [showClients, setShowClients] = useState(false)
 
@@ -67,12 +73,24 @@ export function DesktopThisComputer() {
 
   useEffect(() => {
     if (!bridge) return
+    let alive = true
     void bridge.settings
       .get()
       .then((s) => {
+        if (!alive) return
         if (Array.isArray(s.localOnlyProfiles)) setLocalOnlyProfiles(s.localOnlyProfiles)
+        setOpenAtLogin(Boolean(s.openAtLogin))
+        setSilentLaunch(s.silentLaunch !== false)
+        setLoginItemSupported(s.loginItemSupported !== false)
+        setLoginItemRequiresApproval(Boolean(s.loginItemRequiresApproval))
+        setStartupLoaded(true)
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (alive) setStartupLoaded(true)
+      })
+    return () => {
+      alive = false
+    }
   }, [bridge])
 
   const [clientsLoading, setClientsLoading] = useState(false)
@@ -132,6 +150,30 @@ export function DesktopThisComputer() {
       setBusy(null)
     }
   }
+
+  const updateStartupPreference = async (patch: { openAtLogin?: boolean; silentLaunch?: boolean }) => {
+    if (!bridge.settings.update) return
+    const prevOpenAtLogin = openAtLogin
+    const prevSilentLaunch = silentLaunch
+    if (patch.openAtLogin !== undefined) setOpenAtLogin(patch.openAtLogin)
+    if (patch.silentLaunch !== undefined) setSilentLaunch(patch.silentLaunch)
+    setStartupBusy(true)
+    try {
+      const updated = await bridge.settings.update(patch)
+      setOpenAtLogin(Boolean(updated.openAtLogin))
+      setSilentLaunch(updated.silentLaunch !== false)
+      setLoginItemSupported(updated.loginItemSupported !== false)
+      setLoginItemRequiresApproval(Boolean(updated.loginItemRequiresApproval))
+    } catch (err) {
+      setOpenAtLogin(prevOpenAtLogin)
+      setSilentLaunch(prevSilentLaunch)
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setStartupBusy(false)
+    }
+  }
+
+  const isMacDesktop = bridge.platform === "darwin"
 
   const clearLocalOnlyAndEnroll = async (choice: DeviceMode) => {
     if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
@@ -569,6 +611,41 @@ export function DesktopThisComputer() {
             </Card>
           </Group>
         )}
+
+        <Group title={t("desktop.startupSection")}>
+          <Card>
+            <Row
+              label={t("desktop.openAtLogin")}
+              hint={
+                !loginItemSupported
+                  ? t("desktop.openAtLoginUnsupported")
+                  : loginItemRequiresApproval
+                    ? t("desktop.openAtLoginApproval")
+                    : t("desktop.openAtLoginHint")
+              }
+            >
+              <Switch
+                checked={openAtLogin}
+                disabled={!startupLoaded || !loginItemSupported || startupBusy || busy !== null}
+                aria-label={t("desktop.openAtLogin")}
+                onCheckedChange={(checked) => void updateStartupPreference({ openAtLogin: checked })}
+              />
+            </Row>
+            {loginItemSupported && (
+              <Row
+                label={t("desktop.silentLaunch")}
+                hint={isMacDesktop ? t("desktop.silentLaunchHintMac") : t("desktop.silentLaunchHint")}
+              >
+                <Switch
+                  checked={silentLaunch}
+                  disabled={!startupLoaded || !openAtLogin || startupBusy || busy !== null}
+                  aria-label={t("desktop.silentLaunch")}
+                  onCheckedChange={(checked) => void updateStartupPreference({ silentLaunch: checked })}
+                />
+              </Row>
+            )}
+          </Card>
+        </Group>
 
         <DesktopUpdateSettingsGroup />
 

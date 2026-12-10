@@ -696,6 +696,14 @@ export const zhCN: Messages = {
   "desktop.factoryResetStepRestarting": "重建全新环境并回到首启状态",
   "desktop.factoryResetFailedTitle": "恢复出厂设置未能完成",
   "desktop.factoryResetFailedHint": "请先处理上述错误后再重试。",
+  "desktop.startupSection": "启动",
+  "desktop.openAtLogin": "开机自动启动",
+  "desktop.openAtLoginHint": "登录系统后自动运行本机服务，保持远程访问随时在线",
+  "desktop.openAtLoginUnsupported": "当前系统暂不支持通过应用配置开机自启",
+  "desktop.openAtLoginApproval": "请在「系统设置 › 登录项」中允许 Agents Anywhere 在后台运行",
+  "desktop.silentLaunch": "开机静默启动",
+  "desktop.silentLaunchHint": "开机自启时仅驻留系统托盘，不自动弹出主窗口",
+  "desktop.silentLaunchHintMac": "开机自启时仅驻留菜单栏，打开主窗口前不显示程序坞图标",
 
   // Not found
   "notFound.title": "页面不存在",

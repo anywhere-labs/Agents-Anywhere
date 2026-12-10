@@ -191,6 +191,14 @@ export interface DesktopSettings {
   localOnlyProfiles?: string[];
   updateAutoDownload?: boolean;
   updateAllowPrerelease?: boolean;
+  /** Launch Agents Anywhere automatically when signing in to the OS. */
+  openAtLogin?: boolean;
+  /** Start silently in the system tray at OS login without popping up the window. */
+  silentLaunch?: boolean;
+  /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
+  loginItemSupported?: boolean;
+  /** Runtime-computed (not persisted): macOS Login Items awaits user approval in System Settings. */
+  loginItemRequiresApproval?: boolean;
 }
 
 export type DesktopUpdateStatus =

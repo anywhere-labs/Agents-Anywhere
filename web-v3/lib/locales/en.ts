@@ -695,6 +695,14 @@ export const en = {
   "desktop.factoryResetStepRestarting": "Starting clean first-launch environment",
   "desktop.factoryResetFailedTitle": "Factory reset could not complete",
   "desktop.factoryResetFailedHint": "Resolve the error above and try again.",
+  "desktop.startupSection": "Startup",
+  "desktop.openAtLogin": "Launch at login",
+  "desktop.openAtLoginHint": "Start automatically when you sign in so this computer stays ready for remote access",
+  "desktop.openAtLoginUnsupported": "Automatic login-item registration is not supported on this platform",
+  "desktop.openAtLoginApproval": "Allow Agents Anywhere in System Settings › Login Items to enable background launch",
+  "desktop.silentLaunch": "Start silently in background",
+  "desktop.silentLaunchHint": "Stay in the system tray when launched at login without opening the window",
+  "desktop.silentLaunchHintMac": "Stay in the menu bar when launched at login and keep the Dock icon hidden until opened",
 
   // Not found
   "notFound.title": "Page not found",

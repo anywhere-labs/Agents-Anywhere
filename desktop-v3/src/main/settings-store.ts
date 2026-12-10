@@ -82,6 +82,14 @@ export class SettingsStore {
       typeof stored.updateAllowPrerelease === "boolean"
         ? stored.updateAllowPrerelease
         : this.#defaults.updateAllowPrerelease;
+    const openAtLogin =
+      typeof stored.openAtLogin === "boolean"
+        ? stored.openAtLogin
+        : this.#defaults.openAtLogin;
+    const silentLaunch =
+      typeof stored.silentLaunch === "boolean"
+        ? stored.silentLaunch
+        : this.#defaults.silentLaunch;
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
@@ -91,6 +99,8 @@ export class SettingsStore {
       ...(localOnlyProfiles !== undefined ? { localOnlyProfiles } : {}),
       ...(updateAutoDownload !== undefined ? { updateAutoDownload } : {}),
       ...(updateAllowPrerelease !== undefined ? { updateAllowPrerelease } : {}),
+      ...(openAtLogin !== undefined ? { openAtLogin } : {}),
+      ...(silentLaunch !== undefined ? { silentLaunch } : {}),
     };
     return this.#cache;
   }
@@ -122,6 +132,14 @@ export class SettingsStore {
     if (typeof patch.updateAllowPrerelease === "boolean") {
       next.updateAllowPrerelease = patch.updateAllowPrerelease;
     }
+    if (typeof patch.openAtLogin === "boolean") {
+      next.openAtLogin = patch.openAtLogin;
+    }
+    if (typeof patch.silentLaunch === "boolean") {
+      next.silentLaunch = patch.silentLaunch;
+    }
+    delete next.loginItemSupported;
+    delete next.loginItemRequiresApproval;
     mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
